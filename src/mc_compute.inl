@@ -108,7 +108,16 @@ struct tok_slice_graph_t {
 };
 
 // The nodes a token slice copies: first..last, then the claimed tail (same test as gpu_segment's GPU_SUM tail); 0 when the block cannot be sliced.
+// The tensor that stopped the last slice check (op, input slot, shape), for the "cannot run in token slices" line.
+static thread_local char tok_why_detail[192];
+static void tok_why_note(const ggml_tensor * n, int k, const ggml_tensor * t, int64_t n_tok) {
+    snprintf(tok_why_detail, sizeof(tok_why_detail), "; %s %s, %s%d [%lld, %lld, %lld, %lld], %lld tokens", ggml_op_name(n->op), n->name,
+             k < 0 ? "the node itself" : "input ", k < 0 ? 0 : k, (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+             (long long) n_tok);
+}
+
 static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok, const char *& why) {
+    tok_why_detail[0] = 0;
     const int n_all = ggml_graph_n_nodes(cg);
     n_tok = 0;
     why = nullptr;
@@ -144,6 +153,7 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
         const ggml_tensor * n = ggml_graph_node(cg, i);
         if (mctok::tok_dim(n->ne, n_tok) < 0 || !n->data) {
             why = !n->data ? "a node of the block has no memory yet" : "a node of the block does not hold the tokens in its outermost dim";
+            tok_why_note(n, -1, n, n_tok);
             return 0;
         }
         for (int k = 0; k < GGML_MAX_SRC; k++) {
@@ -154,12 +164,17 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
             if (n->op == GGML_OP_MUL_MAT_ID && k == 0) {
                 if (src->ne[2] == n_tok) {       // an expert count equal to the token count: the token dim cannot be told apart, so no slices
                     why = "the expert count equals the token count";
+                    tok_why_note(n, k, src, n_tok);
                     return 0;
                 }
                 continue;
             }
+            if (n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)) {      // the weights' scales: whole in every slice
+                continue;
+            }
             if (mctok::tok_dim(src->ne, n_tok) < 0 || !src->data || src->view_src) {
                 why = src->view_src ? "an input of the block is a view" : (!src->data ? "an input of the block has no memory yet" : "an input of the block does not hold the tokens in its outermost dim");
+                tok_why_note(n, k, src, n_tok);
                 return 0;
             }
         }
@@ -210,8 +225,8 @@ static bool tok_slice_build(tok_slice_graph_t & tg, ggml_cgraph * cg, int first,
             auto it = copy.find(src);
             if (it != copy.end()) {
                 x->src[k] = it->second;
-            } else if (n->op == GGML_OP_MUL_MAT_ID && k == 0) {
-                x->src[k] = n->src[k];            // the expert weights: the original tensor
+            } else if (n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)) {
+                x->src[k] = n->src[k];            // the expert weights and their scales: the original tensors
             } else {
                 ggml_tensor * y = cut(src);
                 if (!y) {
@@ -364,8 +379,8 @@ static void tok_slice_say(moe_cache_backend_ctx * c, bool ok, bool asked, int en
         no_slice = c->tok_slice_probed ? "no slice count fits, with or without an expert split" : "the block never reached the slice check (its expert ids or output shape differ)";
     }
     if (no_slice && said.insert(no_slice).second) {
-        fprintf(stderr, "moe-cache: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d; shown once per reason)\n",
-                no_slice, first, last);
+        fprintf(stderr, "moe-cache: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d%s; shown once per reason)\n",
+                no_slice, first, last, tok_why_detail);
     }
 }
 

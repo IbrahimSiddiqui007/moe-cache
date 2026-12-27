@@ -84,6 +84,16 @@ int main() {
         CHECK(!node_agrees(1, 3, false));         // slice A took the sum unsplit, slice B did not: A's rows were never written
         CHECK(!node_agrees(2, 3, false));
     }
+    {
+        // mmid_weight_side: MUL_MAT_ID's weights (0) and scales (3, 4) stay whole; the input (1) and the expert ids (2) are cut
+        CHECK(mmid_weight_side(0));
+        CHECK(!mmid_weight_side(1));
+        CHECK(!mmid_weight_side(2));
+        CHECK(mmid_weight_side(3));
+        CHECK(mmid_weight_side(4));
+        const int64_t scale[4] = { 128, 1, 1, 1 };      // Inkling-2-Mini's gate_up scale: no token dim
+        CHECK(tok_dim(scale, 2048) == -1);
+    }
     if (fails) {
         fprintf(stderr, "tok_slice_test: %d FAILED\n", fails);
         return 1;

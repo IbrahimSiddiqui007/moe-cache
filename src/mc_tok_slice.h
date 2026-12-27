@@ -25,6 +25,13 @@ inline int tok_dim(const int64_t ne[4], int64_t n_tok) {
     return -1;
 }
 
+// The weight side of a MUL_MAT_ID: src 0 the expert weights, src 3 the weights' scales (per tensor, per expert or per channel and expert) and
+// src 4 the input's scale (per tensor or per expert; ggml_mul_mat_id_scaled). None has a token dim: every slice uses them whole, as they are
+// (Inkling-2-Mini's fused gate+up carries a [n_expert] scale in src 3).
+inline bool mmid_weight_side(int k) {
+    return k == 0 || k == 3 || k == 4;
+}
+
 // Tokens in each slice (the last one may be shorter): equal slices, so the slices share one graph shape.
 inline int64_t slice_len(int64_t n_tok, size_t k) {
     return k == 0 ? n_tok : (n_tok + (int64_t) k - 1) / (int64_t) k;
