@@ -26,6 +26,7 @@ check(kinds == {"no-mem-1": "no-mem", "no-mem-big": "no-mem", "no-op": "no-op", 
 check("short by 1 MiB" in mc.slow_path_note(lines["no-mem-1"])[1] and "539" in mc.slow_path_note(lines["no-mem-1"])[1], "538 vs 539 MiB says it is short by 1 MiB")
 check("short by" not in mc.slow_path_note(lines["no-mem-big"])[1] and "lower --vram" in mc.slow_path_note(lines["no-mem-big"])[1], "a big gap does not say 'short by'")
 check(mc.slow_path_note("moe-cache: long-prompt block for 8192 tokens: uploading only the 40 of 256 experts it uses") is None, "'uploading only the n of m experts' is expected and stays quiet")
+check(mc.slow_path_note("moe-cache: long-prompt block for 8192 tokens: uploading whole expert tensors (shown once)") is None, "ENGINE-1616: the whole-tensor upload line is expected and stays quiet (it is not the no-RAM slow path)")
 check(mc.slow_path_note("llama-server: prompt processing 100 %") is None, "other lines stay quiet")
 # the patterns still match the plugin source's format strings
 src = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read()

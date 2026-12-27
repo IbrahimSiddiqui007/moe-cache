@@ -144,6 +144,15 @@ awk '/^\+static std::string ggml_vk_pipeline_cache_name/{on=1} /^\+static void g
 g++ -std=c++17 -O1 -Wall -Wextra -DVK_PC_BODY="\"$T/vk_pc_body.inc\"" -o "$T/vk_pc" "$HERE/tests/vk_pipeline_cache_stub.cpp" 2>"$T/vk_pc.err" || { cat "$T/vk_pc.err"; fail "0110: the helpers do not compile against the stand-ins"; }
 "$T/vk_pc" > "$T/vk_pc.out" 2>&1; cat "$T/vk_pc.out"
 grep -q "vk_pipeline_cache: PASS" "$T/vk_pc.out" || fail "0110: the helper test failed (name, header, frame, writer, two writers, folder check or temp sweep)"
+# ENGINE-1757 (0118): the AVX-512 K-quant / IQ4_XS / MXFP4 kernels: own off switch, bit check before any use, the 5 % rule, all four types wired
+P118="$HERE/patches/llama.cpp/0118-cpu-k-avx512.patch"
+[ -f "$P118" ] || fail "0118 patch missing"
+grep -q 'getenv("GGML_K_AVX512")' "$P118" || fail "0118: GGML_K_AVX512 switch missing"
+grep -q 'if (memcmp(&ref, &got, sizeof(float)) != 0 || memcmp(&ref_short, &got_short, sizeof(float)) != 0) bad\[c\]++;' "$P118" || fail "0118: the bit check before use is missing"
+grep -q 'pick = bad\[mode\] ? 0 : mode;' "$P118" || fail "0118: a forced kernel must still pass the bit check"
+grep -q 'med\[0\] \* 1.05 <= med\[best\]' "$P118" || fail "0118: the 5 % rule (AVX2 kept only when at least 5 % faster) is missing"
+for T in K512_MXFP4 K512_Q4_K K512_Q6_K K512_IQ4_XS; do grep -q "^+    K512_DISPATCH($T," "$P118" || fail "0118: $T not wired into its vec_dot"; done
+grep -q 'k512_note_unavailable();' "$P118" || fail "0118: builds without the kernels must say so when GGML_K_AVX512 asks for them"
 # DECODE-1345 (0115): device-to-host input reads of a host split are queued and waited for once per split, behind GGML_SCHED_BATCH_READS (default off)
 P115="$HERE/patches/llama.cpp/0115-sched-batch-host-reads.patch"
 [ -f "$P115" ] || fail "0115 patch missing"

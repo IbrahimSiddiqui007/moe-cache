@@ -8,6 +8,10 @@ import contextlib, io, json, os, shutil, struct, subprocess, sys, tempfile, hash
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_ingest as ing  # noqa: E402
+# LAUNCHER-1858: the files below are made a moment before they are hashed, so by the real clock none would be remembered (racy). The other checks run
+# on a clock 10 s ahead (every file looks settled); the racy checks set the real clock back
+REAL_NOW = ing.now_ns_fn
+ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 
 fails = []
 def check(ok, what):
@@ -349,19 +353,73 @@ os.environ["MOE_CACHE_INGEST_QUANT"] = "Q4_K_M"
 check(ing.rewrite_argv([m5], convert=False)[0] == a_[0], "check/doctor find an ingested folder without converting")
 del os.environ["MOE_CACHE_INGEST_QUANT"]
 
-# the input hash memo does not trust size + time alone (kills 'memo without inode and change time')
+# the input hash memo does not trust size + time alone (kills 'memo without inode and change time'); deterministic: a fake clock, no sleep (LAUNCHER-1858)
 f = os.path.join(m1, "tokenizer.json")
 open(f, "w").write("{" + " " * 30 + "}")
-h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
 st = os.stat(f)
+settled = max(st.st_mtime_ns, st.st_ctime_ns) + 10 * 10**9
+ing.now_ns_fn = lambda: settled                 # hashed 10 s after its last change: remembered
+h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
 with open(f, "r+b") as fh:                      # in place: same inode, same size
     fh.write(b"{" + b"x" * 30 + b"}")
 os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+st2 = os.stat(f)
 h2 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
-check(os.stat(f).st_ino == st.st_ino and os.stat(f).st_size == st.st_size and h1 != h2, "a file overwritten in place with the same size and time is hashed again")
+same_stat = [st2.st_size, st2.st_mtime_ns, st2.st_ino, st2.st_ctime_ns] == [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+check(st2.st_ino == st.st_ino and st2.st_size == st.st_size and (same_stat or h1 != h2),
+      "a file overwritten in place with the same size and time is hashed again (when the change time moved)" + (" [this run: same change time, see the racy checks]" if same_stat else ""))
+# racy: a file hashed within RACY_NS of its last change is not remembered, so an in-place rewrite inside one timestamp tick is still seen (the CI flake)
+g = os.path.join(m1, "tokenizer_config.json") if os.path.exists(os.path.join(m1, "tokenizer_config.json")) else f
+open(g, "w").write("{" + " " * 30 + "}")
+sg = os.stat(g)
+ing.now_ns_fn = lambda: max(sg.st_mtime_ns, sg.st_ctime_ns) + 10**6     # 1 ms after the change: inside one tick
+r1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0][os.path.basename(g)]
+memo = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+check(memo.get(os.path.abspath(g), [0])[:4] == [None] * 4 and not ing.memo_trusted(sg, memo[os.path.abspath(g)], windows=False), "racy: a file hashed 1 ms after its last change is listed but never trusted")
+with open(g, "r+b") as fh:
+    fh.write(b"{" + b"y" * 30 + b"}")
+os.utime(g, ns=(sg.st_atime_ns, sg.st_mtime_ns))
+r2 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0][os.path.basename(g)]
+check(r1 != r2, "racy: an in-place rewrite with the time put back, 1 ms after the first hash, is hashed again (deterministic, no sleep)")
+class _St: pass
+_s = _St(); _s.st_mtime_ns, _s.st_ctime_ns = 5 * 10**9, 7 * 10**9
+check(ing.racy(_s, 7 * 10**9 + ing.RACY_NS - 1) and not ing.racy(_s, 7 * 10**9 + ing.RACY_NS) and ing.racy(_s, 6 * 10**9), "racy(): the later of mtime and change time counts; a time in the future is racy")
+_k = ing.hash_inputs(m1, os.path.join(cache, "models"))
+ing.now_ns_fn = lambda: max(os.stat(g).st_mtime_ns, os.stat(g).st_ctime_ns) + 10**6
+_mo = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(_mo is not None and _mo[1] == _k[1], "racy: a small file not remembered still lets a memo-only lookup (check / doctor) find the made GGUF: it is hashed again, cheaply")
+# critic c776d763 F1: a big file (over WIN_MEMO_MIN) changed just before the ingest: its hash takes seconds, so it is judged settled at the end of the hash
+bg = os.path.join(m1, "model-big.safetensors"); open(bg, "wb").write(b"\0" * (ing.WIN_MEMO_MIN + 1))
+sb = os.stat(bg)
+if os.path.basename(bg) in ing.input_files(m1):
+    ing.now_ns_fn = lambda: max(sb.st_mtime_ns, sb.st_ctime_ns) + 5 * 10**9      # the clock at the end of a 5 s hash
+    _kb = ing.hash_inputs(m1, os.path.join(cache, "models"))
+    _mb = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+    check(_mb is not None and _mb[1] == _kb[1], "F1: a big file changed just before its hash, settled by the end of the hash: a memo-only lookup finds the key (no 'not ingested yet')")
+else:
+    check(False, "F1: the big test file is not an input file (input_files): the check did not run")
+os.remove(bg)
+# the real clock, end to end: a file made now is listed but not trusted, and a memo-only lookup still finds the key (small file hashed again)
+ing.now_ns_fn = REAL_NOW
+rc_ = os.path.join(m1, "tokenizer.json"); open(rc_, "w").write("{\"real\": 1}")
+_kr = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(_mm[os.path.abspath(rc_)][:4] == [None] * 4 and _mr is not None and _mr[1] == _kr[1], "real clock: a file written just now is listed, not trusted, and still found by a memo-only lookup")
+# critic 039e397b: the real clock with a 70 MiB file written just now (hashes in well under RACY_NS): listed racy, and a memo-only lookup still finds it
+bg2 = os.path.join(m1, "model-mid.safetensors"); open(bg2, "wb").write(b"\1" * (70 << 20))
+_kr2 = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm2 = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr2 = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(os.path.basename(bg2) in ing.input_files(m1) and _mm2[os.path.abspath(bg2)][0] is None and _mr2 is not None and _mr2[1] == _kr2[1],
+      "real clock: a 70 MiB file written just now is listed racy and a memo-only lookup still finds the key (hashed again, cheap)")
+os.remove(bg2)
+ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 class FS:  # a fake stat
     st_size, st_mtime_ns, st_ino, st_ctime_ns = 100, 5, 7, 9
 check(ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=False) and not ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=True), "Windows: a small file's remembered hash is not trusted")
+check(not ing.memo_trusted(FS, [100, 5, 8, 9, "h"], windows=False) and not ing.memo_trusted(FS, [100, 5, 7, 10, "h"], windows=False),
+      "a remembered hash is not trusted when the inode or the change time differs (size and mtime alone are not enough)")
 
 # gguf-py is part of the converter's identity (a fix in it changes the output)
 gp = os.path.join(tmp, "gp"); os.makedirs(os.path.join(gp, "gguf-py", "gguf"))
