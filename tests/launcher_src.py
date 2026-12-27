@@ -78,3 +78,12 @@ def split_modules(bin_dir=BIN):
 def read_module_src(mod):
     """What a test that greps bin/<mod>.py should read: the module as one text."""
     return module_splice(mod)
+
+
+def read_bin(name, bin_dir=BIN):
+    """The text of bin/<name> (e.g. 'moe_cache_pick.py') as one file: spliced for moe_cache.py and for a split module, as is otherwise."""
+    stem = name[:-3] if name.endswith(".py") else name
+    if stem == "moe_cache":
+        return splice(bin_dir=bin_dir)
+    text = open(os.path.join(bin_dir, stem + ".py"), encoding="utf-8").read()
+    return module_splice(stem, text, bin_dir) if module_includes(text) else text

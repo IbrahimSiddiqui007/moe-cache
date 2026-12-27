@@ -8,6 +8,8 @@ import zipfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tools"))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src as _LS  # noqa: E402  (CLEANUP-1709)
 import win_kit_python as wk  # noqa: E402
 
 fails = 0
@@ -95,7 +97,7 @@ check(all(b < 128 for b in open(os.path.join(HERE, "install.ps1"), "rb").read())
 check("import sys, gguf_plan, moe_cache_preset;" in f, "install.ps1: the installed copy's proof run imports from kit\\bin and kit\\planner, not only the version")
 check("Say-NoPython; throw 'REFUSED: this release brings no Python" in ps and "python\\VERSION'))) { Remove-Tree $stage" in ps, "install.ps1: an older kit without python\\ and no system Python is refused after the unpack, nothing installed")
 check("$pyU = Join-Path $Root 'python'" in ps, "install.ps1 -Uninstall removes the kit's own Python")
-od = open(os.path.join(HERE, "bin", "moe_cache_on_demand.py"), encoding="utf-8").read()
+od = _LS.read_bin("moe_cache_on_demand.py")      # CLEANUP-1709: the module and its include files as one text
 check("k = installed_kit_python()" in od and "cwd=outside_kit()" in od and "$s.WorkingDirectory = $env:MC_CWD" in od, "on-demand autostart: the installed kit Python, started outside the kit")
 sys.path.insert(0, os.path.join(HERE, "bin"))
 with tempfile.TemporaryDirectory() as d:
