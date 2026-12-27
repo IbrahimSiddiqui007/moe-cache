@@ -102,6 +102,15 @@ def np_in(args):
     return n if n > 0 else 4
 
 
+def head_cpu_on(a):
+    """LAUNCHER-1067 (opt-in, built not measured): --head-cpu or MOE_CACHE_HEAD_CPU=1 keeps a dense model's output head (output.weight, or a tied model's token_embd copy) in
+    host RAM when the plan does not fit the GPU, before any FFN layer goes there. --no-head-cpu and --exact turn it off; MoE models never (an expert layer of the same
+    size costs far less per token on the CPU)."""
+    if getattr(a, "exact", False) or getattr(a, "no_head_cpu", False):
+        return False
+    return bool(getattr(a, "head_cpu", False)) or os.environ.get("MOE_CACHE_HEAD_CPU", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, rule=False, swa_full=False, n_seq=4):
     """LAUNCHER-982: (f16 fit, q8_0 fit) of a model without experts at `ctx` from planner/gguf_plan.py dense_gpu_fit(); None when the layout or the GPU memory is unknown.
     with_q4 (LAUNCHER-1063): the whole ladder (f16, q8_0, K q8_0 / V q4_0, q4_0 fit).
@@ -121,20 +130,23 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
         rungs = (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))
         kvs = (False, True, KV_K8V4, "q4_0")
         spec_kw = {"spec_gib_per_slot": a.ngram_gib_per_slot} if getattr(a, "ngram_gib_per_slot", 0.0) else {}          # DECODE-1612: passed only when the flag is on (older callers and stubs keep their signature)
+        fit_kw = dict(spec_kw, head_cpu=True) if head_cpu_on(a) else spec_kw          # LAUNCHER-1067: dense_gpu_fit only (measured_need has no such argument; critic 9bea912e F2)
         ms = [measured_need(model, ctx, rung, pub, swa_full, n_seq, **spec_kw) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
+        if fit_kw is not spec_kw:
+            ms = [None] * len(rungs)          # critic 9bea912e N4: a stored load does not say where its head was, so --head-cpu sizes from the tables
 
 
         def sized(i):
             # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
             # when that does not fit and the rule would run (rule=True), the -np 1 -ub 256 plan is sized (its own measured record, keyed on -ub 256) and the fit says one_slot.
-            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full, n_seq=n_seq, **spec_kw)
+            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full, n_seq=n_seq, **fit_kw)
             if not rule or not f4 or f4["fits"]:
                 return f4
             # Opus critic of 8d355ee9 (HIGH): the KV ladder is sized with the memory-saving -ub 256 plan, as before -ub 1024 existed (the KV pick is unchanged). The 128k rule takes -ub 1024
             # only in dense_spill_stage, and only when the plan spills even at -ub 256 (dense_spill_pick_ub): a plan that fits at 256 must not be moved to 1024 (it would spill 0.41 GiB).
             rub = DENSE_SPILL_UB
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1, **spec_kw), True, dense_spill_ub_saves(rub),
-                               ub=rub, swa_full=swa_full, **spec_kw)
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, (None if fit_kw is not spec_kw else measured_need(model, ctx, rungs[i], rub, swa_full, 1, **spec_kw)), True, dense_spill_ub_saves(rub),
+                               ub=rub, swa_full=swa_full, **fit_kw)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
                 f1["rule_ub"] = rub

@@ -181,6 +181,25 @@ def dense_k_ran(a, ot, extra, real_room=None):
     return rr_.get("dense_k")
 
 
+def head_cpu_part(a, r):
+    """LAUNCHER-1067: the -ot rule for the output head when the dense plan r (dense_ffn_split or dense_gpu_fit) moved it to host RAM, with its start line; None otherwise.
+    With --head-cpu asked and nothing to do, a line says why (R22: never a silent ignore)."""
+    if not head_cpu_on(a):
+        return None
+    if not r or not r.get("head_cpu"):
+        h = (r or {}).get("head") or {}
+        why = ("the model and its KV cache fit the GPU" if r and (r.get("fits_all") or r.get("fits")) else
+               "the model has no output head tensor" if r and not h.get("bytes") else "no dense GPU plan was made")
+        say(f"moe-cache: --head-cpu: the output head stays where llama.cpp puts it ({why})")
+        return None
+    h = r["head"]
+    planner_path()
+    from gguf_plan import head_cpu_rule
+    say(f"moe-cache: --head-cpu (opt-in, not measured): the output head ({h['tensor']}{', tied to the input embedding' if h['tied'] else ''}, {h['bytes'] / 2**20:.0f} MiB) stays in host RAM, "
+        "memory-mapped from the GGUF, before any FFN layer: decode reads it from RAM every token, a prompt only for its logits rows (-ot; --no-head-cpu turns it off)")
+    return head_cpu_rule(h["tensor"])
+
+
 def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes=0):
     """Owner lever (a), LAUNCHER-732: a pure-attention dense model bigger than the GPU keeps attention, KV and most weights on the GPU and sends the FFN weights of the last
     layers to the RAM (-ot), instead of llama.cpp's layer split, whose CPU layers also compute attention over their KV (14B at 32k: 0.9 tok/s split vs 3.4-4.0 this way).
@@ -219,10 +238,16 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         margin = a.gpu_margin if a.gpu_margin is not None else 0.25
         if getattr(a, "cpu_gpu_split", None):
             margin += CPU_GPU_SPLIT_VRAM_GIB            # the split's staging tensors and its own GPU backend context (measured +56 MiB on the laptop)
-        r = dense_ffn_split(model, ctx, free, kv_q8=kv_q8, margin_gib=margin, free_source=(None if a.vram else (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)), why=why)
+        hkw = {"head_cpu": True} if head_cpu_on(a) else {}          # LAUNCHER-1067: passed only when on (older stubs keep their signature)
+        r = dense_ffn_split(model, ctx, free, kv_q8=kv_q8, margin_gib=margin, free_source=(None if a.vram else (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)), why=why, **hkw)
     except Exception as e:
         say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
+    head = head_cpu_part(a, r) if r else None
+    if r:
+        a.head_cpu_done, a.head_cpu_rule = True, head        # the --fit path below adds the rule when this plan hands over to llama.cpp's --fit
+    if head and r.get("n_off") == 0:
+        return head            # the head alone closes the gap: no FFN layer goes to RAM
     if not r:
         _why = "; ".join(why) or "the plan did not apply"
         if "reports 0 MiB free" in (getattr(a, "gpu_why", None) or ""):
@@ -242,12 +267,12 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         layers = "|".join(str(i) for i in off)
         say(f"moe-cache: dense looped model: the FFN weights of layers {','.join(str(i) for i in off)} go to RAM, once-used layers first; the loop layers {lm[2]}-{lm[3] - 1} "
             f"(run {lm[4]}x per token) stay on the GPU as long as they fit (source: {lm[0]}.loop.* in the GGUF header)")
-        return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
+        return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU" + ("," + head if head else "")
     layers = "|".join(str(i) for i in range(r["first_layer"], r["n_layers"]))
     say(f"moe-cache: dense model: attention, the KV cache and the other weights stay on the GPU; the FFN weights of layers {r['first_layer']}-{r['n_layers'] - 1} ({r['n_off']} of {r['n_layers']}, "
         f"{r.get('off_gib', r['n_off'] * r['ffn_gib']):.1f} GiB) stay in RAM (-ot; the model plus a {ctx}-token KV cache needs {r['need_gib']:.1f} GiB, the GPU has {r['free_gib']:.1f}). "
         "A plain layer split would run the attention of the RAM layers on the CPU: far slower in long chats. --no-ffn-ram turns this off")
-    return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
+    return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU" + ("," + head if head else "")
 
 
 def dense_oom_replan(cmd, model, ctx, kv_q8, free_bytes, margin_gib, user_ot=False, free_source=None):
@@ -532,6 +557,9 @@ def drafting_warmup(cmd, user_args):
 
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0, user_extra=None):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
+    a.head_cpu_done, a.head_cpu_rule = False, None          # LAUNCHER-1067: per plan (a re-plan builds the command again)
+    if head_cpu_on(a) and not dense:
+        say("moe-cache: --head-cpu: not used on a MoE model (an expert layer of the same size costs far less per token on the CPU, so experts leave the GPU first)")
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
     if cpu_only:
         extra = ["--device", "none"] + extra          # -ngl 0 alone still lets the KV cache land on a loaded GPU backend
@@ -549,6 +577,15 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0] = True, False     # LAUNCHER-1234 row 18: module globals, a plan returning here must not read the previous plan's values
             return cmd, extra
         del cmd[cmd.index("-ngl"):cmd.index("-ngl") + 2]
+        if head_cpu_on(a) and not any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
+            # LAUNCHER-1067: --fit places the layers; the output head goes to host RAM first when the plan does not fit with it on the GPU (llama.cpp's fit counts the -ot rule)
+            if getattr(a, "head_cpu_done", False):
+                hrule = getattr(a, "head_cpu_rule", None)
+            else:
+                pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra))
+                hrule = head_cpu_part(a, kv_fit_entry(pair, *kv_given(extra), model))
+            if hrule:
+                cmd += ["-ot", hrule]
         margin = ""
         try:
             if any(x in ("-fitt", "--fit-target", "--fit", "-fit") or x.startswith(("--fit-target=", "--fit=")) for x in extra):
