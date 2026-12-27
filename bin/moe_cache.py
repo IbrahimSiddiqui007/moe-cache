@@ -1907,6 +1907,29 @@ def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
     return MtpArgs()
 
 
+def learned_ffn_ram(a, model, cmd=None, extra=()):
+    """LAUNCHER-1839 part 3 (rule 8, main 12-27): (blocks, GiB) of the FFN weights the learned dense count puts in RAM, or (0, 0.0). From the -ot in cmd when given
+    (the command already holds it), else from the learned count the room stage found (a.dense_ffn_k) when command_stage will apply it (no --no-ffn-ram, no -ot / -ngl of
+    yours). The GPU estimates of the dense plan do not count this, so the lines that report a spill subtract it."""
+    try:
+        planner_path()
+        from gguf_plan import ffn_layers
+        ffn, blocks, n_next = ffn_layers(model)
+        main = sorted(b for b in ffn if b < blocks - n_next)
+        off = []
+        if cmd is not None:
+            ot = arg_after(cmd, "-ot", "--override-tensor") or ""
+            m = re.match(r"blk\\\.\(([0-9|]+)\)\\\.ffn_", ot)
+            off = [int(x) for x in m.group(1).split("|")] if m else []
+        else:
+            k = getattr(a, "dense_ffn_k", None)
+            if k and not getattr(a, "no_ffn_ram", False) and not any(x in ("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers") or str(x).startswith(("--override-tensor=", "--n-gpu-layers=", "--gpu-layers=")) for x in extra):
+                off = main[-int(k):]
+        return len(off), sum(ffn.get(b, 0) for b in off) / 2**30
+    except Exception:
+        return 0, 0.0
+
+
 def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     """ENGINE-029, stage "KV cache". LAUNCHER-1354 (owner 2026-12-03): the KV cache stays f16 (full precision) by default at every context; users report that Qwen3.8-Flash-Next
     "lobotomizes" with even an 8-bit KV cache in real use. It becomes q8_0 only when f16 cannot fit the card at all (the kv-fit row of TOKEN_MODES: a dense model here, in
@@ -1953,7 +1976,14 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                     over8 = pair[1]["over_gib"]
                     k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
                     q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
-                    if not (k8v4_on and mixed["fits"]) and not q4_on:
+                    n_ram, g_ram = learned_ffn_ram(a, a.model, extra=extra)
+                    if not (k8v4_on and mixed["fits"]) and not q4_on and n_ram and over8 <= g_ram:
+                        say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; the GPU estimate is {over8:.1f} GiB over without the learned placement below, whose FFN weights of the last {n_ram} layers "
+                            f"in RAM (about {g_ram:.1f} GiB) cover it ({gpu_fit_words(pair[1], 'q8_0')}); approximate: answers differ from the f16 cache's; --exact keeps f16.")
+                        a.dense_kv_types = None
+                    elif not (k8v4_on and mixed["fits"]) and not q4_on:
+                        if n_ram:
+                            over8 = over8 - g_ram          # rule 8: the learned FFN-in-RAM layers come off the GPU estimate in what this line says
                         say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                             f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                             f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
@@ -4895,6 +4925,11 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         return
     if not fit or fit.get("fits"):
         return
+    n_ram, g_ram = learned_ffn_ram(a, a.model, cmd=cmd)
+    if n_ram and fit["over_gib"] <= g_ram:          # rule 8 (main 12-27): the learned FFN-in-RAM placement in the command covers what the estimate is over: no spill warning
+        return
+    if n_ram:
+        fit = dict(fit, over_gib=fit["over_gib"] - g_ram, need_gib=fit["need_gib"] - g_ram)
     fit_off = (arg_after(cmd, "--fit", "-fit") or "").lower() in ("off", "0", "false", "no") or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") is not None or (os.environ.get("LLAMA_ARG_FIT") or "").lower() in ("off", "0", "false", "no")
     ft = arg_after(cmd, "-fitt", "--fit-target") or os.environ.get("LLAMA_ARG_FIT_TARGET")
     if fit_off:
