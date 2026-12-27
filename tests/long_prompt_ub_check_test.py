@@ -26,6 +26,9 @@ class H(BaseHTTPRequestHandler):
         if mode == "garbage_4096" and ub == 4096: toks, text = [7] * 8, "......."
         if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
         if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
+        blk_off = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+        if os.environ.get("FAKE_ENV_LOG"): open(os.environ["FAKE_ENV_LOG"], "a").write("%d %s\n" % (ub, os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "-")))
+        if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
         if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
         if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
         n = 7000 if long_ else 5
@@ -77,6 +80,38 @@ _t0 = _t.time()
 r_ = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=240,
                     preexec_fn=lambda: _sg.signal(_sg.SIGINT, _sg.SIG_IGN))
 check(r_.returncode == 0 and _t.time() - _t0 < 40, f"TEST-1643: with SIGINT ignored in the parent the run ends in {_t.time() - _t0:.0f} s (under 40 s), rc {r_.returncode}")
+# ENGINE-1616 (issue 4): --bisect-block, three arms and one reading (BISECT_TABLE)
+def bisect(mode, extra=(), env_extra=None):
+    envlog = os.path.join(tmp, "envlog_" + mode); open(envlog, "w").close()
+    env = dict(os.environ, FAKE_MODE=mode, FAKE_ENV_LOG=envlog, **(env_extra or {}))
+    r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30", "--gpu", "--bisect-block"] + list(extra), env=env, capture_output=True, text=True, timeout=240)
+    return r.returncode, r.stdout + r.stderr, [l.split() for l in open(envlog).read().splitlines()]
+rc, out, arms = bisect("bisect_block"); check(rc == 1 and "reading: the plugin's long-prompt GPU block at -ub 4096 gives garbage" in out, f"bisect: garbage only with the block on at 4096 -> the block (rc {rc})")
+check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]], f"bisect: arms a, b, c run in order: 4096 block on, 4096 MOE_CACHE_GPU_MIN_TOKENS=0, 2048 block on ({arms})")
+rc, out, arms = bisect("bisect_llama"); check(rc == 1 and "without the plugin's block too: llama.cpp" in out, f"bisect: garbage at 4096 with and without the block -> llama.cpp at 4096 (rc {rc})")
+rc, out, arms = bisect("good"); check(rc == 0 and "reading: not reproduced on this machine" in out, f"bisect: all three clean -> not reproduced, exit 0 (rc {rc})")
+rc, out, arms = bisect("bisect_c"); check(rc == 1 and "reading: -ub 2048 gives garbage too: not a -ub effect" in out, f"bisect: garbage at the lower -ub -> not a -ub effect (rc {rc})")
+rc, out, arms = bisect("bisect_b"); check(rc == 1 and "only the block-off arm failed: unexpected" in out, f"bisect: only the block-off arm garbage -> unexpected (rc {rc})")
+rc, out, arms = bisect("bisect_block", ["--ubs", "4096,2048"]); check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]] and rc == 1, f"bisect: --ubs 4096,2048 gives the same arm order ({arms})")
+rc, out, arms = bisect("good", ["--env", "MOE_CACHE_GPU_MIN_TOKENS=64"]); check(arms == [["4096", "64"], ["4096", "0"], ["2048", "64"]], f"bisect: the user's MOE_CACHE_GPU_MIN_TOKENS=64 stays in arms a and c, arm b gets 0 ({arms})")
+jpath = os.path.join(tmp, "bisect.json")
+rc, out, arms = bisect("bisect_block", ["--json", jpath]); j = json.load(open(jpath))
+check(j.get("mode") == "bisect-block" and sorted(j.get("arms", {})) == ["a", "b", "c"] and j.get("exit") == 1 and "the plugin's long-prompt GPU block" in j.get("reading", ""), "bisect: --json holds the mode, the three arms, the reading and the exit code")
+r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--bisect-block"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=60)
+check(r.returncode == 2 and "needs --gpu" in r.stderr, f"bisect: without --gpu: exit 2 and says why (rc {r.returncode})")
+r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--gpu", "--bisect-block", "--ubs", "4096"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=60)
+check(r.returncode == 2 and "two different -ub values" in r.stderr, f"bisect: one -ub value: exit 2 and says why (rc {r.returncode})")
+_env0 = dict(os.environ)
+class _A: pass
+_a = _A(); _a.ubs = "2048,4096"; _a.gpu = True; _a.llama_server = "x"; _a.model = "m"; _a.ctx = 8192; _a.extra = []; _a.load_timeout = 1; _a.long_tokens = 10; _a.post_timeout = 1; _a.json = None
+_seen = []
+def _fake_run(server, model, ub, ctx, extra, lt, gpu, env, lng, pt):
+    _seen.append((ub, dict(env)))
+    return {"ub": ub, "start_check": (True, ""), "long": {"judge": (True, ""), "loop": False, "prompt_tokens": 7000, "text": "ok"}}
+check(lpc.bisect_block(_a, {"K": "v"}, run=_fake_run) == 0 and dict(os.environ) == _env0 and _seen[1][1] == {"K": "v", "MOE_CACHE_GPU_MIN_TOKENS": "0"} and _seen[0][1] == {"K": "v"},
+      "bisect: os.environ unchanged; each arm gets its own env dict (in process)")
+_ok_r = {"start_check": (True, ""), "long": {"judge": (True, ""), "loop": False}}
+check(lpc.bisect_reading({"a": {"error": "server exited with 1"}, "b": _ok_r, "c": _ok_r}, 4096, 2048) == ("arm a did not run (server exited with 1): no reading", 2), "bisect: an arm that did not run: no reading, exit 2")
 r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
 check(r.returncode == 2, "missing server: exit 2")
 print("\nlong prompt ub check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED")); sys.exit(1 if fails else 0)
