@@ -354,6 +354,7 @@ f = os.path.join(m1, "tokenizer.json")
 open(f, "w").write("{" + " " * 30 + "}")
 h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
 st = os.stat(f)
+import time; time.sleep(0.05)                   # the change time has the kernel's tick size: a write in the same tick as the first hash left it equal (flaky on CI)
 with open(f, "r+b") as fh:                      # in place: same inode, same size
     fh.write(b"{" + b"x" * 30 + b"}")
 os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
