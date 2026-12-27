@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TOOLS-1877 (owner E-500): every C++ test quick.yml compiles in its "Plugin syntax" step is in tools/run_quick_tests.sh
+"""TOOLS-1878 (owner E-500): every C++ test quick.yml compiles in its "Plugin syntax" step is in tools/run_quick_tests.sh
 (CPP_FLAGGED) with the same g++ flags, and the other way round, so a local run covers what CI covers. A test only in the
 script's CPP_TESTS (plain flags) is fine: CI runs it through the script's shards."""
 import os, re, sys
