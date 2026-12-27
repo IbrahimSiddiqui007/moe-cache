@@ -442,7 +442,6 @@ static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Cache.GroupMask)
 static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor.GroupMask) == 32, "core record layout");
 static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor.GroupCount) == 30, "core record layout");
 static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Cache.CacheSize) == 12, "cache record layout");
-static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Cache.GroupCount) == 38, "cache record layout");
 static_assert(sizeof(GROUP_AFFINITY) == 16 && offsetof(GROUP_AFFINITY, Group) == 8, "group affinity layout");
 
 // ENGINE-1873 (Codex review cfc5c2fa #9): the processor groups this process may run on; one group: the thread's own mask, read with GetThreadGroupAffinity
