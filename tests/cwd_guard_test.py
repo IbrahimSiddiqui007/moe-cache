@@ -77,16 +77,16 @@ with tempfile.TemporaryDirectory() as root:
     if link:
         check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
         check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
-    os.environ["PATH"] = pathdir + os.pathsep + old_path
-    try:
-        check(os.path.realpath(g.tool_dir("llama-diffusion-cli")) == os.path.realpath(pathdir), "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
-        check(g.tool_dir("no-such-program-xyz") == os.path.abspath("."), "probes: a name that cannot be found falls back to the current folder only to fail there (no program is started)")
-        if link:
-            check(g.tool_dir(link) == os.path.dirname(link), "probes: a path is its own folder")
-    finally:
-        os.environ["PATH"] = old_path
-    zd = folder(root, "zd", ["libggml-zdnn.so", "libggml-hrx-x.so"])
-    check(g.cwd_backend_libs(srv, zd, windows=False) == ["libggml-hrx-x.so", "libggml-zdnn.so"], "R1: zdnn and hrx backends are refused")
+        os.environ["PATH"] = pathdir + os.pathsep + old_path
+        try:
+            check(os.path.realpath(g.tool_dir("llama-diffusion-cli")) == os.path.realpath(pathdir), "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
+            check(g.tool_dir("no-such-program-xyz") == os.path.abspath("."), "probes: a name that cannot be found falls back to the current folder only to fail there (no program is started)")
+            if link:
+                check(g.tool_dir(link) == os.path.dirname(link), "probes: a path is its own folder")
+        finally:
+            os.environ["PATH"] = old_path
+        zd = folder(root, "zd", ["libggml-zdnn.so", "libggml-hrx-x.so"])
+        check(g.cwd_backend_libs(srv, zd, windows=False) == ["libggml-hrx-x.so", "libggml-zdnn.so"], "R1: zdnn and hrx backends are refused")
 
 # P2: a relative --llama-server from another folder: the probes start the resolved program (POSIX resolves a relative program against the CHILD's folder)
 if os.name != "nt" and not PIN_ONLY:
