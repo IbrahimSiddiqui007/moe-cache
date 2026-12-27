@@ -2,6 +2,7 @@
 //   g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -Isrc tests/ccd_test.cpp -o /tmp/ccd_test && /tmp/ccd_test
 #include "mc_ccd.h"
 #include <numeric>
+#include <random>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -164,6 +165,49 @@ int main() {
     CHECK(out[0].size() == 6 && out[1].size() == 2);
     split_tasks(w.data(), 1, { 8, 8 }, out);
     CHECK(out[0].size() == 1 && out[1].empty());
+
+    // ENGINE-1767 pin: every task exactly once, ascending; the same matrix always on the same group whatever else is in the op; roughly even over many matrices
+    {
+        std::vector<char> mem((size_t) 256 << 20);         // 1024 matrices 256 KiB apart (an expert slab)
+        auto mat = [&](int e) { return (const void *) (mem.data() + (size_t) e * (256 << 10)); };
+        for (int ng : { 2, 3, 4 }) {
+            std::vector<int> home(1024, -1), cnt((size_t) ng, 0);
+            std::mt19937 r(ng);
+            for (int op = 0; op < 400; op++) {
+                std::vector<int> ex;
+                while (ex.size() < 8) { const int e = (int) (r() % 1024); if (std::find(ex.begin(), ex.end(), e) == ex.end()) { ex.push_back(e); } }
+                pin_tasks((int) ex.size(), ng, [&](int i) { return mat(ex[(size_t) i]); }, out);
+                std::vector<int> got;
+                for (int g = 0; g < ng; g++) {
+                    CHECK(std::is_sorted(out[g].begin(), out[g].end()));
+                    for (int i : out[g]) {
+                        got.push_back(i);
+                        int & h = home[(size_t) ex[(size_t) i]];
+                        CHECK(h < 0 || h == g);
+                        h = g;
+                    }
+                }
+                std::sort(got.begin(), got.end());
+                std::vector<int> w8(8);
+                std::iota(w8.begin(), w8.end(), 0);
+                CHECK(got == w8);
+            }
+            for (int e = 0; e < 1024; e++) { cnt[(size_t) home_group(mat(e), ng)]++; }
+            for (int g = 0; g < ng; g++) { CHECK(cnt[(size_t) g] > 1024 / ng * 3 / 4 && cnt[(size_t) g] < 1024 / ng * 5 / 4); }
+            printf("pin over %d groups: %d", ng, cnt[0]);
+            for (int g = 1; g < ng; g++) { printf(" / %d", cnt[(size_t) g]); }
+            printf(" of 1024 matrices\n");
+        }
+        CHECK(home_group(mat(5), 2) == home_group(mat(5), 2));
+        pin_tasks(0, 2, [&](int i) { return mat(i); }, out);
+        CHECK(out[0].empty() && out[1].empty());
+    }
+    // MOE_CACHE_CCD_SPLIT words
+    CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
+    CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);
+    CHECK(split_mode("1", SPLIT_OFF) == SPLIT_PINNED && split_mode("on", SPLIT_OFF) == SPLIT_PINNED);
+    CHECK(split_mode("split", SPLIT_PINNED) == SPLIT_LOAD && split_mode("LOAD", SPLIT_PINNED) == SPLIT_LOAD);
+    CHECK(split_mode("Pinned", SPLIT_OFF) == SPLIT_PINNED && split_mode("pin", SPLIT_OFF) == SPLIT_PINNED);
 
 #if defined(__linux__)
     // the running machine: whatever it is, the groups partition the CPUs this process may use; the caller's mask comes back
