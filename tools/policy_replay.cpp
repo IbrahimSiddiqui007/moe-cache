@@ -8,10 +8,10 @@
 //   ft      Mode A over the 4-class ClassLRU tails only (one candidate per class);
 //   r64t    Mode A over the 64 drawn plus the 4-class tails.
 // Record rules as tools/forecast_replay.cpp (consecutive identical records are one step, a lower layer starts a token, loop models count a
-// token per loop_count passes, prompt histograms skipped). Each trace runs on a fresh cache; its first 10 % of tokens is warm-up; hit counts
+// token per loop_count passes; prompt histograms skipped, or with --prompts replayed by the plugin's scan rule, tools/replay_common.h apply_prompt). Each trace runs on a fresh cache; its first 10 % of tokens is warm-up; hit counts
 // are summed over the traces. Draws use a fixed seed (argument), so a second seed is a second run.
 // build: g++ -std=c++17 -O2 -Isrc -Itools tools/policy_replay.cpp -o policy_replay
-// usage: policy_replay FRACTION H SEED [--loop S,E,C] TRACE.bin [TRACE.bin ...]
+// usage: policy_replay FRACTION H SEED [--loop S,E,C] [--prompts] TRACE.bin [TRACE.bin ...]
 #include "mc_forecast.h"
 
 #include <algorithm>
@@ -37,18 +37,11 @@ static void run_trace(const std::vector<rec_t> & recs, int L, int E, double frac
     int n_layers = 0;
     for (char c : has) n_layers += c;
     const size_t slots = (size_t) (frac * n_layers * E);
-    std::vector<int> tk(recs.size());
-    int t = -1, last = 1 << 30, lp = 0;
-    for (size_t i = 0; i < recs.size(); i++) {
-        const int l = recs[i].layer;
-        bool nw = false;
-        if (l < last || last == (1 << 30)) {
-            if (last != (1 << 30) && ls >= 0 && lc > 1 && l >= ls && last < le) { if (++lp >= lc) { nw = true; lp = 0; } }
-            else { nw = true; lp = 0; }
-        }
-        if (nw) t++;
-        last = l; tk[i] = t;
-    }
+    const auto tk = token_index(recs, ls, le, lc);
+    int t = -1;
+    for (size_t i = 0; i < recs.size(); i++) if (!recs[i].prompt) t = std::max(t, tk[i]);
+    int topk = 0;
+    for (const auto & r : recs) if (!r.prompt) topk = std::max(topk, (int) r.ids.size());
     const int n_tok = t + 1, warm = (int) (n_tok * 0.1);
     R.tokens += n_tok - warm;
     const bool forecast = arm == R64 || arm == FT || arm == R64T;
@@ -61,6 +54,7 @@ static void run_trace(const std::vector<rec_t> & recs, int L, int E, double frac
     for (size_t i = 0; i < recs.size(); i++) {
         const int il = recs[i].layer;
         P.tok = (uint32_t) tk[i];
+        if (recs[i].prompt) { R.evictions += P.apply_prompt(recs[i], topk, [&](auto in_use) { return P.classlru_victim(in_use); }); continue; }     // prompt batches: the class rule's victim in every arm
         uniq.clear();
         for (int e : recs[i].ids) { if (e < 0 || e >= E) continue; bool d = false; for (int u : uniq) d = d || u == e; if (!d) uniq.push_back(e); }
         auto key = [&](int e) { return il * E + e; };
@@ -115,16 +109,21 @@ static void run_trace(const std::vector<rec_t> & recs, int L, int E, double frac
 }
 
 int main(int argc, char ** argv) {
-    if (argc < 5) { std::fprintf(stderr, "usage: policy_replay FRACTION H SEED [--loop S,E,C] TRACE.bin [TRACE.bin ...]\n"); return 2; }
+    if (argc < 5) { std::fprintf(stderr, "usage: policy_replay FRACTION H SEED [--loop S,E,C] [--prompts] TRACE.bin [TRACE.bin ...]\n"); return 2; }
     const double frac = std::atof(argv[1]);
     const int H = std::atoi(argv[2]);
     const uint64_t seed = std::strtoull(argv[3], nullptr, 10);
     int ls = -1, le = -1, lc = 1, a = 4;
-    if (std::string(argv[a]) == "--loop") { std::sscanf(argv[a + 1], "%d,%d,%d", &ls, &le, &lc); a += 2; }
+    bool prompts = false;
+    for (bool more = true; more && a < argc;) {
+        more = false;
+        if (std::string(argv[a]) == "--loop" && a + 1 < argc) { std::sscanf(argv[a + 1], "%d,%d,%d", &ls, &le, &lc); a += 2; more = true; }
+        else if (std::string(argv[a]) == "--prompts") { prompts = true; a++; more = true; }
+    }
     std::vector<std::vector<rec_t>> traces;
     int L = 0, E = 0;
     for (; a < argc; a++) {
-        traces.push_back(load(argv[a]));
+        traces.push_back(load(argv[a], prompts));
         for (const auto & r : traces.back()) { L = std::max(L, r.layer + 1); for (int e : r.ids) E = std::max(E, e + 1); }
     }
     std::printf("policy_replay: %zu traces, %d layers x %d experts, fraction %.3f, H %d, seed %llu\n", traces.size(), L, E, frac, H, (unsigned long long) seed);
