@@ -120,7 +120,7 @@ check(rr.demand_overhead(dn2, DEV) is None, "one clean start known: the overhead
 said, st = watch(dn2, 12679.1 + 219.7 - 529.06, BUF6)
 check(any("GPU spill at load" in x for x in said), f"so a 529 MiB spill after one inflated start is still caught ({said[:1]})")
 
-print("LAUNCHER-1839 part 3, a dense model (our test PC, Qwen3.8-27B UD-IQ4_XS at 64k, item 090 M0): the record is written with one dense GPU layer")
+print("LAUNCHER-1839 part 3, a dense model (our test PC, Qwen3.8-27B UD-IQ4_XS at 64k, item 090 M0, item 040 F24): the FFN-in-RAM count is learned")
 BUF_DENSE = ["load_tensors: offloaded 62/66 layers to GPU",
              "load_tensors:      Vulkan1 model buffer size = 12042.66 MiB",
              "load_tensors:  Vulkan_Host model buffer size =  1204.68 MiB",
@@ -133,17 +133,30 @@ DMDL = os.path.join(TMP, "Qwen3.8-27B-UD-IQ4_XS.gguf")     # no such file: model
 _real_layout = gp.model_layout
 DENSE_LAY = {"n_layers": 66, "expert_bytes_per_layer": 0, "other_bytes": 0, "table_bytes": 0, "total_bytes": 13 * 2**30, "mtp_blocks": 1}
 gp.model_layout = lambda path: dict(DENSE_LAY) if path == DMDL else _real_layout(path)
+FFN = 146.2          # one layer's FFN weights of Qwen3.8-27B UD-IQ4_XS: (12042.66 / 62 * 66 - 9309.75) / 24 from the item 040 load lines (F24 against D)
+_real_ffn = gp.ffn_layer_mib
+gp.ffn_layer_mib = lambda path: FFN if path == DMDL else _real_ffn(path)
+BUF_DENSE_F = ["load_tensors: offloaded 66/66 layers to GPU", "load_tensors:      Vulkan1 model buffer size =  9309.75 MiB",
+               "llama_kv_cache:    Vulkan1 KV buffer size =  2176.00 MiB", "llama_memory_recurrent:    Vulkan1 RS buffer size =   598.50 MiB",
+               "sched_reserve:    Vulkan1 compute buffer size =   257.98 MiB", "sched_reserve: Vulkan_Host compute buffer size =   115.02 MiB"]     # F24 on our test PC (12342.2 MiB)
 DCMD = ["llama-server", "-m", DMDL, "-c", "65536", "--port", "8080"]
 DCFG = rr.demand_config(DMDL, 65536, "q8_0", "q8_0", 512)
 dd = os.path.join(TMP, "dense")
 said, st = watch(dd, 12321.3, BUF_DENSE, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
 ln = next((x for x in said if "GPU spill at load" in x), "")
-check("add up to 14921.5 MiB but llama-server holds 12321.3 MiB" in ln and "about 2600 MiB sit in shared system memory" in ln and "plans a smaller GPU room" in ln,
+check("add up to 14921.5 MiB but llama-server holds 12321.3 MiB" in ln and "about 2600 MiB sit in shared system memory" in ln and "puts the FFN weights of more layers in RAM" in ln,
       f"the dense spill at load is said with its figures and the learning ({ln[:140]})")
-bd = dem(dd).get("bad") or {}
-check(bd.get("demand") == 14922 and bd.get("layer") == round(12042.66 / 62) and bd.get("spilled") == 2600, f"the dense bad record: the ask, one GPU layer (194 MiB), the shortfall ({bd})")
-r = rr.demand_room(dd, DEV, 13998, 1127, DCFG)
-check(r is not None and r[0] == 13998 - round(12042.66 / 62), f"the next dense start of this shape plans one GPU layer under it ({r and r[0]})")
+def den(store):
+    return (rr._read_json(rr._store_file(store)).get(DEV) or {}).get("dense") or {}
+bd = den(dd).get("bad") or {}
+check(dem(dd) == {} and bd.get("k") == 0 and bd.get("spilled") == 2600 and bd.get("ffn") == FFN, f"the dense bad record: at our default (k 0), the shortfall, one layer's FFN; no demand record ({bd})")
+r = rr.dense_k(dd, DEV, DCFG, n_layers=65)
+check(r is not None and r[0] == 19 and "last 19 layers" in r[1], f"the next dense start of this shape: the FFN weights of the last 19 layers in RAM, ceil((2600 + 146.2) / 146.2) ({r and r[0]})")
+said, st = watch(dd, 12900.0, BUF_DENSE_F, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG, dense_k=19))
+ok = den(dd).get("ok") or {}
+check(not any("GPU spill at load" in x for x in said) and ok.get("k") == 19, f"a clean start at k 19 is the ok record ({ok})")
+r = rr.dense_k(dd, DEV, DCFG, n_layers=65)
+check(r is not None and r[0] == 10 and "between 0 layers that still spilled and 19 that ran clean" in r[1], f"then the bracket halves: k 10 ({r and r[0]})")
 def _lay_raise(path):
     raise ValueError("bad header")
 for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
@@ -152,8 +165,9 @@ for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
     gp.model_layout = lambda path, f=fake: f(path) if path == DMDL else _real_layout(path)
     dx = os.path.join(TMP, "dense_no_" + str(abs(hash(what)) % 10**6))
     said, st = watch(dx, 12321.3, buf, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
-    check(dem(dx) == {} and not any("plans a smaller GPU room" in x for x in said), f"{what}: no dense record, the warning says nothing is learned")
+    check(dem(dx) == {} and den(dx) == {} and not any("plans a smaller GPU room" in x or "more layers in RAM" in x for x in said), f"{what}: no dense record, the warning says nothing is learned")
 gp.model_layout = _real_layout
+gp.ffn_layer_mib = _real_ffn
 
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")

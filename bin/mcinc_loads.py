@@ -282,6 +282,17 @@ def real_room_stage(a, g, machine, extra=None):
             REAL_ROOM.pop("device")
         if learn:
             REAL_ROOM["demand_config"] = _demand_plan_config(a, extra)     # the plan shape a demand record belongs to; None when it is not known: nothing is learned or reused for it
+            try:          # LAUNCHER-1839 part 3 r2: a dense model learns how many of its last layers get their FFN weights in RAM (planner/real_room.py dense_k)
+                from gguf_plan import model_layout
+                from real_room import dense_k
+                lay = model_layout(a.model) if getattr(a, "model", None) else None
+                if lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer") and REAL_ROOM.get("demand_config"):
+                    got = dense_k(CACHE_DIR, g[1], REAL_ROOM["demand_config"], n_layers=lay["n_layers"])
+                    if got:
+                        a.dense_ffn_k, REAL_ROOM["dense_k"] = got[0], got[0]
+                        say(got[1], err=True)
+            except Exception:
+                pass
         ci = room_ceiling_info(CACHE_DIR, g[1]) if learn else None
         ceil_ = ci[0] if ci else None                      # LAUNCHER-1131: what an earlier start of this GPU kept in dedicated memory when it paged
         if ceil_ and others is not None:
@@ -331,7 +342,6 @@ def real_room_stage(a, g, machine, extra=None):
                     if dr[0] < room:
                         room = int(dr[0])
                         why_demand = True
-                        a.room_learned_demand = True     # LAUNCHER-1839 part 3: the dense spill margin accepts this learned room (bin/moe_cache.py dense_spill_margin_default)
                         REAL_ROOM["demand_room_mib"] = room     # the pre-load room this start planned with (the detection's demand_learn call takes it from here)
             except Exception:
                 why_demand, demand_txt = False, None

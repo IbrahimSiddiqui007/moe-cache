@@ -118,15 +118,6 @@ with tempfile.TemporaryDirectory() as t:
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
-    # LAUNCHER-1839 part 3: a room the learned demand bracket lowered (an earlier spilling start of this plan shape) is accepted, and the over-range gate is lifted for it
-    t7, n7, a7 = run(room_fresh=False, room_learned_demand=True, room_gib=12.8)
-    check(n7.count("-np") == 1 and n7[n7.index("-fitt") + 1] == str(int(15408 - 12.8 * 1024)), f"a learned demand room: the margin applies from it ({n7[-4:]})")
-    t8, n8, a8 = run(room_fresh=False, room_learned_demand=True, room_gib=12.8, fit=dict(SPILL, over_gib=1.7))
-    check(n8.count("-np") == 1 and a8.dense_margin_mib and "measured-range limit does not apply (1.7 GiB over)" in t8, "a learned demand room 1.7 GiB over (the item 090 case): the measured-range gate does not stop it, and the line says so")
-    t10, n10, a10 = run(room_fresh=False, room_learned_demand=True, room_gib=13804 / 1024, fit=dict(SPILL, over_gib=1.7))
-    check(n10[n10.index("-fitt") + 1] == "1604", f"critic 0f0063ff N2: the learned room 13804 MiB against llama-server's free 15408 gives -fitt 1604 ({n10[n10.index('-fitt') + 1]})")
-    t9, n9, a9 = run(room_fresh=False, room_learned_demand=True, room_gib=8.0, fit=dict(SPILL, over_gib=4.0))
-    check(a9.dense_margin_mib == int(16304 * 0.20), "with a learned room the 20 % card cap still holds")
     t6, n6, a6 = run(ctx=131072)
     check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
 mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry

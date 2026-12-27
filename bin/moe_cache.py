@@ -3832,6 +3832,18 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
     if any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
         say("moe-cache: dense model: your own -ot after -- stands; no FFN-in-RAM placement of ours")
         return None
+    k = getattr(a, "dense_ffn_k", None)
+    if k:          # LAUNCHER-1839 part 3 r2: a learned count (an earlier start of this plan shape spilled into shared GPU memory); the start line said it (bin/mcinc_loads.py)
+        try:
+            planner_path()
+            from gguf_plan import ffn_layers
+            ffn, blocks, n_next = ffn_layers(model)
+            main = sorted(b for b in ffn if b < blocks - n_next)
+            off = main[-int(k):]
+            if off:
+                return "blk\\.(" + "|".join(str(b) for b in off) + ")\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
+        except Exception as e:
+            say(f"moe-cache: dense model: the learned FFN-in-RAM count could not be applied ({type(e).__name__}: {e}); the usual placement below", err=True)
     why = []
     try:
         planner_path()
@@ -4908,8 +4920,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("--agent / --project need their slots")
         if a.gpu_margin is not None or a.ub != "auto":
             return skip("your own --gpu-margin / -ub wins")
-        learned = bool(getattr(a, "room_learned_demand", False))       # LAUNCHER-1839 part 3: a room an earlier spilling start of this plan shape taught (the demand bracket)
-        if not getattr(a, "room_fresh", False) and not learned:
+        if not getattr(a, "room_fresh", False):
             return skip("the GPU room is a learned ceiling or was not measured at this start, not a fresh measurement")
         names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu")
         if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "-sm=", "-mg=", "-ts=", "-dev=", "-ot=")) for x in user_argv):
@@ -4932,7 +4943,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("no GPU memory estimate for this model")
         if fit.get("fits"):
             return skip("the plan fits the room")
-        if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB and not learned:      # a learned room comes from this card's own spill: the measured-range gate does not apply (the 20 % cap and the RAM floor still do)
+        if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB:
             return skip(f"the plan is {fit['over_gib']:.1f} GiB over the room, more than the {DENSE_MARGIN_MAX_OVER_GIB} GiB measured range")
         want_margin = int(driver - room * 1024)
         margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
@@ -4962,9 +4973,6 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     a.margin_locked = True          # critic-fable-1 L3: its own flag, so the auto-tune result is not filed under the 128k dense spill rule
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"
-    if learned:          # critic 0f0063ff N1: say what the learned room changed
-        say(f"moe-cache: dense spill margin: the GPU room was learned from an earlier start of this model, context and KV that spilled"
-            + (f", so the {DENSE_MARGIN_MAX_OVER_GIB} GiB measured-range limit does not apply ({fit['over_gib']:.1f} GiB over)" if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB else ""), err=True)
     say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
         f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         f"On our test PC, two separate tests with different arms (not comparable with each other; both drafting off): (A) AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
