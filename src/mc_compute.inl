@@ -107,7 +107,7 @@ struct tok_slice_graph_t {
     std::unordered_map<const ggml_tensor *, ggml_tensor *> orig;     // copy -> the node it was made from
 };
 
-// The nodes a token slice copies: first..last, then the claimed tail (same test as gpu_segment's GPU_SUM tail); 0 when the block cannot be sliced.
+// The nodes a token slice copies: first..last, then the claimed tail (same test as gpu_segment's GPU_SUM tail); -1 when the block cannot be sliced (0 is a real end: a block that is node 0 alone).
 // The tensor that stopped the last slice check (op, input slot, shape), for the "cannot run in token slices" line.
 static thread_local char tok_why_detail[192];
 static void tok_why_note(const ggml_tensor * n, int k, const ggml_tensor * t, int64_t n_tok) {
@@ -128,8 +128,15 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
             break;
         }
     }
+    if (n_tok == 0) {
+        why = "the block has no expert multiply with expert ids";
+        return -1;
+    }
     if (n_tok < 2 * std::max<int64_t>(mctok::MIN_SLICE_TOKENS, S().gpu_min_tokens)) {
-        return 0;
+        why = "the batch is too short to slice";          // under two slices of the minimum length: expected, said once
+        snprintf(tok_why_detail, sizeof(tok_why_detail), "; %lld tokens, under 2 x %lld", (long long) n_tok,
+                 (long long) std::max<int64_t>(mctok::MIN_SLICE_TOKENS, S().gpu_min_tokens));
+        return -1;
     }
     int end = last;
     ggml_tensor * out = ggml_graph_node(cg, last);
@@ -154,7 +161,7 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
         if (mctok::tok_dim(n->ne, n_tok) < 0 || !n->data) {
             why = !n->data ? "a node of the block has no memory yet" : "a node of the block does not hold the tokens in its outermost dim";
             tok_why_note(n, -1, n, n_tok);
-            return 0;
+            return -1;
         }
         for (int k = 0; k < GGML_MAX_SRC; k++) {
             const ggml_tensor * src = n->src[k];
@@ -165,7 +172,7 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
                 if (src->ne[2] == n_tok) {       // an expert count equal to the token count: the token dim cannot be told apart, so no slices
                     why = "the expert count equals the token count";
                     tok_why_note(n, k, src, n_tok);
-                    return 0;
+                    return -1;
                 }
                 continue;
             }
@@ -175,7 +182,7 @@ static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok,
             if (mctok::tok_dim(src->ne, n_tok) < 0 || !src->data || src->view_src) {
                 why = src->view_src ? "an input of the block is a view" : (!src->data ? "an input of the block has no memory yet" : "an input of the block does not hold the tokens in its outermost dim");
                 tok_why_note(n, k, src, n_tok);
-                return 0;
+                return -1;
             }
         }
     }
@@ -375,8 +382,11 @@ static void tok_slice_say(moe_cache_backend_ctx * c, bool ok, bool asked, int en
     if (!c->seg_nomem) {
         return;
     }
-    if (!no_slice && end > 0) {
+    if (!no_slice && end >= 0) {
         no_slice = c->tok_slice_probed ? "no slice count fits, with or without an expert split" : "the block never reached the slice check (its expert ids or output shape differ)";
+    }
+    if (!no_slice) {      // rule 8: never silent (critic 9dbef843 follow-up: Inkling-2-Mini blocks fell to the CPU with no line)
+        no_slice = c->in_tok_slice ? "the block is itself a token slice" : "the slice check gave no reason";
     }
     if (no_slice && said.insert(no_slice).second) {
         fprintf(stderr, "moe-cache: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d%s; shown once per reason)\n",
@@ -391,8 +401,8 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
     return mcguard::guarded(catch_mode, injected, [&] {
         int64_t n_tok = 0;
         const char * no_slice = nullptr;
-        const int end = tok_env && !c->in_tok_slice ? tok_slice_end(cg, first, last, n_tok, no_slice) : 0;
-        tok_slice_reset(c, end > 0);
+        const int end = tok_env && !c->in_tok_slice ? tok_slice_end(cg, first, last, n_tok, no_slice) : -1;
+        tok_slice_reset(c, end >= 0);
         bool ok = gpu_segment(c, s, cg, first, last, seg);
         c->tok_slice_ok = false;
         const bool asked = c->tok_slice_k > 1;

@@ -5,6 +5,7 @@ place. This test reads src/mc_compute.inl and fails when:
   check   tok_slice_end() no longer skips the weight side through mctok::mmid_weight_side (a scale would be refused again: Inkling-2-Mini's blocks to the CPU)
   copy    tok_slice_build() no longer passes the weight side through as the original tensor (a scale would be cut by the token dim it does not have)
   helper  mc_tok_slice.h's mmid_weight_side no longer names 0, 3 and 4
+  sentinel tok_slice_end says "cannot slice" with 0 again, or gpu_segment_guarded tests end > 0 (a block that is node 0 alone would never slice)
 Each check is also run on an in-memory copy with the call removed, and must complain there.
    python3 tests/tok_slice_wiring_test.py"""
 import os, re, sys
@@ -33,6 +34,11 @@ def check(compute, header):
         p.append("tok_slice_build is gone")
     elif not re.search(r"GGML_OP_MUL_MAT_ID\s*&&\s*mctok::mmid_weight_side\(k\)\)\s*\{\s*x->src\[k\]\s*=\s*n->src\[k\];", build):
         p.append("copy: tok_slice_build no longer passes MUL_MAT_ID's weight side through as the original tensor")
+    if end and re.search(r"\breturn 0;", end):
+        p.append("sentinel: tok_slice_end returns 0 for 'cannot slice' again (0 is a real end: Inkling-2-Mini's one-node blocks never sliced)")
+    g = body(c, "bool gpu_segment_guarded(")
+    if g and ("tok_slice_reset(c, end >= 0)" not in g or ": -1;" not in g):
+        p.append("sentinel: gpu_segment_guarded no longer treats end -1 as 'cannot slice' (end >= 0, default -1)")
     h = strip_comments(header)
     if not re.search(r"inline bool mmid_weight_side\(int k\)\s*\{\s*return k == 0 \|\| k == 3 \|\| k == 4;", h):
         p.append("helper: mmid_weight_side no longer names src 0, 3 and 4")
@@ -61,6 +67,12 @@ def main():
             fails += 1
         else:
             print(f"ok   the {name} check fails with its call removed")
+    got = check(compute[:end_i] + compute[end_i:].replace("return -1;", "return 0;", 1), header)
+    if not any(g.startswith("sentinel:") for g in got):
+        print("FAIL the sentinel check did not notice a 'return 0;'")
+        fails += 1
+    else:
+        print("ok   the sentinel check fails with 'return 0;' back")
     got = check(compute, header.replace("k == 0 || k == 3 || k == 4", "k == 0", 1))
     if not any(g.startswith("helper:") for g in got):
         print("FAIL the helper check did not notice src 3 and 4 dropped")
