@@ -15,6 +15,8 @@ os.environ["XDG_CACHE_HOME"] = TMP
 os.environ["XDG_CONFIG_HOME"] = TMP
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 import moe_cache_on_demand as od  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import launcher_src as _LS  # noqa: E402  (CLEANUP-1709)
 
 fails = []
 
@@ -198,7 +200,7 @@ for label, snippet in (("time.time()", "import time\nx = time.time()"), ("a bare
                        ("from datetime import datetime as dt", "from datetime import datetime as dt\nx = dt.utcnow()")):
     check(f"the source guard catches {label}", len(wall_clock_reads(snippet)) == 1, wall_clock_reads(snippet))
 check("the source guard leaves time.monotonic() and a docstring that says time.time() alone", wall_clock_reads('import time\n"""time.time()"""\nx = time.monotonic()\ny = time.sleep(1)') == [])
-bad = wall_clock_reads(open(os.path.join(ROOT, "bin", "moe_cache_on_demand.py")).read())
+bad = wall_clock_reads(_LS.read_bin("moe_cache_on_demand.py"))      # CLEANUP-1709: with its include files
 check("moe_cache_on_demand.py reads no wall clock (time.time, datetime.now ...): its timers must survive a clock step (LAUNCHER-1829; see this file's top)", not bad, bad)
 print("on-demand clock test:", "FAIL" if fails else "PASS")
 sys.exit(1 if fails else 0)
