@@ -106,7 +106,8 @@ check("\n-        if (door_pending) {\n" in p0109 and "\n+        if (!async_rec
       "3/B3: the old unconditional recycle before the signal is kept, guarded by the switch, not removed")
 
 # ---- 3c: the unreachable option is removed
-mc_src = src("bin", "moe_cache.py")
+import launcher_src  # noqa: E402
+mc_src = launcher_src.read_launcher_src()      # bin/moe_cache.py with its include files (CLEANUP-1697)
 check("MOE_CACHE_INKLING_PLUGIN_UB" not in re.sub(r"#[^\n]*", "", mc_src), "3c: no code of the launcher reads MOE_CACHE_INKLING_PLUGIN_UB")
 
 print("track3_fixes_test: " + ("all passed" if not fails else f"FAILED {len(fails)}"))
