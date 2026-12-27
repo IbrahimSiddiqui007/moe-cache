@@ -219,6 +219,27 @@ check(tt and t5 and tt[3]["need_gib"] > t5[3]["need_gib"] + 0.5, f"F1: dense_gpu
 tu = mc.dense_gpu_fit_pair(mk(ub="auto", plan_ub=4096), mdl, ctx, M(), with_q4=True)
 check(tu and abs(tu[3]["need_gib"] - tt[3]["need_gib"]) < 1e-6, "F1: the user's own -ub after `--` (plan_ub) counts the same")
 
+# --- LAUNCHER-1839 part 3 r2 on a REAL dense header (the synthetic 24-layer dense GGUF, not a faked layout): model_layout counts expert layers only (0 here),
+#     so the room stage must find the layers through ffn_layers; before this fix a real dense model never learned (found 12-27) ---
+import gguf_plan as _gp  # noqa: E402
+check(_gp.model_layout(mdl)["n_layers"] == 0 and len(_gp.ffn_layers(mdl)[0]) == 24, "the dense header: model_layout n_layers 0 (expert layers only), ffn_layers reads its 24 layers")
+def stage_dense():
+    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, model=mdl, ctx=65536)
+    said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
+    try:
+        mc.gpu_stage(a, "llama-server", True, SM())
+    finally:
+        mc.say = sv
+    return a
+_cdd = mc.CACHE_DIR; mc.CACHE_DIR = os.path.join(TMP, "dense_real_header")
+ad = stage_dense()
+check(mc.REAL_ROOM.get("dense_learn") is True and getattr(ad, "dense_ffn_k", None) is None, "a real dense header: the stage marks a dense start (so its spill is learned); nothing learned yet")
+_cfg = mc.REAL_ROOM["demand_config"]
+rr.dense_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", _cfg, 0, 600, _gp.ffn_layer_mib(mdl))
+ad = stage_dense()
+check(getattr(ad, "dense_ffn_k", 0) >= 2 and "last" in (getattr(ad, "dense_ffn_line", "") or ""), f"with a dense record: the next start of the shape gets a learned count ({getattr(ad, 'dense_ffn_k', None)})")
+mc.CACHE_DIR = _cdd
+
 # --- critic F4: the off switch ---
 os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "F4: MOE_CACHE_LEARN_ROOM=0: a stored measurement is not used")
