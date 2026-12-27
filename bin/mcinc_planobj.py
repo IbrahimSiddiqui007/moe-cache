@@ -483,6 +483,8 @@ def parse_server(argv):
     ap.add_argument("--cpu-only", action="store_true", help="run on the CPU only: --device none and -ngl 0 (also chosen by itself when llama-server lists no GPU)")
     ap.add_argument("--auto-fit", action="store_true")      # MM6: a dense model gets no -ngl 99, so llama.cpp's --fit places the layers; since the dense route (LAUNCHER-732) this is the default for dense models
     ap.add_argument("--cpu-gpu-split", nargs="?", const="auto", default=None, metavar="auto|FRACTION")   # DECODE-917 (patch 0091): the GPU also computes part of the rows of the RAM-held FFN weights (opt-in, CUDA or Vulkan)
+    ap.add_argument("--head-cpu", action="store_true")       # LAUNCHER-1067 (opt-in): a dense model that does not fit keeps its output head in host RAM first (MOE_CACHE_HEAD_CPU=1)
+    ap.add_argument("--no-head-cpu", action="store_true")    # LAUNCHER-1067: wins over --head-cpu and MOE_CACHE_HEAD_CPU
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
     ap.add_argument("--no-auto-fit", action="store_true")   # dense models: go back to the blind -ngl 99
     ap.add_argument("--no-commit-check", action="store_true")    # LAUNCHER-991: start although the estimate says Windows' free commit is too small (see commit_stage)
@@ -552,7 +554,8 @@ def parse_server(argv):
 SWITCH_PAIRS = (("--mtp", "--no-mtp", "MTP drafting", "last"), ("--ngram", "--no-ngram", "n-gram drafting", "last"),
                 ("--auto-fit", "--no-auto-fit", "auto-fit for a dense model", "--auto-fit"),
                 ("--long-prompt", "--no-long-prompt", "long-prompt mode", "--no-long-prompt"),
-                ("--share-ram", "--no-share-ram", "the other-servers RAM check", "--no-share-ram"))
+                ("--share-ram", "--no-share-ram", "the other-servers RAM check", "--no-share-ram"),
+                ("--head-cpu", "--no-head-cpu", "the output head in host RAM", "--no-head-cpu"))
 
 
 def _resolve_opt(t, options):

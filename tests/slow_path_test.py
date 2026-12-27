@@ -57,7 +57,10 @@ def joined(*patterns):
     return "".join(re.sub(r'"[ \t]*\n[ \t]*f?"', "", open(p, encoding="utf-8").read()) for pat in patterns for p in sorted(glob.glob(os.path.join(HERE, *pat.split("/")))))
 
 plugin = joined("src/*.inl", "src/*.h", "src/*.cpp")
-launcher = joined("bin/moe_cache.py", "bin/moe_cache_draft.py")      # CLEANUP-812: the MTP lines moved to moe_cache_draft.py
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402
+# The launcher is bin/moe_cache.py with its include files (CLEANUP-1697), plus moe_cache_draft.py (CLEANUP-812: the MTP lines moved there).
+launcher = re.sub(r'"[ \t]*\n[ \t]*f?"', "", launcher_src.read_launcher_src()) + joined("bin/moe_cache_draft.py")
 for text, reader in (("plugin disabled", "plugin_off_line"), ("not loaded, the model loads the normal way", "plugin_off_line"), ("moe-cache: cache mode", "check --run"),
                      (logs.STATS_PREFIX, "the page's counters"), ("moe-cache: approximate routing (skip): %llu low-ranked picks looked at, %llu given up", "the Monitor"),
                      ("moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks", "the Monitor")):
