@@ -404,6 +404,27 @@ def is_host_side(name):
     return name == "token_embd.weight" or "per_layer_token_embd" in name
 
 
+def output_head(names_sizes):
+    """LAUNCHER-1067: the output head llama.cpp puts on the GPU, from (name, bytes) pairs of the header: output.weight, or, in a model without it (tied embeddings),
+    the copy of token_embd.weight that the loader loads as the output layer (src/llama-model-loader.cpp: TOKEN_EMBD with TENSOR_DUPLICATED is placed as LLM_TENSOR_OUTPUT),
+    which IS on the GPU although the input token_embd stays in host RAM. -> {"bytes", "tensor" (its name, for an -ot rule), "tied"}; bytes 0 when neither tensor exists."""
+    out = emb = 0
+    for name, size in names_sizes:
+        if name == "output.weight":
+            out += size
+        elif name == "token_embd.weight":
+            emb += size
+    if out:
+        return {"bytes": out, "tensor": "output.weight", "tied": False}
+    return {"bytes": emb, "tensor": "token_embd.weight", "tied": bool(emb)}
+
+
+def head_cpu_rule(tensor):
+    """LAUNCHER-1067: the -ot rule that keeps the output head (output.weight, or a tied model's token_embd.weight: one name for its input and output copies) in host RAM.
+    Anchored, so per_layer_token_embd tables do not match."""
+    return "^" + re.escape(tensor) + "$=CPU"
+
+
 LLM_FFN_EXPS_REGEX = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"     # llama.cpp common/common.h: --cpu-moe, and per layer for --n-cpu-moe
 
 
@@ -561,7 +582,7 @@ def ffn_layer_mib(path):
     return (sum(main) / len(main) / 1048576) if main else None
 
 
-def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None, why=None):
+def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None, why=None, head_cpu=False):
     """LAUNCHER-732 / owner lever (a): a dense, pure-attention model bigger than the GPU. -> dict(first_layer, n_layers, n_off, ffn_gib, need_gib, free_gib, kv_gib, fits_all)
     with the FFN weights of the last n_off layers sent to the CPU while attention, the KV cache and the rest of the weights stay on the GPU, or None when this is not the
     right plan (MoE, hybrid recurrent model, no GPU memory known, the model plus its KV already fits, or even all FFN weights on the CPU leave it too big).
@@ -581,10 +602,11 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
             why.append("the GPU reports no free memory right now (0 bytes free)"); return None
         if not free_bytes:
             why.append("the free GPU memory is unknown (no GPU found, or --vram not given)"); return None
-        ffn, total, emb, n_blocks = {}, 0, 0, int(m.get(f"{arch}.block_count", 0))
+        ffn, total, emb, n_blocks, pairs = {}, 0, 0, int(m.get(f"{arch}.block_count", 0)), []
         for pth in shards(path):
             for name, size in read_tensors(pth):
                 total += size
+                pairs.append((name, size))
                 emb += size if is_host_side(name) else 0
                 mm = re.match(r"blk\.(\d+)\.ffn_(up|down|gate|gate_up)\.weight$", name)
                 if mm:
@@ -596,10 +618,20 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
         why.append(f"the GGUF header could not be read ({type(e).__name__}: {e})"); return None
     per = sum(ffn.values()) / len(ffn)
     free = free_bytes / GiB - smi_gap_gib(free_source)
-    need = (total - emb) / GiB + kv / GiB + DENSE_FIXED_GIB + margin_gib
-    out = {"n_layers": n_blocks, "ffn_gib": per / GiB, "need_gib": need, "free_gib": free, "kv_gib": kv / GiB, "fits_all": need <= free, "n_off": 0, "first_layer": n_blocks}
+    head = output_head(pairs)
+    tied_gib = head["bytes"] / GiB if head["tied"] else 0.0        # LAUNCHER-1067: a tied model's output copy of token_embd is on the GPU (is_host_side took it off)
+    need = (total - emb) / GiB + tied_gib + kv / GiB + DENSE_FIXED_GIB + margin_gib
+    out = {"n_layers": n_blocks, "ffn_gib": per / GiB, "need_gib": need, "free_gib": free, "kv_gib": kv / GiB, "fits_all": need <= free, "n_off": 0, "first_layer": n_blocks,
+           "head": head, "head_cpu": False}
     if need <= free:
         return out
+    if head_cpu and head["bytes"]:
+        # LAUNCHER-1067 (opt-in): the output head goes to host RAM before any FFN layer: per token it costs the same RAM reads as FFN weights of its size, but a prompt
+        # needs it only for the rows that produce logits, while CPU FFN layers work on every prompt token
+        need -= head["bytes"] / GiB
+        out.update(head_cpu=True, head_gib=head["bytes"] / GiB, need_gib=need, fits_all=need <= free)
+        if need <= free:
+            return out
     # LAUNCHER-1324: the layers that go to the CPU are the LAST ones, so add up their real FFN sizes from the last layer backwards until the overflow is covered
     # (the old count used the average layer, wrong when the layers differ: a big last layer covers the overflow with fewer, a small one needs more)
     over, covered, n_off = (need - free) * GiB, 0, 0
@@ -637,7 +669,7 @@ def nextn_bytes(path):
 
 
 def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
-                  ub=None, swa_full=False, n_seq=4, spec_gib_per_slot=0.0):
+                  ub=None, swa_full=False, n_seq=4, spec_gib_per_slot=0.0, head_cpu=False):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -651,11 +683,15 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     if not free_bytes:
         return None
     try:
-        total, emb = 0, 0
+        total, emb, pairs = 0, 0, []
         for pth in shards(path):
             for name, size in read_tensors(pth):
                 total += size
+                pairs.append((name, size))
                 emb += size if is_host_side(name) else 0
+        head = output_head(pairs)
+        if head["tied"]:
+            emb -= head["bytes"]          # LAUNCHER-1067: a tied model's output copy of token_embd is on the GPU (the loader places it as the output layer)
         kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)       # ub / swa_full: the sliding-window cache as this plan runs it
         if kv is None:
             return None
@@ -663,9 +699,13 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
         model = (total - emb) / GiB - skipped
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
+        moved = bool(head_cpu and head["bytes"] and need > free)        # LAUNCHER-1067 (opt-in): -ot keeps the head in host RAM, only when the plan does not fit with it on the GPU
+        if moved:
+            need -= head["bytes"] / GiB; model -= head["bytes"] / GiB       # a measured load had the head on the GPU too
         kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1, ub=ub, swa_full=swa_full)
         out = {"spec_gib": float(spec_gib_per_slot or 0.0) * nseq, "np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
-               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
+               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot),
+               "head": head, "head_cpu": moved}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)
