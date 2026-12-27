@@ -78,13 +78,18 @@ int main() {
     CHECK(schemata_line({0}, 0x7) == "L3:0=7\n");
 
     // names
-    CHECK(group_name(1234, 0, true) == "moecache_1234_0_exec");
-    CHECK(group_name(1234, 2, false) == "moecache_1234_2_rest");
-    CHECK(group_pid("moecache_1234_0_exec") == 1234);
-    CHECK(group_pid("moecache_x_0_exec") == -1);
-    CHECK(group_pid("moecache_1234") == -1);
-    CHECK(group_pid("info") == -1);
-    CHECK(group_pid("mon_groups") == -1);
+    CHECK(group_name(4026531836ul, 1234, 0, true) == "moecache_4026531836_1234_0_exec");
+    CHECK(group_name(7, 1234, 2, false) == "moecache_7_1234_2_rest");
+    {
+        unsigned long ns = 0;
+        long pid = 0;
+        CHECK(group_owner("moecache_7_1234_0_exec", ns, pid) && ns == 7 && pid == 1234);
+        CHECK(!group_owner("moecache_1234_0", ns, pid));                       // pid 0 is refused
+        CHECK(!group_owner("moecache_x_0_exec", ns, pid));
+        CHECK(!group_owner("moecache_7", ns, pid));
+        CHECK(!group_owner("info", ns, pid) && !group_owner("mon_groups", ns, pid));
+    }
+    CHECK(parse_ns("pid:[4026531836]") == 4026531836ul && parse_ns("mnt:[1]") == 0 && parse_ns("pid:[]") == 0 && parse_ns("") == 0);
 
     bool bad = false;
     CHECK(cat_frac(nullptr, &bad) == 0.80 && !bad);
@@ -118,8 +123,12 @@ int main() {
         put(root + "/info/L3/cbm_mask", "ffff\n");
         put(root + "/info/L3/min_cbm_bits", "1\n");
         put(root + "/schemata", "MB:0=100;1=100\n    L3:0=ffff;1=ffff\n");
-        const std::string dead = root + "/moecache_2147483000_0_exec", mine = root + "/" + group_name((long) getpid(), 9, true), other = root + "/other";
+        const unsigned long ns = cat_t::own_ns();
+        CHECK(ns != 0);
+        const std::string dead = root + "/" + group_name(ns, 2147483000, 0, true), mine = root + "/" + group_name(ns, (long) getpid(), 9, true), other = root + "/other";
+        const std::string foreign = root + "/" + group_name(ns + 1, 2147483000, 0, true);      // a dead pid in ANOTHER pid namespace: kept
         mkdir(dead.c_str(), 0755);
+        mkdir(foreign.c_str(), 0755);
         mkdir(mine.c_str(), 0755);
         mkdir(other.c_str(), 0755);
         {
@@ -132,6 +141,7 @@ int main() {
             CHECK(stat(dead.c_str(), &st) != 0);       // a dead pid's group is gone
             CHECK(stat(mine.c_str(), &st) == 0);       // a live pid's (ours) and foreign dirs stay
             CHECK(stat(other.c_str(), &st) == 0);
+            CHECK(stat(foreign.c_str(), &st) == 0);
             CHECK(get(c.exec_dir + "/schemata") == "L3:0=fff8;1=fff8\n");
             CHECK(get(c.rest_dir + "/schemata") == "L3:0=7;1=7\n");
             CHECK(lines(get(c.rest_dir + "/tasks")) >= 1);      // every thread of this process
@@ -146,13 +156,14 @@ int main() {
         }
         {
             cat_t c;      // a group that cannot be made (a file in the way)
-            put(root + "/" + group_name((long) getpid(), 1, true), "x");
+            put(root + "/" + group_name(ns, (long) getpid(), 1, true), "x");
             const std::string l = c.setup(root, 0.8, 1);
             CHECK(!c.on && l.find("cannot make a resctrl group") != std::string::npos);
             CHECK(c.exec_dir.empty());
-            unlink((root + "/" + group_name((long) getpid(), 1, true)).c_str());
+            unlink((root + "/" + group_name(ns, (long) getpid(), 1, true)).c_str());
         }
         rmdir(mine.c_str());
+        rmdir(foreign.c_str());
         rmdir(other.c_str());
         unlink((root + "/info/L3/cbm_mask").c_str());
         unlink((root + "/info/L3/min_cbm_bits").c_str());

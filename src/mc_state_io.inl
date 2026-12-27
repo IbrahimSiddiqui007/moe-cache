@@ -445,9 +445,12 @@
             }
             if (exec_on && exec_bytes_resident.load() + exec_bytes_mapped.load()) {      // ENGINE-1873 P6a
                 const double all = (double) (exec_bytes_resident.load() + exec_bytes_mapped.load());
-                fprintf(stderr, "moe-cache: executor expert data: %.1f GB from the plugin's own cache, %.1f GB from the model file mapping (%.1f %%); "
-                                "L3 hot set %.1f GB (%.1f %%, MOE_CACHE_L3_HOT)\n", exec_bytes_resident.load() / 1e9, exec_bytes_mapped.load() / 1e9,
-                        100.0 * (double) exec_bytes_mapped.load() / all, exec_bytes_hot.load() / 1e9, 100.0 * (double) exec_bytes_hot.load() / all);
+                char hot[96] = "";      // critic 011df4a1 F3: the hot-set part only when the hot set is on
+                if (pool && pool->l3hot_on) {
+                    snprintf(hot, sizeof hot, "; L3 hot set %.1f GB (%.1f %%, MOE_CACHE_L3_HOT)", exec_bytes_hot.load() / 1e9, 100.0 * (double) exec_bytes_hot.load() / all);
+                }
+                fprintf(stderr, "moe-cache: executor expert data: %.1f GB from the plugin's own cache, %.1f GB from the model file mapping (%.1f %%)%s\n",
+                        exec_bytes_resident.load() / 1e9, exec_bytes_mapped.load() / 1e9, 100.0 * (double) exec_bytes_mapped.load() / all, hot);
             }
             if (exec_on) {
                 for (int ty = 0; ty < 64; ty++) {

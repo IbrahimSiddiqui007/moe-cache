@@ -530,7 +530,7 @@ L3_FLAGS = (("l3_hot", "--l3-hot", "MOE_CACHE_L3_HOT", "the L3 hot set: the most
             ("ccd_wa", "--ccd-wa", "MOE_CACHE_CCD_WA", "the weight / attention CCD split: the expert executor on the L3 groups outside llama.cpp's -C / -Cr mask"))
 
 
-def l3_engine_env(a, env, environ=None):
+def l3_engine_env(a, env, environ=None, stock=False):
     """ENGINE-1873 P9a. Each flag sets its plugin variable to 1, with one start line. --exact refuses the flags (placement only, but not measured, and --exact
     is the plain path); a value you set yourself is kept and said (LAUNCHER-1872 pattern). --l3-nta without --l3-hot is refused (the plugin uses it only
     inside the hot set). Appends to env; returns the variables set."""
@@ -541,6 +541,9 @@ def l3_engine_env(a, env, environ=None):
     for dest, flag, var, what in L3_FLAGS:
         user = environ.get(var)
         if getattr(a, dest, False):
+            if stock:       # critic 011df4a1 F5: said, not dropped silently
+                say(f"moe-cache: {flag} not used: the stock engine runs without the plugin ({what})")
+                continue
             if exact:
                 say(f"moe-cache: --exact: {flag} not used ({what}; opt-in and not measured, --exact keeps the plain path)")
                 continue
@@ -554,7 +557,7 @@ def l3_engine_env(a, env, environ=None):
                 env.append((var, "1"))
                 out.append(var)
             say(f"moe-cache: {flag}: {var}=1 ({what}; opt-in, not measured; the plugin prints whether it is used)")
-        elif exact and user is not None and user.strip() not in ("", "0"):
+        elif exact and not stock and user is not None and user.strip() not in ("", "0"):
             say(f"moe-cache: --exact: your {var}={user!r} is kept ({what}; opt-in, not measured); the plugin prints whether it is used")
     return out
 
@@ -682,8 +685,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         if cap:
             env.append(("MOE_CACHE_PEER_CAP_GIB", f"{cap / 2**30:.2f}"))
         say(f"moe-cache: --peers is a PROTOTYPE: this server shares {(cap or 0) / 2**30:.1f} GiB with every moe-cache server that names {peers_dir}; not run with two real servers yet (docs/reference/platforms.md)")
-    if not stock:
-        l3_engine_env(a, env)
+    l3_engine_env(a, env, stock=stock)
     if cap:
         say(f"moe-cache: memory cap {cap / 2**30:.1f} GiB ({cap / 1e9:.1f} GB) for the whole server (" + ("--max-ram" if a.max_ram else "MOE_CACHE_MAX_RAM_GB" if os.environ.get("MOE_CACHE_MAX_RAM_GB")
             else "RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size), passed to the plugin" if limit_env[0] is not None

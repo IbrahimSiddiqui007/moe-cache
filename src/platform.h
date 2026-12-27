@@ -270,7 +270,8 @@ inline ptrdiff_t file_pread(const file_t & f, void * buf, size_t len, uint64_t o
 // (madvise MADV_HUGEPAGE; the per-expert decommit with MADV_DONTNEED still works, the kernel splits a huge page it must). Windows large pages
 // must be committed whole and cannot be decommitted per expert, which this cache does on every eviction: not used there (said at start).
 inline bool large_pages_on() {
-    static const bool on = mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false);
+    // critic cda1cb92: MOE_CACHE_GUARD (tests only) mprotects parts of huge pages, which splits them: the hint is off under GUARD (said at start)
+    static const bool on = mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) && !mcenv::env_on("MOE_CACHE_GUARD");
     return on;
 }
 inline void * mem_reserve(size_t size) {
@@ -288,10 +289,13 @@ inline void * mem_reserve(size_t size) {
 }
 // the start line for MOE_CACHE_LARGE_PAGES=1 (nullptr when off)
 inline std::string large_pages_line() {
-    if (!large_pages_on()) { return std::string(); }
+    if (!large_pages_on()) {
+        return mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) ? "moe-cache: large pages (MOE_CACHE_LARGE_PAGES=1) not used: MOE_CACHE_GUARD protects parts of pages, "
+                                                                  "which splits huge pages" : std::string();
+    }
 #ifdef _WIN32
     return "moe-cache: large pages (MOE_CACHE_LARGE_PAGES=1) not used on Windows: its large pages must stay committed as a whole, and the expert cache "
-           "frees single experts on every eviction; the hot-set arena that can use them is a later build (ENGINE-1873 P6c)";
+           "frees single experts on every eviction; a hot-set arena that can use them is a later build";
 #else
     std::string thp = "not reported";
     if (FILE * f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r")) {
@@ -301,7 +305,8 @@ inline std::string large_pages_line() {
         while (!thp.empty() && (thp.back() == '\n' || thp.back() == ' ')) { thp.pop_back(); }
     }
     return "moe-cache: large pages on (MOE_CACHE_LARGE_PAGES=1, opt-in, not measured): the expert cache asks for transparent huge pages "
-           "(madvise MADV_HUGEPAGE; THP mode: " + thp + (thp.find("[never]") != std::string::npos ? "; with [never] the kernel gives none" : "") + ")";
+           "(madvise MADV_HUGEPAGE; THP mode: " + thp + (thp.find("[never]") != std::string::npos ? "; with [never] the kernel gives none" : "") +
+           "); the process RAM (RSS) can be higher, up to 2 MiB per touched 2 MiB region of the cache";
 #endif
 }
 inline void mem_release(void * p, size_t size) {
@@ -381,6 +386,9 @@ inline bool mem_map_file(void * p, size_t size, const file_t & f, uint64_t off) 
         // a failed MAP_FIXED may already have unmapped the range (ENOMEM from vm.max_map_count): put the reservation back, or a later
         // allocation could land inside our buffer and the next expert read would write over it
         void * back = mmap(p, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+#ifdef MADV_HUGEPAGE
+        if (back != MAP_FAILED && large_pages_on()) { madvise(p, size, MADV_HUGEPAGE); }     // critic cda1cb92: the restored range keeps the hint
+#endif
         if (back == MAP_FAILED) {
             // the reservation is gone; nothing below this point is safe to continue with (silent buffer overlap = wrong tokens)
             fprintf(stderr, "moe-cache: FATAL: file mmap failed and the reservation at %p (%zu bytes) could not be restored; stopping, because going on would let two buffers overlap (wrong tokens). Cause: the system refused the mapping (vm.max_map_count or out of memory). Free memory or raise vm.max_map_count, then start again; --stock runs without the plugin\n", p, size);

@@ -47,7 +47,7 @@ check(get(["--exact"]) == {} and "your MOE_CACHE_LARGE_PAGES='1' is kept" in OUT
 os.environ["MOE_CACHE_LARGE_PAGES"] = "0"
 check(get(["--large-pages"]) == {} and "MOE_CACHE_LARGE_PAGES='0' is kept" in OUT[0], "your 0 wins over the flag, and is said")
 os.environ.pop("MOE_CACHE_LARGE_PAGES")
-check(get(["--l3-hot"], stock=True) == {}, "stock engine (no plugin): nothing")
+check(get(["--l3-hot"], stock=True) == {} and "--l3-hot not used: the stock engine" in OUT[0], "stock engine (no plugin): nothing set, and said")
 u = io.StringIO()
 with contextlib.redirect_stdout(u), contextlib.redirect_stderr(u):
     try:

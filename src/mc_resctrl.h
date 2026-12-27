@@ -114,19 +114,33 @@ inline std::string schemata_line(const std::vector<int> & domains, uint64_t mask
 
 inline const char * prefix() { return "moecache_"; }
 
-// "moecache_<pid>_<n>_exec" / "_rest"
-inline std::string group_name(long pid, int n, bool exec) {
-    return std::string(prefix()) + std::to_string(pid) + "_" + std::to_string(n) + (exec ? "_exec" : "_rest");
+// "moecache_<pid namespace>_<pid>_<n>_exec" / "_rest" (critic cda1cb92: a pid is only meaningful inside its pid namespace; a container's
+// server must never remove a live group of a server in another namespace, so stale removal matches the namespace first)
+inline std::string group_name(unsigned long ns, long pid, int n, bool exec) {
+    return std::string(prefix()) + std::to_string(ns) + "_" + std::to_string(pid) + "_" + std::to_string(n) + (exec ? "_exec" : "_rest");
 }
 
-// the pid in a group name of ours, -1 for any other name
-inline long group_pid(const std::string & name) {
+// the namespace and pid in a group name of ours; false for any other name
+inline bool group_owner(const std::string & name, unsigned long & ns, long & pid) {
     const size_t pl = strlen(prefix());
-    if (name.compare(0, pl, prefix()) != 0) { return -1; }
+    if (name.compare(0, pl, prefix()) != 0) { return false; }
+    const char * s = name.c_str() + pl;
     char * e = nullptr;
-    const long pid = strtol(name.c_str() + pl, &e, 10);
-    if (e == name.c_str() + pl || *e != '_' || pid <= 0) { return -1; }
-    return pid;
+    const unsigned long n = strtoul(s, &e, 10);
+    if (e == s || *e != '_') { return false; }
+    s = e + 1;
+    const long p = strtol(s, &e, 10);
+    if (e == s || *e != '_' || p <= 0) { return false; }
+    ns = n;
+    pid = p;
+    return true;
+}
+
+// the inode of "pid:[4026531836]" (readlink of /proc/self/ns/pid); 0 = unknown
+inline unsigned long parse_ns(const std::string & link) {
+    const size_t a = link.find('['), b = link.find(']');
+    if (link.compare(0, 4, "pid:") != 0 || a == std::string::npos || b == std::string::npos || b <= a + 1) { return 0; }
+    return strtoul(link.substr(a + 1, b - a - 1).c_str(), nullptr, 10);
 }
 
 // MOE_CACHE_L3_CAT_FRAC: 0.10 .. 0.90, default 0.80; *bad = a value that is not a number
@@ -191,10 +205,11 @@ struct cat_t {
         const std::vector<int> dom = l3_domains(sch);
         if (dom.empty()) { return "not used: no \"L3:\" line in " + root + "/schemata (code / data split mode is not handled)"; }
         if (!split_ways(nbits, frac, min_bits, split)) { return "not used: the L3 has only " + std::to_string(nbits) + " ways"; }
-        remove_stale(root);
+        const unsigned long ns = own_ns();
+        remove_stale(root, ns);
         const long pid = (long) getpid();
-        exec_dir = root + "/" + group_name(pid, n, true);
-        rest_dir = root + "/" + group_name(pid, n, false);
+        exec_dir = root + "/" + group_name(ns, pid, n, true);
+        rest_dir = root + "/" + group_name(ns, pid, n, false);
         for (const std::string * d : { &exec_dir, &rest_dir }) {
             if (mkdir(d->c_str(), 0755) != 0) {
                 const int err = errno;
@@ -221,9 +236,9 @@ struct cat_t {
             return "not used: this process's threads could not be put in a resctrl group";
         }
         on = true;
-        char buf[320];
+        char buf[480];
         snprintf(buf, sizeof buf, "on (MOE_CACHE_L3_CAT=1, opt-in, not measured): executor threads %d of %d L3 ways, the other threads of this process "
-                                  "%d, in %zu L3 domain%s%s; other processes keep every way; MOE_CACHE_L3_CAT_FRAC changes the share",
+                                  "%d (the calling thread too: it also runs llama.cpp's own work), in %zu L3 domain%s%s; other processes keep every way; MOE_CACHE_L3_CAT_FRAC changes the share",
                  split.exec_bits, nbits, split.rest_bits, dom.size(), dom.size() == 1 ? "" : "s", failed ? " (some threads could not be moved)" : "");
         return buf;
 #else
@@ -253,13 +268,21 @@ struct cat_t {
     }
 
 #if defined(__linux__)
-    // groups of ours whose process is gone
-    static int remove_stale(const std::string & root) {
+    static unsigned long own_ns() {
+        char b[64] = {};
+        const ssize_t r = readlink("/proc/self/ns/pid", b, sizeof b - 1);
+        return r > 0 ? parse_ns(std::string(b, (size_t) r)) : 0;
+    }
+
+    // groups of ours (same pid namespace, known) whose process is gone
+    static int remove_stale(const std::string & root, unsigned long ns) {
         int n = 0;
+        if (ns == 0) { return 0; }
         if (DIR * d = opendir(root.c_str())) {
             while (const dirent * e = readdir(d)) {
-                const long pid = group_pid(e->d_name);
-                if (pid > 0 && kill((pid_t) pid, 0) != 0 && errno == ESRCH) {
+                unsigned long gns = 0;
+                long pid = 0;
+                if (group_owner(e->d_name, gns, pid) && gns == ns && kill((pid_t) pid, 0) != 0 && errno == ESRCH) {
                     n += rmdir((root + "/" + e->d_name).c_str()) == 0;
                 }
             }
