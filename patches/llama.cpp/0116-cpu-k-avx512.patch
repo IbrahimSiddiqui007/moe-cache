@@ -1,0 +1,605 @@
+diff --git a/ggml/src/ggml-cpu/arch/x86/k-avx512.h b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
+new file mode 100644
+index 0000000..9de2ec0
+--- /dev/null
++++ b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
+@@ -0,0 +1,513 @@
++// AVX-512 dot kernels for Q4_K, Q6_K, IQ4_XS x Q8_K and MXFP4 x Q8_0 (moe-cache patch 0116, ENGINE-1757).
++//
++// Bit-identical to the AVX2 kernels in quants.c. For each 256-weight block (two 32-weight blocks for MXFP4) the AVX2 kernel builds
++// 8 int32 lanes, lane j = a fixed integer combination of weights 4j..4j+3 of every 32-weight group, then does one 256-bit fused
++// multiply-add per block into a float accumulator and hsum_float_8 at the end. These kernels build the same 8 integers (sums of
++// integers are exact in any order) and run the same float code:
++//   ymm: the AVX2 code with madd + add replaced by AVX-512 VNNI vpdpwssd / vpdpbusd on 256-bit registers (same integers, fewer ops);
++//   zmm: two 32-weight groups per 512-bit register, the two halves added (integers) before the same 256-bit float step.
++// No int16 saturation changes: the vpmaddubsw inputs are the AVX2 kernel's own (max |pair sum| 3810 q4_K, 16002 q6_K,
++// 32258 iq4_xs, 6096 mxfp4), and only the non-saturating vpdpwssd / vpdpbusd forms are used.
++//
++// Which kernel runs is picked once per type at first use (k512_pick below): each candidate is compared bit for bit with the AVX2
++// kernel on random blocks, then all are timed on the same data (median of alternating runs); a candidate that differs in any bit is
++// never used. The AVX2 kernel stays only when it is at least 5 % faster than the best AVX-512 one (the plugin's ENGINE-1739 rule).
++// GGML_K_AVX512=0 turns them off, =ymm or =zmm forces one (still bit-checked), unset = the pick. One stderr line per type.
++//
++// Included by quants.c only when K512_ENABLED is defined (AVX512 F/BW/VL/VNNI at compile time).
++#pragma once
++#include <stdio.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++// ---- IQ4_XS ------------------------------------------------------------------------------------------------------------
++static void k512_iq4_xs_ymm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_iq4_xs * GGML_RESTRICT x = vx;
++    const block_q8_K   * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    const __m128i values128 = _mm_loadu_si128((const __m128i*)kvalues_iq4nl);
++    const __m128i m4b  = _mm_set1_epi8(0x0f);
++    __m256 accum = _mm256_setzero_ps();
++    for (int ibl = 0; ibl < nb; ++ibl) {
++        const uint8_t * qs = x[ibl].qs;
++        const int8_t  * q8 = y[ibl].qs;
++        uint16_t sh = x[ibl].scales_h;
++        __m256i sumi1 = _mm256_setzero_si256();
++        __m256i sumi2 = _mm256_setzero_si256();
++        for (int ib = 0; ib < QK_K/32; ib += 2) {
++            const __m128i q4bits_1 = _mm_loadu_si128((const __m128i*)qs);  qs += 16;
++            const __m128i q4bits_2 = _mm_loadu_si128((const __m128i*)qs);  qs += 16;
++            const __m256i q8b_1 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
++            const __m256i q8b_2 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
++            const __m256i q4b_1 = MM256_SET_M128I(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_1, 4), m4b)),
++                                                  _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_1, m4b)));
++            const __m256i q4b_2 = MM256_SET_M128I(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_2, 4), m4b)),
++                                                  _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_2, m4b)));
++            const __m256i p16_1 = mul_add_epi8(q4b_1, q8b_1);
++            const __m256i p16_2 = mul_add_epi8(q4b_2, q8b_2);
++            const int16_t ls1 = ((x[ibl].scales_l[ib/2] & 0xf) | ((sh << 4) & 0x30)) - 32;
++            const int16_t ls2 = ((x[ibl].scales_l[ib/2] >>  4) | ((sh << 2) & 0x30)) - 32;
++            sh >>= 4;
++            sumi1 = _mm256_dpwssd_epi32(sumi1, p16_1, _mm256_set1_epi16(ls1));
++            sumi2 = _mm256_dpwssd_epi32(sumi2, p16_2, _mm256_set1_epi16(ls2));
++        }
++        accum = _mm256_fmadd_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ibl].d)*y[ibl].d),
++                _mm256_cvtepi32_ps(_mm256_add_epi32(sumi1, sumi2)), accum);
++    }
++    *s = hsum_float_8(accum);
++}
++
++// 64 weights of two 32-weight groups per zmm: 128-bit chunks [A low nibbles | A high nibbles | B low | B high] (the AVX2 kernel's
++// q4b_1 | q4b_2), matching 64 activation bytes loaded straight.
++static void k512_iq4_xs_zmm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_iq4_xs * GGML_RESTRICT x = vx;
++    const block_q8_K   * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    const __m512i values = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)kvalues_iq4nl));
++    const __m512i m4b = _mm512_set1_epi8(0x0f);
++    // per 16-bit lane: shift 0 on 128-bit chunks 0 and 2 (low nibbles), 4 on chunks 1 and 3 (high nibbles)
++    const __m512i shift16 = _mm512_set_epi64(0x0004000400040004LL, 0x0004000400040004LL, 0, 0, 0x0004000400040004LL, 0x0004000400040004LL, 0, 0);
++    const __m512i zero = _mm512_setzero_si512();
++    // scale index per int16 lane: lanes 0-15 take scale 0, lanes 16-31 scale 1 of the pair
++    const __m512i sidx = _mm512_set_epi16(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
++    __m256 accum = _mm256_setzero_ps();
++    for (int ibl = 0; ibl < nb; ++ibl) {
++        const uint8_t * qs = x[ibl].qs;
++        const int8_t  * q8 = y[ibl].qs;
++        uint16_t sh = x[ibl].scales_h;
++        __m512i sumi = _mm512_setzero_si512();
++        for (int ib = 0; ib < QK_K/32; ib += 2) {
++            const __m512i q = _mm512_castsi256_si512(_mm256_loadu_si256((const __m256i *) qs)); qs += 32;
++            const __m512i qq = _mm512_shuffle_i64x2(q, q, 0x50);                       // chunks [A, A, B, B]
++            const __m512i idx = _mm512_and_si512(_mm512_srlv_epi16(qq, shift16), m4b);
++            const __m512i w = _mm512_shuffle_epi8(values, idx);
++            const __m512i yv = _mm512_loadu_si512((const void *) q8); q8 += 64;
++            const __m512i ys = _mm512_mask_sub_epi8(yv, _mm512_movepi8_mask(w), zero, yv);   // sign(y, w) where w != 0; w == 0 gives 0 below
++            const __m512i p16 = _mm512_maddubs_epi16(_mm512_abs_epi8(w), ys);
++            const int16_t ls1 = ((x[ibl].scales_l[ib/2] & 0xf) | ((sh << 4) & 0x30)) - 32;
++            const int16_t ls2 = ((x[ibl].scales_l[ib/2] >>  4) | ((sh << 2) & 0x30)) - 32;
++            sh >>= 4;
++            const __m512i sc = _mm512_permutexvar_epi16(sidx, _mm512_castsi128_si512(_mm_set_epi16(0, 0, 0, 0, 0, 0, ls2, ls1)));
++            sumi = _mm512_dpwssd_epi32(sumi, p16, sc);
++        }
++        const __m256i lanes = _mm256_add_epi32(_mm512_castsi512_si256(sumi), _mm512_extracti64x4_epi64(sumi, 1));
++        accum = _mm256_fmadd_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ibl].d)*y[ibl].d), _mm256_cvtepi32_ps(lanes), accum);
++    }
++    *s = hsum_float_8(accum);
++}
++
++// ---- Q4_K -----------------------------------------------------------------------------------------------------------------
++#define K512_Q4K_SCALES()                                                                                      \
++        const float d = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d);                                                   \
++        const float dmin = -y[i].d * GGML_CPU_FP16_TO_FP32(x[i].dmin);                                            \
++        memcpy(utmp, x[i].scales, 12);                                                                            \
++        utmp[3] = ((utmp[2] >> 4) & kmask2) | (((utmp[1] >> 6) & kmask3) << 4);                                   \
++        const uint32_t uaux = utmp[1] & kmask1;                                                                   \
++        utmp[1] = (utmp[2] & kmask2) | (((utmp[0] >> 6) & kmask3) << 4);                                          \
++        utmp[2] = uaux;                                                                                           \
++        utmp[0] &= kmask1;                                                                                        \
++        const uint8_t * GGML_RESTRICT q4 = x[i].qs;                                                               \
++        const int8_t  * GGML_RESTRICT q8 = y[i].qs;                                                               \
++        const __m256i mins_and_scales = _mm256_cvtepu8_epi16(_mm_set_epi32(utmp[3], utmp[2], utmp[1], utmp[0])); \
++        const __m256i q8sums = _mm256_loadu_si256((const __m256i*)y[i].bsums);                                    \
++        const __m128i q8s = _mm_hadd_epi16(_mm256_extracti128_si256(q8sums, 0), _mm256_extracti128_si256(q8sums, 1)); \
++        const __m128i prod = _mm_madd_epi16(_mm256_extracti128_si256(mins_and_scales, 1), q8s);                   \
++        acc_m = _mm_fmadd_ps(_mm_set1_ps(dmin), _mm_cvtepi32_ps(prod), acc_m);                                    \
++        const __m128i sc128  = _mm256_extracti128_si256(mins_and_scales, 0);
++
++static void k512_q4_K_ymm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_q4_K * GGML_RESTRICT x = vx;
++    const block_q8_K * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    static const uint32_t kmask1 = 0x3f3f3f3f;
++    static const uint32_t kmask2 = 0x0f0f0f0f;
++    static const uint32_t kmask3 = 0x03030303;
++    uint32_t utmp[4];
++    const __m256i m4 = _mm256_set1_epi8(0xF);
++    __m256 acc = _mm256_setzero_ps();
++    __m128 acc_m = _mm_setzero_ps();
++    for (int i = 0; i < nb; ++i) {
++        K512_Q4K_SCALES()
++        const __m256i scales = MM256_SET_M128I(sc128, sc128);
++        __m256i sumi = _mm256_setzero_si256();
++        for (int j = 0; j < QK_K/64; ++j) {
++            const __m256i scale_l = _mm256_shuffle_epi8(scales, get_scale_shuffle_k4(2*j+0));
++            const __m256i scale_h = _mm256_shuffle_epi8(scales, get_scale_shuffle_k4(2*j+1));
++            const __m256i q4bits = _mm256_loadu_si256((const __m256i*)q4); q4 += 32;
++            const __m256i q4l = _mm256_and_si256(q4bits, m4);
++            const __m256i q4h = _mm256_and_si256(_mm256_srli_epi16(q4bits, 4), m4);
++            const __m256i q8l = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            const __m256i q8h = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            sumi = _mm256_dpwssd_epi32(sumi, scale_l, _mm256_maddubs_epi16(q4l, q8l));
++            sumi = _mm256_dpwssd_epi32(sumi, scale_h, _mm256_maddubs_epi16(q4h, q8h));
++        }
++        acc = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), acc);
++    }
++    acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
++    acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
++    *s = hsum_float_8(acc) + _mm_cvtss_f32(acc_m);
++}
++
++// 64 weights per zmm: [32 low nibbles | 32 high nibbles] of one 32-byte group, matching 64 activation bytes loaded straight
++static void k512_q4_K_zmm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_q4_K * GGML_RESTRICT x = vx;
++    const block_q8_K * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    static const uint32_t kmask1 = 0x3f3f3f3f;
++    static const uint32_t kmask2 = 0x0f0f0f0f;
++    static const uint32_t kmask3 = 0x03030303;
++    uint32_t utmp[4];
++    const __m512i m4 = _mm512_set1_epi8(0xF);
++    const __m512i shift = _mm512_set_epi64(0x0004000400040004LL, 0x0004000400040004LL, 0x0004000400040004LL, 0x0004000400040004LL, 0, 0, 0, 0);
++    __m256 acc = _mm256_setzero_ps();
++    __m128 acc_m = _mm_setzero_ps();
++    for (int i = 0; i < nb; ++i) {
++        K512_Q4K_SCALES()
++        const __m512i scz = _mm512_castsi128_si512(sc128);           // 8 scales as int16 in lanes 0-7
++        __m512i sumi = _mm512_setzero_si512();
++        for (int j = 0; j < QK_K/64; ++j) {
++            // int16 lanes 0-15: scale 2j, lanes 16-31: scale 2j+1
++            const __m512i sidx = _mm512_set_epi16(2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,2*j+1,
++                                                  2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j,2*j);
++            const __m512i scale = _mm512_permutexvar_epi16(sidx, scz);
++            const __m512i q4bits = _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i*)q4)); q4 += 32;
++            const __m512i q4lh = _mm512_and_si512(_mm512_srlv_epi16(q4bits, shift), m4);
++            const __m512i q8lh = _mm512_loadu_si512((const void *)q8); q8 += 64;
++            sumi = _mm512_dpwssd_epi32(sumi, scale, _mm512_maddubs_epi16(q4lh, q8lh));
++        }
++        const __m256i lanes = _mm256_add_epi32(_mm512_castsi512_si256(sumi), _mm512_extracti64x4_epi64(sumi, 1));
++        acc = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(lanes), acc);
++    }
++    acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
++    acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
++    *s = hsum_float_8(acc) + _mm_cvtss_f32(acc_m);
++}
++
++// ---- Q6_K -----------------------------------------------------------------------------------------------------------------
++static void k512_q6_K_ymm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_q6_K * GGML_RESTRICT x = vx;
++    const block_q8_K * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    const __m256i m3 = _mm256_set1_epi8(3);
++    const __m256i m15 = _mm256_set1_epi8(15);
++    __m256 acc = _mm256_setzero_ps();
++    for (int i = 0; i < nb; ++i) {
++        const float d = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d);
++        const uint8_t * GGML_RESTRICT q4 = x[i].ql;
++        const uint8_t * GGML_RESTRICT qh = x[i].qh;
++        const int8_t  * GGML_RESTRICT q8 = y[i].qs;
++        const __m256i q8sums = _mm256_loadu_si256((const __m256i*)y[i].bsums);
++        const __m128i scales = _mm_loadu_si128((const __m128i*)x[i].scales);
++        const __m256i scales_16 = _mm256_cvtepi8_epi16(scales);
++        const __m256i q8sclsub = _mm256_slli_epi32(_mm256_madd_epi16(q8sums, scales_16), 5);
++        __m256i sumi = _mm256_setzero_si256();
++        int is = 0;
++        for (int j = 0; j < QK_K/128; ++j) {
++            const __m256i q4bits1 = _mm256_loadu_si256((const __m256i*)q4); q4 += 32;
++            const __m256i q4bits2 = _mm256_loadu_si256((const __m256i*)q4); q4 += 32;
++            const __m256i q4bitsH = _mm256_loadu_si256((const __m256i*)qh); qh += 32;
++            const __m256i q4h_0 = _mm256_slli_epi16(_mm256_and_si256(q4bitsH, m3), 4);
++            const __m256i q4h_1 = _mm256_slli_epi16(_mm256_and_si256(q4bitsH, _mm256_set1_epi8(12)), 2);
++            const __m256i q4h_2 = _mm256_and_si256(q4bitsH, _mm256_set1_epi8(48));
++            const __m256i q4h_3 = _mm256_srli_epi16(_mm256_and_si256(q4bitsH, _mm256_set1_epi8(-64)), 2);
++            const __m256i q4_0 = _mm256_or_si256(_mm256_and_si256(q4bits1, m15), q4h_0);
++            const __m256i q4_1 = _mm256_or_si256(_mm256_and_si256(q4bits2, m15), q4h_1);
++            const __m256i q4_2 = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q4bits1, 4), m15), q4h_2);
++            const __m256i q4_3 = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q4bits2, 4), m15), q4h_3);
++            const __m256i q8_0 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            const __m256i q8_1 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            const __m256i q8_2 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            const __m256i q8_3 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
++            const __m256i p16_0 = _mm256_maddubs_epi16(q4_0, q8_0);
++            const __m256i p16_1 = _mm256_maddubs_epi16(q4_1, q8_1);
++            const __m256i p16_2 = _mm256_maddubs_epi16(q4_2, q8_2);
++            const __m256i p16_3 = _mm256_maddubs_epi16(q4_3, q8_3);
++            sumi = _mm256_dpwssd_epi32(sumi, _mm256_cvtepi8_epi16(_mm_shuffle_epi8(scales, get_scale_shuffle(is + 0))), p16_0);
++            sumi = _mm256_dpwssd_epi32(sumi, _mm256_cvtepi8_epi16(_mm_shuffle_epi8(scales, get_scale_shuffle(is + 1))), p16_1);
++            sumi = _mm256_dpwssd_epi32(sumi, _mm256_cvtepi8_epi16(_mm_shuffle_epi8(scales, get_scale_shuffle(is + 2))), p16_2);
++            sumi = _mm256_dpwssd_epi32(sumi, _mm256_cvtepi8_epi16(_mm_shuffle_epi8(scales, get_scale_shuffle(is + 3))), p16_3);
++            is += 4;
++        }
++        sumi = _mm256_sub_epi32(sumi, q8sclsub);
++        acc = _mm256_fmadd_ps(_mm256_broadcast_ss(&d), _mm256_cvtepi32_ps(sumi), acc);
++    }
++    *s = hsum_float_8(acc);
++}
++
++// 64 weights per zmm: [q4_0 | q4_1] and [q4_2 | q4_3] of the AVX2 kernel, matching 64 activation bytes loaded straight
++static void k512_q6_K_zmm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_q6_K * GGML_RESTRICT x = vx;
++    const block_q8_K * GGML_RESTRICT y = vy;
++    const int nb = n / QK_K;
++    const __m512i m15 = _mm512_set1_epi8(15);
++    // low half / high half of each zmm
++    const __m512i mask01 = _mm512_inserti64x4(_mm512_set1_epi8(3), _mm256_set1_epi8(12), 1);
++    const __m512i mask23 = _mm512_inserti64x4(_mm512_set1_epi8(48), _mm256_set1_epi8(-64), 1);
++    const __m512i shl01 = _mm512_inserti64x4(_mm512_set1_epi16(4), _mm256_set1_epi16(2), 1);
++    const __m512i shr23 = _mm512_inserti64x4(_mm512_set1_epi16(0), _mm256_set1_epi16(2), 1);
++    __m256 acc = _mm256_setzero_ps();
++    for (int i = 0; i < nb; ++i) {
++        const float d = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d);
++        const uint8_t * GGML_RESTRICT q4 = x[i].ql;
++        const uint8_t * GGML_RESTRICT qh = x[i].qh;
++        const int8_t  * GGML_RESTRICT q8 = y[i].qs;
++        const __m256i q8sums = _mm256_loadu_si256((const __m256i*)y[i].bsums);
++        const __m128i scales = _mm_loadu_si128((const __m128i*)x[i].scales);
++        const __m256i scales_16 = _mm256_cvtepi8_epi16(scales);
++        const __m256i q8sclsub = _mm256_slli_epi32(_mm256_madd_epi16(q8sums, scales_16), 5);
++        const __m512i scz = _mm512_castsi256_si512(scales_16);          // 16 scales as int16
++        __m512i sumi = _mm512_setzero_si512();
++        for (int j = 0; j < QK_K/128; ++j) {
++            const __m512i ql = _mm512_loadu_si512((const void *)q4); q4 += 64;
++            const __m512i hb = _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i*)qh)); qh += 32;
++            const __m512i w01 = _mm512_or_si512(_mm512_and_si512(ql, m15), _mm512_sllv_epi16(_mm512_and_si512(hb, mask01), shl01));
++            const __m512i w23 = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi16(ql, 4), m15), _mm512_srlv_epi16(_mm512_and_si512(hb, mask23), shr23));
++            const __m512i y01 = _mm512_loadu_si512((const void *)q8);
++            const __m512i y23 = _mm512_loadu_si512((const void *)(q8 + 64)); q8 += 128;
++            // 128-bit chunk c of w01 uses scale 8j + c, of w23 scale 8j + 4 + c
++            const __m512i base = _mm512_set_epi16(3,3,3,3,3,3,3,3, 2,2,2,2,2,2,2,2, 1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,0);
++            const __m512i i01 = _mm512_add_epi16(base, _mm512_set1_epi16((short) (8*j)));
++            const __m512i i23 = _mm512_add_epi16(base, _mm512_set1_epi16((short) (8*j + 4)));
++            sumi = _mm512_dpwssd_epi32(sumi, _mm512_permutexvar_epi16(i01, scz), _mm512_maddubs_epi16(w01, y01));
++            sumi = _mm512_dpwssd_epi32(sumi, _mm512_permutexvar_epi16(i23, scz), _mm512_maddubs_epi16(w23, y23));
++        }
++        __m256i lanes = _mm256_add_epi32(_mm512_castsi512_si256(sumi), _mm512_extracti64x4_epi64(sumi, 1));
++        lanes = _mm256_sub_epi32(lanes, q8sclsub);
++        acc = _mm256_fmadd_ps(_mm256_broadcast_ss(&d), _mm256_cvtepi32_ps(lanes), acc);
++    }
++    *s = hsum_float_8(acc);
++}
++
++// ---- MXFP4 x Q8_0 -------------------------------------------------------------------------------------------------------
++// the odd last block: the AVX2 kernel's own scalar tail, copied unchanged
++#define K512_MXFP4_TAIL()                                                                                   \
++    for (; ib < nb; ++ib) {                                                                                 \
++        const float d = GGML_CPU_FP16_TO_FP32(y[ib].d)*GGML_CPU_E8M0_TO_FP32_HALF(x[ib].e);                 \
++        int sumi1 = 0;                                                                                      \
++        int sumi2 = 0;                                                                                      \
++        for (int j = 0; j < QK_MXFP4/2; ++j) {                                                              \
++            sumi1 += y[ib].qs[j +          0] * kvalues_mxfp4[x[ib].qs[j] & 0xf];                           \
++            sumi2 += y[ib].qs[j + QK_MXFP4/2] * kvalues_mxfp4[x[ib].qs[j] >>  4];                           \
++        }                                                                                                   \
++        sumf += d * (sumi1 + sumi2);                                                                        \
++    }                                                                                                       \
++    *s = sumf;
++
++static void k512_mxfp4_ymm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_mxfp4 * GGML_RESTRICT x = vx;
++    const block_q8_0 * GGML_RESTRICT y = vy;
++    const int nb = n / QK_MXFP4;
++    int ib = 0;
++    float sumf = 0;
++    const __m128i values128 = _mm_loadu_si128((const __m128i*)kvalues_mxfp4);
++    const __m128i m4b  = _mm_set1_epi8(0x0f);
++    __m256 accum1 = _mm256_setzero_ps();
++    __m256 accum2 = _mm256_setzero_ps();
++    for (; ib + 1 < nb; ib += 2) {
++        const __m128i q4bits_1 = _mm_loadu_si128((const __m128i*)x[ib + 0].qs);
++        const __m128i q4bits_2 = _mm_loadu_si128((const __m128i*)x[ib + 1].qs);
++        const __m256i q8b_1 = _mm256_loadu_si256((const __m256i *)y[ib + 0].qs);
++        const __m256i q8b_2 = _mm256_loadu_si256((const __m256i *)y[ib + 1].qs);
++        const __m256i q4b_1 = MM256_SET_M128I(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_1, 4), m4b)),
++                                              _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_1, m4b)));
++        const __m256i q4b_2 = MM256_SET_M128I(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_2, 4), m4b)),
++                                              _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_2, m4b)));
++        // mul_add_epi8 + madd with ones = the sum of 4 signed products per int32 lane: vpdpbusd on |x| and sign(y, x) gives the same
++        const __m256i p_1 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), _mm256_sign_epi8(q4b_1, q4b_1), _mm256_sign_epi8(q8b_1, q4b_1));
++        const __m256i p_2 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), _mm256_sign_epi8(q4b_2, q4b_2), _mm256_sign_epi8(q8b_2, q4b_2));
++        const __m256 scale0 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(y[ib + 0].d)*GGML_CPU_E8M0_TO_FP32_HALF(x[ib + 0].e));
++        const __m256 scale1 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(y[ib + 1].d)*GGML_CPU_E8M0_TO_FP32_HALF(x[ib + 1].e));
++        accum1 = _mm256_fmadd_ps(scale0, _mm256_cvtepi32_ps(p_1), accum1);
++        accum2 = _mm256_fmadd_ps(scale1, _mm256_cvtepi32_ps(p_2), accum2);
++    }
++    sumf = hsum_float_8(_mm256_add_ps(accum1, accum2));
++    K512_MXFP4_TAIL()
++}
++
++// two blocks per zmm: accum1 in the low half, accum2 in the high half (lane-wise the AVX2 kernel's two accumulators)
++static void k512_mxfp4_zmm(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
++    const block_mxfp4 * GGML_RESTRICT x = vx;
++    const block_q8_0 * GGML_RESTRICT y = vy;
++    const int nb = n / QK_MXFP4;
++    int ib = 0;
++    float sumf = 0;
++    const __m512i values = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)kvalues_mxfp4));
++    const __m512i m4b = _mm512_set1_epi8(0x0f);
++    const __m512i shift16 = _mm512_set_epi64(0x0004000400040004LL, 0x0004000400040004LL, 0, 0, 0x0004000400040004LL, 0x0004000400040004LL, 0, 0);
++    const __m512i zero = _mm512_setzero_si512();
++    __m512 accum = _mm512_setzero_ps();
++    for (; ib + 1 < nb; ib += 2) {
++        const __m512i q = _mm512_castsi256_si512(_mm256_set_m128i(_mm_loadu_si128((const __m128i*)x[ib + 1].qs), _mm_loadu_si128((const __m128i*)x[ib + 0].qs)));
++        const __m512i qq = _mm512_shuffle_i64x2(q, q, 0x50);                       // chunks [A, A, B, B]
++        const __m512i w = _mm512_shuffle_epi8(values, _mm512_and_si512(_mm512_srlv_epi16(qq, shift16), m4b));
++        const __m512i yv = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i *)y[ib + 0].qs)),
++                                              _mm256_loadu_si256((const __m256i *)y[ib + 1].qs), 1);
++        const __m512i ys = _mm512_mask_sub_epi8(yv, _mm512_movepi8_mask(w), zero, yv);
++        const __m512i p = _mm512_dpbusd_epi32(zero, _mm512_abs_epi8(w), ys);
++        const float sc0 = GGML_CPU_FP16_TO_FP32(y[ib + 0].d)*GGML_CPU_E8M0_TO_FP32_HALF(x[ib + 0].e);
++        const float sc1 = GGML_CPU_FP16_TO_FP32(y[ib + 1].d)*GGML_CPU_E8M0_TO_FP32_HALF(x[ib + 1].e);
++        const __m512 scale = _mm512_castpd_ps(_mm512_insertf64x4(_mm512_castps_pd(_mm512_set1_ps(sc0)), _mm256_castps_pd(_mm256_set1_ps(sc1)), 1));
++        accum = _mm512_fmadd_ps(scale, _mm512_cvtepi32_ps(p), accum);
++    }
++    sumf = hsum_float_8(_mm256_add_ps(_mm512_castps512_ps256(accum), _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(accum), 1))));
++    K512_MXFP4_TAIL()
++}
++
++// ---- the pick ------------------------------------------------------------------------------------------------------------
++enum { K512_IQ4_XS = 0, K512_Q4_K, K512_Q6_K, K512_MXFP4, K512_NTYPES };
++// per type: -1 not decided, -2 being decided (the AVX2 kernel runs meanwhile, also for the deciding thread), 0 AVX2, 1 ymm, 2 zmm
++#if defined(_MSC_VER) && !defined(__clang__)
++static volatile long k512_state[K512_NTYPES] = { -1, -1, -1, -1 };
++#define K512_LOAD(t)        ((int) _InterlockedOr(&k512_state[t], 0))
++#define K512_CAS(t, a, b)   (_InterlockedCompareExchange(&k512_state[t], (b), (a)) == (a))
++#define K512_STORE(t, v)    (_InterlockedExchange(&k512_state[t], (v)))
++#else
++static int k512_state[K512_NTYPES] = { -1, -1, -1, -1 };
++#define K512_LOAD(t)        (__atomic_load_n(&k512_state[t], __ATOMIC_ACQUIRE))
++#define K512_CAS(t, a, b)   __extension__ ({ int k512_exp = (a); __atomic_compare_exchange_n(&k512_state[t], &k512_exp, (b), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); })
++#define K512_STORE(t, v)    (__atomic_store_n(&k512_state[t], (v), __ATOMIC_RELEASE))
++#endif
++
++typedef void (*k512_fn)(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy);
++typedef void (*k512_lib_fn)(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++
++static uint64_t k512_rand(uint64_t * st) { uint64_t z = (*st += 0x9E3779B97F4A7C15ULL); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL; z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL; return z ^ (z >> 31); }
++
++static double k512_now_ns(void) {        // C11 timespec_get: the same call with MinGW, clang-cl and glibc (no windows.h here)
++    struct timespec ts;
++    timespec_get(&ts, TIME_UTC);
++    return (double) ts.tv_sec * 1e9 + (double) ts.tv_nsec;
++}
++static int k512_cmp_d(const void * a, const void * b) { const double x = *(const double *) a, y = *(const double *) b; return x < y ? -1 : x > y; }
++
++#define K512_N      4096          // weights per test row
++#define K512_ROWS   32            // rows per timed call (about 70-110 KB of weights: in L2, the kernel's own speed)
++#define K512_WARM   20
++#define K512_REPS   31
++
++// "0" / off / false / no = off; "ymm" / "zmm" = that kernel (after the bit check); unset or empty = the pick; anything else = the pick
++static int k512_env_mode(void) {
++    const char * e = getenv("GGML_K_AVX512");
++    if (!e || !e[0]) return -1;
++    if (iq512_env_is_off(e)) return 0;
++    if ((e[0] | 0x20) == 'y') return 1;
++    if ((e[0] | 0x20) == 'z') return 2;
++    return -1;
++}
++
++// x_bytes: one block's size; d_off: where the block's fp16 scale(s) sit (n_d of them, 2 bytes each), or -1 for MXFP4's e8m0 byte at 0.
++// Random weight bytes with finite scales (and every e8m0 value 0..254 across the rows), activations from random floats through the
++// real quantiser (so Q8_K bsums match qs). Returns the kernel to use: 0 AVX2, 1 ymm, 2 zmm; prints one line.
++static int k512_pick(int t, const char * name, k512_lib_fn lib, k512_fn ymm, k512_fn zmm, size_t x_block, int x_qk, int d_off, int n_d,
++                     size_t y_row, void (*quant_y)(const float * GGML_RESTRICT, void * GGML_RESTRICT, int64_t)) {
++    const int mode = k512_env_mode();
++    if (mode == 0) {
++        fprintf(stderr, "ggml-cpu: %s AVX-512 dot kernel off (GGML_K_AVX512=%s; unset it to let the first use pick)\n", name, getenv("GGML_K_AVX512"));
++        return 0;
++    }
++    const size_t xrow = x_block * (K512_N / x_qk);
++    uint8_t * xb = (uint8_t *) malloc(xrow * K512_ROWS);
++    uint8_t * yb = (uint8_t *) malloc(y_row + 64);
++    float * act = (float *) malloc(sizeof(float) * K512_N);
++    if (!xb || !yb || !act) { free(xb); free(yb); free(act); return 0; }
++    uint64_t st = 0x51ED2700ULL + (uint64_t) t;
++    int bad[3] = { 0, 0, 0 };
++    k512_fn cand[3] = { NULL, ymm, zmm };
++    for (int round = 0; round < 24; ++round) {
++        for (size_t k = 0; k < xrow * K512_ROWS; ++k) xb[k] = (uint8_t) k512_rand(&st);
++        if (round == 1) memset(xb, 0xff, xrow * K512_ROWS);       // extremes: every nibble / scale / high bit at its maximum
++        if (round == 2) memset(xb, 0x00, xrow * K512_ROWS);       // and at zero
++        for (int r = 0; r < K512_ROWS; ++r) {
++            for (int b = 0; b < K512_N / x_qk; ++b) {
++                uint8_t * blk = xb + (size_t) r * xrow + (size_t) b * x_block;
++                if (d_off < 0) {
++                    blk[0] = (uint8_t) ((r * 61 + b * 7 + round * 13) % 255);    // e8m0: 0..254 (255 is NaN in the format)
++                } else {
++                    for (int q = 0; q < n_d; ++q) {                              // finite fp16 in [2^-14, 2^-1), random sign
++                        const uint16_t h = (uint16_t) (((k512_rand(&st) & 1) << 15) | ((1 + k512_rand(&st) % 14) << 10) | (k512_rand(&st) & 0x3ff));
++                        memcpy(blk + d_off + 2 * q, &h, 2);
++                    }
++                }
++            }
++        }
++        for (int k = 0; k < K512_N; ++k) act[k] = (float) ((int64_t) (k512_rand(&st) % 20001) - 10000) * (round == 3 ? 1e-1f : 1e-4f);
++        quant_y(act, yb, K512_N);
++        for (int r = 0; r < K512_ROWS; ++r) {
++            float ref = 0;
++            lib(K512_N, &ref, 0, xb + (size_t) r * xrow, 0, yb, 0, 1);     // state is -2 here: the AVX2 kernel
++            for (int c = 1; c < 3; ++c) {
++                float got = 0;
++                cand[c](K512_N, &got, xb + (size_t) r * xrow, yb);
++                if (memcmp(&ref, &got, sizeof(float)) != 0) bad[c]++;
++                // the odd-block count of MXFP4 (a row of 3 x 32 weights) and short rows for all
++                const int nshort = x_qk == 32 ? 96 : 256;
++                lib(nshort, &ref, 0, xb + (size_t) r * xrow, 0, yb, 0, 1);
++                cand[c](nshort, &got, xb + (size_t) r * xrow, yb);
++                if (memcmp(&ref, &got, sizeof(float)) != 0) bad[c]++;
++            }
++        }
++    }
++    double med[3] = { 0, 0, 0 };
++    {
++        double tm[3][K512_REPS];
++        float sink = 0;
++        for (int it = -K512_WARM; it < K512_REPS; ++it) {
++            for (int k = 0; k < 3; ++k) {
++                const int c = (it & 1) ? 2 - k : k;          // alternate the order so a clock change falls on all alike
++                if (c > 0 && bad[c]) continue;
++                const double t0 = k512_now_ns();
++                for (int r = 0; r < K512_ROWS; ++r) {
++                    float v = 0;
++                    if (c == 0) lib(K512_N, &v, 0, xb + (size_t) r * xrow, 0, yb, 0, 1);
++                    else cand[c](K512_N, &v, xb + (size_t) r * xrow, yb);
++                    sink += v;
++                }
++                if (it >= 0) tm[c][it] = k512_now_ns() - t0;
++            }
++        }
++        for (int c = 0; c < 3; ++c) {
++            if (c > 0 && bad[c]) continue;
++            qsort(tm[c], K512_REPS, sizeof(double), k512_cmp_d);
++            med[c] = tm[c][K512_REPS / 2] / K512_ROWS;
++        }
++        if (sink == 12345.678f) fprintf(stderr, " ");          // keep the timed calls
++    }
++    free(xb); free(yb); free(act);
++    int pick;
++    if (mode > 0) {
++        pick = bad[mode] ? 0 : mode;
++    } else {
++        int best = 0;
++        for (int c = 1; c < 3; ++c) if (!bad[c] && (best == 0 || med[c] < med[best])) best = c;
++        pick = best && !(med[0] * 1.05 <= med[best]) ? best : 0;     // AVX2 stays only when it is at least 5 % faster than the best AVX-512 one
++    }
++    char why[160];
++    {
++        char ys[24], zs[24];
++        snprintf(ys, sizeof ys, "%.0f", med[1]);
++        snprintf(zs, sizeof zs, "%.0f", med[2]);
++        snprintf(why, sizeof why, "AVX2 %.0f, ymm-VNNI %s, zmm %s ns per %d-weight dot", med[0], bad[1] ? "bits differ: not used" : ys,
++                 bad[2] ? "bits differ: not used" : zs, K512_N);
++    }
++    static const char * const KN[3] = { "AVX2 (llama.cpp's own)", "AVX-512 ymm-VNNI", "AVX-512 zmm" };
++    fprintf(stderr, "ggml-cpu: %s dot kernel: %s (%s at first use: %s; bit-identical to the AVX2 kernel; GGML_K_AVX512=0 turns it off)\n",
++            name, KN[pick], mode > 0 ? "forced by GGML_K_AVX512, bit-checked" : "picked", why);
++    return pick;
++}
++
++// the kernel to run now for type t: 0 = the AVX2 code below the call, 1 ymm, 2 zmm. The first caller decides (others run AVX2 meanwhile).
++#define K512_DISPATCH(t, name, lib, ymm, zmm, xb, xqk, doff, nd, yrow, qy)                                           \
++    do {                                                                                                         \
++        int k512_v = K512_LOAD(t);                                                                               \
++        if (k512_v == -1 && K512_CAS(t, -1, -2)) {                                                               \
++            k512_v = k512_pick(t, name, lib, ymm, zmm, xb, xqk, doff, nd, yrow, qy);                             \
++            K512_STORE(t, k512_v);                                                                               \
++        }                                                                                                        \
++        if (k512_v == 1) { ymm(n, s, vx, vy); return; }                                                          \
++        if (k512_v == 2) { zmm(n, s, vx, vy); return; }                                                          \
++    } while (0)
++
++// for tests (tests/kernel_variants.cpp in moe-cache): the kernel now in use for each type (-1 not decided yet, 0 AVX2, 1 ymm, 2 zmm)
++GGML_BACKEND_API int ggml_cpu_k512_state(int t) { return t >= 0 && t < K512_NTYPES ? K512_LOAD(t) : -3; }
+diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
+index 1ba92cc..3b8a5ea 100644
+--- a/ggml/src/ggml-cpu/arch/x86/quants.c
++++ b/ggml/src/ggml-cpu/arch/x86/quants.c
+@@ -352,6 +352,17 @@ static int iq512_enabled(void) {
+     return on;
+ }
+ 
++// moe-cache patch 0116: a build (or CPU variant) without the AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels says so once when GGML_K_AVX512 asks for them
++static void k512_note_unavailable(void) {
++    static int done = 0;
++    if (done) return;
++    done = 1;
++    const char * e = getenv("GGML_K_AVX512");
++    if (e && e[0] && !iq512_env_is_off(e)) {
++        fprintf(stderr, "ggml-cpu: GGML_K_AVX512 set but this CPU library variant has no AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels (needs AVX-512 F/BW/VL/VNNI at compile time); the AVX2 kernels run\n");
++    }
++}
++
+ void quantize_row_q8_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+     assert(QK8_0 == 32);
+     assert(k % QK8_0 == 0);
+@@ -603,6 +614,11 @@ static inline __m128i get_scale_shuffle(int i) {
+     };
+     return _mm_loadu_si128((const __m128i*)k_shuffle + i);
+ }
++
++#if defined(__AVX2__) && defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VNNI__)
++#define K512_ENABLED 1
++#include "k-avx512.h"   // moe-cache patch 0116: AVX-512 dot kernels for Q4_K / Q6_K / IQ4_XS / MXFP4 (bit-identical to AVX2, picked at first use)
++#endif
+ #endif
+ 
+ void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+@@ -1064,6 +1080,12 @@ void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
+ 
+     const int nb = n / QK_MXFP4;
+ 
++#if defined(K512_ENABLED)
++    K512_DISPATCH(K512_MXFP4, "mxfp4", ggml_vec_dot_mxfp4_q8_0, k512_mxfp4_ymm, k512_mxfp4_zmm, sizeof(block_mxfp4), QK_MXFP4, -1, 0, sizeof(block_q8_0) * (K512_N / QK8_0), quantize_row_q8_0);
++#else
++    k512_note_unavailable();
++#endif
++
+     int ib = 0;
+     float sumf = 0;
+ 
+@@ -2230,6 +2252,12 @@ void ggml_vec_dot_q4_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+ 
+     const int nb = n / QK_K;
+ 
++#if defined(K512_ENABLED)
++    K512_DISPATCH(K512_Q4_K, "q4_K", ggml_vec_dot_q4_K_q8_K, k512_q4_K_ymm, k512_q4_K_zmm, sizeof(block_q4_K), QK_K, 0, 2, sizeof(block_q8_K) * (K512_N / QK_K), quantize_row_q8_K);
++#else
++    k512_note_unavailable();
++#endif
++
+     static const uint32_t kmask1 = 0x3f3f3f3f;
+     static const uint32_t kmask2 = 0x0f0f0f0f;
+     static const uint32_t kmask3 = 0x03030303;
+@@ -2618,6 +2646,12 @@ void ggml_vec_dot_q6_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+ 
+     const int nb = n / QK_K;
+ 
++#if defined(K512_ENABLED)
++    K512_DISPATCH(K512_Q6_K, "q6_K", ggml_vec_dot_q6_K_q8_K, k512_q6_K_ymm, k512_q6_K_zmm, sizeof(block_q6_K), QK_K, (int) offsetof(block_q6_K, d), 1, sizeof(block_q8_K) * (K512_N / QK_K), quantize_row_q8_K);
++#else
++    k512_note_unavailable();
++#endif
++
+ #if defined __AVX2__
+ 
+     const __m256i m3 = _mm256_set1_epi8(3);
+@@ -4241,6 +4275,12 @@ void ggml_vec_dot_iq4_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
+ 
+     const int nb = n / QK_K;
+ 
++#if defined(K512_ENABLED)
++    K512_DISPATCH(K512_IQ4_XS, "iq4_xs", ggml_vec_dot_iq4_xs_q8_K, k512_iq4_xs_ymm, k512_iq4_xs_zmm, sizeof(block_iq4_xs), QK_K, 0, 1, sizeof(block_q8_K) * (K512_N / QK_K), quantize_row_q8_K);
++#else
++    k512_note_unavailable();
++#endif
++
+ #if defined __AVX2__
+ 
+     const __m128i values128 = _mm_loadu_si128((const __m128i*)kvalues_iq4nl);
