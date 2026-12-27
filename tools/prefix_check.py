@@ -16,7 +16,7 @@ import json, re, sys
 def bodies(paths):
     out = []
     for p in paths:
-        txt = open(p, encoding="utf-8").read()
+        txt = open(p, encoding="utf-8-sig").read()
         try:
             out.append(json.loads(txt))
         except ValueError:

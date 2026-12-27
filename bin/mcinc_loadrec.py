@@ -42,11 +42,69 @@ def _gap_stock(rec):
     return rec is not None and str((getattr(rec, "ctx", None) or {}).get("engine") or "stock") == "stock"
 
 
+def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
+    """LAUNCHER-1839 part 1, the load-time half of the demand record: judged at the room watch's first reading after ready, from what this load itself said. llama.cpp's
+    buffer lines name the GPU memory it asked for (expected); llama-server's own dedicated counter says what it got (held). Got less than it asked for, by vram_watch's
+    SPILL_MIB or more (a rule of ours): Windows placed part of the buffers straight into shared system memory at load, with no eviction -- a paging start, one warning
+    line and one record (planner/real_room.py demand_learn). Anything else is a clean start: a record with nothing spilled, and (held - expected) learned as this
+    card's driver overhead (demand_overhead; per GPU, a clean start holds more than its buffers, +220 MiB on our test PC). The plugin's own GPU buffers are not added
+    to the ask: its long-prompt block is uploaded per prompt and given back after it, so at this reading none is held. What both halves need is stashed into real_room
+    (the shared state; the plan's own room, others and config were stashed there by the room stage): the buffers' ask and one expert layer's size, read the same way the
+    placement readback reads it (run_child_once's model layout). No buffer lines or no reading: nothing is judged, one line. Only with the learning on; never raises."""
+    try:
+        planner_path()
+        import real_room as rr
+        import vram_watch as vw
+        if not rr.enabled():
+            return
+        by_dev = (b or {}).get("gpu_by_dev") or {}
+        dev_id = real_room.get("gpu_dev")
+        if dev_id and dev_id in by_dev:
+            gpu = by_dev[dev_id]                       # only the card llama-server is placed on: an iGPU's buffers are not in its dedicated counter
+        elif len(by_dev) == 1:
+            gpu = next(iter(by_dev.values()))          # one GPU device holds buffers: that is the card
+        else:
+            gpu = {} if by_dev else ((b or {}).get("gpu") or {})
+        if ded is None or not gpu:
+            why = ("llama.cpp's buffers sit on several GPUs and the planned one is not among them" if len(by_dev) > 1 else "llama.cpp's buffer lines were not seen")
+            say(f"moe-cache: GPU demand: not judged for this start ({why})", err=True)
+            return
+        expected, held = float(sum(gpu.values())), float(ded)
+        over = rr.demand_overhead(cache_dir, dev)
+        short = expected + (over if over is not None else 0.0) - held
+        layer_mib = None
+        mp = arg_after(cmd, "-m", "--model")
+        if mp:
+            import gguf_plan
+            lay = gguf_plan.model_layout(mp)
+            if lay and lay.get("expert_bytes_per_layer"):
+                layer_mib = lay["expert_bytes_per_layer"] / 1048576
+        real_room["demand_mib"] = expected          # what this start asked of the card; the run-side record (a spill during the run) reuses it
+        if layer_mib:
+            real_room["demand_layer_mib"] = layer_mib
+        room_mib = real_room.get("demand_room_mib") or real_room.get("room_mib")
+        others_mib, cfg = real_room.get("others_mib"), real_room.get("demand_config")
+        if short >= vw.SPILL_MIB:
+            over_txt = f"{over:.0f} MiB of driver overhead learned on this card" if over is not None else "none learned yet"
+            say(f"moe-cache: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to {expected:.1f} MiB but llama-server holds {held:.1f} MiB of "
+                f"dedicated GPU memory ({over_txt}), so about {short:.0f} MiB sit in shared system memory, which slows decode and prompts; "
+                + (f"the next start of this model, context and KV plans a smaller GPU room" if (layer_mib and cfg and room_mib) else
+                   "nothing is learned from it for the next start (the plan's expert layer size or room is not known here: --vram GiB sets the room by hand)")
+                + f" (rules of ours: {vw.SPILL_MIB} MiB; MOE_CACHE_LEARN_ROOM=0 turns the learning off)", err=True)
+            rr.demand_learn(cache_dir, dev, room_mib, expected, short, layer_mib, others_mib, cfg)
+        else:
+            rr.demand_learn(cache_dir, dev, room_mib, expected, 0, layer_mib, others_mib, cfg)
+            rr.demand_overhead_learn(cache_dir, dev, held - expected)
+    except Exception:
+        pass
+
+
 def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, cache_dir=None, watch=None, thread=True):
-    """LAUNCHER-1131 / LAUNCHER-1690: start the Windows room watch for a running server (paging detector, learned ceiling, load measurement, and on a plain llama-server load
-    the ready-time overhead from its own dedicated GPU memory). Rule 8 (PC Part 4b 12-25: a stock start learned nothing and said nothing): where the watch is the only way this
-    load's overhead can be learned (Windows, plain llama-server, no free-memory reading: AMD / Intel cards; critic 94ccb03d F1), every way it ends without a figure says one line,
-    and its first reading is said. windows, real_room, cache_dir, watch (real_room.watch_room) and thread=False are for tests. Never raises."""
+    """LAUNCHER-1131 / LAUNCHER-1690 / LAUNCHER-1839 part 1: start the Windows room watch for a running server (paging detector, learned ceiling, load measurement, the
+    demand record's load-time judgment, and on a plain llama-server load the ready-time overhead from its own dedicated GPU memory). Rule 8 (PC Part 4b 12-25: a stock start
+    learned nothing and said nothing): where the watch is the only way this load's overhead can be learned (Windows, plain llama-server, no free-memory reading: AMD / Intel
+    cards; critic 94ccb03d F1), every way it ends without a figure says one line, and its first reading is said. windows, real_room, cache_dir, watch (real_room.watch_room)
+    and thread=False are for tests. Never raises."""
     windows = WINDOWS if windows is None else windows
     real_room = REAL_ROOM if real_room is None else real_room
     cache_dir = CACHE_DIR if cache_dir is None else cache_dir
@@ -83,10 +141,15 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
             except Exception as e:
                 if only:
                     say(f"moe-cache: GPU overhead: not learned for this load ({type(e).__name__}: {e}){tail}", err=True)
+        b = None
         try:
             b = rr.parse_load_buffers(seen.get("buf", []))
             if b:
                 rr.measure_save(cache_dir, cmd, dev, b, ded, sha)
+        except Exception:
+            pass
+        try:      # LAUNCHER-1839 part 1: the demand record's load-time half (kind a); the run-side half sits in the spill watch (planner/vram_watch.py)
+            demand_judge_load(ded, b, cmd, dev, cache_dir, real_room)
         except Exception:
             pass
     def run():
@@ -409,7 +472,8 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                     import gguf_plan as gp
                     return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid)
                 vw.start(p.pid, sayw, alive, ready_v, pinned, thread=thread, room_mib=REAL_ROOM.get("room_mib"), total_mib=REAL_ROOM.get("total_mib"), ncmoe=arg_after(cmds, "--n-cpu-moe", "-ncmoe"),
-                         others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock)
+                         others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock,
+                         demand=({"room": REAL_ROOM, "cache_dir": CACHE_DIR} if REAL_ROOM.get("device") else None))     # LAUNCHER-1839 part 1: the run-side demand record (kind b); no device (learning off): none
             else:
                 sayw(vw.start_line(True, False))
         if port:

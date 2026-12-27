@@ -36,7 +36,7 @@ def main():
     ap.add_argument("trace"); ap.add_argument("counts"); ap.add_argument("shipped")
     ap.add_argument("--fracs", default="0.073,0.125,0.167"); ap.add_argument("--window", type=int, default=0)
     a = ap.parse_args()
-    reqs = load_bin(a.trace, json.load(open(a.counts, encoding="utf-8"))); shipped = load_usage(a.shipped)
+    reqs = load_bin(a.trace, json.load(open(a.counts, encoding="utf-8-sig"))); shipped = load_usage(a.shipped)
     n_layers = max(l for t in reqs.values() for tok in t for l in tok) + 1; n_exp = 512
     print(f"trace: {len(reqs)} requests, {sum(len(t) for t in reqs.values())} decode tokens, {n_layers} layers x {n_exp} experts; window {a.window or 'all (10 % warm-up)'}")
     arms = [("shipped profile, fixed", "ship", 0, 0), ("shipped profile + shipped swaps (8,16)", "ship", 8, 16), ("shipped profile + (4,24)", "ship", 4, 24),

@@ -2410,7 +2410,7 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     # MTP's draft context needs GPU memory next to the layers; with more expert layers on the GPU than planned, llama.cpp over-commits the card
     # (it logs "failed to fit params to free device memory") and on Windows the spill then starves host memory: GGML_ASSERT(ctx->mem_buffer != NULL)
     # while creating the draft context (GLM on the PC, 41 and 43 CPU layers with MTP; the planned 45 loads, RESULTS 62). Same warning on Linux.
-    if (ncmoe_user or "").isdigit() and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
+    if (ncmoe_user or "").isdigit() and not getattr(a, "floor_offset", None) and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
         say(f"moe-cache: WARNING: --n-cpu-moe {ncmoe_user} puts more expert layers on the GPU than planned ({tuned['n_cpu_moe']}) while MTP is on: "
             "MTP's draft context needs GPU memory too, and llama-server may abort at load (seen on GLM: GGML_ASSERT(ctx->mem_buffer != NULL)). "
             f"Use --n-cpu-moe {tuned['n_cpu_moe']} or more, or --no-mtp", err=True)
@@ -3454,6 +3454,29 @@ def gpu_cache_no_size_text(gcache, tuned, static):
             f"(experts of {static} layers stay on the CPU side)")
 
 
+def gpu_cache_room_check(gcmib, tuned):
+    """LAUNCHER-1844: a numeric --gpu-cache against the GPU room the tuner planned with (tuned["cache_room_mib"]: the card's free memory after the rest of the model, the KV
+    cache, the compute buffer, the reserve, the long-prompt block on the plugin path and, with MTP, the draft's own compute buffer that a cache needs; every expert on the CPU
+    side; the same room an auto cache is sized from; room_mib for a plan from before that key). A bigger cache is cut to the room; a room under 512 MiB refuses the cache
+    (the caller then uses the planner's static GPU layers). No room figure (no tuner ran, or no GPU memory information): the size stands and a line says it was not checked.
+    --multi-gpu does not split a --gpu-cache plan (multi_gpu_apply: "the one-card plan stands"), so this is the one card's room. Returns the size to use as text ("" = no cache)."""
+    t = tuned or {}
+    room = t.get("cache_room_mib", t.get("room_mib"))
+    if room is None:
+        say(f"moe-cache: --gpu-cache: {gcmib} MiB not checked against the GPU's free memory (the planner gave no room figure for this plan): "
+            "a cache bigger than the card can hold fails the load or spills into shared GPU memory")
+        return gcmib
+    room = int(room)
+    if int(gcmib) <= room:
+        return gcmib
+    left = ("after the rest of the model, the KV cache, the compute buffer and the reserve" + ("" if not t.get("plugin") else ", and the long-prompt GPU block's room") + " (planner estimate)")
+    if room < 512:
+        say(f"moe-cache: --gpu-cache: {gcmib} MiB refused: only {max(room, 0)} MiB of GPU memory is left {left}, using the planner's static GPU layers")
+        return ""
+    say(f"moe-cache: --gpu-cache: {gcmib} MiB capped to {room} MiB: the GPU memory left {left}; a bigger cache fails the load or spills into shared GPU memory")
+    return str(room)
+
+
 def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, stock, profile, machine, ctx=None):
     """ENGINE-029, stage "GPU expert cache and hybrid bank": the size of llama.cpp's GPU expert cache (--gpu-cache auto/MiB, capped by one Vulkan device buffer), or the hybrid bank (--hybrid); both put every expert on the CPU side (n_cpu_moe 999). env and extra grow in place. Returns n_cpu_moe as text."""
     LAUNCHER_CACHE[0] = False
@@ -3476,8 +3499,10 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
                 say(f"moe-cache: --gpu-cache: {gcmib} MiB capped to {cap} MiB: on Vulkan each of llama.cpp's cache banks must fit in one device buffer "
                     f"({lim / 2**20:.0f} MiB on this GPU), a bigger cache aborts the load")
                 gcmib = str(cap)
+            if gcache != "auto":
+                gcmib = gpu_cache_room_check(gcmib, tuned)
         if gcmib and int(gcmib) < 512:
-            say(f"moe-cache: --gpu-cache: only {gcmib} MiB of VRAM would be left, using the planner's static GPU layers"); gcmib = ""
+            say(f"moe-cache: --gpu-cache: {gcmib} MiB is under the smallest useful cache (512 MiB), using the planner's static GPU layers"); gcmib = ""
         if not gcmib:
             ncmoe = static                # "using the planner's static GPU layers": the placement's own answer
         if gcmib:
@@ -5177,8 +5202,13 @@ def handover_kit_why(ls):
     return None
 
 
+HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the end of every parse_server() call (as WATCH_OFF is)
+
+
 def handover_switch():
     """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    if HANDOVER_FLAG_OFF[0]:        # --no-handover (DEFAULTS-1613 rule 6): the feature's own off flag wins over MOE_CACHE_HANDOVER
+        return False, True
     v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
     if v in ("1", "true", "yes", "on"):
         return True, False
@@ -5286,7 +5316,9 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = "MOE_CACHE_HANDOVER=0" if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        if HANDOVER_FLAG_OFF[0]:
+            say("moe-cache: hand-over off: --no-handover", err=True)
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
@@ -6030,6 +6062,7 @@ def _launch_plan(a, extra, argv, machine):
             f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8
+    plan.ncmoe_floor = getattr(a, "floor_offset", None)          # LAUNCHER-1792: the floor set these layers (its measured offset), not you
     plan.cache_ram, plan.profile, plan.alias, plan.slotdir, plan.host = cram, profile, alias, slotdir, host
     plan.api_key, plan.cmd, plan.env, plan.key_env, plan.win_limit = api_key, cmd, env, key_env, win_limit
     plan.machine, plan.commit_refusal = machine, commit_refusal
@@ -6160,7 +6193,8 @@ def run_launch_plan(plan):
             say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
-            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)
+            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin"
+                + (f" (the {ncmoe_user} CPU expert layers are the floor's measured offset for this model shape; --no-floor turns it off)" if getattr(a, "floor_offset", None) else ""), err=True)
             return None
         try:
             planner_path()

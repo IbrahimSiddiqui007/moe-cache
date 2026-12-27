@@ -442,6 +442,11 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         v2["pin"] = pin
         v = v2
     else:
+        got = _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin)
+        if isinstance(got, str):
+            v["notes"].append(got)               # rule 8: a measured offset that was not taken says why
+        elif got:
+            plan, v, mine = got
         for t, e in mine:
             say(t, err=e)
     block_off = bool(getattr(a, "floor_block_off", False)) and getattr(plan, "engine", None) == "plugin"

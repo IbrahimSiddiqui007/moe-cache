@@ -65,6 +65,7 @@ SERVER_HELP = """\
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
 --no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
            +128 MiB with the card near full is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
+--no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as MOE_CACHE_HANDOVER=0 and wins over MOE_CACHE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
            a slow machine, is said, and a GPU device lost; it never stops the server; MOE_CACHE_STALL_WATCH=0 does the same)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,
@@ -502,6 +503,7 @@ def parse_server(argv):
     ap.add_argument("--ngram", action="store_true", default=None); ap.add_argument("--no-ngram", dest="ngram", action="store_false")      # DECODE-1612: prompt n-gram drafting
     ap.add_argument("--no-sampling-defaults", action="store_true")
     ap.add_argument("--no-vram-watch", action="store_true"); ap.add_argument("--no-stall-watch", action="store_true")      # LAUNCHER-1744: the GPU spill watch (Windows) and the stall heartbeat, both warn only
+    ap.add_argument("--no-handover", action="store_true")      # DEFAULTS-1613 rule 6: the hand-over's own off flag (same as MOE_CACHE_HANDOVER=0)
     ap.add_argument("--no-vk-pipeline-cache", action="store_true")      # PATCH-1648: keep the Vulkan pipeline cache (patch 0110, on by default where the kit has it) off
     ap.add_argument("--preset", choices=["exact", "fast", "max"], default=None)      # LAUNCHER-1770: exact = --exact, fast = the default, max = every gated accelerator (bin/moe_cache_preset.py)
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
@@ -521,6 +523,9 @@ def parse_server(argv):
             ap.error(unknown_args_message(bad, options=ap._option_string_actions, tool_flags=binary_flags(_arg_value(argv, "--llama-server") or default_llama_server())))
     a, unknown = ap.parse_known_args(fast_levels_only(argv))
     WATCH_OFF[:] = [f for f, on in (("--no-vram-watch", a.no_vram_watch), ("--no-stall-watch", a.no_stall_watch)) if on]       # LAUNCHER-1744
+    # LAUNCHER-1813 (rule 8): a switch given both on and off; the lines are printed once, by server(), for the user's own command line (critic 2baa32c4 F1/F2:
+    # the re-plans parse again, some with a switch the launcher added); abbreviations are resolved as argparse resolved them (N1)
+    a.switch_conflicts = switch_conflicts([_resolve_opt(t, ap._option_string_actions) for t in fast_levels_only(argv)])
     if unknown:
         ap.error(unknown_args_message(unknown, options=ap._option_string_actions,
                                       tool_flags=binary_flags(a.llama_server) if any(str(x).startswith("-") for x in unknown) else None))
@@ -538,7 +543,38 @@ def parse_server(argv):
             raise SystemExit("--preset max does not go with --stock: its speed-ups need the plugin (--preset exact gives plain llama.cpp's output)")
         if a.preset == "exact":
             a.exact = True
+    HANDOVER_FLAG_OFF[0] = bool(getattr(a, "no_handover", False))      # DEFAULTS-1613: read by handover_switch (phase A and B)
     return a, extra, argv
+
+
+# (on, off, what, winner): winner "last" = one argparse dest, the last one typed wins; else the switch the launcher's own rule keeps (critic 2baa32c4 N2:
+# --auto-fit is read first (moe_cache.py auto-fit stage), --no-long-prompt and --no-share-ram are each checked before their on switch)
+SWITCH_PAIRS = (("--mtp", "--no-mtp", "MTP drafting", "last"), ("--ngram", "--no-ngram", "n-gram drafting", "last"),
+                ("--auto-fit", "--no-auto-fit", "auto-fit for a dense model", "--auto-fit"),
+                ("--long-prompt", "--no-long-prompt", "long-prompt mode", "--no-long-prompt"),
+                ("--share-ram", "--no-share-ram", "the other-servers RAM check", "--no-share-ram"))
+
+
+def _resolve_opt(t, options):
+    """An abbreviated option (--ngr) as argparse reads it: the one option it is a unique prefix of; else the token itself."""
+    if not t.startswith("--") or t in options:
+        return t
+    hits = [o for o in options if o.startswith(t.split("=", 1)[0])]
+    return hits[0] if len(hits) == 1 else t
+
+
+def switch_conflicts(argv):
+    """LAUNCHER-1813: one line per switch given both on and off (--ngram ... --no-ngram), naming the one that wins and the rule: the last typed for a pair that
+    shares one argparse dest, else the launcher's fixed rule. Only the launcher's own arguments count (argv is what comes before `--`); found by a test spec
+    that appended --no-ngram after --ngram (DEFAULTS-1761 PC VOID)."""
+    out = []
+    for on, off, what, rule in SWITCH_PAIRS:
+        seen = [t for t in argv if t in (on, off)]
+        if on in seen and off in seen:
+            win = seen[-1] if rule == "last" else rule
+            why = f"the last one ({win}) wins" if rule == "last" else f"{win} wins (whatever the order)"
+            out.append(f"moe-cache: both {on} and {off} given: {why}, so {what} is {'on' if win == on else 'off'}")
+    return out
 
 
 FAST_LEVELS = ("1", "2", "kv", "fewer")
@@ -775,6 +811,8 @@ def install_setup_sigterm(a=None):
 def server(argv):
     full_argv = list(argv)
     a, extra, argv = parse_server(argv)
+    for line in getattr(a, "switch_conflicts", []):       # LAUNCHER-1813: the user's own command line, once (never from a re-plan's parse)
+        print(line, file=sys.stderr)
     install_setup_sigterm(a)         # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
     if a.print_systemd:
         if not a.model:

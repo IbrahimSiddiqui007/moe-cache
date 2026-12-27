@@ -67,7 +67,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
                 break
             common += toks(b, div)
         pn = total - common
-        answer = f"Answer {len(msgs)}: " + "word " * 30
+        answer = f"Answer {len(msgs)}: " + "word " * (120 if getattr(s, "long_answer", False) else 30)      # TOOLS-1562: long_answer makes every answer over 400 characters
         pred = body["max_tokens"] // 2
         short_from = getattr(s, "short_from", None)       # TEST-1184: from this depth the model answers in 4 tokens, unless ignore_eos forces the full length
         if short_from is not None and body.get("ignore_eos"):
@@ -508,5 +508,113 @@ ra = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer
 rb = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "cccc"}]}
 check(cb.answers_sha256(ra) != cb.answers_sha256(rb) and cb.answers_sha256(ra) == cb.answers_sha256(json.loads(json.dumps(ra))), "text_sha256: two different answer sets give two hashes, equal answers equal")
 check(cb.answers_sha256({"turns": [{"answer_sha256": "a"}, {}]}) == rr.NR and cb.answers_sha256({"turns": []}) == rr.NR, "text_sha256: a turn without an answer hash is 'not recorded', never a made-up hash")
+# TOOLS-1567: a replay / script file written by PowerShell (Set-Content -Encoding UTF8) starts with a BOM; load_script and the JSON inputs read it as utf-8-sig
+with tempfile.TemporaryDirectory() as bomd:
+    bp = os.path.join(bomd, "replay_bom.json"); op = os.path.join(bomd, "replay_plain.json")
+    open(bp, "wb").write(b"\xef\xbb\xbf" + json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
+    open(op, "wb").write(json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
+    sb, sp = cb.load_script(bp), cb.load_script(op)
+    check(sb == sp and sb[0]["text"] == "hello" and sb[1]["text"] == "w\u00f6rld", "TOOLS-1567: a --script file with a UTF-8 BOM loads the same as one without (utf-8-sig)")
+# TOOLS-1562: --full-answers keeps the whole visible answer of every turn (answer_text); without it only the 400-character head
+S25, u25 = start("S25", 8192, 100.0, 10.0)
+S25.long_answer = True                         # every served answer is over 400 characters, so a cut at 400 cannot pass as the whole answer
+r25 = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, full_answers=True)
+r25n = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+r25k = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, keep_answers=False, full_answers=True)
+_ok25 = [t for t in r25["turns"] if not t.get("error")]
+check(_ok25 and all(len(t["answer_text"]) > 400 and len(t["answer_head"]) == 400 and t["answer_text"].startswith(t["answer_head"]) and t["answer_chars"] == len(t["answer_text"]) for t in _ok25),
+      "TOOLS-1562: --full-answers puts the WHOLE answer (over 400 characters) into answer_text, and answer_head stays the first 400")
+check(all("answer_text" not in t for t in r25n["turns"]) and all("answer_head" in t for t in r25n["turns"]), "TOOLS-1562: without --full-answers a turn has only the 400-character answer_head")
+check(all("answer_text" not in t and "answer_head" not in t for t in r25k["turns"]), "TOOLS-1562: --no-keep-answers wins over --full-answers (no answer text is saved)")
+_rs_full = dict(rs, turns=[dict(tn, answer_text="x" * 500) for tn in rs["turns"]])
+_mc_full = dict(mc_lib, turns=[dict(tn, answer_text="y" * 500) for tn in mc_lib["turns"]])
+_rec_full = cb.build_record([dict(_rs_full), _mc_full, dict(_mc_full), dict(_rs_full)], ns4)
+class _Stop(Exception):
+    pass
+
+
+def _stub_rc(*_a, **_k):
+    raise _Stop()
+
+
+_orig_stubs = {n: getattr(cb, n) for n in ("_settings", "_key", "server_ctx", "run_conversation")}
+cb._settings, cb._key, cb.server_ctx, cb.run_conversation = (lambda a: (64, False, None)), (lambda u, k: "k"), (lambda u, k: None), _stub_rc
+_logged = []
+try:
+    class _A:      # the attributes _one reads before it starts the conversation
+        full_answers, no_keep_answers, ctx, stats_pid, stats_log, script, api_key, seed, temperature, system, server_cmd = True, True, 4096, None, None, None, "", 1, 0.0, None, ""
+        def __getattr__(self, name):
+            return None
+    try:
+        cb._one(_A(), "http://x", "A", log=_logged.append)
+    except _Stop:
+        pass
+    _logged_off = []
+    _a2 = _A(); _a2.no_keep_answers = False
+    try:
+        cb._one(_a2, "http://x", "A", log=_logged_off.append)
+    except _Stop:
+        pass
+finally:
+    for _n, _v in _orig_stubs.items():
+        setattr(cb, _n, _v)
+check(any("--full-answers ignored: --no-keep-answers wins" in l for l in _logged) and not any("--full-answers ignored" in l for l in _logged_off), "TOOLS-1562: _one prints the ignored --full-answers line under --no-keep-answers, and only then (critic de992ba2 F2: run, not a source grep)")
+check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a record assembled from --full-answers runs carries no answer_text (critic F5)")
+# TOOLS-1567 guard (AST walk, critic e7a093df F2): no read-only open(..., encoding="utf-8") in the tools or the record tool, except the repo's own files and logs listed here
+import ast as _ast
+_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+_seen = {}
+_ALLOW_TWICE = {('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'): 2}      # the same repo-doc read line appears twice in this file (lines 39 and 90): allowed exactly twice
+_ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
+    ('bin/moe_cache_record.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),
+    ('bin/moe_cache_record.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
+    ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),
+    ('tools/card_markdown.py', 'src = open(CARD, encoding="utf-8").read()'),
+    ('tools/card_markdown.py', 'text = open(README, encoding="utf-8").read()'),
+    ('tools/check_doc_links.py', 'for line in open(p, encoding="utf-8", errors="replace").read().split("\\n"):'),
+    ('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'),
+    ('tools/check_ggml_headers.py', 'mine = open(os.path.join(d, f), encoding="utf-8", errors="replace").read().splitlines()'),
+    ('tools/ci/san_report.py', 'ok, out = verdict(open(argv[0], errors="replace", encoding="utf-8").read(), rc, "--need-active" in argv)'),
+    ('tools/claim_worklist.py', 'lines = open(f, encoding="utf-8").read().splitlines()'),
+    ('tools/claims_gate.py', 'text, rc = open(a.lint_file, encoding="utf-8").read(), 1'),
+    ('tools/claims_gate.py', 'waiver = open(a.waiver, encoding="utf-8").read() if os.path.exists(a.waiver) else None'),
+    ('tools/conversation_bench.py', 'with open(f"/proc/{int(pid)}/io", encoding="utf-8") as f:'),
+    ('tools/env_names_check.py', 'text = open(f, encoding="utf-8", errors="replace").read()'),
+    ('tools/gen_llama_flags.py', 'same = os.path.isfile(OUT) and open(OUT, encoding="utf-8").read() == text'),
+    ('tools/gen_llama_flags.py', 'text = render(value_flags(open(os.path.join(src, "common", "arg.cpp"), encoding="utf-8").read()), pin)'),
+    ('tools/gen_models_md.py', 'text = open(DOC, encoding="utf-8").read()'),
+    ('tools/quality_gate.py', 'f.write(open(p, encoding="utf-8", errors="replace").read())'),
+    ('tools/quality_gate.py', 'log = open(logf.name, errors="replace", encoding="utf-8").read()'),
+    ('tools/rn_blanks_check.py', 'with open(path, encoding="utf-8") as f:'),
+    ('tools/win_kit_python.py', 'got = [l.strip() for l in open(pth, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]'),
+    ('tools/win_kit_python.py', 'if os.path.isfile(vf) and open(vf, encoding="utf-8").read().strip() != version:'),
+    ('tools/win_kit_python.py', 'lines = [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]'),
+}
+import glob as _g
+_files = sorted(_g.glob(os.path.join(_ROOT, "tools", "**", "*.py"), recursive=True)) + [os.path.join(_ROOT, "bin", "moe_cache_record.py")]
+_bad = []
+for _f in _files:
+    _rel = os.path.relpath(_f, _ROOT).replace(os.sep, "/")
+    _src = open(_f, encoding="utf-8").read()
+    _lines = _src.split("\n")
+    try:
+        _tree = _ast.parse(_src)
+    except SyntaxError:
+        continue
+    for _n in _ast.walk(_tree):
+        if not (isinstance(_n, _ast.Call) and isinstance(_n.func, _ast.Name) and _n.func.id == "open"):
+            continue
+        _kw = {k.arg: k.value for k in _n.keywords}
+        _enc = _kw.get("encoding")
+        if not (isinstance(_enc, _ast.Constant) and _enc.value == "utf-8"):
+            continue
+        _mode = _kw.get("mode") or (_n.args[1] if len(_n.args) > 1 else None)
+        if any(c in str(_mode.value if isinstance(_mode, _ast.Constant) else "") for c in "wax+"):
+            continue
+        _key_ = (_rel, _lines[_n.lineno - 1].strip())
+        _seen[_key_] = _seen.get(_key_, 0) + 1      # critic de992ba2 F3: each allow-list entry covers ONE read; a second identical line in the same file is not allowed
+        if _key_ not in _ALLOW or _seen[_key_] > _ALLOW_TWICE.get(_key_, 1):
+            _bad.append("%s:%d" % (_rel, _n.lineno))
+check(not _bad, "TOOLS-1567: every read-only open(..., utf-8) in the tools and the record tool is on the allow-list (else it breaks on a PowerShell BOM): " + ", ".join(_bad))
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

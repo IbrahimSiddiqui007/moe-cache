@@ -56,7 +56,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             for i in range(req.get("n", 5)):
-                d = b"data: " + json.dumps({"i": i, "t": time.time()}).encode() + b"\n\n"
+                d = b"data: " + json.dumps({"i": i, "t": time.monotonic()}).encode() + b"\n\n"
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(d), d)); self.wfile.flush(); time.sleep(0.3)
             d = b"data: [DONE]\n\n"; self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(d), d))
         except OSError:
@@ -113,8 +113,8 @@ hold.putheader("Authorization", "Bearer " + KEY)
 hold.putheader("Content-Length", "9")
 hold.endheaders()
 hold.send(b"x")
-end = time.time() + 5
-while not srv.body_bytes and time.time() < end:
+end = time.monotonic() + 5
+while not srv.body_bytes and time.monotonic() < end:
     time.sleep(0.01)
 check("pending body reserves its full length", srv.body_bytes == 9)
 for chunked in (False, True):
@@ -126,8 +126,8 @@ for chunked in (False, True):
     response.read()
     client.close()
 hold.close()
-end = time.time() + 5
-while srv.body_bytes and time.time() < end:
+end = time.monotonic() + 5
+while srv.body_bytes and time.monotonic() < end:
     time.sleep(0.01)
 check("disconnect returns the aggregate body reservation", srv.body_bytes == 0)
 srv.body_limit = od.Server.body_limit
@@ -156,14 +156,14 @@ check("preflight from another site: no CORS header", r.getheader("Access-Control
 def raw(head, body=b"", key=None, wait=5):
     """Send a hand-made request; returns (first line of the answer, seconds taken)."""
     s = socket.create_connection(("127.0.0.1", PORT), timeout=wait)
-    t = time.time()
+    t = time.monotonic()
     s.sendall(head.encode() + (f"Authorization: Bearer {key}\r\n" if key else "").encode() + b"\r\n" + body)
     try:
         first = s.recv(4096).split(b"\r\n")[0].decode()
     except socket.timeout:
         first = "timeout"
     s.close()
-    return first, time.time() - t
+    return first, time.monotonic() - t
 
 
 # audit 2026-10-29 D1: the body is not read before the key matched (a 2 GB Content-Length without key is answered at once, nothing sent)
@@ -206,7 +206,7 @@ for p in ("/api/v1/models", "/api/tags", "/v1/props", "/version"):      # Hermes
     st, body, _ = get(p, key=KEY)
     check(f"{p} while idle: 404 without starting the model", st == 404 and b.p is None, (st, body))
 # 2
-t0 = time.time()
+t0 = time.monotonic()
 st, body, r = get("/v1/models", key=KEY)       # still idle: answered locally
 c, r = req("POST", "/v1/chat/completions", dict(chat, stream=True), origin="http://localhost:3000")
 check("first request starts the server", r.status == 200 and b.state == "ready" and b.p is not None, (r.status, b.state))
@@ -219,7 +219,7 @@ while True:
         break
     for ln in piece.split(b"\n"):
         if ln.startswith(b"data: {"):
-            got.append((time.time(), json.loads(ln[6:])["t"]))
+            got.append((time.monotonic(), json.loads(ln[6:])["t"]))
 c.close()
 check("5 SSE events arrive", len(got) == 5, got)
 check("each event arrives when it is sent (not all at the end)", got and max(a - s for a, s in got) < 0.25, [round(a - s, 2) for a, s in got])
@@ -238,8 +238,8 @@ c, r = req("POST", "/v1/chat/completions", dict(chat, stream=True, n=10))
 r.read(); c.close()
 check("a 3 s stream with a 2 s idle time: not stopped meanwhile", not any("stopped" in x for x in lines), lines)
 pid1 = b.p.pid
-t = time.time()
-while b.state != "idle" and time.time() - t < 20:
+t = time.monotonic()
+while b.state != "idle" and time.monotonic() - t < 20:
     time.sleep(0.2)
 check("idle stop", b.state == "idle" and b.p.poll() is not None, b.state)
 check("one stop log line", sum("stopped" in x for x in lines) == 1, lines)
@@ -255,8 +255,8 @@ try:
 except Exception:
     pass
 c.close()
-t = time.time()
-while b.p.poll() is None and time.time() - t < 10:
+t = time.monotonic()
+while b.p.poll() is None and time.monotonic() - t < 10:
     time.sleep(0.1)
 time.sleep(0.5)
 check("a server that dies is noticed", b.state == "idle" and any("ended by itself" in x for x in lines), lines[-1:])
@@ -265,24 +265,24 @@ check("the next request starts it again", r.status == 200 and "hello" in body, b
 c, r = req("POST", "/v1/chat/completions", dict(chat, stream=True, n=20))
 r.read1(100)
 c.sock.shutdown(socket.SHUT_RDWR); c.close()          # the agent hangs up mid-answer
-t = time.time()
-while not os.path.exists(os.path.join(TMP, "hangup")) and time.time() - t < 10:
+t = time.monotonic()
+while not os.path.exists(os.path.join(TMP, "hangup")) and time.monotonic() - t < 10:
     time.sleep(0.2)
 check("a hang-up reaches the server (it stops generating)", os.path.exists(os.path.join(TMP, "hangup")))
 c, r = req("POST", "/v1/chat/completions", chat); body = r.read().decode(); c.close()
 check("the endpoint still answers after a hang-up", r.status == 200, r.status)
-t = time.time()
-while b.active and time.time() - t < 5:     # the hung-up stream's thread ends at its next write (the fake sends every 0.3 s)
+t = time.monotonic()
+while b.active and time.monotonic() - t < 5:     # the hung-up stream's thread ends at its next write (the fake sends every 0.3 s)
     time.sleep(0.1)
 check("no request is counted as running", b.active == 0, b.active)
 # N3: the earlier idle stage asks the plugin (in llama-server, the launcher's child) to give its cache's RAM back, once, and the server stays
 import moe_cache_ui as ui
 asked = []
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
-b.idle, b.release, b.released, b.last = 60, 0.5, False, time.time()
+b.idle, b.release, b.released, b.last = 60, 0.5, False, od._clock()      # the code under test's own clock
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
-t = time.time()
-while not asked and time.time() - t < 10:
+t = time.monotonic()
+while not asked and time.monotonic() - t < 10:
     time.sleep(0.1)
 time.sleep(1)
 check("idle release: the plugin is asked once, the server keeps running", asked == [4242] and b.state == "ready" and b.running(), (asked, b.state))
@@ -339,10 +339,10 @@ check("the file name with .gguf picks it too", "from fake-real" in body, body)
 res = {}
 def streamer():
     c, r = req("POST", "/v1/chat/completions", dict(chat, model="Fake-Model", stream=True, n=8))
-    res["events"] = r.read().decode().count("data: {"); res["end"] = time.time(); c.close()
+    res["events"] = r.read().decode().count("data: {"); res["end"] = time.monotonic(); c.close()
 th = threading.Thread(target=streamer); th.start()
 time.sleep(0.6)
-c, r = req("POST", "/v1/chat/completions", dict(chat, model="Other-Coder")); body = r.read().decode(); res["swap"] = time.time(); c.close()
+c, r = req("POST", "/v1/chat/completions", dict(chat, model="Other-Coder")); body = r.read().decode(); res["swap"] = time.monotonic(); c.close()
 th.join(30)
 check("a swap waits for the running stream: all 8 events arrive", res.get("events") == 8, res)
 check("and the other model answers after the stream ended", "from Other-Coder" in body and res.get("swap", 0) >= res.get("end", 1e18), (body, res))
@@ -436,24 +436,26 @@ check("connect opencode writes both models, the default selected", rc == 0 and l
       and oc["model"] == "moe-cache/Fake-Model" and not A.running() and not B.running(), oc.get("model"))
 srv.shutdown(); srv.server_close()
 
+# TEST-1827: this file measures every interval with time.monotonic(): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the 3 s fake dry run read 0.6 s.
+# (LAUNCHER-1829: the code under test now keeps its idle clock in time.monotonic() too, so every interval here, b.last in the N3 idle-release block included, is monotonic.)
 # 7: the port opens before the option check (a launcher dry run took 16 s on a Windows PC and the port was refused meanwhile); a request
 # sent at once waits in the backlog and is answered when the check is done
 PORT = free_port()
 code = ("import sys; sys.path.insert(0, sys.argv[1]); import moe_cache_on_demand as od; "
         "od.LAUNCHER = [sys.executable, '-c', 'import time; time.sleep(3)']; sys.exit(od.on_demand(sys.argv[2:]))")
-t0 = time.time()
+t0 = time.monotonic()
 p = subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT)],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      env=dict(os.environ, LLAMA_SERVER=sys.executable))      # any existing program: setup refuses a missing llama-server (A1)
 t_open = None
-while time.time() - t0 < 30 and p.poll() is None:
+while time.monotonic() - t0 < 30 and p.poll() is None:
     try:
-        socket.create_connection(("127.0.0.1", PORT), timeout=0.1).close(); t_open = time.time() - t0; break
+        socket.create_connection(("127.0.0.1", PORT), timeout=0.1).close(); t_open = time.monotonic() - t0; break
     except OSError:
         time.sleep(0.05)
 check("on-demand: the port accepts while the options are still checked (3 s fake dry run)", t_open is not None and t_open < 2.5, t_open)
 try:
-    st, body, _ = get("/health", key=None); t_ans = time.time() - t0
+    st, body, _ = get("/health", key=None); t_ans = time.monotonic() - t0
 except Exception as e:
     st, body, t_ans = None, str(e), None
 check("on-demand: a request sent at once is answered after the check", st == 200 and '"on_demand"' in body and t_ans and t_ans >= 2.5, (st, body, t_ans))
@@ -463,10 +465,10 @@ p.terminate(); p.wait(30)
 PORT = free_port()
 code = ("import sys; sys.path.insert(0, sys.argv[1]); import moe_cache_on_demand as od; "
         "od.LAUNCHER = [sys.executable, '-c', 'pass']; sys.exit(od.on_demand(sys.argv[2:]))")
-t0 = time.time()
+t0 = time.monotonic()
 r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT), "--remember-only"],
                    capture_output=True, text=True, timeout=60, env=dict(os.environ, LLAMA_SERVER=sys.executable))
-check("--remember-only: returns 0 at once, says it remembered the model", r.returncode == 0 and "remembered" in r.stdout and time.time() - t0 < 20, (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+check("--remember-only: returns 0 at once, says it remembered the model", r.returncode == 0 and "remembered" in r.stdout and time.monotonic() - t0 < 20, (r.returncode, r.stdout[-200:], r.stderr[-200:]))
 check("--remember-only: no listener was left on the port", not mc.port_busy(PORT))
 check("--remember-only: the port is remembered", (od.load_choice() or {}).get("port") == PORT, od.load_choice())
 r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--remember-only"], capture_output=True, text=True, timeout=60)
@@ -496,7 +498,7 @@ runpy.run_path("@FAKE@", run_name="__main__")
 '''.replace("@FAKE@", FAKE.replace("\\", "/")))
 rl = []
 bk2 = od.Backend(dict(choice), launcher=[sys.executable, RACE], idle_min=1, start_timeout=30, log=lambda m: rl.append(m))
-t0 = time.time()
+t0 = time.monotonic()
 try:
     port2 = bk2.ensure("race test")
     ok_race = bool(port2) and bk2.state == "ready"
@@ -548,7 +550,7 @@ th4 = threading.Thread(target=_ens, daemon=True); th4.start()
 for _ in range(100):
     if b4.state == "starting" and b4.p is not None: break
     time.sleep(0.1)
-t0 = time.time(); b4.stop("test"); dt4 = time.time() - t0
+t0 = time.monotonic(); b4.stop("test"); dt4 = time.monotonic() - t0
 th4.join(15)
 check("SERVER-836: stop() while a model loads returns within the 5 s lock wait (this fake server exits on SIGTERM at once, so the 15 s grace is not reached) and ends the load", dt4 < 10 and not th4.is_alive() and str(res4.get("r", "")).startswith("error") and b4.state == "idle", (round(dt4, 1), res4, b4.state))
 # a launcher that ignores SIGTERM during the load: killed after the grace on Linux, never on macOS (no parent-death signal: llama-server would be orphaned)
@@ -572,8 +574,8 @@ if os.name != "nt":
         for _ in range(100):
             if bs.state == "starting" and bs.p is not None: break
             time.sleep(0.1)
-        t_ready = time.time()
-        while time.time() - t_ready < 10 and not os.path.exists(ready):
+        t_ready = time.monotonic()
+        while time.monotonic() - t_ready < 10 and not os.path.exists(ready):
             time.sleep(0.05)                              # a stop() sent before the handler is installed is not ignored: wait for it (up to 10 s)
         pp = bs.p; real_plat = sys.platform; sys.platform = plat
         try: bs.stop("test")

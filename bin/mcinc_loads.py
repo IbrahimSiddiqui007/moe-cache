@@ -224,6 +224,28 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4, spec_gib_pe
         return None
 
 
+def _demand_plan_config(a, extra):
+    """The plan shape a demand record belongs to (planner/real_room.py demand_config): the model file's name, the context, the KV types and the -ub the plan
+    ASKS for (the user's own flags, else our defaults), read at the room stage, before the tuner moves anything: the start that learns and the start that
+    reuses must build the same tuple, so the launcher stashes it in REAL_ROOM and the load-time detection passes it to demand_learn instead of reading the
+    final command line (the tuner may trim -ub after the room, and the launcher's own trims follow the room, which is what is being learned). None when this
+    plan's shape is not known (no model: a test's bare namespace, a stage that plans without one)."""
+    try:
+        model = getattr(a, "model", None)
+        if not model:
+            return None
+        ctx = getattr(a, "ctx", None) or (65536 if getattr(a, "agent", False) else 8192)      # the same default the plan runs with
+        # the plan's own pick as far as it is known before the room: --fast / --approx safe ask for the 8-bit KV; a step-down forced by the room is not known yet
+        kv_default = "q8_0" if (getattr(a, "fast", None) or getattr(a, "approx_kv", False)) else "f16"
+        ctk = arg_after(extra or [], "-ctk", "--cache-type-k") or os.environ.get("LLAMA_ARG_CACHE_TYPE_K") or kv_default
+        ctv = arg_after(extra or [], "-ctv", "--cache-type-v") or os.environ.get("LLAMA_ARG_CACHE_TYPE_V") or kv_default
+        ub = getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)      # the user's -ub, else llama.cpp's own default
+        from real_room import demand_config
+        return demand_config(model, ctx, ctk, ctv, ub)
+    except Exception:
+        return None
+
+
 def room_by_driver(total, driver, others):
     """LAUNCHER-1649 (rule 8): llama-server's free figure minus the part of the other programs' use it does not already count, in MiB.
     The old rule took the others off only when the figure was at or above the card's size minus the others, and took the figure whole just under
@@ -238,24 +260,28 @@ def room_by_driver(total, driver, others):
     return driver - part
 
 
-def real_room_stage(a, g, machine):
+def real_room_stage(a, g, machine, extra=None):
     """LAUNCHER-1133 (Windows AMD / Intel, --vram not given; build's LAUNCHER-1131 WIP, pre-load half only): llama-server's free figure is the Vulkan budget; with the desktop on the card the
     process keeps only its dedicated share and the rest is paged silently (PC 2026-11-11, RX 9070 XT: 15.4 GiB "free", 13.1-13.5 GiB kept; q8_0 KV at 64k ran 18.5 tok/s against 27.8 with q4_0).
     Sets a.room_gib = the card's size minus the other programs' dedicated use minus a reserve when that is smaller than the driver's figure (the dense fit plans against it) and a.room_used_gib
-    (what the desk reserve counts as used). The counters unreadable: the driver's figure as before, said in one line. Never raises."""
+    (what the desk reserve counts as used). A learned ceiling of an earlier paging start, and the demand bracket of an earlier start of THIS plan shape (LAUNCHER-1839 part 2, planner/real_room.py
+    demand_room), can lower it further, each with its own start line. The counters unreadable: the driver's figure as before, said in one line. Never raises."""
     try:
         planner_path()
         from gguf_plan import others_dedicated_mib, real_room_mib, ROOM_RESERVE_MIB
         from real_room import _age_text
-        from real_room import room_ceiling_info, room_forget, enabled, NEAR_ROOM_MIB, OTHERS_MOVED_MIB, others_moved, const_label
+        from real_room import room_ceiling_info, room_forget, enabled, NEAR_ROOM_MIB, OTHERS_MOVED_MIB, others_moved, const_label, demand_room
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
+        REAL_ROOM["gpu_dev"] = g[0]          # the device id llama-server is placed on (Vulkan1 ...): the demand check counts only its buffers, not an iGPU's
         REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
         others = others_dedicated_mib(machine.gpu_process_text())
         how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
         learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
         if not learn:
             REAL_ROOM.pop("device")
+        if learn:
+            REAL_ROOM["demand_config"] = _demand_plan_config(a, extra)     # the plan shape a demand record belongs to; None when it is not known: nothing is learned or reused for it
         ci = room_ceiling_info(CACHE_DIR, g[1]) if learn else None
         ceil_ = ci[0] if ci else None                      # LAUNCHER-1131: what an earlier start of this GPU kept in dedicated memory when it paged
         if ceil_ and others is not None:
@@ -294,18 +320,42 @@ def real_room_stage(a, g, machine):
         why_ceil = bool(ceil_ and (room is None or ceil_ < room))
         if why_ceil:
             room = ceil_
+        # LAUNCHER-1839 part 2, the learned demand bracket (the detection that feeds it is built separately): an earlier start of this same plan shape on this
+        # card paged, so plan between what ran clean and what did not, never under the guard floor. One entry per GPU in the same gpu_room.json.
+        why_demand, demand_txt = False, None
+        if learn and room is not None and REAL_ROOM.get("demand_config"):
+            try:
+                dr = demand_room(CACHE_DIR, g[1], room, others, REAL_ROOM["demand_config"])
+                if dr:
+                    demand_txt = dr[1]
+                    if dr[0] < room:
+                        room = int(dr[0])
+                        why_demand = True
+                        REAL_ROOM["demand_room_mib"] = room     # the pre-load room this start planned with (the detection's demand_learn call takes it from here)
+            except Exception:
+                why_demand, demand_txt = False, None
         if room is None or room >= (driver - 256 if why_ceil else driver):
             return
         a.room_gib = room / 1024
         a.room_driver_mib = driver; a.room_total_mib = total; a.room_gpu = g          # LAUNCHER-1395 default: llama-server's own free figure and the card's size of THIS start
-        a.room_fresh = not why_ceil          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned ceiling
+        a.room_fresh = not (why_ceil or why_demand)          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned one
         if why_ceil:
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
+            if demand_txt:
+                say(demand_txt)          # the guard floor kept today's room; the line says so
+            return
+        if why_demand:
+            # critic F6: the pre-load room line (what the desktop holds) is still said, then the demand line that lowers it
+            say(f"moe-cache: GPU room: the card's room before learning is {(REAL_ROOM.get('room_mib') or room) / 1024:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+                f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth)")
+            say(demand_txt)             # the learned demand bracket's own line (it names today's room, the one the plan would otherwise take)
             return
         # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
         say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
             f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+        if demand_txt:
+            say(demand_txt)              # the guard floor kept today's room; the line says so
     except Exception:
         pass
 
@@ -351,7 +401,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
             a.vram_mib = g[2]          # the exact figure the list gave (L-D: the 6 GB stock-row cutoff is compared on it, not on the 2-decimal GiB text)
             say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (llama-server --list-devices; --vram GiB to override)")
             said_gpu = True
-            real_room_stage(a, g, machine)
+            real_room_stage(a, g, machine, extra)
             if REAL_ROOM.get("device"):
                 REAL_ROOM["ls"] = ls          # the llama-server binary a measurement belongs to (planner/real_room.py exe_ident)
             # (Vulkan's GPU allocations are charged to Windows commit on AMD / Intel drivers: commit_stage estimates the whole server after the plan; LAUNCHER-991
@@ -475,3 +525,77 @@ def parse_llama_ini(text):
         k, v = s.split("=", 1)
         out[sec][k.strip(" \t")] = re.split(r"[;#]", v, 1)[0].strip(" \t")
     return out
+
+
+# LAUNCHER-1792 follow-up (n1227fnmid, main 12-26): a measured win of more CPU expert layers under an FLOOR_UB_WINS entry, per model shape (gguf_plan.model_shape):
+# (shape, CPU layers above llama.cpp's own placement, record). Taken only where the entry's win holds, its extra layers cover it, the plan kept fewer layers, and the
+# layers are not yours; the re-plan must keep the same -ub and meet the floor, else the first plan stays.
+FLOOR_UB_LAYER_OFFSET = (
+    (("qwen4exp", 48, 2560, 512, 10), 3,
+     "Qwen3.8-Flash-Next at -ub 4096: our test PC (RX 9070 XT), 64k, 6-turn replay, drafting off, auto-tune off, alternated runs, 2 each: 45 CPU expert layers took 11.5 % less time "
+     "over the conversation than 44, with short-turn decode no slower (the screen before it: 10.7 %, and 46 decoded 2.4 % slower on the first turn)"),
+)
+
+
+def floor_layer_offset(pa):
+    """-> (layers above llama.cpp's own placement, record) for the planned model's shape, or None."""
+    sh = floor_model_shape(pa)
+    return next(((o, r) for s, o, r in FLOOR_UB_LAYER_OFFSET if sh == s), None)
+
+
+def floor_model_shape(pa):
+    """-> gguf_plan.model_shape of the planned model, None when unreadable."""
+    try:
+        planner_path()
+        from gguf_plan import model_shape
+        return model_shape(getattr(pa, "model", None))
+    except Exception:
+        return None
+
+
+def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
+    """LAUNCHER-1792 follow-up: where a plan that meets the floor runs a -ub by a measured win (FLOOR_UB_WINS) and its model shape has a measured layer offset
+    (FLOOR_UB_LAYER_OFFSET), the plan is made again with llama.cpp's CPU layers + that offset, the way the measured run was planned (a typed --n-cpu-moe).
+    -> (plan, verdict, notes) when that plan holds the same -ub and meets the floor, else None (the first plan stays, `a` as it was)."""
+    import copy
+    n_o, ub_o, _kv = v["ours"]
+    n_s = v["stock"][0]
+    pa = getattr(plan, "a", None) or a
+    off = floor_layer_offset(pa)
+    if not off:
+        return None
+    win_e = floor_ub_win(pa, ub_o)
+    if not win_e or n_o is None or n_s is None or n_o == 999 or ub_o is None or ub_o <= (v["stock"][1] or 0):
+        return None if not win_e else f"the measured layer offset for this model shape was not tried (layers {n_o} vs {n_s}, -ub {ub_o} vs {v['stock'][1]})"
+    if getattr(a0, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in x0):
+        return f"the measured layer offset for this model shape is not applied: the expert layers are set (--n-cpu-moe {getattr(a0, 'n_cpu_moe', None)})"
+    if getattr(a0, "exact", False):
+        return None
+    target = n_s + off[0]
+    if not (n_o < target <= n_s + win_e[2]):
+        return None if n_o >= target else f"the measured layer offset for this model shape ({target} CPU layers) is past the win's margin here"
+    keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+    extra[:] = x0
+    a.n_cpu_moe = str(target)          # as argparse gives it (a string; the PC plan check of 47dc810c failed on an int)
+    a.floor_offset = target
+    notes_t = []
+    saved = _TL.__dict__.get("notes")
+    _TL.notes = [notes_t]
+    _TL.quiet = getattr(_TL, "quiet", 0) + 1
+    err = None
+    try:
+        plan_t = _loop_switch_plan(a, extra, argv, machine, notes_t, _TL.quiet)
+        v_t = _floor_compare(a0, x0, plan_t, twin)
+    except Exception as e:
+        plan_t, v_t, err = None, None, f"{type(e).__name__}: {e}"
+    finally:
+        _TL.quiet -= 1; _TL.notes = saved
+    if plan_t is None or not v_t["ok"] or v_t["ours"][0] != target or v_t["ours"][1] != ub_o:
+        a.__dict__.clear(); a.__dict__.update(keep_a)
+        extra[:] = keep_x
+        return (f"the measured layer offset for this model shape ({target} CPU layers at -ub {ub_o}) was not taken: " +
+                (f"its plan failed ({err})" if err else f"its plan came out at {v_t['ours'][0]} layers, -ub {v_t['ours'][1]}" + ("" if v_t["ok"] else ", below the floor")))
+    v_t["notes"].append(f"{target} CPU layers where the first plan kept {n_o}: a measured win at -ub {ub_o} for this model shape ({off[1]})")
+    v_t["first"] = v["ours"]
+    return plan_t, v_t, notes_t
