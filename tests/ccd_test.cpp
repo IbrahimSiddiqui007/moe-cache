@@ -437,6 +437,26 @@ int main() {
         CHECK(out[0] == ref[0] && out[1] == ref[1]);              // no homes = exactly pin_tasks
     }
 
+    // ENGINE-1873 P4: hot / shared lists, visit order, guard
+    {
+        std::vector<char> mem((size_t) 64 << 20);
+        auto mat = [&](int e) { return (const void *) (mem.data() + (size_t) e * (256 << 10)); };
+        const std::vector<int> hm = { -1, 1, 0, 5, -1, 1 };
+        pin_tasks_hotcold(6, 2, [&](int i) { return mat(i); }, [&](int i) { return hm[(size_t) i]; }, out);
+        CHECK((out[0] == std::vector<int>{ 2 }) && (out[1] == std::vector<int>{ 1, 5 }));
+        std::vector<int> got = out[2];
+        got.insert(got.end(), out[3].begin(), out[3].end());
+        std::sort(got.begin(), got.end());
+        CHECK((got == std::vector<int>{ 0, 3, 4 }));
+        for (int i : { 0, 3, 4 }) { CHECK(std::find(out[2 + home_group(mat(i), 2)].begin(), out[2 + home_group(mat(i), 2)].end(), i) != out[2 + home_group(mat(i), 2)].end()); }
+        // order: off = groups h, h+1, ...; on = own hot, own shared, others' shared, others' hot
+        CHECK(list_at(false, 3, 1, 0) == 1 && list_at(false, 3, 1, 1) == 2 && list_at(false, 3, 1, 2) == 0 && list_at(false, 3, 1, 3) == -1);
+        std::vector<int> ord;
+        for (int k = 0; list_at(true, 3, 1, k) >= 0; k++) { ord.push_back(list_at(true, 3, 1, k)); }
+        CHECK((ord == std::vector<int>{ 1, 4, 5, 3, 2, 0 }));
+        CHECK(!steal_hot_ok(16, 8) && steal_hot_ok(17, 8) && !steal_hot_ok(2, 0) && steal_hot_ok(3, 0));
+    }
+
     // MOE_CACHE_CCD_SPLIT words
     CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
     CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);

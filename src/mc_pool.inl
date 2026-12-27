@@ -110,6 +110,10 @@ struct exec_job_t {
     const int * gtask[mcccd::MAXG] = {};   // per group: indices into tasks
     int      gtotal[mcccd::MAXG] = {};     // per group: chunks
     struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
+    // ENGINE-1873 P4: lists 0..ng-1 = each group's hot tasks (own threads only), ng..2ng-1 = its shared ones; steal_hot = the guard opened (once per op)
+    bool     nosteal = false;
+    int      gthreads[mcccd::MAXG] = {};
+    alignas(64) std::atomic<bool> steal_hot{false};
 };
 
 inline uint64_t exec_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -135,6 +139,7 @@ struct exec_pool_t {
     mcccd::plan_t ccd;                              // DECODE-923: empty unless the CCD split is on (then thread 0 = the caller, thread i = worker i - 1)
     // ENGINE-1873 P3b (MOE_CACHE_L3_HOT, default off): this pool's hot set. Only the caller thread touches it (task build and after each op), never a worker
     bool l3hot_on = false;
+    bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
     mcl3hot::hot_t l3hot;
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
@@ -156,15 +161,26 @@ struct exec_pool_t {
             pool->n_wake++;
         }
         const int ng = j->ngroups;
-        int g = ng ? home % ng : 0, g_empty = 0;       // DECODE-923: own group first, then help the others (a late expert must not leave a CCD idle)
+        const int hg = ng ? home % ng : 0;
+        int g = ng ? mcccd::list_at(j->nosteal, ng, hg, 0) : 0, g_empty = 0;   // DECODE-923: own group first, then help the others (a late expert must not leave a CCD idle)
         for (;;) {
-            std::atomic<int> & counter = ng ? j->gnext[g].v : j->next;
-            const int limit = ng ? j->gtotal[g] : j->total;
-            const int c0 = counter.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
+            if (ng && j->nosteal && g < ng && g != hg && !j->steal_hot.load(std::memory_order_relaxed)) {
+                // ENGINE-1873 P4: another group's hot list: only when that group is far behind (the guard), then open for the rest of this op
+                if (mcccd::steal_hot_ok(j->gtotal[g] - j->gnext[g].v.load(std::memory_order_relaxed), j->gthreads[g])) {
+                    j->steal_hot.store(true, std::memory_order_relaxed);
+                } else {
+                    const int nx = mcccd::list_at(true, ng, hg, ++g_empty);
+                    if (nx >= 0) { g = nx; continue; }
+                    g = -1;     // nothing left this thread may take
+                }
+            }
+            std::atomic<int> & counter = ng ? j->gnext[g < 0 ? 0 : g].v : j->next;
+            const int limit = ng ? (g < 0 ? 0 : j->gtotal[g]) : j->total;
+            const int c0 = g < 0 ? limit : counter.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
             if (c0 >= limit) {
-                if (ng && ++g_empty < ng) {
-                    g = (g + 1) % ng;
-                    continue;
+                if (ng && g >= 0) {
+                    const int nx = mcccd::list_at(j->nosteal, ng, hg, ++g_empty);
+                    if (nx >= 0) { g = nx; continue; }
                 }
                 if (fin) {
                     j->done.fetch_add(fin, std::memory_order_release);
@@ -178,7 +194,7 @@ struct exec_pool_t {
                 return;
             }
             const int c1 = std::min(c0 + claim_n, limit);
-            if (ng && g_empty && pool) {
+            if (ng && g_empty >= (j->nosteal ? 2 : 1) && pool) {
                 pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
             }
             int ti_idx = c0 / j->nch;
@@ -407,7 +423,12 @@ struct exec_pool_t {
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
-            if (ccd.pin_experts) {
+            j->nosteal = l3hot_on && l3_nosteal && ccd.pin_experts && 2 * j->ngroups <= mcccd::MAXG;
+            j->steal_hot.store(false, std::memory_order_relaxed);
+            if (j->nosteal) {      // ENGINE-1873 P4: hot lists (own threads) and shared lists per group
+                mcccd::pin_tasks_hotcold(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);
+                for (int g = 0; g < j->ngroups; g++) { j->gthreads[g] = ccd.threads[(size_t) g]; }
+            } else if (ccd.pin_experts) {
                 if (l3hot_on) {      // ENGINE-1873 P3b: hot experts on the group the hot set gave them (off: the same call as before)
                     mcccd::pin_tasks_home(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);
                 } else {
@@ -416,7 +437,7 @@ struct exec_pool_t {
             } else {
                 mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
             }
-            for (int g = 0; g < j->ngroups; g++) {
+            for (int g = 0; g < (j->nosteal ? 2 : 1) * j->ngroups; g++) {
                 j->gtask[g] = gtasks[slot][g].data();
                 j->gtotal[g] = (int) gtasks[slot][g].size() * j->nch;
                 j->gnext[g].v.store(0, std::memory_order_relaxed);

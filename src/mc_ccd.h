@@ -337,6 +337,31 @@ inline void pin_tasks_home(int n_tasks, int ng, F addr, H home, std::vector<int>
     }
 }
 
+// ENGINE-1873 P4 (MOE_CACHE_L3_NOSTEAL, on under MOE_CACHE_L3_HOT): out[g] = the hot tasks of group g (only its own threads take them),
+// out[ng + g] = its other tasks (by address, shared). ng <= MAXG / 2.
+template <class F, class H>
+inline void pin_tasks_hotcold(int n_tasks, int ng, F addr, H home, std::vector<int> * out) {
+    for (int g = 0; g < 2 * ng; g++) { out[g].clear(); }
+    for (int i = 0; i < n_tasks; i++) {
+        const int h = home(i);
+        if (h >= 0 && h < ng) { out[h].push_back(i); } else { out[ng + home_group(addr(i), ng)].push_back(i); }
+    }
+}
+
+// P4 guard (review F7): a thread with nothing else left may take another group's hot chunks only when that group is far behind: more than two
+// chunks per home thread still unclaimed (relative progress, so a big-budget group with more hot work is not "behind" by count alone)
+inline bool steal_hot_ok(int remaining_chunks, int home_threads) { return remaining_chunks > 2 * std::max(1, home_threads); }
+
+// the order a thread of group h (of ng) visits the lists. Off (nosteal false): groups h, h+1, ... (as DECODE-923). On: own hot, own cold,
+// the others' cold, then the others' hot (guarded). -1 past the end.
+inline int list_at(bool nosteal, int ng, int h, int k) {
+    if (!nosteal) { return k < ng ? (h + k) % ng : -1; }
+    if (k == 0) { return h; }
+    if (k <= ng) { return ng + (h + k - 1) % ng; }
+    if (k < 2 * ng) { return (h + (k - ng)) % ng; }
+    return -1;
+}
+
 // MOE_CACHE_CCD_SPLIT: 0 = off (one shared counter, today's placement), 1 = split by load (DECODE-923), 2 = pinned (ENGINE-1767).
 // "pinned" / "pin" = 2, "split" / "load" = 1, otherwise the usual switch words (mc_env.h): on = 2 (the faster one), off = 0; unset or blank = def.
 enum { SPLIT_OFF = 0, SPLIT_LOAD = 1, SPLIT_PINNED = 2 };

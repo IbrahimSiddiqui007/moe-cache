@@ -286,8 +286,11 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         for (const auto & tp : s.tensors) { ne = std::max(ne, (int) tp->n_expert); }
                         s.pool->l3hot.init((int) s.tensors.size(), ne);
                         s.pool->l3hot_on = true;
+                        s.pool->l3_nosteal = mcenv::env_flag("MOE_CACHE_L3_NOSTEAL", true);   // ENGINE-1873 P4
                         fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
-                                        "each, %s%s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
+                                        "each, %s%s; %s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
+                                s.pool->l3_nosteal ? "other groups take a hot expert's rows only when its group is far behind (MOE_CACHE_L3_NOSTEAL=0: always)"
+                                                   : "MOE_CACHE_L3_NOSTEAL=0: any group takes hot rows",
                                 bad ? " (MOE_CACHE_L3_BUDGET_FRAC not a number: 0.80 used)" : "");
                     }
                 }
