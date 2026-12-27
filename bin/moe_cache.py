@@ -4962,6 +4962,9 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     a.margin_locked = True          # critic-fable-1 L3: its own flag, so the auto-tune result is not filed under the 128k dense spill rule
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"
+    if learned:          # critic 0f0063ff N1: say what the learned room changed
+        say(f"moe-cache: dense spill margin: the GPU room was learned from an earlier start of this model, context and KV that spilled"
+            + (f", so the {DENSE_MARGIN_MAX_OVER_GIB} GiB measured-range limit does not apply ({fit['over_gib']:.1f} GiB over)" if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB else ""), err=True)
     say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
         f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         f"On our test PC, two separate tests with different arms (not comparable with each other; both drafting off): (A) AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "

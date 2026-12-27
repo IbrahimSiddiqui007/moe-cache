@@ -129,7 +129,10 @@ BUF_DENSE = ["load_tensors: offloaded 62/66 layers to GPU",
              "init_rotation:    Vulkan1 rotation buffer size =     3.98 MiB",      # not a kind the buffer parser reads (4 MiB): not in the sum
              "sched_reserve:    Vulkan1 compute buffer size =   277.75 MiB",
              "sched_reserve: Vulkan_Host compute buffer size =   134.49 MiB"]
-DMDL = os.path.join(TMP, "Qwen3.8-27B-UD-IQ4_XS.gguf")     # no such file: no expert layout, the dense fallback sizes the layer
+DMDL = os.path.join(TMP, "Qwen3.8-27B-UD-IQ4_XS.gguf")     # no such file: model_layout is faked per case below
+_real_layout = gp.model_layout
+DENSE_LAY = {"n_layers": 66, "expert_bytes_per_layer": 0, "other_bytes": 0, "table_bytes": 0, "total_bytes": 13 * 2**30, "mtp_blocks": 1}
+gp.model_layout = lambda path: dict(DENSE_LAY) if path == DMDL else _real_layout(path)
 DCMD = ["llama-server", "-m", DMDL, "-c", "65536", "--port", "8080"]
 DCFG = rr.demand_config(DMDL, 65536, "q8_0", "q8_0", 512)
 dd = os.path.join(TMP, "dense")
@@ -141,6 +144,16 @@ bd = dem(dd).get("bad") or {}
 check(bd.get("demand") == 14922 and bd.get("layer") == round(12042.66 / 62) and bd.get("spilled") == 2600, f"the dense bad record: the ask, one GPU layer (194 MiB), the shortfall ({bd})")
 r = rr.demand_room(dd, DEV, 13998, 1127, DCFG)
 check(r is not None and r[0] == 13998 - round(12042.66 / 62), f"the next dense start of this shape plans one GPU layer under it ({r and r[0]})")
+def _lay_raise(path):
+    raise ValueError("bad header")
+for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
+                        ("a header that reads no layers", lambda path: {"n_layers": 0, "expert_bytes_per_layer": 0}, BUF_DENSE),
+                        ("a dense model on two GPUs ('offloaded' counts both)", lambda path: dict(DENSE_LAY), BUF_DENSE + ["load_tensors:      Vulkan0 model buffer size =  2000.00 MiB"])):
+    gp.model_layout = lambda path, f=fake: f(path) if path == DMDL else _real_layout(path)
+    dx = os.path.join(TMP, "dense_no_" + str(abs(hash(what)) % 10**6))
+    said, st = watch(dx, 12321.3, buf, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
+    check(dem(dx) == {} and not any("plans a smaller GPU room" in x for x in said), f"{what}: no dense record, the warning says nothing is learned")
+gp.model_layout = _real_layout
 
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")
