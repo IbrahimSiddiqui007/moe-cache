@@ -90,6 +90,9 @@ try:
     check(n_ == 19 and abs(g_ - 19 * 150 / 1024) < 1e-9, f"the learned count before the command: 19 layers, {19 * 150 / 1024:.2f} GiB ({n_}, {g_:.2f})")
     check(mc.learned_ffn_ram(a, "m.gguf", extra=["-ngl", "40"]) == (0, 0.0) and mc.learned_ffn_ram(types.SimpleNamespace(no_ffn_ram=True, dense_ffn_k=19), "m.gguf") == (0, 0.0),
           "your -ngl or --no-ffn-ram: the count is not applied, nothing is subtracted")
+    check(mc.learned_ffn_ram(types.SimpleNamespace(dense_ffn_k=19, no_auto_fit=True, auto_fit=False), "m.gguf") == (0, 0.0)
+          and mc.learned_ffn_ram(types.SimpleNamespace(dense_ffn_k=19, cpu_only=True), "m.gguf") == (0, 0.0),
+          "critic 3b9e22a9 N1: --no-auto-fit or CPU-only: command_stage applies no -ot, so nothing is subtracted")
     n_, g_ = mc.learned_ffn_ram(types.SimpleNamespace(), "m.gguf", cmd=["llama-server", "-ngl", "99", "-ot", ot])
     check(n_ == 19, f"from the -ot in the command: 19 blocks ({n_})")
     real_pair, real_entry = mc.dense_gpu_fit_pair, mc.kv_fit_entry

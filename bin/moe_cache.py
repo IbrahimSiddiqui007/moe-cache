@@ -1923,7 +1923,8 @@ def learned_ffn_ram(a, model, cmd=None, extra=()):
             off = [int(x) for x in m.group(1).split("|")] if m else []
         else:
             k = getattr(a, "dense_ffn_k", None)
-            if k and not getattr(a, "no_ffn_ram", False) and not any(x in ("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers") or str(x).startswith(("--override-tensor=", "--n-gpu-layers=", "--gpu-layers=")) for x in extra):
+            applies = not getattr(a, "cpu_only", False) and (getattr(a, "auto_fit", False) or not getattr(a, "no_auto_fit", False))      # command_stage's own gate (critic 3b9e22a9 N1)
+            if k and applies and not getattr(a, "no_ffn_ram", False) and not any(x in ("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers") or str(x).startswith(("--override-tensor=", "--n-gpu-layers=", "--gpu-layers=")) for x in extra):
                 off = main[-int(k):]
         return len(off), sum(ffn.get(b, 0) for b in off) / 2**30
     except Exception:
