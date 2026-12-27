@@ -178,7 +178,10 @@ if os.name != "nt" and "--no-symlink" not in sys.argv:
         r = subprocess.run([sys.executable, link, "--version"], capture_output=True, text=True, timeout=120)
         if r.returncode != 0 or not r.stdout.strip():
             bad.append(f"a launcher started through a file symlink with one include: rc {r.returncode}, {(r.stderr or '').strip()[-200:]!r}")
-# CLEANUP-1709: the split modules follow the same rules: every mcmod_ include belongs to one module (its header), is used once, stays under
+# CLEANUP-1709: a module keeps its docstring, imports, the two loader lines and its __main__ block; moe_cache_on_demand.py also keeps its last function
+# on_demand() (the file ends without the two blank lines a cut needs). inspect.getsource of a CLASS defined in an include fails (OSError); functions work
+# (co_filename is the include's real path), and nothing calls getsource on a class of these modules (critic N1, N4 on 495f88be).
+# The split modules follow the same rules: every mcmod_ include belongs to one module (its header), is used once, stays under
 # INC_MAX, has no docstring, imports neither its module nor another include, has no __main__ test; the module stays under MOD_CEILING; its spliced
 # text compiles; --module-splice-equal MOD OLD checks a pure move of one module.
 MOD_CEILING = 1000
