@@ -223,8 +223,7 @@ for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join
 # CLEANUP-1709: every launcher module in bin/ stays under MOD_CEILING lines. EXEMPT is for data, not code (main 12-27); PENDING lists the modules whose
 # split is still to land, each with its row: the list only shrinks, and a module over the ceiling that is in neither list fails.
 EXEMPT = {"moe_cache_ingest_calib": "a data file: one string constant (the imatrix calibration text), no statement to split at (main 12-27)"}
-PENDING = {"moe_cache_ui": "CLEANUP-1736 (codebase-cleanup-1)", "moe_cache_bench": "CLEANUP-1736 (codebase-cleanup-1)",
-           "moe_cache_ingest": "CLEANUP-1709 P2, after LAUNCHER-1858"}
+PENDING = {"moe_cache_ui": "CLEANUP-1736 (codebase-cleanup-1)", "moe_cache_bench": "CLEANUP-1736 (codebase-cleanup-1)"}
 for p in sorted(glob.glob(os.path.join(L.BIN, "*.py"))):
     stem = os.path.basename(p)[:-3]
     if stem == "moe_cache" or stem.startswith(("mcinc_", "mcmod_")):
