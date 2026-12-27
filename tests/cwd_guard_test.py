@@ -54,29 +54,29 @@ with tempfile.TemporaryDirectory() as root:
         check(True, "refuse_cwd_backends lets the kit folder through")
 
 # R2: a bare name is looked up on the PATH, not exempted; not found = not exempt. R3: a symlinked server file is exempt in its real folder
-    real_dir = folder(root, "real", ["llama-diffusion-cli", "libggml-cpu-x64.so"])
-    other = folder(root, "other", ["libggml-cpu-x64.so"])
-    WIN = os.name == "nt"
-    CLI = "llama-diffusion-cli" + (".exe" if WIN else "")       # shutil.which finds an extensionless file only on POSIX
-    pathdir = folder(root, "pathdir", [CLI, "libggml-cpu-x64.so" if not WIN else "ggml-cpu-x64.dll"])
-    old_path = os.environ.get("PATH", "")
-    os.chmod(os.path.join(pathdir, CLI), 0o755)
-    os.environ["PATH"] = pathdir + os.pathsep + old_path
-    try:
-        check(g.cwd_backend_libs("llama-diffusion-cli", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name found on the PATH is NOT exempt in a folder that holds a backend (the old code exempted every bare name)")
-        check(g.cwd_backend_libs("llama-diffusion-cli", pathdir, windows=WIN) == [], "R2: a bare name found on the PATH, cwd = the folder it was found in (which holds a backend file): exempt")
-        check(g.cwd_backend_libs("no-such-program-xyz", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name that cannot be found is not exempt")
-    finally:
-        os.environ["PATH"] = old_path
-    link = os.path.join(folder(root, "binlink", []), "llama-server")
-    try:
-        os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
-    except OSError:
-        link = None        # Windows without the symlink privilege
-        print("skip the symlink rows (no privilege)")
-    if link:
-        check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
-        check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
+        real_dir = folder(root, "real", ["llama-diffusion-cli", "libggml-cpu-x64.so"])
+        other = folder(root, "other", ["libggml-cpu-x64.so"])
+        WIN = os.name == "nt"
+        CLI = "llama-diffusion-cli" + (".exe" if WIN else "")       # shutil.which finds an extensionless file only on POSIX
+        pathdir = folder(root, "pathdir", [CLI, "libggml-cpu-x64.so" if not WIN else "ggml-cpu-x64.dll"])
+        old_path = os.environ.get("PATH", "")
+        os.chmod(os.path.join(pathdir, CLI), 0o755)
+        os.environ["PATH"] = pathdir + os.pathsep + old_path
+        try:
+            check(g.cwd_backend_libs("llama-diffusion-cli", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name found on the PATH is NOT exempt in a folder that holds a backend (the old code exempted every bare name)")
+            check(g.cwd_backend_libs("llama-diffusion-cli", pathdir, windows=WIN) == [], "R2: a bare name found on the PATH, cwd = the folder it was found in (which holds a backend file): exempt")
+            check(g.cwd_backend_libs("no-such-program-xyz", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name that cannot be found is not exempt")
+        finally:
+            os.environ["PATH"] = old_path
+        link = os.path.join(folder(root, "binlink", []), "llama-server")
+        try:
+            os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
+        except OSError:
+            link = None        # Windows without the symlink privilege
+            print("skip the symlink rows (no privilege)")
+        if link:
+            check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
+            check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
         os.environ["PATH"] = pathdir + os.pathsep + old_path
         try:
             check(os.path.realpath(g.tool_dir("llama-diffusion-cli")) == os.path.realpath(pathdir), "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
