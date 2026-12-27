@@ -1,6 +1,6 @@
 // CACHE-1874 P1: src/mc_forecast.h (Mode A expert forecaster). Built and run by tools/run_quick_tests.sh (CPP_TESTS) and windows.yml.
 // (1) age bins; (2) parity with the Python reference (tools/bench_forecaster_replay.py ModeA, --co-topk -1 --prior uniform --sgd-sample 0)
-// on a fixed synthetic routing sequence (golden values printed by that Python model, 2026-12-28); (3) same input = same output (sampled mode);
+// on a fixed synthetic routing sequence (golden values of layer 1, the last one observed, printed by that Python model, 2026-12-28); (3) same input = same output (sampled mode);
 // (4) it learns: an expert used every step gets a high P(within H), one never used a low one; (5) cost per token at Flash-Next's shape
 // (45 layers x 512 experts, 10 used), printed; the assert is loose (a slow CI runner must not fail it), the figure is the one to read.
 #include "mc_forecast.h"
@@ -44,12 +44,12 @@ int main() {
         fc.init(2, 16, 24);
         fc.sgd_sample = 0;
         synthetic(fc, 2, 300);
-        const float pH[16] = { 0.845323f, 0.845326f, 0.845198f, 0.881371f, 0.084457f, 0.084457f, 0.890240f, 0.084457f, 0.084457f, 0.084457f, 0.084457f, 0.885858f, 0.084457f, 0.084457f, 0.084457f, 0.850822f };
-        const float p1[16] = { 0.398215f, 0.398220f, 0.396354f, 0.307342f, 0.045528f, 0.045528f, 0.328478f, 0.045528f, 0.045528f, 0.045528f, 0.045528f, 0.317763f, 0.045528f, 0.045528f, 0.045528f, 0.408015f };
+        const float pH[16] = { 0.845569f, 0.845572f, 0.845442f, 0.881578f, 0.890445f, 0.084321f, 0.084321f, 0.084321f, 0.084321f, 0.886064f, 0.084321f, 0.084321f, 0.084321f, 0.851066f, 0.084321f, 0.084321f };
+        const float p1[16] = { 0.398371f, 0.398376f, 0.396504f, 0.307376f, 0.328537f, 0.045461f, 0.045461f, 0.045461f, 0.045461f, 0.317808f, 0.045461f, 0.045461f, 0.045461f, 0.408179f, 0.045461f, 0.045461f };
         double worst = 0;
         for (int e = 0; e < 16; e++) {
-            worst = std::fmax(worst, std::fabs(fc.p_within_h(0, e) - pH[e]));
-            worst = std::fmax(worst, std::fabs(fc.p_next(0, e) - p1[e]));
+            worst = std::fmax(worst, std::fabs(fc.p_within_h(1, e) - pH[e]));
+            worst = std::fmax(worst, std::fabs(fc.p_next(1, e) - p1[e]));
         }
         std::printf("forecast_test: parity with the Python model: worst difference %.2e (float vs double)\n", worst);
         CHECK(worst < 2e-3);
@@ -80,10 +80,11 @@ int main() {
         CHECK(fc.p_next(0, 0) > fc.p_next(0, 1));
     }
 
-    // (5) cost at Flash-Next's shape
-    {
+    // (5) cost at Flash-Next's shape, for a training row every 1 / 4 / 16 / 32 / 64 steps of a layer
+    for (int every : { 1, 4, 16, 32, 64 }) {
         const int L = 45, E = 512, K = 10, T = 300;
         mcfc::mode_a fc;
+        fc.train_every = every;
         fc.init(L, E, 35);
         lcg_x = 99;
         std::vector<int32_t> ids(K);
@@ -95,7 +96,8 @@ int main() {
             }
         }
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / T;
-        std::printf("forecast_test: cost %.1f us per token (45 layers x 512 experts, 10 used, H 35, sampled SGD); budget 5 us%s\n", us, us > 5.0 ? ": OVER BUDGET (P1 redesign pending)" : "");
+        std::printf("forecast_test: cost %.1f us per token (45 layers x 512 experts, 10 used, H 35, sampled SGD, a row every %d steps); budget 5 us%s\n",
+                    us, every, us > 5.0 ? ": OVER BUDGET" : "");
         CHECK(us < 5000.0);
     }
 
