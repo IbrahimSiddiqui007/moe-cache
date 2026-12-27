@@ -153,6 +153,19 @@ grep -q 'pick = bad\[mode\] ? 0 : mode;' "$P118" || fail "0118: a forced kernel 
 grep -q 'med\[0\] \* 1.05 <= med\[best\]' "$P118" || fail "0118: the 5 % rule (AVX2 kept only when at least 5 % faster) is missing"
 for T in K512_MXFP4 K512_Q4_K K512_Q6_K K512_IQ4_XS; do grep -q "^+    K512_DISPATCH($T," "$P118" || fail "0118: $T not wired into its vec_dot"; done
 grep -q 'k512_note_unavailable();' "$P118" || fail "0118: builds without the kernels must say so when GGML_K_AVX512 asks for them"
+# ENGINE-1876 (Codex #7): every worker thread calls k512_note_unavailable on its first dot products: an atomic once flag, never a plain static int
+! grep -q '^+    static int done = 0;' "$P118" || fail "0118: k512_note_unavailable must not use a plain static flag (a data race between worker threads)"
+grep -q '^+    if (K512_NOTE_DONE() || !K512_NOTE_CLAIM()) return;' "$P118" || fail "0118: k512_note_unavailable claims its one line with an atomic compare-exchange"
+grep -q '^+#define K512_NOTE_CLAIM()   (_InterlockedCompareExchange(&k512_note_done, 1, 0) == 0)' "$P118" && grep -q '^+#define K512_NOTE_CLAIM()   __extension__ ({ int k512_note_exp = 0; __atomic_compare_exchange_n(&k512_note_done' "$P118" || fail "0118: the claim exists for MSVC and for gcc / clang"
+# ENGINE-1876 (Codex #13): the QSA warn-once flags are shared by every context: atomic exchanges, never plain static bools
+! grep -q '^+ *static bool \(warned\|said\) = false;' "$P114" || fail "0114: a plain static bool warn-once flag races between contexts"
+[ "$(grep -c '^+ *static std::atomic<bool> \(warned\|said\){false};' "$P114")" = 2 ] || fail "0114: both warn-once flags (unmirrored cell, bad LLAMA_QSA) are std::atomic<bool>"
+[ "$(grep -c '\.exchange(true, std::memory_order_relaxed)) {' "$P114")" = 2 ] || fail "0114: each warning is claimed by one exchange"
+# ENGINE-1876 (Codex #17): the QSA block width is bounded at load; the derived row-list width is checked
+P113="$HERE/patches/llama.cpp/0113-qwen35-sparse-indexer-load.patch"
+grep -q '^+        constexpr uint32_t qsa_max_kpool = 128;' "$P113" && grep -q '^+        if (hparams.indexer_kpool > qsa_max_kpool || hparams.indexer_top_k > qsa_max_top_k) {' "$P113" || fail "0113: the compress ratio and top-k are capped at load"
+grep -q 'QSA supports a compress ratio up to %u and a top-k up to %u' "$P113" || fail "0113: an unsupported block width is a model-load error that says the limit"
+grep -q '^+    GGML_ASSERT(n_sel64 <= (uint64_t) INT32_MAX' "$P114" || fail "0114: the row-list width is computed in 64 bits and checked"
 # DECODE-1345 (0115): device-to-host input reads of a host split are queued and waited for once per split, behind GGML_SCHED_BATCH_READS (default off)
 P115="$HERE/patches/llama.cpp/0115-sched-batch-host-reads.patch"
 [ -f "$P115" ] || fail "0115 patch missing"

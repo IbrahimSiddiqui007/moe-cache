@@ -1290,8 +1290,9 @@ def _counters_text_ps(pid=None, timeout=8):
 
 
 def _luid(path):
-    m = re.search(r"luid_(0x[0-9a-f]+_0x[0-9a-f]+)", path)
-    return m.group(1) if m else None
+    """The LUID of a counter instance name, always as '0x%08x_0x%08x' (luid_key_text's form: 'luid_0x0_0x1' and 'luid_0x00000000_0x00000001' are one adapter)."""
+    m = re.search(r"luid_0x([0-9a-f]+)_0x([0-9a-f]+)", path.lower())
+    return luid_key_text((int(m.group(1), 16), int(m.group(2), 16))) if m else None
 
 
 def others_dedicated_mib(text, exclude_pid=None, luid=None):

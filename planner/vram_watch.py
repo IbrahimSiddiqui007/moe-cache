@@ -251,10 +251,11 @@ def resolve_luid(name, total_mib=None, adapters=None, counters=None):
 
 def sum_items(items, pid, luid=None):
     """[(instance, bytes)] of one per-process counter -> MiB for this pid (on the given LUID when known), None when no instance matched (F-8: tested on recorded names)."""
-    key, lk, tot, got = f"pid_{int(pid)}_", luid_text(luid), 0.0, False
+    key, lk, tot, got = f"pid_{int(pid)}_", (tuple(int(x) & 0xFFFFFFFF for x in luid) if luid else None), 0.0, False
     for inst, v in items or []:
         s = (inst or "").lower()
-        if key not in s or v is None or (lk and lk not in s):
+        m = re.search(r"luid_0x([0-9a-f]+)_0x([0-9a-f]+)", s)
+        if key not in s or v is None or (lk and (not m or (int(m.group(1), 16), int(m.group(2), 16)) != lk)):      # the LUID compared as numbers (0x0 = 0x00000000)
             continue
         tot += float(v); got = True
     return tot / 1048576 if got else None
