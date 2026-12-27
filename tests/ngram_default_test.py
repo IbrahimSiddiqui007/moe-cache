@@ -195,7 +195,7 @@ for arg in ("--spec-draft-n-max", "--draft-max", "--draft", "--lookup-cache-stat
     check(arg.split("=", 1)[0] in mc.ngram_user_tuning(["-c", "8192", arg, "4"]), f"LAUNCHER-1855: {arg} is listed as your tuning flag")
 check(mc.ngram_user_tuning(["--spec-type", "ngram-simple", "--spec-ngram-simple-size-m", "16"]) == ["--spec-ngram-simple-size-m"], "LAUNCHER-1855: --spec-type is not a tuning flag")
 check(mc.ngram_user_spec(["-c", "8192", "-fa", "on"]) is None, "no speculation arguments: None")
-for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_HFD_REPO", "LLAMA_ARG_SPEC_DEFAULT"):
+for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", "LLAMA_ARG_MODEL_DRAFT"):
     check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is not None, f"user spec detected: {k}")
 for k in ("LLAMA_ARG_DRAFT_MAX", "LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_LOOKUP_CACHE_STATIC"):
     check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is None, f"LAUNCHER-1855: tuning variable {k} is not your own speculation")
@@ -218,7 +218,11 @@ with tempfile.TemporaryDirectory() as _d:
 _t = mc.ngram_user_tuning(["--spec-ngram-simple-size-m", "16"])
 mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": mc.ngram_user_spec(["--spec-ngram-simple-size-m", "16"], {}), "user_tuning": _t})
-check(on and "--spec-ngram-simple-size-m passes through" in why and "--spec-type wins" not in why, f"LAUNCHER-1855: --ngram + a tuning flag: n-gram on, the flag named ({why[-120:]})")
+check(on and "your --spec-ngram-simple-size-m tunes it" in why and "--spec-type wins" not in why, f"LAUNCHER-1855: --ngram + a tuning flag: n-gram on, the flag named ({why[-120:]})")
+on, why, say = mc.ngram_decide(True, {**base, "user_tuning": mc.ngram_user_tuning(["-td", "4", "--spec-draft-p-min", "0.5"])})
+check(on and "tunes it" not in why and "-td, --spec-draft-p-min pass through but do nothing for ngram-simple" in why, f"LAUNCHER-1855 (critic F1): flags ngram-simple does not read are not said to tune it ({why[-140:]})")
+on, why, say = mc.ngram_decide(True, {**base, "user_tuning": mc.ngram_user_tuning(["--spec-ngram-simple-min-hits", "2", "-td", "4"])})
+check(on and "your --spec-ngram-simple-min-hits tunes it" in why and "your -td passes through but does nothing" in why, "LAUNCHER-1855 (critic F1): a mixed set names each kind")
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own -md", "user_tuning": []})
 check(not on and "your -md wins over --ngram" in why and "--spec-type" not in why, "LAUNCHER-1855: a draft model of yours wins, and the line names it (not --spec-type)")
 on, why, say = mc.ngram_decide(False, {**base, "user_tuning": _t})

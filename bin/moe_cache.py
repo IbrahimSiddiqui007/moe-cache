@@ -5103,7 +5103,8 @@ NGRAM_USER_TUNE = ("--spec-", "--spec_", "--draft", "--lookup-cache", "-lcs", "-
                    "--device-draft", "--gpu-layers-draft", "--n-gpu-layers-draft", "--threads-draft", "--threads-batch-draft", "--cache-type-k-draft", "--cache-type-v-draft",
                    "--override-tensor-draft", "--cpu-moe-draft", "--n-cpu-moe-draft", "--prio-draft", "--poll-draft")
 NGRAM_USER_PREFIX = NGRAM_USER_PICK          # older name, kept for callers outside this file
-NGRAM_USER_ENV = ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_SPEC_DEFAULT", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_SPEC_DRAFT_HF", "LLAMA_ARG_HFD", "LLAMA_ARG_HF_REPO_DRAFT")
+NGRAM_USER_ENV = ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_SPEC_DRAFT_HF_REPO",          # this build's names (critic e6163149 N1; --spec-default has none)
+                  "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_HFD", "LLAMA_ARG_HF_REPO_DRAFT")                             # older builds' spellings: harmless extras
 NGRAM_USER_INI = ("spec-type", "spec-default", "spec-draft-model", "model-draft", "md", "spec-draft-hf", "hf-repo-draft", "hfd", "hfrd")
 NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
 
@@ -5150,8 +5151,16 @@ def ngram_user_tuning(extra):
 
 
 def _ngram_tuning_note(f):
+    """LAUNCHER-1855 (critic e6163149 F1): ngram-simple reads only the --spec-ngram-simple-* settings; the other tuning flags pass through and do nothing for it."""
     t = f.get("user_tuning") or []
-    return (f"; your {', '.join(t)} pass{'es' if len(t) == 1 else ''} through and tune{'s' if len(t) == 1 else ''} it (no drafter of its own)") if t else ""
+    own = [x for x in t if x.replace("_", "-").startswith("--spec-ngram-simple-")]
+    other = [x for x in t if x not in own]
+    out = ""
+    if own:
+        out += f"; your {', '.join(own)} tune{'s' if len(own) == 1 else ''} it"
+    if other:
+        out += f"; your {', '.join(other)} pass{'es' if len(other) == 1 else ''} through but do{'es' if len(other) == 1 else ''} nothing for ngram-simple (settings of other drafters)"
+    return out
 
 
 def ngram_decide(want, f):
