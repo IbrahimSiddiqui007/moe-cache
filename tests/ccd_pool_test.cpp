@@ -1,4 +1,4 @@
-// DECODE-923 / ENGINE-1767: the real executor pool with the CCD split (by load and pinned): every output value is written exactly once per column and equals the unsplit pool's,
+// DECODE-923 / ENGINE-1767 (the same-meaning gate of the default-on pinned split, by construction: same bytes): the real executor pool with the CCD split (by load and pinned): every output value is written exactly once per column and equals the unsplit pool's,
 // with late experts (flag still set), many jobs back to back and more groups than a job has tasks. The plugin is included whole; no model.
 //   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/ccd_pool_test.cpp -o /tmp/ccd_pool_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/ccd_pool_test
 #include "../src/moe_cache_plugin.cpp"

@@ -248,15 +248,22 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         s.pool.reset(new exec_pool_t());
         if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");
-            const bool try_read = pins.empty() && extra == 0 && !mcenv::is_off(off);
-            const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
+            const mcccd::topo_t topo = mcccd::read_topology();
+            const char * why = mcccd::setup(topo, !pins.empty(), extra, off, n, s.pool->ccd, cpus);
+            // ENGINE-1767 (rule 6): one line with the check's inputs and its result
+            char chk[160];
+            snprintf(chk, sizeof chk, "%d L3 group(s), %s, %d efficiency-core worker(s)%s", (int) topo.size(), pins.empty() ? "no CPU mask" : "a CPU mask",
+                     extra, mcenv::is_off(off) ? ", MOE_CACHE_CPU_PIN=off" : "");
             if (why) {
-                fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
+                fprintf(stderr, "moe-cache: CCD split not used (check: %s): %s; the executor threads keep their placement\n", chk, why);
             } else {
                 s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
-                fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off): %d L3 groups, %s\n",
-                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+                fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
+                                "This also pins the executor threads inside the L3 groups (DECODE-923 placement): %s\n",
+                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk, mcccd::describe(s.pool->ccd).c_str());
             }
+        } else {
+            fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement\n");
         }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
