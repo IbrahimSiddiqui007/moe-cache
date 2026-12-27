@@ -380,6 +380,8 @@ jobs:
             # the borrow test must RUN on the Vulkan device (a skip proves nothing)
             awk '/^Vulkan/{v=1} /^[^ ]/ && !/^Vulkan/{v=0} v && /borrow: OK/{ok=1} END{exit !ok}' ../../../moecache_$blk.log || { echo "FAIL: the borrow test did not pass on Vulkan with chunk size $blk"; cat ../../../moecache_$blk.log; exit 1; }
             grep -q " 0 failed" ../../../moecache_$blk.log || { echo "FAIL: test-moe-cache-ops failed"; exit 1; }
+            # 0120: the warm profile test must run on Vulkan too
+            awk '/^Vulkan/{v=1} /^[^ ]/ && !/^Vulkan/{v=0} v && /warm_profile: OK/{ok=1} END{exit !ok}' ../../../moecache_$blk.log || { echo "FAIL: the warm_profile test did not pass on Vulkan with chunk size $blk"; exit 1; }
           done
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'

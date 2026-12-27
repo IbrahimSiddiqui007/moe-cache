@@ -161,4 +161,9 @@ grep -q '^+    static std::atomic<uint64_t> next_id{1};' "$P116" || fail "0116: 
 grep -q '^+            const bool res = env != nullptr && atoi(env) != 0;' "$P116" || fail "0116: LLAMA_MOE_CACHE_BORROW_LIMITED must default to off"
 grep -q '^+            if (ggml_backend_buft_get_max_size(devices\[id\].buft) != SIZE_MAX && !borrow_limited()) {' "$P116" || fail "0116: a size-limited device lends only behind the switch"
 grep -q '^+                    ggml_backend_buffer_get_size(first->buffer) == b.buf_size && where == b.where) {' "$P116" || fail "0116: every bank's buffer id and address are checked"
+# CACHE-1836 (0120): the warm profile acts only when LLAMA_MOE_CACHE_WARM_PROFILE is set, and falls back to front to back when it does not fit
+P120="$HERE/patches/llama.cpp/0120-moe-cache-warm-profile.patch"
+[ -f "$P120" ] || fail "0120 patch missing"
+grep -q 'getenv("LLAMA_MOE_CACHE_WARM_PROFILE"); path != nullptr' "$P120" || fail "0120: the profile only from its variable"
+grep -q '^+        if (profile_fits(g)) {' "$P120" || fail "0120: a profile that does not fit is not used"
 echo "apply_llama_patches_test: PASS"
