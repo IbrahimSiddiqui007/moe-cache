@@ -547,6 +547,7 @@ def _launch_plan(a, extra, argv, machine):
     # (a micro-batch the user chose, with --ub N or llama-server's own -ub, goes into the same decision: the layers must still leave the long-prompt
     # block its room; before, a chosen -ub skipped the tuner and long prompts ran on the CPU, Flash-Next at 34k tokens 121-141 tok/s, RESULTS 61)
     prompt_offload_stage(a, env, stock, gcache)
+    cache_policy_stage(a, env, stock or method == "none (stock)")      # CACHE-1874: opt-in ClassLRU for the plugin's RAM expert cache
     a.plan_plugin = method != "none (stock)" and not a.prompt_offload       # the plugin's long-prompt GPU block is planned for only when the plugin runs it (LAUNCHER-1177; PROMPT-1362: not in the hybrid)
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     tuned, desk_kw, ub_asked, _mtp = mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, _mtp)

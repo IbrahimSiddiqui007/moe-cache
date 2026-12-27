@@ -57,6 +57,9 @@ SERVER_HELP = """\
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
 --no-deep-checkpoints  keep llama-server's own context-checkpoint spacing (at most one per 8192 tokens) instead of up to 32 checkpoints with
            --checkpoint-min-step 0, sized to half the RAM left beside the model ("context checkpoints:" line at start); the same as MOE_CACHE_DEEP_CKPT=0; --exact turns it off too
+--cache-policy lru|classlru  the plugin's RAM expert cache eviction rule (default lru: the least recently used goes). classlru keeps experts used often as well as
+           recently (8 classes; the same as MOE_CACHE_POLICY=classlru MOE_CACHE_CLASSES=8): residency only, output unchanged; opt-in until a paired PC test
+           decides ("RAM expert cache:" line at start). Not with --stock or --exact
 --no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
            the old 1 GiB stays ("context checkpoints:" line at start); the same as MOE_CACHE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a
            memory safety margin (the checkpoints grow inside the same memory limit as the expert cache), not a speed feature
@@ -499,6 +502,7 @@ def parse_server(argv):
     ap.add_argument("--stock", action="store_true")
     ap.add_argument("--no-deep-checkpoints", dest="no_deep_ckpt", action="store_true")     # SERVER-1743: llama-server's own checkpoint spacing
     ap.add_argument("--no-ckpt-reserve", dest="no_ckpt_reserve", action="store_true")      # LAUNCHER-1650: agent mode keeps 1 GiB, not the checkpoints' size
+    ap.add_argument("--cache-policy", dest="cache_policy", choices=["lru", "classlru"], default=None)      # CACHE-1874: the plugin RAM cache's eviction rule (opt-in classlru)
     ap.add_argument("--no-floor", dest="no_floor", action="store_true")      # LAUNCHER-1646: do not hold the plan to plain llama.cpp's own plan
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
