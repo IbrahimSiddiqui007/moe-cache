@@ -8,6 +8,7 @@ sys.path[:0] = [os.path.join(HERE, "tests"), os.path.join(HERE, "planner"), os.p
 import sparsefile                     # noqa: E402
 import launch_plan_test as lp         # noqa: E402
 import gguf_plan as gp                # noqa: E402
+import moe_cache as mc                # noqa: E402
 
 GIB = 2**30
 fails = []
@@ -16,7 +17,7 @@ def check(ok, what):
     if not ok:
         fails.append(what)
 
-def make_dense(path, tied, n_layers=48, d=4096, vocab=152064):
+def make_dense(path, tied, n_layers=48, d=4096, vocab=152064, interval=0):
     def string(x):
         b = x.encode(); return struct.pack("<Q", len(b)) + b
     infos, off = [], 0
@@ -31,6 +32,8 @@ def make_dense(path, tied, n_layers=48, d=4096, vocab=152064):
         add("output.weight", [d, vocab], 1, d * vocab * 2)
     kv = [("general.architecture", 8, string("llama")), ("llama.block_count", 4, struct.pack("<I", n_layers)), ("llama.context_length", 4, struct.pack("<I", 8192)),
           ("llama.embedding_length", 4, struct.pack("<I", d)), ("llama.attention.head_count", 4, struct.pack("<I", 32)), ("llama.attention.head_count_kv", 4, struct.pack("<I", 8))]
+    if interval:
+        kv.append(("llama.full_attention_interval", 4, struct.pack("<I", interval)))      # dense_ffn_split says no: the --fit branch places the layers
     head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv))
     for k, t, v in kv:
         head += string(k) + struct.pack("<I", t) + v
@@ -96,7 +99,6 @@ with tempfile.TemporaryDirectory() as tmp:
     check("ffn_(up|down|gate|gate_up)" not in c1, "--head-cpu: the head alone closes the gap, no FFN-in-RAM rule")
     rt = run(tied, ["--head-cpu"])
     check("^token_embd\\.weight$=CPU" in cmdline(rt) and "tied to the input embedding" in rt["stdout"], "a tied model: the rule names token_embd.weight and the line says it is tied")
-    import moe_cache as mc
     os.environ["MOE_CACHE_HEAD_CPU"] = "1"
     try:
         re_ = lp.run_case("linux", ["--vram", vram, "--ram", "24"], [], untied, tmp, call=lambda: os.environ.__setitem__("MOE_CACHE_HEAD_CPU", "1"))
@@ -110,6 +112,14 @@ with tempfile.TemporaryDirectory() as tmp:
     rb = lp.run_case("linux", ["--vram", "64", "--ram", "24", "--head-cpu"], [], untied, tmp)
     check("output\\.weight$=CPU" not in cmdline(rb) and "the output head stays where llama.cpp puts it (the model and its KV cache fit the GPU)" in rb["stdout"],
           "--head-cpu with room to spare: no rule, a line says why")
+    # critic 9bea912e F2: the --fit branch (no FFN-in-RAM plan) sizes with dense_gpu_fit_pair, which must still return a plan with --head-cpu on
+    hyb = os.path.join(tmp, "h", "hybrid-dense-Q4.gguf"); os.makedirs(os.path.dirname(hyb)); make_dense(hyb, False, interval=4)
+    rf = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--head-cpu", "--ctx", "8192"], [], hyb, tmp)      # need 3.85 GiB with the head, 2.68 without
+    check("^output\\.weight$=CPU" in cmdline(rf) and "no dense GPU plan was made" not in rf["stdout"], "--fit branch: --head-cpu adds the head rule (the fit pair still sizes the plan)")
+    import types
+    a_ = types.SimpleNamespace(vram=3.0, gpu_margin=None, ub="auto", plan_ub=None, head_cpu=True, exact=False, no_head_cpu=False)
+    pair = mc.dense_gpu_fit_pair(a_, hyb, 8192, None)
+    check(pair is not None and pair[0] is not None and pair[0].get("head_cpu"), "dense_gpu_fit_pair with --head-cpu returns the ladder (no swallowed TypeError) and moves the head")
     moe = os.path.join(tmp, "m", "synthetic-moe.gguf"); os.makedirs(os.path.dirname(moe)); lp.make_synthetic_model(moe)
     rm = lp.run_case("linux", ["--vram", "8", "--head-cpu"], [], moe, tmp)
     check("not used on a MoE model" in rm["stdout"] and "output\\.weight$=CPU" not in cmdline(rm), "a MoE model: not used, a line says why")
