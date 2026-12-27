@@ -1,7 +1,7 @@
 #!/bin/bash
 # ENGINE-1673 / ENGINE-1705 (patches 0126, 0127, 0128): checks in the patch text that the hand-over fixes keep the parts their correctness rests on.
-# No GPU, no llama.cpp checkout: the GPU half (the HTTP 500 repro and its fix) is tests/handover_scratch_gpu_test.py, run on a machine with a Vulkan card.
-#   bash tests/handover_scratch_patch_test.sh
+# No GPU, no llama.cpp checkout: the GPU halves are tests/handover_hold_gpu_test.py (0126, the NVIDIA hang) and tests/handover_scratch_gpu_test.py (0127 + 0128, the HTTP 500), run on a machine with a Vulkan card.
+#   bash tests/handover_patches_test.sh
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 D="$HERE/patches/llama.cpp"
@@ -13,6 +13,12 @@ has() { grep -qF -- "$2" "$1" || fail "$(basename "$1"): '$2' is missing ($3)"; 
 # 0126: held submissions, its switch, the fallback flushes
 has "$P26" 'GGML_VK_HANDOVER_HOLD' "the off switch"
 has "$P26" 'handover_held' "the held list"
+# every place that must give held submissions to the driver: the split's event record, the gate signal, a synchronize, the compute-failure drain
+has "$P26" '+        ggml_vk_handover_flush(ctx);' "the flush when the split's event is recorded"
+has "$P26" '+    ggml_vk_handover_flush(ctx);   // ENGINE-1673 (F1b): nothing may stay held behind a wait' "the flush at ggml_vk_synchronize"
+has "$P26" '+    // ENGINE-1673 (F1b): a gated split that ended without an event record' "the flush at the gate signal"
+has "$P26" '+        try { ggml_vk_handover_flush(ctx); } catch (...) { ctx->handover_held.clear(); }' "the flush before the compute-failure drain"
+awk '/^@@.*ggml_backend_vk_event_record/{h=1;next} /^@@/{h=0} h && /^\+        ggml_vk_handover_flush\(ctx\);/{ok=1} END{exit !ok}' "$P26" || fail "0126: the flush is not in ggml_backend_vk_event_record"
 
 # 0127: the retire fence goes with the submit, the batch is registered before any create can throw, reap does not wait, the cleanup frees everything
 has "$P27" 'GGML_VK_HANDOVER_REAP' "the off switch"
@@ -42,4 +48,4 @@ has "$P28" 'std::min(ROUNDUP_POW2(want, step), kv_scratch_limit)' "the size stay
 ls "$D"/*.patch | LC_ALL=C sort | grep -E '/01(26|27|28)-' | tr '\n' ' ' | grep -qE '0126-.* .*0127-.* .*0128-' || fail "the patch order is not 0126, 0127, 0128"
 # the README has a section for each
 for n in 0126 0127 0128; do grep -q "^## $n-" "$D/README.md" || fail "README.md has no section for $n"; done
-echo "PASS handover_scratch_patch_test"
+echo "PASS handover_patches_test"

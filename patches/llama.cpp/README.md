@@ -309,6 +309,8 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Off switch:** `GGML_VK_HANDOVER_HOLD=0` gives gated submissions to the driver at once (the old behaviour, which can hang NVIDIA Linux); kept to measure what holding costs on drivers that do not hang and as a control arm.
 
+**Tested:** `tests/handover_patches_test.sh` (quick tests, no GPU) checks in the patch text that every flush point is there (event record, gate signal, synchronize, the compute-failure drain); `tests/handover_hold_gpu_test.py` (a machine with a Vulkan card) starts the launcher with the hand-over on and needs every start to answer, and its `--control` (`GGML_VK_HANDOVER_HOLD=0`) needs a hang, to show the setup reaches it.
+
 ## 0127-vk-handover-reap-retired (ENGINE-1705; a GPU memory fix, on whenever the hand-over runs; GGML_VK_HANDOVER_REAP=0 turns it off)
 
 **The bug:** while a submission waits for the host (the hand-over gate of 0099), a scratch buffer that must grow cannot wait for the GPU, so 0098 retires the old buffer and frees it only at the graph's synchronize. A long prefill has no synchronize between its ubatches, so every 16 MiB growth step of flash attention's dequantized-KV scratch (`prealloc_x`) piled up until the card ran out of memory (HTTP 500, ENGINE-1705).
@@ -319,6 +321,8 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Off switch:** `GGML_VK_HANDOVER_REAP=0` keeps the retired buffers until the graph's synchronize (the old behaviour; a control arm).
 
+**Tested:** `tests/handover_patches_test.sh` checks the fence, the registration before the creates, the no-wait reap and the reap of every batch in `ggml_vk_graph_cleanup`; the GPU half is `tests/handover_scratch_gpu_test.py` (below).
+
 **Measured:** alone it is not enough: in the ENGINE-1705 laptop runs the reap freed every earlier batch, but each 16 MiB step still needs the old and the new buffer at once, and the last step of a 60k prompt (96 MiB old + 112 MiB new) did not fit (try13 arm C, 0128 off: HTTP 500 at a 117440512-byte allocation).
 
 ## 0128-vk-handover-presize-fa-scratch (ENGINE-1705; a GPU memory fix, on whenever the hand-over runs; GGML_VK_HANDOVER_PRESIZE=0 turns it off)
@@ -328,3 +332,5 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 **Memory:** the step growth reaches the same full size at a full context anyway, so this only brings that size forward to the first gated growth and removes the old-plus-new peak of the last steps; a short prompt in a long context holds the full scratch from its first gated growth on (about 128 MiB for Qwen3.6-35B-A3B at 64k, f16 KV).
 
 **Measured (laptop, pass/fail only):** RTX 4060 8 GB, Linux, Vulkan; Qwen3.6-35B-A3B UD-IQ3_XXS; ctx 65536; `--n-cpu-moe 27`; the long-prompt GPU block off (`MOE_CACHE_GPU_MIN_TOKENS=0`, the state the launcher's own plan picked in the failing run); `MOE_CACHE_HANDOVER=1`; a 60017-token prompt. With 0128: one growth to 128 MiB, 4 of 4 requests answered, peak VRAM 7670 MiB. With `GGML_VK_HANDOVER_PRESIZE=0`: 16 MiB growths up to 112 MiB, then `ErrorOutOfDeviceMemory` and HTTP 500, peak 7855 MiB (try13, ENGINE-1705; on the stack with 0126 and 0127, built as `build-vk117`). Speed not measured. The launcher keeps the hand-over off on every Vulkan card but an AMD RDNA4 card on Windows (ENGINE-1705 guard) until this has its PC A/B.
+
+**Tested:** `tests/handover_scratch_gpu_test.py MODEL --llama-server PATCHED` (a machine with a Vulkan card) runs the failing setup and needs every request answered and the presize line with the cache length; `--control` (`GGML_VK_HANDOVER_PRESIZE=0`) needs the HTTP 500, to show the setup reaches it. `tests/handover_patches_test.sh` checks the conditions and limits in the patch text.
