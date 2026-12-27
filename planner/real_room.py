@@ -6,7 +6,7 @@
 2. Every load is a measurement: the buffer lines llama-server prints while loading (model, KV, recurrent state, compute per device) plus the counters are stored per machine + model + context
    + KV types; the dense fit prefers the stored values over its tables for that exact plan.
 No model, no GPU needed to test: the readers take injected text. Nothing here raises into the launcher (callers wrap it; the functions return None / '' on bad input)."""
-import hashlib, json, os, re, subprocess, sys, time
+import hashlib, json, math, os, re, subprocess, sys, time
 
 GPU_PAGED_MIB = 300         # shared use of our process above this, with dedicated memory near the room: paging
 ROOM_KEEP_S = 30 * 86400    # a learned ceiling is trusted for 30 days
@@ -401,6 +401,99 @@ def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
                                f"{target:.0f} MiB of GPU memory, {where} (learned {age} ago; our rule: a layer under it, forgotten 30 days after that "
                                f"start, which then runs once at the full room again; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
     except (TypeError, ValueError):
+        return None
+
+
+DENSE_K_MAX = 128          # LAUNCHER-1839 part 3 r2: no model has more layers; a learned k is capped at the model's own layer count by the caller
+
+
+def dense_learn(cache_dir, device, config, k_ran, spilled_mib, ffn_mib, now=None):
+    """LAUNCHER-1839 part 3 r2: record one start of a DENSE plan shape (config = demand_config(...)) by how many of its last layers had their FFN weights in RAM
+    (k_ran; 0 = our default, llama.cpp's own placement) and whether it spilled (spilled_mib > 0: about that many MiB sat in shared GPU memory at load).
+    ffn_mib = one layer's FFN weights as the header sizes them (the step). A spilling start keeps the HIGHEST-k one as "bad" (the most offload that still
+    spilled); a clean start becomes "ok" only above bad.k and keeps the LOWEST such k. Another config replaces the entry; a bad record ages by its own time
+    (ROOM_KEEP_S, 30 days) and is then forgotten with its ok. Measured on our test PC (n1228abba1839 item 040, Qwen3.8-27B UD-IQ4_XS at 64k, n=1, forecast):
+    the FFN weights of the last 24 layers in RAM ran nearly clean and faster than llama.cpp's layer split. True when the store changed."""
+    if not enabled() or not config:
+        return False
+    try:
+        k_ran, spilled_mib, ffn_mib = int(k_ran or 0), float(spilled_mib or 0.0), float(ffn_mib)
+        now = float(now or time.time())
+        if k_ran < 0 or ffn_mib <= 0:
+            return False
+        st = _read_json(_store_file(cache_dir))
+        d = st.get(device) or {}
+        den = dict(d.get("dense") or {})
+        if list(den.get("config") or []) != list(config):
+            den = {"config": list(config)}
+        bad = den.get("bad") or {}
+        try:
+            if bad and now - float(bad.get("t", 0)) > ROOM_KEEP_S:
+                bad = {}; den.pop("bad", None); den.pop("ok", None)
+        except (TypeError, ValueError):
+            bad = {}; den.pop("bad", None); den.pop("ok", None)
+        if spilled_mib > 0:
+            if bad and k_ran < int(bad.get("k", -1)):
+                return False                              # a spill with less offload than the known bad says nothing new
+            den["bad"] = {"k": k_ran, "spilled": round(spilled_mib), "ffn": round(ffn_mib, 1), "t": now}
+            ok = den.get("ok") or {}
+            if ok and int(ok.get("k", 0)) <= k_ran:
+                den.pop("ok", None)                       # the clean record must stay above the bad one
+        else:
+            if not bad or k_ran <= int(bad.get("k", -1)):
+                return False                              # clean without a known spill (or at a k the bad record contradicts): nothing to learn
+            ok = den.get("ok") or {}
+            if ok and int(ok.get("k", 0)) <= k_ran:
+                return False                              # a lower clean k is already known
+            den["ok"] = {"k": k_ran, "t": now}
+        d["dense"] = den
+        st[device] = d
+        _write_json(_store_file(cache_dir), st)
+        return True
+    except Exception:
+        return False
+
+
+def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None):
+    """(k, the start line) for a dense start of this plan shape: how many of the last layers get their FFN weights in RAM; None when nothing is learned
+    (or learning is off). layers_mib: the FFN MiB of each main layer, the LAST layer first (gguf_plan.ffn_layers); without it every layer counts the
+    recorded mean (bad.ffn). No clean record: k = bad.k + the fewest next layers whose FFN adds up to the shortfall plus one layer (critic a56dc14c F3: the
+    real bytes, the last layers of a 27B are bigger than the mean). A clean record above it: bisect between lo and ok.k, where lo = bad.k + the layers whose
+    FFN stays under the shortfall (no count below can be clean, critic F2); ok.k when ok.k - lo <= 1 (the stop rule). Capped at n_layers (or DENSE_K_MAX)."""
+    if not enabled() or not config:
+        return None
+    try:
+        now = float(now or time.time())
+        den = ((_read_json(_store_file(cache_dir)).get(device) or {}).get("dense") or {})
+        if list(den.get("config") or []) != list(config):
+            return None
+        bad = den.get("bad") or {}
+        if not bad or now - float(bad.get("t", 0)) > ROOM_KEEP_S:
+            return None
+        kb, sp, ffn = int(bad["k"]), float(bad["spilled"]), float(bad["ffn"])
+        cap = int(n_layers) if n_layers else (len(layers_mib) if layers_mib else DENSE_K_MAX)
+        def size(i):          # the FFN MiB of the i-th layer from the end (0 = the last main layer)
+            return float(layers_mib[i]) if layers_mib and i < len(layers_mib) else ffn
+        def cover(need):      # the fewest layers after bad.k whose FFN adds up to need
+            n, got = 0, 0.0
+            while got < need and kb + n < cap:
+                got += size(kb + n); n += 1
+            return n
+        lo = kb + max(0, cover(sp) - 1)           # the layers whose FFN stays under the shortfall: no count at or below lo can be clean
+        ok = den.get("ok") or {}
+        if ok:
+            ko = int(ok["k"])
+            k = ko if ko - lo <= 1 else (lo + ko + 1) // 2
+            why = f"between {lo} layers (too few for the {sp:.0f} MiB an earlier start held in shared GPU memory) and {ko} that ran clean"
+        else:
+            k = kb + max(1, cover(sp + size(kb + cover(sp))))
+            why = (f"an earlier start of this model, context and KV with {kb} such layers held about {sp:.0f} MiB in shared GPU memory, so the FFN weights that cover it "
+                   f"plus one layer (it usually settles in about two starts)")
+        k = max(1, min(k, cap))
+        line = (f"moe-cache: dense model: the FFN weights of the last {k} layers go to RAM (attention and KV stay on the GPU): {why}, learned {_age_text(now - float(bad['t']))} ago; "
+                f"MOE_CACHE_REAL_ROOM=0 turns the learning off, --no-ffn-ram this placement")
+        return k, line
+    except Exception:
         return None
 
 

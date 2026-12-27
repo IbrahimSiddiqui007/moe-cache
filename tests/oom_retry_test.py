@@ -332,6 +332,8 @@ try:
     check(mc.retry_free_source(types.SimpleNamespace(free_vram_source=lambda: "nvidia-smi")) == "llama-server", "retry_free_source: llama-server's own figure on Windows")
 finally:
     mc.WINDOWS = _win_saved
+_i = _src.find('REAL_ROOM.pop("dense_k", None)'); _j = _src.find("dense_oom_replan(cmd, model, ctx")
+check(0 <= _i and _j > 0 and abs(_i - _j) < 400, "LAUNCHER-1839 (critic fb1ebf75 N1): a dense OOM re-plan drops REAL_ROOM's dense_k at the re-plan, so the record learns nothing from a start whose -ot changed")
 # dense_oom_replan passes the label on: a memory.free label takes the 0.08 GiB gap, none the 0.40 GiB gap (a figure between the two answers differently)
 _seen_src = []
 _real_dfs = gguf_plan.dense_ffn_split

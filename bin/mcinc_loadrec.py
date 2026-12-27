@@ -72,13 +72,22 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
         expected, held = float(sum(gpu.values())), float(ded)
         over = rr.demand_overhead(cache_dir, dev)
         short = expected + (over if over is not None else 0.0) - held
-        layer_mib = None
+        layer_mib, lay = None, None
         mp = arg_after(cmd, "-m", "--model")
         if mp:
             import gguf_plan
-            lay = gguf_plan.model_layout(mp)
+            try:
+                lay = gguf_plan.model_layout(mp)
+            except Exception:
+                lay = None          # an unreadable header: no layer size, so nothing is learned (said in the warning)
             if lay and lay.get("expert_bytes_per_layer"):
                 layer_mib = lay["expert_bytes_per_layer"] / 1048576
+        # LAUNCHER-1839 part 3 r2: a dense model (its header read and shows layers but no experts) is learned by how many of its last layers had their FFN weights in RAM
+        # (planner/real_room.py dense_learn), stepped by one layer's FFN weights. Only with one GPU device holding buffers (critic 0f0063ff F2, F3)
+        dense_ffn = None
+        if not layer_mib and lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer") and len(by_dev) <= 1 and real_room.get("dense_k") is not None:      # critic a56dc14c F1: only the count that really ran
+            import gguf_plan
+            dense_ffn = gguf_plan.ffn_layer_mib(mp)
         real_room["demand_mib"] = expected          # what this start asked of the card; the run-side record (a spill during the run) reuses it
         if layer_mib:
             real_room["demand_layer_mib"] = layer_mib
@@ -89,11 +98,18 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
             say(f"moe-cache: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to {expected:.1f} MiB but llama-server holds {held:.1f} MiB of "
                 f"dedicated GPU memory ({over_txt}), so about {short:.0f} MiB sit in shared system memory, which slows decode and prompts; "
                 + (f"the next start of this model, context and KV plans a smaller GPU room" if (layer_mib and cfg and room_mib) else
-                   "nothing is learned from it for the next start (the plan's expert layer size or room is not known here: --vram GiB sets the room by hand)")
+                   f"the next start of this model, context and KV puts the FFN weights of more layers in RAM" if (dense_ffn and cfg) else
+                   "nothing is learned from it for the next start (the plan's layer size or room is not known here, or a dense model on several GPUs: --vram GiB sets the room by hand)")
                 + f" (rules of ours: {vw.SPILL_MIB} MiB; MOE_CACHE_LEARN_ROOM=0 turns the learning off)", err=True)
-            rr.demand_learn(cache_dir, dev, room_mib, expected, short, layer_mib, others_mib, cfg)
+            if dense_ffn:
+                rr.dense_learn(cache_dir, dev, cfg, real_room["dense_k"], short, dense_ffn)
+            else:
+                rr.demand_learn(cache_dir, dev, room_mib, expected, short, layer_mib, others_mib, cfg)
         else:
-            rr.demand_learn(cache_dir, dev, room_mib, expected, 0, layer_mib, others_mib, cfg)
+            if dense_ffn:
+                rr.dense_learn(cache_dir, dev, cfg, real_room["dense_k"], 0, dense_ffn)
+            else:
+                rr.demand_learn(cache_dir, dev, room_mib, expected, 0, layer_mib, others_mib, cfg)
             rr.demand_overhead_learn(cache_dir, dev, held - expected)
     except Exception:
         pass
