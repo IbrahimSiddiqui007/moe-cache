@@ -248,6 +248,34 @@ def stage_exact(m):
     return a, said
 a_x, s_x = stage_exact(SM())
 check(not mc.REAL_ROOM.get("device") and mc.REAL_ROOM.get("off_why") == "--exact" and not any("learned GPU room: on" in x for x in s_x), "--exact: no learning, no watcher device, no start line")
+# main 12-27 (rule 6): the dense FFN learning has its own start line and off switches; it follows the learned room
+def stage_dense(**kw):
+    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, model=mdl, **kw)
+    said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
+    try:
+        mc.gpu_stage(a, "llama-server", True, SM())
+    finally:
+        mc.say = sv
+    return [x for x in said if "dense FFN learning" in x]
+d_on = stage_dense()
+check(len(d_on) == 1 and "dense FFN learning: on" in d_on[0] and "MOE_CACHE_DENSE_LEARN=0 or --no-dense-learn" in d_on[0], f"a dense model, default: one 'dense FFN learning: on' line with its off switches ({d_on})")
+d_flag = stage_dense(no_dense_learn=True)
+check(d_flag == ["moe-cache: dense FFN learning: off (--no-dense-learn)"] and not mc.REAL_ROOM.get("dense_learn") and mc.REAL_ROOM.get("device"), f"--no-dense-learn: off, said, nothing learned; the learned room stays on ({d_flag})")
+os.environ["MOE_CACHE_DENSE_LEARN"] = "0"
+d_env = stage_dense()
+check(d_env == ["moe-cache: dense FFN learning: off (MOE_CACHE_DENSE_LEARN=0)"] and not mc.REAL_ROOM.get("dense_learn") and not rr.dense_enabled() and rr.enabled(),
+      f"MOE_CACHE_DENSE_LEARN=0: off and said; dense_learn / dense_k refuse; the room learning stays on ({d_env})")
+del os.environ["MOE_CACHE_DENSE_LEARN"]
+a_dx = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, model=mdl, exact=True)
+said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
+try:
+    mc.gpu_stage(a_dx, "llama-server", True, SM())
+finally:
+    mc.say = sv
+check(not any("dense FFN learning: on" in x for x in said) and not mc.REAL_ROOM.get("dense_learn"), "--exact: no dense learning either")
+os.environ["MOE_CACHE_REAL_ROOM"] = "0"
+check(not rr.dense_enabled(), "MOE_CACHE_REAL_ROOM=0: the dense learning is off with it")
+del os.environ["MOE_CACHE_REAL_ROOM"]
 mc.CACHE_DIR = _cd
 os.environ["MOE_CACHE_REAL_ROOM"] = "0"
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "default off: a stored measurement is not used")

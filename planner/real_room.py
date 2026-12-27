@@ -158,6 +158,19 @@ def enabled(env=None):
     return e.get("MOE_CACHE_REAL_ROOM", "").strip().lower() not in off and e.get("MOE_CACHE_LEARN_ROOM", "").strip().lower() not in off      # ON by default (owner's word + A B B A, LAUNCHER-1839); either set to 0 turns it off
 
 
+def dense_off_reason(env=None):
+    """LAUNCHER-1839 part 3 (main 12-27, rule 6: a feature of its own gets its own off switch): the setting that turns the dense FFN-in-RAM learning off while the learned
+    GPU room is on: 'MOE_CACHE_DENSE_LEARN=0' (0 / false / no / off), or None. --no-dense-learn (bin/mcinc_planobj.py) is checked in the room stage."""
+    e = os.environ if env is None else env
+    v = e.get("MOE_CACHE_DENSE_LEARN", "").strip()
+    return f"MOE_CACHE_DENSE_LEARN={v}" if v.lower() in ("0", "false", "no", "off") else None
+
+
+def dense_enabled(env=None):
+    """The dense FFN-in-RAM learning: follows the learned GPU room (enabled(); --exact turns both off in the room stage) unless MOE_CACHE_DENSE_LEARN turns it off."""
+    return enabled(env) and dense_off_reason(env) is None
+
+
 def room_ceiling_info(cache_dir, device, now=None):
     """(ceiling MiB, age in seconds) of the learned ceiling of this GPU, or None (same rules as room_ceiling)."""
     c = room_ceiling(cache_dir, device, now)
@@ -414,7 +427,7 @@ def dense_learn(cache_dir, device, config, k_ran, spilled_mib, ffn_mib, now=None
     spilled); a clean start becomes "ok" only above bad.k and keeps the LOWEST such k. Another config replaces the entry; a bad record ages by its own time
     (ROOM_KEEP_S, 30 days) and is then forgotten with its ok. Measured on our test PC (n1228abba1839 item 040, Qwen3.8-27B UD-IQ4_XS at 64k, n=1, forecast):
     the FFN weights of the last 24 layers in RAM ran nearly clean and faster than llama.cpp's layer split. True when the store changed."""
-    if not enabled() or not config:
+    if not dense_enabled() or not config:
         return False
     try:
         k_ran, spilled_mib, ffn_mib = int(k_ran or 0), float(spilled_mib or 0.0), float(ffn_mib)
@@ -460,7 +473,7 @@ def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None)
     recorded mean (bad.ffn). No clean record: k = bad.k + the fewest next layers whose FFN adds up to the shortfall plus one layer (critic a56dc14c F3: the
     real bytes, the last layers of a 27B are bigger than the mean). A clean record above it: bisect between lo and ok.k, where lo = bad.k + the layers whose
     FFN stays under the shortfall (no count below can be clean, critic F2); ok.k when ok.k - lo <= 1 (the stop rule). Capped at n_layers (or DENSE_K_MAX)."""
-    if not enabled() or not config:
+    if not dense_enabled() or not config:
         return None
     try:
         now = float(now or time.time())
