@@ -355,8 +355,10 @@ def lowest_forecast(fc, mask, sel):
 class ModeA:
     AGE_EDGES = (1, 2, 3, 5, 9, 17, 33, 65, 129, 513)      # age bins in layer steps (age 1 = used at the last step)
 
-    def __init__(s, n_layer, n_expert, H=24, rate_half=2048.0, lr=0.05, topk=0):
+    def __init__(s, n_layer, n_expert, H=24, rate_half=2048.0, lr=0.05, topk=0, sgd_sample=0, prior="zipf"):
         s.L, s.E, s.H, s.topk = n_layer, n_expert, H, topk
+        s.sgd_sample, s.prior = sgd_sample, prior            # P1 cost variants: SGD on used + K sampled negatives; "uniform" prior (no rank sort)
+        s.rng = np.random.default_rng(1874)
         s.step_no = np.zeros(n_layer, dtype=np.int64)
         s.lastu = np.full((n_layer, n_expert), -10 ** 9, dtype=np.int64)
         s.rate = np.zeros((n_layer, n_expert))
@@ -382,9 +384,12 @@ class ModeA:
         X[np.arange(s.E), np.minimum(b, len(s.AGE_EDGES))] = 1.0
         r = s.rate[il]
         tot = r.sum()
-        rank = np.empty(s.E, dtype=np.int64); rank[np.argsort(-r, kind="stable")] = np.arange(s.E)
         alpha = 32.0
-        lam = (r + alpha * s.zipf[rank]) / (tot + alpha) if tot > 0 else s.zipf[rank]
+        if s.prior == "uniform":
+            lam = (r + alpha / s.E) / (tot + alpha)
+        else:
+            rank = np.empty(s.E, dtype=np.int64); rank[np.argsort(-r, kind="stable")] = np.arange(s.E)
+            lam = (r + alpha * s.zipf[rank]) / (tot + alpha) if tot > 0 else s.zipf[rank]
         o = len(s.AGE_EDGES) + 1
         X[:, o] = np.log(lam + 1e-9) / 10.0
         co = np.zeros(s.E)
@@ -402,6 +407,17 @@ class ModeA:
         X[:, o + 3] = 1.0
         return X
 
+    def sample(s, X, y):
+        """all rows, or (P1 cost variant) the positive rows + sgd_sample negatives weighted to stand for every negative."""
+        if not s.sgd_sample:
+            return X, y.astype(float), 1.0
+        pos = np.nonzero(y)[0]; neg = np.nonzero(~y)[0]
+        k = min(s.sgd_sample, len(neg))
+        pick = s.rng.choice(neg, size=k, replace=False) if k else neg[:0]
+        idx = np.concatenate([pos, pick])
+        w = np.concatenate([np.ones(len(pos)), np.full(k, len(neg) / max(1, k))])
+        return X[idx], y[idx].astype(float), w
+
     @staticmethod
     def sig(z):
         return 1.0 / (1.0 + np.exp(-np.clip(z, -30, 30)))
@@ -416,12 +432,13 @@ class ModeA:
             used_since |= U
         while pend and t - pend[0][0] >= s.H - 1:
             st, X, used = pend.popleft()
-            gH = X.T @ (s.sig(X @ s.wH) - used)
+            Xs, ys, ws = s.sample(X, used)
+            gH = Xs.T @ ((s.sig(Xs @ s.wH) - ys) * ws)
             s.wH -= s.lr * gH / s.E
         if pend and pend[-1][0] == t:
             st, X, _ = pend[-1]
-            p1 = s.sig(X @ s.w1)
-            s.w1 -= s.lr * (X.T @ (p1 - U)) / s.E
+            Xs, ys, ws = s.sample(X, U)
+            s.w1 -= s.lr * (Xs.T @ ((s.sig(Xs @ s.w1) - ys) * ws)) / s.E
             # calibration of the prefetch head, on the forecast it made for this step
             for p, u in zip(s.p1[il][s.p1[il] >= 0.3], U[s.p1[il] >= 0.3]):
                 c = s.cal[int(p * 20)]
@@ -454,7 +471,7 @@ class ModeA:
 def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_expert, nxt):
     pf = arm.endswith("+pf")
     base = arm[:-3] if pf else arm
-    fc = ModeA(n_layer, n_expert, H=a.horizon, topk=a.co_topk) if (base == "forecast" or pf) else None
+    fc = ModeA(n_layer, n_expert, H=a.horizon, topk=a.co_topk, sgd_sample=a.sgd_sample, prior=a.prior) if (base == "forecast" or pf) else None
     pools = []
     for n in slots:
         pools.append({"lru": LRUPool, "classlru": ClassLRUPool, "belady": BeladyPool}[base](n) if base != "forecast" else ForecastPool(n, fc))
@@ -617,6 +634,8 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=0, help="replay only the first N tokens of each trace (0 = all)")
     ap.add_argument("--pf-window", type=lambda x: tuple(int(v) for v in x.split(",")), help="LO,HI: precision of P(use within H) over non-resident experts for a use LO..HI layer steps ahead (a read issued that early)")
     ap.add_argument("--co-topk", type=int, default=0, help="keep only each expert's top-K successors in the co-occurrence score (0 = full table, -1 = no co-occurrence term at all)")
+    ap.add_argument("--sgd-sample", type=int, default=0, help="SGD on the used experts + K sampled negatives (0 = every expert)")
+    ap.add_argument("--prior", choices=("zipf", "uniform"), default="zipf", help="rate prior: Zipf over the rank (sorts every step) or uniform")
     ap.add_argument("--json")
     a = ap.parse_args()
     if not a.gguf and a.fraction is None:
