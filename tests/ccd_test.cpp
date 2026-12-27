@@ -27,6 +27,18 @@ static std::vector<linux_cpu_t> linux_16c(const char * s0, const char * s1) {
     return v;
 }
 
+// Ryzen 9 7900X3D (owner E-501, a real tester): 12 cores / 24 CPUs (CPU c and c + 12 are one core), CCD0 = cores 0-5 with V-Cache (96 MiB L3),
+// CCD1 = cores 6-11 (32 MiB)
+static std::vector<linux_cpu_t> linux_7900x3d() {
+    std::vector<linux_cpu_t> v;
+    for (int c = 0; c < 24; c++) {
+        const int core = c % 12, k = core / 6;
+        const std::string l3 = std::to_string(6 * k) + "-" + std::to_string(6 * k + 5) + "," + std::to_string(12 + 6 * k) + "-" + std::to_string(12 + 6 * k + 5);
+        v.push_back({ c, l3, std::to_string(core) + "," + std::to_string(core + 12), "3", k == 0 ? "98304K" : "32768K" });
+    }
+    return v;
+}
+
 // EPYC 9684X: 96 cores / 192 CPUs (CPU c and c + 96 are one core), 12 CCDs of 8 cores, 96 MiB L3 each
 static std::vector<linux_cpu_t> linux_9684x() {
     std::vector<linux_cpu_t> v;
@@ -374,7 +386,9 @@ int main() {
     {
         bool bad = true;
         CHECK(budget_frac(nullptr, &bad) == 0.80 && !bad && budget_frac("  ") == 0.80);
-        CHECK(budget_frac("0.5", &bad) == 0.5 && !bad && budget_frac("0") == 0.0 && budget_frac("2") == 0.95 && budget_frac("-1") == 0.0);
+        CHECK(budget_frac("0.5", &bad) == 0.5 && !bad && budget_frac("0") == 0.0 && budget_frac("2") == 0.95);
+        CHECK(budget_frac("-1", &bad) == 0.80 && bad && budget_frac("inf", &bad) == 0.80 && bad && budget_frac("0x0.8p0", &bad) == 0.80 && bad);
+        CHECK(budget_frac("8e-1", &bad) == 0.80 && !bad);
         CHECK(budget_frac("x", &bad) == 0.80 && bad && budget_frac("0.6x", &bad) == 0.80 && bad && budget_frac("nan", &bad) == 0.80 && bad);
         const uint64_t MiB = 1ull << 20;
         // 7950X: 2 x 32 MiB, 8 threads each: equal
@@ -389,6 +403,20 @@ int main() {
         // 9950X3D with 4 threads on the V-Cache CCD and 12 on the other: budget x threads = 1:1
         const budget_t b3t = make_budget(x3d, { 4, 12 }, 0.80);
         CHECK(std::abs(b3t.share[0] - 0.5) < 1e-6);
+        // 7900X3D (owner E-501): 6 + 6 cores, 96 + 32 MiB: plan 6 / 6, budget 76.8 + 25.6 MiB, shares 3:1; asymmetric fill puts 3 of 4 equal experts on the V-Cache CCD
+        {
+            const topo_t t79 = from_linux(linux_7900x3d());
+            CHECK(t79.size() == 2 && t79[0].l3_bytes == (96ull << 20) && t79[1].l3_bytes == (32ull << 20));
+            CHECK(describe_topo(t79) == "2 L3 groups: 6 cores / 12 CPUs / 96 MiB | 6 cores / 12 CPUs / 32 MiB");
+            CHECK((make_plan(t79, 12).threads == std::vector<int>{ 6, 6 }));
+            const budget_t b79 = make_budget(t79, { 6, 6 }, 0.80);
+            CHECK(std::abs(b79.share[0] - 0.75) < 1e-6 && std::abs(b79.share[1] - 0.25) < 1e-6 && !b79.assumed);
+            CHECK(describe_budget(b79, 0.80) == "hot-set budget 0.80 x L3: 76.8 + 25.6 MiB (shares 75 / 25 %)");
+            const std::vector<int> a79 = assign_hot({ 10 * MiB, 10 * MiB, 10 * MiB, 10 * MiB }, b79);
+            int on0 = 0;
+            for (int g : a79) { on0 += g == 0; }
+            CHECK(on0 == 3 && std::count(a79.begin(), a79.end(), 1) == 1);
+        }
         // unknown size: 32 MiB assumed, said
         std::vector<linux_cpu_t> nosz = linux_7950x();
         for (auto & c : nosz) { c.size = ""; }

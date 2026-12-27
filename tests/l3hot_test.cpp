@@ -138,6 +138,25 @@ int main() {
         h.refresh(budget({ 0, 0 }, { 0.0, 0.0 }));
         CHECK(h.hot_count() == 0 && h.home(0, 0) == -1);
     }
+    // critic efe7d8fa F1: unequal sizes, one group of 10 bytes. M (6) and X (4) are hot (K = 2); a newcomer N (6) gets ~13x M's traffic: N is in, M out
+    {
+        hot_t h;
+        h.init(1, 3);
+        h.half_life = 1e9;
+        h.set_bytes(0, 0, 6); h.set_bytes(0, 1, 4); h.set_bytes(0, 2, 6);      // 0 = M, 1 = X, 2 = N
+        const mcccd::budget_t b = budget({ 10 }, { 1.0 });
+        const int mx[2] = { 0, 1 };
+        h.observe(0, mx, 2, 10);
+        h.refresh(b);
+        CHECK(h.home(0, 0) == 0 && h.home(0, 1) == 0 && h.hot_count() == 2);
+        const int n[1] = { 2 };
+        h.observe(0, n, 1, 130);
+        h.observe(0, mx + 1, 1, 100);                                     // X stays above M
+        h.refresh(b);
+        CHECK(h.home(0, 2) == 0);                                          // the hotter newcomer is in
+        CHECK(h.home(0, 0) == -1);                                         // the cooler member made room
+        CHECK(h.home(0, 1) == 0);                                          // X (4) still fits beside N (6)
+    }
     if (!fails) { printf("l3hot_test OK\n"); }
     return fails ? 1 : 0;
 }

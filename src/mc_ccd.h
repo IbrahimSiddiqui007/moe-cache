@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -412,7 +413,8 @@ inline double budget_frac(const char * v, bool * bad = nullptr) {
     if (t.empty()) { return L3_FRAC_DEFAULT; }
     char * end = nullptr;
     const double f = strtod(t.c_str(), &end);
-    if (end == t.c_str() || *end != 0 || !(f == f)) {
+    // critic e41808b0 F1: inf, a negative value and hex forms are flagged (they used to clamp silently; a negative one turned the hot set off)
+    if (end == t.c_str() || *end != 0 || !std::isfinite(f) || f < 0 || t.find_first_of("xX") != std::string::npos) {
         if (bad) { *bad = true; }
         return L3_FRAC_DEFAULT;
     }

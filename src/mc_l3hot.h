@@ -98,8 +98,9 @@ struct hot_t {
             return true;
         };
         std::vector<char> done(c.size(), 0);
-        for (size_t r = 0; r < c.size() && r < K; r++) { if (home_[c[r].k] >= 0) { done[r] = keep(c[r].k); } }   // A, members first so their groups hold
-        for (size_t r = 0; r < c.size() && r < K; r++) { if (!done[r]) { done[r] = 1; fill(c[r].k); } }             // A, newcomers (and members whose group is full)
+        // A, one pass in rank order (critic efe7d8fa F1: members first let a cooler member shut out a hotter newcomer when sizes differ): a member keeps its
+        // group if it still fits there, else it is placed like a newcomer
+        for (size_t r = 0; r < c.size() && r < K; r++) { done[r] = 1; if (!(home_[c[r].k] >= 0 && keep(c[r].k))) { fill(c[r].k); } }
         for (size_t r = K; r < c.size() && r < keep_rank; r++) { if (home_[c[r].k] >= 0) { done[r] = keep(c[r].k); } }   // B
         for (size_t r = 0; r < c.size(); r++) { if (!done[r]) { fill(c[r].k); } }                                     // C
         size_t hot = 0;
