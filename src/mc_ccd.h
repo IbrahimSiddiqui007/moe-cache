@@ -369,7 +369,7 @@ inline std::vector<uint64_t> allowed_masks(int * n_groups = nullptr) {
     USHORT cnt = 0;
     GetProcessGroupAffinity(GetCurrentProcess(), &cnt, nullptr);       // fails with the size it needs
     std::vector<USHORT> groups(cnt ? cnt : 1);
-    if (!cnt || !GetProcessGroupAffinity(GetCurrentProcess(), &cnt, groups.data())) { return out; }
+    if (!cnt || !GetProcessGroupAffinity(GetCurrentProcess(), &cnt, groups.data())) { cnt = 1; }   // not answered (old Windows, Wine): the thread's own group
     if (n_groups) { *n_groups = cnt; }
     if (cnt == 1) {
         GROUP_AFFINITY ga;
@@ -396,9 +396,9 @@ struct thread_mask_t {
     GROUP_AFFINITY old;
     bool bound = false;
     static bool one_group() {
-        USHORT cnt = 0;
-        GetProcessGroupAffinity(GetCurrentProcess(), &cnt, nullptr);
-        return cnt == 1;
+        int n = 0;
+        allowed_masks(&n);
+        return n == 1;
     }
     void bind(const std::vector<int> & cpus) {
         if (cpus.empty() || cpus[0] < 0 || !one_group()) { return; }
