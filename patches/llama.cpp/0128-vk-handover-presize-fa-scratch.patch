@@ -1,0 +1,37 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index cdff45e..f3950e8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -12092,7 +12092,31 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             }
+             // Growing scratch waits for the GPU. Grow in 16 MiB steps to avoid a wait on every ubatch.
+             constexpr uint64_t step = 16 * 1024 * 1024;
+-            ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step), kv_scratch_limit);
++            uint64_t want = dequant_kv_sz;
++            // 0128 (ENGINE-1705): under the hand-over gate a growth cannot wait for the GPU, so each old buffer is retired until the GPU is past it;
++            // a long prefill with row lists then grows in 16 MiB steps and piles up the retired steps (OOM on 8 GB at 41k-58k tokens, try6/try7).
++            // So a gated growth sizes the scratch once for every row of the KV cache. nek1 is not that: it is the grown view (n_kv, rows + 256; try10 pzA.dbg).
++            // The cache's own length is the bytes of the tensor the view is cut from over the row stride (k->nb[1]: one row of every head), i.e. kv_size.
++            // GGML_VK_HANDOVER_PRESIZE=0: the old step growth (control arm).
++            static const bool presize = [] { const char * e = getenv("GGML_VK_HANDOVER_PRESIZE"); return !(e && e[0] == '0' && e[1] == 0); }();
++            const ggml_tensor * k_src = k->view_src ? k->view_src : k;
++            const uint64_t cache_rows = k->nb[1] ? (uint64_t)ggml_nbytes(k_src) / k->nb[1] : 0;
++            if (presize && ctx->handover_wait.s && kv_rows && !dequant_cache && cache_rows > kv_scratch_rows) {
++                const uint64_t k_full = k_sz / kv_scratch_rows * cache_rows;
++                const uint64_t v_full = v_sz / kv_scratch_rows * cache_rows;
++                const uint64_t full = ROUNDUP_POW2(k_full, ctx->device->properties.limits.minStorageBufferOffsetAlignment) + v_full;
++                // only when the full size is still a valid scratch (same limits use_dequant_kv checked for the current size)
++                if (full <= kv_scratch_limit && k_full <= ctx->device->properties.limits.maxStorageBufferRange &&
++                    v_full <= ctx->device->properties.limits.maxStorageBufferRange) {
++                    want = full;
++                }
++                static const bool ho_debug = ggml_vk_ho_scratch_log() != nullptr;   // GGML_VK_HANDOVER_LOG
++                if (ho_debug) {
++                    HO_SCRATCH_LOG("HO scratch presize: need %llu, rows %u of %llu (view %lld), grow %llu -> %llu\n", (unsigned long long)dequant_kv_sz,
++                            kv_scratch_rows, (unsigned long long)cache_rows, (long long)nek1, (unsigned long long)ctx->prealloc_size_x, (unsigned long long)want);
++                }
++            }
++            ctx->prealloc_size_x = std::min(ROUNDUP_POW2(want, step), kv_scratch_limit);
+             ggml_vk_preallocate_buffers(ctx, subctx);
+         }
+         vk_subbuffer k_dst = vk_subbuffer{ ctx->prealloc_x, 0,    k_sz };
