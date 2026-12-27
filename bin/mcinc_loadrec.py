@@ -822,6 +822,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             if b"moe-cache:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
+                if "long-prompt block" in seen["last"]:      # ENGINE-1616 (issue 4): which block path this start took, quoted if its start check fails
+                    bl = seen.setdefault("blocklines", [])
+                    if len(bl) < 6 and seen["last"][:200] not in bl:
+                        bl.append(seen["last"][:200])
                 note = slow_path_note(seen["last"])
                 if note and note[0] not in seen.setdefault("slow", set()):
                     seen["slow"].add(note[0])
