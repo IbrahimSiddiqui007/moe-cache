@@ -120,6 +120,28 @@ check(rr.demand_overhead(dn2, DEV) is None, "one clean start known: the overhead
 said, st = watch(dn2, 12679.1 + 219.7 - 529.06, BUF6)
 check(any("GPU spill at load" in x for x in said), f"so a 529 MiB spill after one inflated start is still caught ({said[:1]})")
 
+print("LAUNCHER-1839 part 3, a dense model (our test PC, Qwen3.8-27B UD-IQ4_XS at 64k, item 090 M0): the record is written with one dense GPU layer")
+BUF_DENSE = ["load_tensors: offloaded 62/66 layers to GPU",
+             "load_tensors:      Vulkan1 model buffer size = 12042.66 MiB",
+             "load_tensors:  Vulkan_Host model buffer size =  1204.68 MiB",
+             "llama_kv_cache:    Vulkan1 KV buffer size =  2040.00 MiB",
+             "llama_memory_recurrent:    Vulkan1 RS buffer size =   561.09 MiB",
+             "init_rotation:    Vulkan1 rotation buffer size =     3.98 MiB",      # not a kind the buffer parser reads (4 MiB): not in the sum
+             "sched_reserve:    Vulkan1 compute buffer size =   277.75 MiB",
+             "sched_reserve: Vulkan_Host compute buffer size =   134.49 MiB"]
+DMDL = os.path.join(TMP, "Qwen3.8-27B-UD-IQ4_XS.gguf")     # no such file: no expert layout, the dense fallback sizes the layer
+DCMD = ["llama-server", "-m", DMDL, "-c", "65536", "--port", "8080"]
+DCFG = rr.demand_config(DMDL, 65536, "q8_0", "q8_0", 512)
+dd = os.path.join(TMP, "dense")
+said, st = watch(dd, 12321.3, BUF_DENSE, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
+ln = next((x for x in said if "GPU spill at load" in x), "")
+check("add up to 14921.5 MiB but llama-server holds 12321.3 MiB" in ln and "about 2600 MiB sit in shared system memory" in ln and "plans a smaller GPU room" in ln,
+      f"the dense spill at load is said with its figures and the learning ({ln[:140]})")
+bd = dem(dd).get("bad") or {}
+check(bd.get("demand") == 14922 and bd.get("layer") == round(12042.66 / 62) and bd.get("spilled") == 2600, f"the dense bad record: the ask, one GPU layer (194 MiB), the shortfall ({bd})")
+r = rr.demand_room(dd, DEV, 13998, 1127, DCFG)
+check(r is not None and r[0] == 13998 - round(12042.66 / 62), f"the next dense start of this shape plans one GPU layer under it ({r and r[0]})")
+
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")
 said, st = watch(d1, 12392.7, ["load_tensors: offloaded 41/41 layers to GPU"])

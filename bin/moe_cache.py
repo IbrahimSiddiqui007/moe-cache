@@ -4908,7 +4908,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("--agent / --project need their slots")
         if a.gpu_margin is not None or a.ub != "auto":
             return skip("your own --gpu-margin / -ub wins")
-        if not getattr(a, "room_fresh", False):
+        learned = bool(getattr(a, "room_learned_demand", False))       # LAUNCHER-1839 part 3: a room an earlier spilling start of this plan shape taught (the demand bracket)
+        if not getattr(a, "room_fresh", False) and not learned:
             return skip("the GPU room is a learned ceiling or was not measured at this start, not a fresh measurement")
         names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu")
         if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "-sm=", "-mg=", "-ts=", "-dev=", "-ot=")) for x in user_argv):
@@ -4931,7 +4932,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("no GPU memory estimate for this model")
         if fit.get("fits"):
             return skip("the plan fits the room")
-        if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB:
+        if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB and not learned:      # a learned room comes from this card's own spill: the measured-range gate does not apply (the 20 % cap and the RAM floor still do)
             return skip(f"the plan is {fit['over_gib']:.1f} GiB over the room, more than the {DENSE_MARGIN_MAX_OVER_GIB} GiB measured range")
         want_margin = int(driver - room * 1024)
         margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))

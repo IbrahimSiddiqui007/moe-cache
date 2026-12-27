@@ -331,6 +331,7 @@ def real_room_stage(a, g, machine, extra=None):
                     if dr[0] < room:
                         room = int(dr[0])
                         why_demand = True
+                        a.room_learned_demand = True     # LAUNCHER-1839 part 3: the dense spill margin accepts this learned room (bin/moe_cache.py dense_spill_margin_default)
                         REAL_ROOM["demand_room_mib"] = room     # the pre-load room this start planned with (the detection's demand_learn call takes it from here)
             except Exception:
                 why_demand, demand_txt = False, None

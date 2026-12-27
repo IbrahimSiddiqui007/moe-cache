@@ -76,9 +76,16 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
         mp = arg_after(cmd, "-m", "--model")
         if mp:
             import gguf_plan
-            lay = gguf_plan.model_layout(mp)
+            try:
+                lay = gguf_plan.model_layout(mp)
+            except Exception:
+                lay = None          # an unreadable header: the dense fallback below (or no record) instead of judging nothing
             if lay and lay.get("expert_bytes_per_layer"):
                 layer_mib = lay["expert_bytes_per_layer"] / 1048576
+        if not layer_mib:          # LAUNCHER-1839 part 3: a dense model has no expert layer; one GPU layer is the card's model buffer over the layers llama.cpp offloaded to it
+            off = (b or {}).get("offloaded")
+            if off and off[0] and gpu.get("model"):
+                layer_mib = float(gpu["model"]) / float(off[0])
         real_room["demand_mib"] = expected          # what this start asked of the card; the run-side record (a spill during the run) reuses it
         if layer_mib:
             real_room["demand_layer_mib"] = layer_mib
