@@ -258,6 +258,22 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             server_cpus = mcargs::role_cpus(server_args(), n, mcccd::MAXCPU);
 #endif
         }
+        // ENGINE-1873 P7 (MOE_CACHE_CCD_WA=1, opt-in, not measured): the executor on the L3 groups outside llama.cpp's -C / -Cr mask (attention there)
+        std::vector<int> wa_cpus;
+        if (mcenv::env_flag("MOE_CACHE_CCD_WA", false)) {
+            const mcccd::topo_t all = mcccd::read_topology();
+            const mcccd::topo_t rest = server_cpus.empty() ? mcccd::topo_t() : mcccd::outside(all, server_cpus);
+            for (const auto & g : rest) { for (const auto & c : g.cores) { wa_cpus.insert(wa_cpus.end(), c.begin(), c.end()); } }
+            std::sort(wa_cpus.begin(), wa_cpus.end());
+            if (wa_cpus.empty()) {
+                fprintf(stderr, "moe-cache: weight / attention CCD split (MOE_CACHE_CCD_WA=1) not used: %s; the executor stays inside the mask\n",
+                        server_cpus.empty() ? "llama.cpp has no -C / -Cr mask for the attention threads" : "every L3 group has a CPU of llama.cpp's -C / -Cr mask");
+            } else {
+                fprintf(stderr, "moe-cache: weight / attention CCD split on (MOE_CACHE_CCD_WA=1, opt-in, not measured): llama.cpp's threads on its -C / -Cr mask "
+                                "(%zu CPUs), the expert executor on the %zu L3 group(s) outside it (%zu CPUs)\n", server_cpus.size(), rest.size(), wa_cpus.size());
+                server_cpus = wa_cpus;      // the executor's mask from here on: the plan is made inside these groups
+            }
+        }
         if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");
             // ENGINE-1873 (#9): the topology is read only when the split could use it (and the read never changes a thread's CPUs: mc_ccd.h allowed_masks)

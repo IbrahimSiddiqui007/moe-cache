@@ -457,6 +457,27 @@ int main() {
         CHECK(!steal_hot_ok(16, 8) && steal_hot_ok(17, 8) && !steal_hot_ok(2, 0) && steal_hot_ok(3, 0));
     }
 
+    // ENGINE-1873 P7: the groups outside llama.cpp's mask (EPYC 9684X, 12 groups)
+    {
+        const topo_t e = from_linux(linux_9684x());
+        std::vector<int> m0;
+        for (int c = 0; c < 8; c++) { m0.push_back(c); m0.push_back(96 + c); }   // group 0 (cores 0-7 with their siblings)
+        const topo_t r = outside(e, m0);
+        CHECK(r.size() == 11 && r[0].cores[0][0] == 8);
+        CHECK(outside(e, { 3 }).size() == 11 && outside(e, { 3, 200 }).size() == 11);   // one CPU touches its group; a CPU past the end touches none
+        CHECK(outside(e, {}).size() == 12);
+        std::vector<int> allc;
+        for (int c = 0; c < 192; c++) { allc.push_back(c); }
+        CHECK(outside(e, allc).empty());                       // every group touched (review F27e: a -C mask over all groups = no split)
+        std::vector<int> wa;
+        for (const auto & g : r) { for (const auto & c : g.cores) { wa.insert(wa.end(), c.begin(), c.end()); } }
+        plan_t q;
+        std::vector<int> cpus(87, -1);
+        CHECK(setup(e, false, 0, nullptr, 88, q, cpus, wa) == nullptr && q.n_groups() == 11);
+        for (int x : q.cpu) { CHECK(std::find(m0.begin(), m0.end(), x) == m0.end()); }
+        CHECK(outside(l2, { 0 }).size() == 1 && outside(l2, { 0 })[0].cores[0][0] == 8);   // 7950X: one group left (no split possible inside it)
+    }
+
     // MOE_CACHE_CCD_SPLIT words
     CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
     CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);

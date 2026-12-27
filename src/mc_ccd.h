@@ -202,6 +202,21 @@ inline topo_t restrict(const topo_t & t, const std::vector<int> & mask) {
     return out;
 }
 
+// ENGINE-1873 P7 (MOE_CACHE_CCD_WA=1, opt-in): weight / attention split. llama.cpp's own threads (attention and the rest of a CPU-only graph)
+// run on the CPUs of its -C / -Cr mask; the expert executor takes the L3 groups that mask does not touch at all, so the two streams use
+// different L3s. Empty result = no such group (the caller says so and keeps the ordinary placement).
+inline topo_t outside(const topo_t & t, const std::vector<int> & mask) {
+    topo_t out;
+    for (const auto & g : t) {
+        bool touched = false;
+        for (const auto & c : g.cores) {
+            for (int x : c) { touched = touched || std::find(mask.begin(), mask.end(), x) != mask.end(); }
+        }
+        if (!touched) { out.push_back(g); }
+    }
+    return out;
+}
+
 // ENGINE-1873 start log: "2 L3 groups: 8 cores / 16 CPUs / 32 MiB | 8 cores / 16 CPUs / 32 MiB"
 inline std::string describe_topo(const topo_t & t) {
     std::string s = std::to_string(t.size()) + (t.size() == 1 ? " L3 group" : " L3 groups");
