@@ -1,4 +1,4 @@
-// DECODE-923: the real executor pool with the CCD split: every output value is written exactly once per column and equals the unsplit pool's,
+// DECODE-923 / ENGINE-1767 (the same-meaning gate of the default-on pinned split, by construction: same bytes): the real executor pool with the CCD split (by load and pinned): every output value is written exactly once per column and equals the unsplit pool's,
 // with late experts (flag still set), many jobs back to back and more groups than a job has tasks. The plugin is included whole; no model.
 //   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/ccd_pool_test.cpp -o /tmp/ccd_pool_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/ccd_pool_test
 #include "../src/moe_cache_plugin.cpp"
@@ -41,15 +41,18 @@ int main() {
     for (auto & b : weights) { b = (uint8_t) (rng() % 7); }
     for (auto & b : cols) { b = (uint8_t) (rng() % 7); }
     for (int groups : { 2, 3 }) {
-        exec_pool_t plain, split;
+        exec_pool_t plain, split, pinned;
         split.ccd = mcccd::make_plan(topo(groups, 4), 6);
+        pinned.ccd = split.ccd;
+        pinned.ccd.pin_experts = true;      // ENGINE-1767
         CHECK(split.ccd.n_groups() == groups);
         std::vector<int> cpus(split.ccd.cpu.begin() + 1, split.ccd.cpu.end());
         plain.start(std::vector<int>(5, -1), 5);
         split.start(cpus, 5);      // CPUs this machine lacks stay unpinned
+        pinned.start(cpus, 5);
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
-            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a;
             std::vector<uint8_t> flag((size_t) ntask, 0);
             auto build = [&](std::vector<float> & out, bool late, bool multi = false) {
                 std::vector<exec_task_t> v((size_t) ntask);
@@ -67,23 +70,26 @@ int main() {
                 }
                 return v;
             };
-            const auto ta = build(a, false), tb = build(b, it % 50 == 0), tc = build(c, false, true);
+            const auto ta = build(a, false), tb = build(b, it % 50 == 0), tc = build(c, false, true), td = build(d, it % 50 == 25);
             std::thread loader;
-            if (it % 50 == 0) {
+            if (it % 50 == 0 || it % 50 == 25) {
                 __atomic_store_n(&flag[(size_t) ntask - 1], 1, __ATOMIC_RELEASE);
                 loader = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); __atomic_store_n(&flag[(size_t) ntask - 1], 0, __ATOMIC_RELEASE); });
             }
             plain.run(ta.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "plain");
             split.run(tb.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "split");
+            pinned.run(td.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "pinned");   // ENGINE-1767: late expert at it % 50 == 25
             if (loader.joinable()) { loader.join(); }
             const int mc0 = multi_calls;
             split.run(tc.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "multi");
             CHECK(a == b);
+            CHECK(a == d);                                                      // ENGINE-1767: the pinned map gives the same values
             CHECK(a == c);                                                      // DECODE-818: same values through the multi-column path
             CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
-        printf("%d groups: %llu chunks taken from another group\n", groups, (unsigned long long) split.ccd_stolen.load());
+        printf("%d groups: %llu chunks taken from another group (split), %llu (pinned)\n", groups, (unsigned long long) split.ccd_stolen.load(),
+               (unsigned long long) pinned.ccd_stolen.load());
     }
     if (!fails) { printf("ccd_pool_test OK\n"); }
     return fails ? 1 : 0;
