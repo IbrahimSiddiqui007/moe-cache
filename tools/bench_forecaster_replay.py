@@ -681,7 +681,8 @@ def main():
         out["summary"] = s
         print(json.dumps(s), flush=True)
     if a.json:
-        json.dump(out, open(a.json, "w"), indent=1)
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1)
 
 
 if __name__ == "__main__":
