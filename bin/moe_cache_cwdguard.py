@@ -53,3 +53,8 @@ def refuse_cwd_backends(server, cwd=None, windows=None):
 def tool_dir(tool):
     """The folder a no-path probe (--version, --help, --list-devices) starts in: the tool's own."""
     return os.path.dirname(resolve_program(tool) or os.path.abspath(tool))
+
+
+def probe_prog(tool):
+    """The program a no-path probe starts: the resolved file, because a probe runs in the tool's own folder and a relative path would then be looked up there (critic P2)."""
+    return resolve_program(tool) or tool

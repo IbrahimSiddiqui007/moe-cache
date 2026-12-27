@@ -27,7 +27,9 @@ def folder(root, name, files):
     return d
 
 
+PIN_ONLY = os.environ.get("CWD_GUARD_PIN_ONLY") == "1"       # the release workflow's Windows step: only the pinned-list comparison
 with tempfile.TemporaryDirectory() as root:
+  if not PIN_ONLY:
     srv = os.path.join(folder(root, "srv", ["llama-server"]), "llama-server")
     kit = folder(root, "kit", ["ggml-moe-cache-api2.dll", "ggml-moe-cache-api3.dll", "ggml-moe-cache-api4.dll", "ggml-base.dll", "README_WINDOWS.txt"])
     build = folder(root, "build", ["libggml-moe-cache.so", "libggml-base.so.0", "libggml.so", "libllama.so"])
@@ -54,29 +56,58 @@ with tempfile.TemporaryDirectory() as root:
 # R2: a bare name is looked up on the PATH, not exempted; not found = not exempt. R3: a symlinked server file is exempt in its real folder
     real_dir = folder(root, "real", ["llama-diffusion-cli", "libggml-cpu-x64.so"])
     other = folder(root, "other", ["libggml-cpu-x64.so"])
-    pathdir = folder(root, "pathdir", ["llama-diffusion-cli"])
+    WIN = os.name == "nt"
+    CLI = "llama-diffusion-cli" + (".exe" if WIN else "")       # shutil.which finds an extensionless file only on POSIX
+    pathdir = folder(root, "pathdir", [CLI, "libggml-cpu-x64.so" if not WIN else "ggml-cpu-x64.dll"])
     old_path = os.environ.get("PATH", "")
-    os.chmod(os.path.join(pathdir, "llama-diffusion-cli"), 0o755)
+    os.chmod(os.path.join(pathdir, CLI), 0o755)
     os.environ["PATH"] = pathdir + os.pathsep + old_path
     try:
         check(g.cwd_backend_libs("llama-diffusion-cli", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name found on the PATH is NOT exempt in a folder that holds a backend (the old code exempted every bare name)")
-        check(g.cwd_backend_libs("llama-diffusion-cli", pathdir, windows=False) == [], "R2: a bare name found on the PATH, cwd = the folder it was found in: exempt")
+        check(g.cwd_backend_libs("llama-diffusion-cli", pathdir, windows=WIN) == [], "R2: a bare name found on the PATH, cwd = the folder it was found in (which holds a backend file): exempt")
         check(g.cwd_backend_libs("no-such-program-xyz", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name that cannot be found is not exempt")
     finally:
         os.environ["PATH"] = old_path
     link = os.path.join(folder(root, "binlink", []), "llama-server")
-    os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
-    check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
-    check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
+    try:
+        os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
+    except OSError:
+        link = None        # Windows without the symlink privilege
+        print("skip the symlink rows (no privilege)")
+    if link:
+        check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
+        check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
     os.environ["PATH"] = pathdir + os.pathsep + old_path
     try:
-        check(g.tool_dir("llama-diffusion-cli") == pathdir, "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
+        check(os.path.realpath(g.tool_dir("llama-diffusion-cli")) == os.path.realpath(pathdir), "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
         check(g.tool_dir("no-such-program-xyz") == os.path.abspath("."), "probes: a name that cannot be found falls back to the current folder only to fail there (no program is started)")
-        check(g.tool_dir(link) == os.path.dirname(link), "probes: a path is its own folder")
+        if link:
+            check(g.tool_dir(link) == os.path.dirname(link), "probes: a path is its own folder")
     finally:
         os.environ["PATH"] = old_path
     zd = folder(root, "zd", ["libggml-zdnn.so", "libggml-hrx-x.so"])
     check(g.cwd_backend_libs(srv, zd, windows=False) == ["libggml-hrx-x.so", "libggml-zdnn.so"], "R1: zdnn and hrx backends are refused")
+
+# P2: a relative --llama-server from another folder: the probes start the resolved program (POSIX resolves a relative program against the CHILD's folder)
+if os.name != "nt" and not PIN_ONLY:
+    import subprocess
+    with tempfile.TemporaryDirectory() as r2:
+        b = os.path.join(r2, "build", "bin")
+        os.makedirs(b)
+        ls_ = os.path.join(b, "llama-server")
+        open(ls_, "w").write("#!/bin/sh\necho version-ok\n")
+        os.chmod(ls_, 0o755)
+        old = os.getcwd()
+        os.chdir(r2)
+        try:
+            rel = os.path.join("build", "bin", "llama-server")
+            out = subprocess.run([g.probe_prog(rel), "--version"], capture_output=True, text=True, cwd=g.tool_dir(rel)).stdout
+            check(out.strip() == "version-ok" and os.path.isabs(g.probe_prog(rel)), "P2: a relative --llama-server path: the probe starts the absolute program and runs in its folder")
+            sys.path.insert(0, os.path.join(HERE, "bin"))
+            import moe_cache as mc
+            check("version-ok" in (mc.ls_version_text(rel) or ""), "P2: ls_version_text with a relative path returns the text (not '')")
+        finally:
+            os.chdir(old)
 
 # R1: the list is the pinned tree's (CI: LLAMA_SRC=llama.cpp, the checkout of the pin)
 pin = os.environ.get("LLAMA_SRC")
