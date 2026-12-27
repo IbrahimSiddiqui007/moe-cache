@@ -566,8 +566,8 @@ _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 _seen = {}
 _ALLOW_TWICE = {('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'): 2}      # the same repo-doc read line appears twice in this file (lines 39 and 90): allowed exactly twice
 _ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
-    ('bin/moe_cache_record.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),
-    ('bin/moe_cache_record.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
+    ('bin/mcmod_record_probe.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),      # CLEANUP-1709: the record tool's code is in its include files
+    ('bin/mcmod_record_build.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
     ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),
     ('tools/card_markdown.py', 'src = open(CARD, encoding="utf-8").read()'),
     ('tools/card_markdown.py', 'text = open(README, encoding="utf-8").read()'),
@@ -591,7 +591,8 @@ _ALLOW = {      # (file, the exact stripped source line) of each read-only open(
     ('tools/win_kit_python.py', 'lines = [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]'),
 }
 import glob as _g
-_files = sorted(_g.glob(os.path.join(_ROOT, "tools", "**", "*.py"), recursive=True)) + [os.path.join(_ROOT, "bin", "moe_cache_record.py")]
+_files = sorted(_g.glob(os.path.join(_ROOT, "tools", "**", "*.py"), recursive=True)) + [os.path.join(_ROOT, "bin", "moe_cache_record.py")] + sorted(_g.glob(os.path.join(_ROOT, "bin", "mcmod_record_*.py")))      # CLEANUP-1709: and its include files
+assert len(_files) > 2 and any(f.endswith("mcmod_record_probe.py") for f in _files), "the record tool's include files are scanned"
 _bad = []
 for _f in _files:
     _rel = os.path.relpath(_f, _ROOT).replace(os.sep, "/")
