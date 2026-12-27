@@ -246,14 +246,16 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         }
 #endif
         s.pool.reset(new exec_pool_t());
-        if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
+        if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");
             const bool try_read = pins.empty() && extra == 0 && !mcenv::is_off(off);
             const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
             if (why) {
                 fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
             } else {
-                fprintf(stderr, "moe-cache: CCD split on: %d L3 groups, %s\n", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+                s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
+                fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off): %d L3 groups, %s\n",
+                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
             }
         }
         s.pool->start(cpus, (int) cpus.size());
