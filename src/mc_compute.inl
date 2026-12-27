@@ -250,7 +250,13 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         // count), unless MOE_CACHE_CPU_PIN=off or MOE_CACHE_CPU_MASK (g_pin_off / g_pin_env, set by pin_cpus() above). No executor thread leaves them.
         std::vector<int> server_cpus;
         if (!g_pin_off && !g_pin_env) {
+#if defined(_WIN32)
+            // critic 4f4648fb F3: llama.cpp's Windows affinity (ggml-cpu.c ggml_thread_apply_affinity, SetThreadAffinityMask) uses CPUs 0-63 only and
+            // ignores the rest with a warning, so the executor follows the same part of the mask
+            server_cpus = mcargs::role_cpus(server_args(), n, 64);
+#else
             server_cpus = mcargs::role_cpus(server_args(), n, mcccd::MAXCPU);
+#endif
         }
         if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");

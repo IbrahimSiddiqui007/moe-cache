@@ -298,6 +298,13 @@ struct exec_pool_t {
                 // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
                 // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
                 const bool pinned = mcccd::pin_this_thread(cpu);
+                if (cpu >= 0 && !pinned) {      // critic 4f4648fb F1: a plan whose pin the OS refused (a CPU outside this process's limit) is said, not silent
+                    static std::atomic<int> said{0};
+                    if (said++ == 0) {
+                        fprintf(stderr, "moe-cache: note: an executor thread could not be pinned to CPU %d (the system refused it); such threads run unpinned, "
+                                        "the CCD plan in the line above is not fully applied (MOE_CACHE_CCD_SPLIT=0 turns the split off)\n", cpu);
+                    }
+                }
 #if defined(_WIN32)
                 if (pinned) {
                     SwitchToThread();     // so the thread is surely on that CPU before its type is read
