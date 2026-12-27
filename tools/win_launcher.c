@@ -11,6 +11,15 @@
 
 #include "win_launcher_args.h"
 
+/* LAUNCHER-1802: Ctrl+C and Ctrl+Break reach every process of the console. The launcher (moe_cache.py, LAUNCHER-1787) takes both as its stop and runs its exit work;
+   this program only waits for it and passes its exit code on, so it must not end first. SetConsoleCtrlHandler(NULL, TRUE) ignores Ctrl+C only: Ctrl+Break
+   ended this program with 0xC000013A while the launcher was still stopping (the prompt came back in the middle of its exit lines, the exit code was lost).
+   A handler routine is not inherited by cmd.exe or the launcher (the NULL form's ignore flag is), so their own handling is unchanged. A console close or a
+   log-off is left to Windows' default (it ends every process of the console anyway). */
+static BOOL WINAPI mc_ctrl(DWORD ev) {
+    return ev == CTRL_C_EVENT || ev == CTRL_BREAK_EVENT;
+}
+
 int wmain(void) {
     wchar_t self[32768], real[32768], sysdir[MAX_PATH], cmd[40000];
     DWORD n = GetModuleFileNameW(NULL, self, 32768);
@@ -66,11 +75,12 @@ int wmain(void) {
         si.hStdInput = hin; si.hStdOutput = hout; si.hStdError = herr;
         inherit = TRUE;
     }
+    SetConsoleCtrlHandler(mc_ctrl, TRUE);    /* before the child starts: a key pressed while it starts must not end this program either */
     if (!CreateProcessW(app, cmd, NULL, NULL, inherit, 0, NULL, dir, &si, &pi)) {
         fwprintf(stderr, L"moe-cache: cannot start %lsmoe-cache.bat (error %lu)\n", dir, GetLastError());
         return 1;
     }
-    SetConsoleCtrlHandler(NULL, TRUE);       /* Ctrl+C goes to the batch file and the server; we wait for them and pass their exit code on */
+    /* Ctrl+C and Ctrl+Break go to the batch file and the launcher; we wait for them and pass their exit code on (mc_ctrl above) */
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);

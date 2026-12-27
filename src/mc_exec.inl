@@ -1041,7 +1041,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     }
     {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
         const bool dflt_src = !strcmp(s.gpu_min_src, "default");
-        if (s.gpu_dev) {
+        if (s.gpu_dev && s.gpu_min_tokens > 0) {          // LAUNCHER-1806: a device picked only for --hybrid is no long-prompt block
             o += " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens" + (dflt_src ? "" : std::string(", ") + s.gpu_min_src) +
                  (s.gpu_pick_why.empty() ? "" : ", " + s.gpu_pick_why) + ")";
         } else if (s.gpu_min_tokens <= 0 && !s.gpu_pick_why.empty()) {
@@ -1056,11 +1056,11 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     // (lib_has_scale_pack) and switches its interim guard off for such a build: keep the text exactly
     o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor never dropping a scale; "packed" builds lack the second
     o += " exec_scales=applied";          // ENGINE-1652 2.1: the executor applies scale_as itself (and refuses scale_b); a build without this word refused every scaled node
-    if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+    if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start (LAUNCHER-1806: block on only)
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }
-    if (s.gpu_dev) {
+    if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {
             o += " gpu_memory=shared(block copy capped at " + std::to_string(sp.cap >> 20) + " MiB" + (s.auto_mode ? ", counted against the cache budget)" : ")");
