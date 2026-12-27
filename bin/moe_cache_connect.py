@@ -14,6 +14,8 @@ import sys
 import time
 
 import moe_cache as _mc
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_connect_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 
 
 def agent_limits_line (ctx ):

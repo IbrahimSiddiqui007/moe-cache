@@ -13,6 +13,8 @@ A value that could not be read is written "not recorded" (NR), never guessed. be
 builder, so its report carries the same fields. The OS-specific readers are small probes (LinuxProbe, WindowsProbe) that tests drive with fake files
 and fake command output (tests/bench_record_test.py)."""
 import argparse, csv, datetime, decimal, glob, hashlib, io, json, os, platform, re, shutil, subprocess, sys, threading, time
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_record_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 
 NR = "not recorded"
 RECORD_SCHEMA = 1

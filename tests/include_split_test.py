@@ -51,6 +51,10 @@ for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join
 # Known limit (critic compact-1 N1 on 7114acd8): a path kept in a variable with another name than MC/MC_PY/LAUNCHER/MOE_CACHE_PY is not
 # followed; no test does that today. A new test reads the launcher through tests/launcher_src.py.
 LREF = re.compile(r"""moe_cache\.py["']|\b(?:mc|_mc|moe_cache|MC_MOD)\.__file__\b|^(?:MC|MC_PY|LAUNCHER|MOE_CACHE_PY)$""")
+# CLEANUP-1709: a split module (bin/moe_cache_<mod>.py with mcmod_ includes) read as text misses its moved lines too: launcher_src.read_module_src(mod)
+SPLIT_MODS = L.split_modules()
+if SPLIT_MODS:
+    LREF = re.compile(LREF.pattern + "|" + "|".join(re.escape(m) + r"""\.py["']""" for m in SPLIT_MODS))
 
 
 def _unwrap(e):
@@ -136,7 +140,7 @@ for p in glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.jo
     except SyntaxError:
         continue
     for n in sorted(set(_reads_launcher(tree, src))):
-        bad.append(f"{os.path.relpath(p, L.HERE)}:{n}: reads bin/moe_cache.py as text; use launcher_src.read_launcher_src() (CLEANUP-1697)")
+        bad.append(f"{os.path.relpath(p, L.HERE)}:{n}: reads bin/moe_cache.py (or a split module) as text; use launcher_src.read_launcher_src() or read_module_src(mod) (CLEANUP-1697, CLEANUP-1709)")
 for rel, cap in CEILING.items():
     n = open(os.path.join(L.HERE, rel), encoding="utf-8").read().count("\n")
     if n > cap:
@@ -174,7 +178,51 @@ if os.name != "nt" and "--no-symlink" not in sys.argv:
         r = subprocess.run([sys.executable, link, "--version"], capture_output=True, text=True, timeout=120)
         if r.returncode != 0 or not r.stdout.strip():
             bad.append(f"a launcher started through a file symlink with one include: rc {r.returncode}, {(r.stderr or '').strip()[-200:]!r}")
+# CLEANUP-1709: the split modules follow the same rules: every mcmod_ include belongs to one module (its header), is used once, stays under
+# INC_MAX, has no docstring, imports neither its module nor another include, has no __main__ test; the module stays under MOD_CEILING; its spliced
+# text compiles; --module-splice-equal MOD OLD checks a pure move of one module.
+MOD_CEILING = 1000
+mod_files = sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(L.BIN, "mcmod_*.py")))
+mod_used = {}
+for mod in SPLIT_MODS:
+    mtext = open(os.path.join(L.BIN, mod + ".py"), encoding="utf-8").read()
+    stems = [st for _, st in L.module_includes(mtext)]
+    for st in stems:
+        mod_used.setdefault(st, []).append(mod)
+    if mtext.count("\n") > MOD_CEILING:
+        bad.append(f"bin/{mod}.py: {mtext.count(chr(10))} lines, over the split-module ceiling {MOD_CEILING}")
+    for st in sorted(set(stems)):
+        if st not in mod_files:
+            bad.append(f"{st}: included by {mod} but bin/{st}.py is missing")
+            continue
+        src = open(os.path.join(L.BIN, st + ".py"), encoding="utf-8").read()
+        if src.count("\n") > INC_MAX:
+            bad.append(f"{st}: {src.count(chr(10))} lines (ceiling {INC_MAX})")
+        if not re.match(r"# " + re.escape(st) + r": part of bin/" + re.escape(mod) + r"\.py", src.split("\n", 1)[0]):
+            bad.append(f"{st}: first line is not the '# {st}: part of bin/{mod}.py' header")
+        tree = ast.parse(src, st)
+        if ast.get_docstring(tree, clean=False) is not None:
+            bad.append(f"{st}: starts with a docstring (it would replace {mod}.__doc__); use # comments")
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                if any(x == mod or x.startswith(("mcmod_", "mcinc_")) for x in names):
+                    bad.append(f"{st}:{node.lineno}: imports {names} (an include runs inside {mod}; it never imports it)")
+            if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "__name__":
+                bad.append(f"{st}:{node.lineno}: tests __name__ (an include has no __main__ block)")
+    compile(L.module_splice(mod, mtext), f"bin/{mod}.py (spliced)", "exec")
+for st in mod_files:
+    if len(mod_used.get(st, [])) != 1:
+        bad.append(f"{st}: included {len(mod_used.get(st, []))} times by the split modules (must be once)")
+for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.join(L.HERE, "tools", "*.py")):
+    for m in re.finditer(r"^\s*(?:import|from)\s+(mcmod_\w+)|import_module\(\s*['\"](mcmod_\w+)", open(p, encoding="utf-8").read(), re.M):
+        bad.append(f"{os.path.relpath(p, L.HERE)}: imports {m.group(1) or m.group(2)} (include files are never imported)")
+if "--module-splice-equal" in sys.argv:
+    k = sys.argv.index("--module-splice-equal")
+    mod, oldp = sys.argv[k + 1], sys.argv[k + 2]
+    if L.module_splice(mod) != open(oldp, encoding="utf-8").read():
+        bad.append(f"bin/{mod}.py spliced differs from {oldp} (not a pure move)")
 for b in bad:
     print("FAIL", b)
-print(f"include_split_test: {len(files)} include files, {len(used)} include lines, bin/moe_cache.py {main_text.count(chr(10))} lines, {len(bad)} problem(s)")
+print(f"include_split_test: {len(files)} include files, {len(used)} include lines, bin/moe_cache.py {main_text.count(chr(10))} lines; {len(SPLIT_MODS)} split modules, {len(mod_files)} module includes; {len(bad)} problem(s)")
 sys.exit(1 if bad else 0)

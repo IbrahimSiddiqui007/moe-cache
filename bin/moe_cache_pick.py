@@ -29,6 +29,8 @@ NOTHING_FITS_BELOW_CAP_GB = 11     # GUI-1155: the smallest server memory any ca
 # The candidates are in models.json (bin/moe_cache_catalogue.py); MODELS is the picker's view of them: name, size = bytes of all shards, pattern finds a
 # copy in the model folders, repo + include = where it comes from (+ sha256, min_free, link, ollama). CAT has the whole entries (fit block, measured numbers).
 import moe_cache_catalogue as cat  # noqa: E402
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_pick_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 CATALOGUE = cat.load()
 CAT = cat.models_dict(CATALOGUE)
 MODELS = {k: cat.legacy(m) for k, m in CAT.items()}

@@ -23,6 +23,8 @@ import moe_cache as mc  # noqa: E402
 mc.preload_lazy()      # this command's threads call mc.http(): the HTTP openers (SSL context) are built here, in the main thread, never first in a thread at exit (critic eb637984)
 from moe_cache_wintool import win_tool  # noqa: E402
 import moe_cache_stopevent as stopevent  # noqa: E402  (LAUNCHER-1765: graceful stop of the launcher on Windows)
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_on_demand_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 
 WINDOWS = mc.WINDOWS
 
