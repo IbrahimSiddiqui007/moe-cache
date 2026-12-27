@@ -119,6 +119,8 @@ if not PIN_ONLY:
     # I1: on-demand saves --llama-server as an absolute path
     import moe_cache_on_demand as od
     check(od.absolute_llama_server(["--llama-server", "build/bin/llama-server", "-c", "4096"], "/abs/x/llama-server") == ["--llama-server", "/abs/x/llama-server", "-c", "4096"]
+      and od.absolute_llama_server(["--llama-server", "a", "--llama-server", "b"], "/abs/x/ls") == ["--llama-server", "a", "--llama-server", "/abs/x/ls"]
+      and od.last_llama_server_arg(["--llama-server", "a", "--llama-server=b"]) == "b" and od.last_llama_server_arg(["-c", "1"]) is None
           and od.absolute_llama_server(["--llama-server=./ls", "-c", "1"], "/abs/x/llama-server") == ["--llama-server=/abs/x/llama-server", "-c", "1"]
           and od.absolute_llama_server(["-c", "1"], "/abs/x/llama-server") == ["-c", "1"], "I1: on-demand saves a relative --llama-server (either spelling) as the absolute path found; other args are untouched")
 

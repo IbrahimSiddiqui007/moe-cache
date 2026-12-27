@@ -381,6 +381,18 @@ except SystemExit as e:
     rm = str(e)
 check("--remove of the default is refused (replace it instead)", rm and "replaced, not removed" in rm, rm)
 check("the added model keeps the full llama-server path (autostart has no shell PATH)", all(e["env"].get("LLAMA_SERVER") == sys.executable for e in od.load_choice()["extra"]), od.load_choice()["extra"])
+# TOOLS-1875 I1/Q1/Q2: a relative --llama-server is saved absolute, the LAST of two flags wins (as in the launcher), earlier ones stay as typed
+_rel_ls = os.path.join(TMP, "fake-ls-rel")
+open(_rel_ls, "w").close(); os.chmod(_rel_ls, 0o755)
+_old_cwd = os.getcwd()
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-server", "no-such-first", "--llama-server", "fake-ls-rel"])
+finally:
+    os.chdir(_old_cwd)
+_e = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+check("on-demand saves a relative --llama-server as the absolute path, using the last of two flags (the first one need not exist)",
+      _e["args"] == ["--ram", "9", "--llama-server", "no-such-first", "--llama-server", os.path.join(TMP, "fake-ls-rel")], _e["args"])
 check("--remove forgets an added model", od.on_demand(["--remove", "Other-Coder"]) == 0 and od.load_choice()["extra"] == [], od.load_choice())
 # AUD-029: a user --api-key is not written to on-demand.json (0600, folder 0700), not put on the launcher's argv, and still the listener's key
 DUMP = os.path.join(TMP, "plan_dump.json")

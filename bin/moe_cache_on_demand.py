@@ -138,19 +138,27 @@ def custom_key():
         return ""
 
 
-def absolute_llama_server(args, found):
-    """args with --llama-server (both spellings) given as the absolute path of the program found, so what is saved works from any folder."""
-    out, i = [], 0
-    while i < len(args):
-        x = args[i]
+def last_llama_server_arg(args):
+    """The value of the last --llama-server (either spelling) in args, or None: the launcher uses the last one."""
+    v = None
+    for i, x in enumerate(args):
         if x == "--llama-server" and i + 1 < len(args):
-            out += [x, os.path.abspath(found)]
-            i += 2
-            continue
-        if x.startswith("--llama-server="):
-            x = "--llama-server=" + os.path.abspath(found)
-        out.append(x)
-        i += 1
+            v = args[i + 1]
+        elif x.startswith("--llama-server="):
+            v = x.split("=", 1)[1]
+    return v
+
+
+def absolute_llama_server(args, found):
+    """args with the LAST --llama-server (either spelling) given as the absolute path of the program found, so what is saved works from any folder; earlier ones are left as typed (the launcher ignores them)."""
+    out = list(args)
+    for i in range(len(out) - 1, -1, -1):
+        if out[i] == "--llama-server" and i + 1 < len(out):
+            out[i + 1] = os.path.abspath(found)
+            break
+        if out[i].startswith("--llama-server="):
+            out[i] = "--llama-server=" + os.path.abspath(found)
+            break
     return out
 
 
@@ -1133,8 +1141,7 @@ def on_demand(argv):
             raise SystemExit("the launcher refused these options:\n" + on_demand_usage_hint((r.stderr or r.stdout).strip()[-1500:]))
         # the dry run does not start llama-server: check it exists now, not at the first agent request (a 503 then; audit 2026-10-29 A1), and
         # keep its full path, since autostart has no shell PATH
-        ls = (next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--llama-server"), None)
-              or next((x.split("=", 1)[1] for x in args if x.startswith("--llama-server=")), None) or env.get("LLAMA_SERVER") or mc.default_llama_server())
+        ls = last_llama_server_arg(args) or env.get("LLAMA_SERVER") or mc.default_llama_server()      # the LAST --llama-server wins, as in the launcher
         found = ls if os.path.isfile(ls) else mc.shutil.which(ls)
         if not found:
             raise SystemExit(f"llama-server not found: {ls} (looked: {mc.ls_looked()}). Pass --llama-server PATH (after the model)" +
