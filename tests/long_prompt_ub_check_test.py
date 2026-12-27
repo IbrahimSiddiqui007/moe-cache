@@ -28,7 +28,8 @@ class H(BaseHTTPRequestHandler):
         if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
         if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
         blk_off = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
-        if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
+        if os.environ.get("FAKE_BISECT_BLOCKLINE") and not blk_off: print("moe-cache: long-prompt block for 7000 tokens: uploading whole expert tensors (shown once)", flush=True)
+        if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or mode == "garbage_4096_2048" or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
         if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
         if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
         n = 7000 if long_ else 5
@@ -81,16 +82,20 @@ r_ = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", mo
                     preexec_fn=lambda: _sg.signal(_sg.SIGINT, _sg.SIG_IGN))
 check(r_.returncode == 0 and _t.time() - _t0 < 40, f"TEST-1643: with SIGINT ignored in the parent the run ends in {_t.time() - _t0:.0f} s (under 40 s), rc {r_.returncode}")
 # ENGINE-1616 (issue 4): --bisect-block, three arms and one reading (BISECT_TABLE)
-def bisect(mode, extra=(), env_extra=None):
+def bisect(mode, extra=(), env_extra=None, block_line=True):
     envlog = os.path.join(tmp, "envlog_" + mode); open(envlog, "w").close()
     env = dict(os.environ, FAKE_MODE=mode, FAKE_ENV_LOG=envlog, **(env_extra or {}))
+    if block_line: env["FAKE_BISECT_BLOCKLINE"] = "1"
     r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30", "--gpu", "--bisect-block"] + list(extra), env=env, capture_output=True, text=True, timeout=240)
     return r.returncode, r.stdout + r.stderr, [l.split() for l in open(envlog).read().splitlines()]
 rc, out, arms = bisect("bisect_block"); check(rc == 1 and "reading: the plugin's long-prompt GPU block at -ub 4096 gives garbage" in out, f"bisect: garbage only with the block on at 4096 -> the block (rc {rc})")
 check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]], f"bisect: arms a, b, c run in order: 4096 block on, 4096 MOE_CACHE_GPU_MIN_TOKENS=0, 2048 block on ({arms})")
-rc, out, arms = bisect("bisect_llama"); check(rc == 1 and "without the plugin's block too: llama.cpp" in out, f"bisect: garbage at 4096 with and without the block -> llama.cpp at 4096 (rc {rc})")
-rc, out, arms = bisect("good"); check(rc == 0 and "reading: not reproduced on this machine" in out, f"bisect: all three clean -> not reproduced, exit 0 (rc {rc})")
-rc, out, arms = bisect("bisect_c"); check(rc == 1 and "reading: -ub 2048 gives garbage too: not a -ub effect" in out, f"bisect: garbage at the lower -ub -> not a -ub effect (rc {rc})")
+rc, out, arms = bisect("bisect_llama"); check(rc == 1 and "with the plugin's long-prompt GPU block off too: not the block" in out and "llama.cpp itself" not in out, f"bisect: garbage at 4096 with and without the block -> llama.cpp at 4096 (rc {rc})")
+rc, out, arms = bisect("good"); check(rc == 0 and "reading: not reproduced with these arms (all experts on the CPU" in out, f"bisect: all three clean -> not reproduced, exit 0 (rc {rc})")
+rc, out, arms = bisect("bisect_c"); check(rc == 1 and "reading: -ub 2048 gives garbage and -ub 4096 does not: not the -ub 4096 effect" in out and "too" not in out.split("reading:")[-1], f"N2: garbage only at the lower -ub -> not the -ub 4096 effect, no 'too' (rc {rc})")
+rc, out, arms = bisect("garbage_4096_2048"); check(rc == 1 and "reading: -ub 2048 gives garbage too: not a -ub effect" in out, f"N2: garbage at both -ub values -> not a -ub effect (rc {rc})")
+rc, out, arms = bisect("good", block_line=False); check(rc == 2 and "arm a shows no sign that the plugin's long-prompt GPU block ran" in out and "-api4.dll" in out, f"F2: no plugin block line in arm a (plugin not loaded): no reading, exit 2 (rc {rc})")
+rc, out, arms = bisect("bisect_block", block_line=False); check(rc == 2, f"F2: garbage but no block line in arm a: still no reading (rc {rc})")
 rc, out, arms = bisect("bisect_b"); check(rc == 1 and "only the block-off arm failed: unexpected" in out, f"bisect: only the block-off arm garbage -> unexpected (rc {rc})")
 rc, out, arms = bisect("bisect_block", ["--ubs", "4096,2048"]); check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]] and rc == 1, f"bisect: --ubs 4096,2048 gives the same arm order ({arms})")
 rc, out, arms = bisect("good", ["--env", "MOE_CACHE_GPU_MIN_TOKENS=64"]); check(arms == [["4096", "64"], ["4096", "0"], ["2048", "64"]], f"bisect: the user's MOE_CACHE_GPU_MIN_TOKENS=64 stays in arms a and c, arm b gets 0 ({arms})")
@@ -107,10 +112,15 @@ _a = _A(); _a.ubs = "2048,4096"; _a.gpu = True; _a.llama_server = "x"; _a.model 
 _seen = []
 def _fake_run(server, model, ub, ctx, extra, lt, gpu, env, lng, pt):
     _seen.append((ub, dict(env)))
-    return {"ub": ub, "start_check": (True, ""), "long": {"judge": (True, ""), "loop": False, "prompt_tokens": 7000, "text": "ok"}}
+    return {"ub": ub, "start_check": (True, ""), "long": {"judge": (True, ""), "loop": False, "prompt_tokens": 7000, "text": "ok"}, "block_ran": True}
 check(lpc.bisect_block(_a, {"K": "v"}, run=_fake_run) == 0 and dict(os.environ) == _env0 and _seen[1][1] == {"K": "v", "MOE_CACHE_GPU_MIN_TOKENS": "0"} and _seen[0][1] == {"K": "v"},
       "bisect: os.environ unchanged; each arm gets its own env dict (in process)")
-_ok_r = {"start_check": (True, ""), "long": {"judge": (True, ""), "loop": False}}
+_ok_r = {"start_check": (True, ""), "long": {"judge": (True, ""), "loop": False}, "block_ran": True}
+def _raise_run(server, model, ub, *x):
+    if ub == 2048: raise TimeoutError("timed out")
+    return _fake_run(server, model, ub, *x)
+_rc_ = lpc.bisect_block(_a, {}, run=_raise_run)
+check(_rc_ == 2, f"F1: an arm that raises (a timeout) is no reading, exit 2, not 'garbage found' (rc {_rc_})")
 check(lpc.bisect_reading({"a": {"error": "server exited with 1"}, "b": _ok_r, "c": _ok_r}, 4096, 2048) == ("arm a did not run (server exited with 1): no reading", 2), "bisect: an arm that did not run: no reading, exit 2")
 r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
 check(r.returncode == 2, "missing server: exit 2")

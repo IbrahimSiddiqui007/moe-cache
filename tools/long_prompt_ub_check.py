@@ -93,6 +93,8 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         res["blocks"] = res["block_counts"][-1] if res["block_counts"] else 0
         res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l and "uploading only" not in l][:8]
         res["block_problems"] = block_problems(txt, res["long"]["prompt_tokens"], ub)
+        # --bisect-block: did the plugin's long-prompt GPU block run at all (an upload line, packed or whole, or a VRAM line with blocks)?
+        res["block_ran"] = any("long-prompt block for" in l and "uploading" in l for l in txt.splitlines()) or any(c > 0 for c in res["block_counts"])
         res["log"] = log.name
         return res
     finally:
@@ -116,13 +118,21 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
 
 # ENGINE-1616 (issue 4): --bisect-block runs three arms on the user's own machine and model and reads them against this table, written before any run.
 # a = the top -ub with the plugin's long-prompt GPU block on, b = the same -ub with the block off (MOE_CACHE_GPU_MIN_TOKENS=0), c = the lowest -ub with the block on.
+# Arm b keeps the plugin loaded (only its long-prompt GPU block is off), so no reading here can blame llama.cpp alone; and every arm puts all experts on the
+# CPU with the context and flags given here, so "not reproduced" is about these arms only (critic 8a64b7ae F3, F4).
 BISECT_TABLE = {
-    (True, False): ("the plugin's long-prompt GPU block at -ub {A} gives garbage on this machine; llama.cpp at -ub {A} without the block and -ub {C} with the block are fine", 1),
-    (True, True): ("-ub {A} gives garbage without the plugin's block too: llama.cpp (or its GPU kernels) at -ub {A} on this machine, not the block", 1),
-    (False, False): ("not reproduced on this machine (all three arms answered correctly)", 0),
+    (True, False): ("the plugin's long-prompt GPU block at -ub {A} gives garbage on this machine: the same -ub with the block off and -ub {C} with the block are fine", 1),
+    (True, True): ("-ub {A} gives garbage with the plugin's long-prompt GPU block off too: not the block (llama.cpp at -ub {A}, or the plugin's other paths)", 1),
+    (False, False): ("not reproduced with these arms (all experts on the CPU, the context and flags given here); a launcher plan that differs (experts on the GPU, "
+                     "another context) is not covered: add its flags after --", 0),
     (False, True): ("only the block-off arm failed: unexpected; please attach the three logs", 1),
 }
-BISECT_C_GARBAGE = ("-ub {C} gives garbage too: not a -ub effect; run once with MOE_CACHE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1)
+BISECT_C_GARBAGE = {     # arm c (the lower -ub) gave garbage; keyed on arm a (critic N2)
+    True: ("-ub {C} gives garbage too: not a -ub effect; run once with MOE_CACHE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
+    False: ("-ub {C} gives garbage and -ub {A} does not: not the -ub {A} effect of issue 4; please attach the three logs", 1),
+}
+NO_BLOCK = ("arm a shows no sign that the plugin's long-prompt GPU block ran (no block line from the plugin in its log): the plugin is not loaded, or its "
+            "block did not run. On Windows the kit's ggml-moe-cache-apiN.dll must match its llama.cpp (the kit's own llama.cpp needs -api4.dll): no reading", 2)
 
 
 def run_garbage(r):
@@ -138,7 +148,9 @@ def bisect_reading(results, a_ub, c_ub):
     for k in ("a", "b", "c"):
         if g[k] is None:
             return f"arm {k} did not run ({results[k]['error']}): no reading", 2
-    text, rc = BISECT_C_GARBAGE if g["c"] else BISECT_TABLE[(g["a"], g["b"])]
+    if not results["a"].get("block_ran"):
+        return NO_BLOCK[0], NO_BLOCK[1]          # critic 8a64b7ae F2: three plain llama.cpp starts would read as a confident answer
+    text, rc = BISECT_C_GARBAGE[g["a"]] if g["c"] else BISECT_TABLE[(g["a"], g["b"])]
     return text.format(A=a_ub, C=c_ub), rc
 
 
@@ -157,7 +169,10 @@ def bisect_block(a, envx, run=None):
     arms = [("a", top, dict(envx), "block on"), ("b", top, dict(envx, MOE_CACHE_GPU_MIN_TOKENS="0"), "block off"), ("c", low, dict(envx), "block on")]
     results = {}
     for name, ub, env, label in arms:
-        r = run(a.llama_server, a.model, ub, a.ctx, a.extra, a.load_timeout, a.gpu, env, a.long_tokens, a.post_timeout)
+        try:
+            r = run(a.llama_server, a.model, ub, a.ctx, a.extra, a.load_timeout, a.gpu, env, a.long_tokens, a.post_timeout)
+        except Exception as e:             # critic 8a64b7ae F1: a crash or a timeout in one arm is "no reading" (exit 2), never "garbage found" (exit 1)
+            r = {"ub": ub, "error": f"{type(e).__name__}: {e}"}
         results[name] = r
         g = run_garbage(r)
         if g is None:
