@@ -22,16 +22,20 @@ ex = src("mc_exec.inl")
 el = re.search(r"bool exec_eligible\(state_t & s, ggml_cgraph \* cg\) \{(.*?)\n\}", ex, re.S)
 check(bool(el), "exec_eligible found")
 body = el.group(1) if el else ""
-m_scale = re.search(r"if \(!mcscale::exec_scale_ok\(nd, GGML_TYPE_F32\)( \|\| [^{]*)?\) \{.*?\n            return false;", body, re.S)
-check(bool(m_scale), "exec_eligible: a MUL_MAT_ID whose scale the executor cannot apply returns false (mcscale::exec_scale_ok)")
-check(bool(m_scale) and "!scale_on_host(nd->src[3])" in m_scale.group(0) and "is_our_buft(ggml_backend_buffer_get_type(sc->buffer))" in ex, "exec_eligible: a scale not in host memory keeps the graph on llama.cpp (critic e6b7fc42 F6)")
+# ENGINE-1812: the scale test lives in exec_scale_refusal(nd) (the start summary reads it too); exec_eligible returns false when it names a reason
+m_scale = re.search(r"if \(exec_scale_refusal\(nd\)\) \{.*?\n            return false;", body, re.S)
+rf = re.search(r"const char \* exec_scale_refusal\(const ggml_tensor \* nd\) \{(.*?)\n\}", ex, re.S)
+rfb = rf.group(1) if rf else ""
+check(bool(m_scale) and "if (mcscale::exec_scale_ok(nd, GGML_TYPE_F32) && !(nd->src[3] && !scale_on_host(nd->src[3]))) {\n        return nullptr;" in rfb,
+      "exec_eligible: a MUL_MAT_ID whose scale the executor cannot apply returns false (mcscale::exec_scale_ok, via exec_scale_refusal)")
+check(bool(m_scale) and "!scale_on_host(nd->src[3])" in rfb and "is_our_buft(ggml_backend_buffer_get_type(sc->buffer))" in ex, "exec_eligible: a scale not in host memory keeps the graph on llama.cpp (critic e6b7fc42 F6)")
 _fp = ex[ex.index("int exec_fuse_partner("):]
 _fp = _fp[:_fp.index("\n}\n")]
 check("if (a->src[3] || b->src[3]) {" in _fp and _fp.index("if (a->src[3] || b->src[3]) {") < _fp.index("return j;"), "exec_fuse_partner: a scaled gate+up pair is not fused (not run yet, F4)")
 _hy = open(os.path.join(ROOT, "src", "mc_hybrid.inl"), encoding="utf-8").read()
 check("!scale_on_host(n->src[3])" in _hy, "hot-expert bank: a scale not in host memory is not gathered per slot (F6)")
 if m_scale:
-    check(body.index("mcscale::exec_scale_ok(nd") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
+    check(body.index("if (exec_scale_refusal(nd)) {") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
 rp = ex[ex.index("void exec_run_prepared("):]
 rp = rp[:rp.index("\n}\n")]
 check(re.search(r"s\.pool->run\([^;]*;\s*for \(int k = 0; k < n; k\+\+\) \{[^\n]*\n\s*mcscale::scale_rows\(p\[k\]\.nd, p\[k\]\.scale_rows\.data\(\), p\[k\]\.scale_rows\.size\(\)\);", rp) is not None,
