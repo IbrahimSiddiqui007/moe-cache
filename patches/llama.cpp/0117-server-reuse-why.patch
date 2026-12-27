@@ -56,7 +56,7 @@ new file mode 100644
 +        snprintf(why, sizeof(why), "the whole prompt is cached; its last token is evaluated again for the logits");
 +    } else if (r.n_lcp < r.n_cached) {
 +        snprintf(why, sizeof(why), "the prompt differs from the cached one at token %d (of %d cached)%s", r.n_lcp, r.n_cached,
-+                 2 * r.n_lcp < r.n_cached ? ": an edit near the start, or the slot held another conversation" : "");
++                 4 * r.n_lcp < r.n_cached ? ": an edit near the start, or the slot held another conversation" : "");
 +    } else if (r.cap && r.n_cap >= 0 && r.n_cap < r.n_lcp) {
 +        snprintf(why, sizeof(why), "the cached prompt matches the new one up to token %d", r.n_lcp);
 +    } else {

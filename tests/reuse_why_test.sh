@@ -66,6 +66,11 @@ int main() {
     // a header line changed near the start (or another conversation was on the slot)
     r = {}; r.n_prompt = 64000; r.n_cached = 63000; r.n_lcp = 12; r.n_prefix = 12; r.n_past = 12; r.used_before = true;
     has(r, "at token 12 (of 63000 cached): an edit near the start, or the slot held another conversation", "change near the start");
+    // the hint is for the first quarter only: an edit at 49 % of the cache (seen live on Qwen3.5-0.8B, 1315 of 2695) is not "near the start"
+    r = {}; r.n_prompt = 2681; r.n_cached = 2695; r.n_lcp = 1315; r.n_prefix = 1315; r.n_past = 1315; r.used_before = true;
+    hasnt(r, "near the start", "edit at 49 % of the cache: no 'near the start' hint");
+    r.n_lcp = 600; r.n_prefix = 600; r.n_past = 600;
+    has(r, "at token 600 (of 2695 cached): an edit near the start", "edit at 22 % of the cache: the hint");
     // the server was started again: nothing on the slot yet
     r = {}; r.n_prompt = 50000; r.n_past = 0;
     has(r, "0 of 50000 tokens reused, 50000 read again; likely reason: nothing cached on this slot yet (first request on it since the server started)", "restart / first request");
