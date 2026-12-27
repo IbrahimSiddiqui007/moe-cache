@@ -388,11 +388,11 @@ class ModeA:
         o = len(s.AGE_EDGES) + 1
         X[:, o] = np.log(lam + 1e-9) / 10.0
         co = np.zeros(s.E)
-        for j, S in enumerate(reversed(s.hist[il])):
+        for j, S in enumerate(reversed(s.hist[il]) if s.topk >= 0 else []):
             if not S:
                 continue
             rows = s.C[il, list(S)]
-            if s.topk and s.topk < s.E:      # the shippable table: only each expert's top-k successors are kept (F1, review 1)
+            if s.topk > 0 and s.topk < s.E:      # the shippable table: only each expert's top-k successors are kept (F1, review 1)
                 cut = np.partition(rows, s.E - s.topk, axis=1)[:, s.E - s.topk][:, None]
                 rows = np.where(rows >= cut, rows, 0.0)
             rs = rows.sum(axis=1, keepdims=True) + 1e-6
@@ -427,7 +427,7 @@ class ModeA:
                 c = s.cal[int(p * 20)]
                 c[0] += 1; c[1] += int(u)
         # statistics
-        for S in s.hist[il]:
+        for S in (s.hist[il] if s.topk >= 0 else []):
             if S:
                 s.C[il][np.ix_(list(S), list(uniq))] += 1.0
         if t % 64 == 0:
@@ -616,7 +616,7 @@ def main():
     ap.add_argument("--arms", default="lru,classlru,belady,forecast,classlru+pf,forecast+pf")
     ap.add_argument("--max-tokens", type=int, default=0, help="replay only the first N tokens of each trace (0 = all)")
     ap.add_argument("--pf-window", type=lambda x: tuple(int(v) for v in x.split(",")), help="LO,HI: precision of P(use within H) over non-resident experts for a use LO..HI layer steps ahead (a read issued that early)")
-    ap.add_argument("--co-topk", type=int, default=0, help="keep only each expert's top-K successors in the co-occurrence score (0 = full table)")
+    ap.add_argument("--co-topk", type=int, default=0, help="keep only each expert's top-K successors in the co-occurrence score (0 = full table, -1 = no co-occurrence term at all)")
     ap.add_argument("--json")
     a = ap.parse_args()
     if not a.gguf and a.fraction is None:
