@@ -36,27 +36,44 @@ int main() {
     server_reuse_why_in r;
     // a new agent turn: the old prompt is a prefix, only the new text is read
     r = {}; r.n_prompt = 60500; r.n_cached = 60000; r.n_lcp = 60000; r.n_prefix = 60000; r.n_past = 60000; r.used_before = true;
-    has(r, "prompt reuse: 60000 of 60500 tokens reused, 500 read again; reason: new tokens at the end only", "append: numbers and 'new tokens at the end only'");
+    has(r, "prompt reuse: 60000 of 60500 tokens reused, 500 read again; likely reason: new tokens at the end only", "append: numbers and 'new tokens at the end only'");
     hasnt(r, "checkpoint", "append: no checkpoint text");
     // the whole prompt cached: one token is always read again, not a checkpoint loss
     r = {}; r.n_prompt = 1000; r.n_cached = 1000; r.n_lcp = 1000; r.n_prefix = 1000; r.n_past = 999; r.used_before = true;
     hasnt(r, "checkpoint", "same prompt again: the one token read again is not called a checkpoint loss");
+    // the same prompt again is not "new tokens at the end"
+    has(r, "999 of 1000 tokens reused, 1 read again; likely reason: the whole prompt is cached; its last token is evaluated again for the logits", "same prompt again: whole prompt cached");
+    hasnt(r, "new tokens at the end", "same prompt again: not called new tokens");
+    // a shorter prompt that is all in the cache (a regenerate): also the whole prompt is cached, not 'differs'
+    r = {}; r.n_prompt = 900; r.n_cached = 1000; r.n_lcp = 900; r.n_prefix = 900; r.n_past = 899; r.used_before = true;
+    has(r, "the whole prompt is cached", "shorter prompt inside the cache: whole prompt cached");
+    hasnt(r, "differs", "shorter prompt inside the cache: not called a difference");
+    // a cap below the first differing token is named
+    r = {}; r.n_prompt = 5000; r.n_cached = 4000; r.n_lcp = 4000; r.n_cap = 1200; r.cap = "a child request starts from the prefix it shares with its parent";
+    r.n_prefix = 1200; r.n_past = 1200; r.used_before = true;
+    has(r, "1200 of 5000 tokens reused", "cap: numbers");
+    has(r, "; reuse stops at token 1200: a child request starts from the prefix it shares with its parent", "cap: named with its position");
+    r.cap = nullptr; r.n_cap = 4000; r.n_prefix = 4000; r.n_past = 4000;
+    hasnt(r, "reuse stops", "no cap: no cap text");
+    // chunks shifted past the first difference are named
+    r = {}; r.n_prompt = 8000; r.n_cached = 7000; r.n_lcp = 4000; r.n_cap = 4000; r.n_shift = 1500; r.n_prefix = 5500; r.n_past = 5500; r.used_before = true;
+    has(r, "5500 of 8000 tokens reused, 2500 read again; likely reason: the prompt differs from the cached one at token 4000 (of 7000 cached); 1500 more tokens reused by shifting cached chunks (--cache-reuse)", "chunk shift: differs, then the shifted tokens");
     // an edit in the middle: the first differing token
     r = {}; r.n_prompt = 64000; r.n_cached = 63000; r.n_lcp = 41234; r.n_prefix = 41234; r.n_past = 41234; r.used_before = true;
-    has(r, "reason: the prompt differs from the cached one at token 41234 (of 63000 cached)", "edit in the middle: the first differing position");
+    has(r, "likely reason: the prompt differs from the cached one at token 41234 (of 63000 cached)", "edit in the middle: the first differing position");
     hasnt(r, "another conversation", "edit past the middle: not called another conversation");
     // a header line changed near the start (or another conversation was on the slot)
     r = {}; r.n_prompt = 64000; r.n_cached = 63000; r.n_lcp = 12; r.n_prefix = 12; r.n_past = 12; r.used_before = true;
     has(r, "at token 12 (of 63000 cached): an edit near the start, or the slot held another conversation", "change near the start");
     // the server was started again: nothing on the slot yet
     r = {}; r.n_prompt = 50000; r.n_past = 0;
-    has(r, "0 of 50000 tokens reused, 50000 read again; reason: nothing cached on this slot yet (first request on it since the server started)", "restart / first request");
+    has(r, "0 of 50000 tokens reused, 50000 read again; likely reason: nothing cached on this slot yet (first request on it since the server started)", "restart / first request");
     // the slot was evicted to make room
     r = {}; r.n_prompt = 50000; r.n_past = 0; r.used_before = true; r.cleared = "evicted: the KV cache ran out of room for another request";
-    has(r, "reason: the slot's cache was dropped before this request (evicted: the KV cache ran out of room for another request)", "evicted slot");
+    has(r, "likely reason: the slot's cache was dropped before this request (evicted: the KV cache ran out of room for another request)", "evicted slot");
     // used before, emptied with no recorded reason
     r = {}; r.n_prompt = 100; r.n_past = 0; r.used_before = true;
-    has(r, "reason: the slot held no tokens", "empty slot used before, no reason recorded");
+    has(r, "likely reason: the slot held no tokens", "empty slot used before, no reason recorded");
     // no checkpoint near the change (SWA / hybrid / recurrent memory)
     r = {}; r.n_prompt = 64000; r.n_cached = 63000; r.n_lcp = 62000; r.n_prefix = 62000; r.n_past = 0; r.used_before = true;
     has(r, "at token 62000 (of 63000 cached); no context checkpoint at or before token 62000", "no checkpoint at the prefix");
@@ -72,12 +89,12 @@ int main() {
     has(r, "new tokens at the end only; the slot's prompt was restored from the prompt cache", "restored from the prompt cache");
     // caching off for the request
     r = {}; r.n_prompt = 800; r.n_cached = 800; r.n_past = 0; r.used_before = true; r.cache_off = "cache_prompt is false";
-    has(r, "reason: no cache reuse for this request (cache_prompt is false)", "cache_prompt false");
+    has(r, "likely reason: no cache reuse for this request (cache_prompt is false)", "cache_prompt false");
     hasnt(r, "checkpoint", "cache off: no checkpoint text");
     // a very long reason still ends inside the buffers (no overflow, the line is cut)
     std::string longw(1000, 'x');
     r = {}; r.n_prompt = 1; r.used_before = true; r.cleared = longw.c_str();
-    has(r, "reason: the slot's cache was dropped before this request (xxx", "a long reason is cut, not overflowed");
+    has(r, "likely reason: the slot's cache was dropped before this request (xxx", "a long reason is cut, not overflowed");
     printf(fails ? "FAIL: %d case(s)\n" : "all reasons ok\n", fails);
     return fails ? 1 : 0;
 }
@@ -94,6 +111,9 @@ awk '/^ *slot.stats.n_prompt_cached    = n_past;/{a=NR} /^\+ *if \(server_reuse_
 grep -q '^+ *SLT_INF(slot, "%s\\n", server_reuse_why_line(reuse_why).c_str());' "$P" || fail "0117: one info line per request"
 grep -q '^+ *reuse_why.n_lcp = n_past;' "$P" || fail "0117: the first differing position is taken right after get_common_prefix"
 grep -q '^+ *reuse_why.ckpt_failed = true;' "$P" || fail "0117: a failed checkpoint load is recorded"
+grep -q '^+ *reuse_why.n_cap = n_past;' "$P" || fail "0117: n_past after the child, decision and aLoRA caps is recorded"
+[ "$(grep -c '^+ *reuse_why.cap = "' "$P")" = 3 ] || fail "0117: each of the three caps names itself"
+grep -q '^+ *reuse_why.n_shift = n_past - reuse_why.n_cap;' "$P" || fail "0117: tokens reused by chunk shifting are recorded"
 # every place that drops a slot's cache names why (stock: prompt_clear() with no reason)
 grep -q '^+    void prompt_clear(const char \* why = "cleared") {' "$P" || fail "0117: prompt_clear takes the reason"
 for w in "evicted: the KV cache ran out of room" "idle slot moved to the prompt cache" "restoring this conversation from the prompt cache failed" \
