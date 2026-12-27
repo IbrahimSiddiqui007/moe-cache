@@ -186,11 +186,19 @@ check(not on and say, "--ngram with your own spec-type: refused, and said")
 
 # ---- 2. the user's own speculation, every spelling (review F7) ----
 os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
-for arg in ("--spec-type", "--spec-type=draft-mtp", "--spec-draft-n-max", "--draft-max", "--draft", "-md", "--model-draft", "-hfd", "--lookup-cache-static", "-ctkd", "--spec-ngram-simple-size-n=4"):
-    check(mc.ngram_user_spec(["-c", "8192", arg, "x"]) is not None, f"user spec detected: {arg}")
+# LAUNCHER-1855 (rule 8, main 12-27): only a flag that picks a drafter is your own speculation; tuning flags pass through beside the launcher's (they picked none: no drafting ran)
+for arg in ("--spec-type", "--spec-type=draft-mtp", "--spec-default", "-md", "--model-draft", "--spec-draft-model=x.gguf", "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"):
+    check(mc.ngram_user_spec(["-c", "8192", arg, "x"]) is not None, f"user spec detected (picks a drafter): {arg}")
+for arg in ("--spec-draft-n-max", "--draft-max", "--draft", "--lookup-cache-static", "-ctkd", "--spec-ngram-simple-size-n=4", "--spec-ngram-simple-size-m", "--spec-draft-p-min",
+            "--spec-draft-n-min", "-ngld", "--spec-draft-ngl", "-devd"):
+    check(mc.ngram_user_spec(["-c", "8192", arg, "4"]) is None, f"LAUNCHER-1855: tuning flag {arg} is not your own speculation (it picks no drafter)")
+    check(arg.split("=", 1)[0] in mc.ngram_user_tuning(["-c", "8192", arg, "4"]), f"LAUNCHER-1855: {arg} is listed as your tuning flag")
+check(mc.ngram_user_tuning(["--spec-type", "ngram-simple", "--spec-ngram-simple-size-m", "16"]) == ["--spec-ngram-simple-size-m"], "LAUNCHER-1855: --spec-type is not a tuning flag")
 check(mc.ngram_user_spec(["-c", "8192", "-fa", "on"]) is None, "no speculation arguments: None")
-for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_DRAFT_MAX", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_LOOKUP_CACHE_STATIC"):
+for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_HFD_REPO", "LLAMA_ARG_SPEC_DEFAULT"):
     check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is not None, f"user spec detected: {k}")
+for k in ("LLAMA_ARG_DRAFT_MAX", "LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_LOOKUP_CACHE_STATIC"):
+    check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is None, f"LAUNCHER-1855: tuning variable {k} is not your own speculation")
 check(mc.ngram_user_spec(["-c", "8"], {"LLAMA_ARG_SPEC_TYPE": " "}) is None, "an empty variable does not count")
 
 # critic L1 / L2 / L3 / M1
@@ -201,9 +209,23 @@ with tempfile.TemporaryDirectory() as _d:
     _old = mc.LLAMA_SYSTEM_CONFIG
     mc.LLAMA_SYSTEM_CONFIG = _ini
     try:
-        check("config.ini" in str(mc.ngram_user_spec(["-c", "8"], {})), "L2: a draft key in a config.ini (draft-max) counts as your own speculation")
+        check(mc.ngram_user_spec(["-c", "8"], {}) is None, "LAUNCHER-1855: a tuning key in a config.ini (draft-max) is not your own speculation")
+        open(_ini, "w").write("[*]\nmodel-draft = d.gguf\n")
+        check("config.ini" in str(mc.ngram_user_spec(["-c", "8"], {})), "L2: a draft model in a config.ini counts as your own speculation")
     finally:
         mc.LLAMA_SYSTEM_CONFIG = _old
+# LAUNCHER-1855: the reported case: --ngram plus --spec-ngram-simple-size-m 16 -> n-gram on, and the line names the tuning flag (it said "your --spec-type wins" and no drafting ran)
+_t = mc.ngram_user_tuning(["--spec-ngram-simple-size-m", "16"])
+mc.NGRAM_DEFAULT_ON = True
+on, why, say = mc.ngram_decide(True, {**base, "user_spec": mc.ngram_user_spec(["--spec-ngram-simple-size-m", "16"], {}), "user_tuning": _t})
+check(on and "--spec-ngram-simple-size-m passes through" in why and "--spec-type wins" not in why, f"LAUNCHER-1855: --ngram + a tuning flag: n-gram on, the flag named ({why[-120:]})")
+on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own -md", "user_tuning": []})
+check(not on and "your -md wins over --ngram" in why and "--spec-type" not in why, "LAUNCHER-1855: a draft model of yours wins, and the line names it (not --spec-type)")
+on, why, say = mc.ngram_decide(False, {**base, "user_tuning": _t})
+check(not on and "picks no drafter, so no drafting runs" in why, "LAUNCHER-1855: --no-ngram + a tuning flag: the off line says the flag tunes nothing")
+on, why, say = mc.ngram_decide(False, {**base, "user_tuning": _t, "mtp_on": True})
+check(not on and "picks no drafter" not in why, "LAUNCHER-1855: with MTP on, a tuning flag tunes MTP: no such note")
+mc.NGRAM_DEFAULT_ON = False
 mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, {**base, "agent": True})
 check(on, "M1: --agent / --project: on (DEFAULTS-1613: not measured is on)")

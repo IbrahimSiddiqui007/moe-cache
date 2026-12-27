@@ -5094,23 +5094,37 @@ NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 b
                   "same-meaning check passed on this one model, 48 copy-edit prompts, with the model wholly on the GPU and with half its layers on the CPU (as many tasks right as without it, no looping, drafts accepted; speed with layers on the CPU not measured); "
                   "other dense models, --agent / --project, several slots and a vision projector are not measured "
                   "(on there too; --no-ngram turns it off); the PC check is pending")
-NGRAM_USER_PREFIX = ("--spec-", "--spec_", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
+# LAUNCHER-1855 (rule 8, decode-1741-1 12-27): only a flag that PICKS a drafter is your own speculation: --spec-type, --spec-default, a draft model (-md / -hfd and their
+# spellings). Tuning flags (--spec-ngram-*, --spec-draft-n-*, --spec-draft-p-min, draft-model threads / devices / cache types ...) pick no drafter: before this fix any --spec-*
+# counted, the launcher dropped its n-gram and the run had no drafting at all. They now pass through beside the launcher's own speculation and the start line names them.
+NGRAM_USER_PICK = ("--spec-type", "--spec_type", "--spec-default", "--spec_default", "--spec-draft-model", "--spec_draft_model", "-md", "--model-draft", "--model_draft",
+                   "--spec-draft-hf", "--spec_draft_hf", "-hfd", "-hfrd", "--hf-repo-draft", "--hf_repo_draft")
+NGRAM_USER_TUNE = ("--spec-", "--spec_", "--draft", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "-ngld", "-td", "-tbd", "-otd", "-cmoed", "-ncmoed",
+                   "--device-draft", "--gpu-layers-draft", "--n-gpu-layers-draft", "--threads-draft", "--threads-batch-draft", "--cache-type-k-draft", "--cache-type-v-draft",
+                   "--override-tensor-draft", "--cpu-moe-draft", "--n-cpu-moe-draft", "--prio-draft", "--poll-draft")
+NGRAM_USER_PREFIX = NGRAM_USER_PICK          # older name, kept for callers outside this file
+NGRAM_USER_ENV = ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_SPEC_DEFAULT", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_SPEC_DRAFT_HF", "LLAMA_ARG_HFD", "LLAMA_ARG_HF_REPO_DRAFT")
+NGRAM_USER_INI = ("spec-type", "spec-default", "spec-draft-model", "model-draft", "md", "spec-draft-hf", "hf-repo-draft", "hfd", "hfrd")
 NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
 
 
+def _flag_name(x):
+    return str(x).split("=", 1)[0]
+
+
 def ngram_user_spec(extra, env=None):
-    """The reason (text) when speculation or a draft model is set by the user's own arguments, LLAMA_ARG_* variables or a config.ini (any --spec* / --draft* / -md / -hfd / --lookup-cache* spelling,
-    `=` forms too: plan review F7), else None. The MTP flags the launcher itself added are the caller's to tell apart (mtp_in_args)."""
+    """The reason (text) when your own arguments, LLAMA_ARG_* variables or a config.ini PICK a drafter (--spec-type, --spec-default or a draft model, `=` forms too), else None.
+    Tuning flags alone are not (ngram_user_tuning; LAUNCHER-1855). The MTP flags the launcher itself added are the caller's to tell apart (mtp_in_args)."""
     e = os.environ if env is None else env
     for x in [str(t) for t in extra]:
-        if x.startswith(NGRAM_USER_PREFIX):
-            return f"your own {x.split('=', 1)[0]}"
+        if _flag_name(x) in NGRAM_USER_PICK:
+            return f"your own {_flag_name(x)}"
     for k in e:
-        if k.startswith(("LLAMA_ARG_SPEC", "LLAMA_ARG_DRAFT", "LLAMA_ARG_LOOKUP", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_HFD", "LLAMA_ARG_HF_REPO_DRAFT")) and (e.get(k) or "").strip():
+        if k.startswith(NGRAM_USER_ENV) and (e.get(k) or "").strip():
             return f"your own {k}"
     if config_ini_spec_types(e):
         return "a spec-type in your config.ini"
-    try:                    # critic L2: any speculation / draft key of a config.ini (draft-max, model-draft, hf-repo-draft, lookup-cache ...), not only spec-type
+    try:                    # critic L2: a drafter key of a config.ini (spec-type, spec-default, a draft model); tuning keys such as draft-max pick no drafter (LAUNCHER-1855)
         for path in llama_config_ini_paths(e):
             try:
                 ini = parse_llama_ini(open(path, encoding="utf-8", errors="replace").read())
@@ -5118,14 +5132,38 @@ def ngram_user_spec(extra, env=None):
                 continue
             for sec in ("*", "default"):
                 for k, v in (ini.get(sec) or {}).items():
-                    if str(v).strip() and str(k).lstrip("-").replace("_", "-").startswith(("spec-", "draft", "model-draft", "hf-repo-draft", "hfd", "md", "lookup-cache", "ctkd", "ctvd")):
+                    if str(v).strip() and str(k).lstrip("-").replace("_", "-") in NGRAM_USER_INI:
                         return f"your config.ini ({k})"
     except Exception:
         pass
     return None
 
 
+def ngram_user_tuning(extra):
+    """LAUNCHER-1855: your speculation tuning flags (they pick no drafter, so they pass through beside the launcher's own speculation), for the start line."""
+    out = []
+    for x in [str(t) for t in extra]:
+        n = _flag_name(x)
+        if n.startswith(NGRAM_USER_TUNE) and n not in NGRAM_USER_PICK and n not in ("--special",) and n not in out:
+            out.append(n)
+    return out
+
+
+def _ngram_tuning_note(f):
+    t = f.get("user_tuning") or []
+    return (f"; your {', '.join(t)} pass{'es' if len(t) == 1 else ''} through and tune{'s' if len(t) == 1 else ''} it (no drafter of its own)") if t else ""
+
+
 def ngram_decide(want, f):
+    """LAUNCHER-1855: _ngram_decide, and an off line says when your tuning flags then tune nothing (no drafter runs: not MTP, not one of yours)."""
+    on, line, say_it = _ngram_decide(want, f)
+    t = f.get("user_tuning") or []
+    if not on and t and not f.get("user_spec") and not f.get("mtp_on"):
+        line += f"; your {', '.join(t)} pick{'s' if len(t) == 1 else ''} no drafter, so no drafting runs (--spec-type or --ngram picks one)"
+    return on, line, say_it
+
+
+def _ngram_decide(want, f):
     """DECODE-1612: -> (on, one-line reason, say). want: True (--ngram), False (--no-ngram), None (default). f: the facts (see ngram_args). say: print the reason (on, or asked for and refused,
     or turned off by you); DEFAULTS-1703 (rule 6, main 12-25): every start says it, off included, with the reason. Order: your own choice, the scope conditions, then the default.
     A --ngram (or MOE_CACHE_NGRAM=1) of yours is honoured on a mixture-of-experts or recurrent model too (the default there stays off: not measured), and the on line says so."""
@@ -5138,7 +5176,7 @@ def ngram_decide(want, f):
     if f.get("user_spec") and not f.get("stock") and not f.get("mtp_on"):
         # DEFAULTS-1703 (engine-b2-1 12-25): your own --spec-type is not "off": it runs as you gave it; the launcher adds no n-gram flags of its own
         return False, (f"moe-cache: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it"
-                       + ("; your --spec-type wins over --ngram (one speculation setting at a time)" if asked else "")), True
+                       + (f"; {f['user_spec'].replace('your own ', 'your ')} wins over --ngram (one speculation setting at a time)" if asked else "")), True
     if not (NGRAM_DEFAULT_ON or asked):
         return False, "moe-cache: n-gram drafting off: off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", True
     why = None
@@ -5164,9 +5202,9 @@ def ngram_decide(want, f):
     unmeasured = "a mixture-of-experts" if not f.get("dense") else ("a recurrent / hybrid" if f.get("recurrent") else "")
     if unmeasured:       # DEFAULTS-1703: your --ngram on a model kind we have not measured: on, and said so
         return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}) because you asked for it; NOT measured on {unmeasured} model (the default there is off); "
-                      + "--no-ngram turns it off"), True
+                      + "--no-ngram turns it off" + _ngram_tuning_note(f)), True
     return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
-                  f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off"), True
+                  f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off" + _ngram_tuning_note(f)), True
 
 
 def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=None, machine=None, will_ngram=None):
@@ -5245,7 +5283,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
         _dense = bool(is_dense_model(model))
     except Exception:
         _dense = False
-    f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "agent": bool(getattr(a, "agent", False) or getattr(a, "project", None)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
+    f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "agent": bool(getattr(a, "agent", False) or getattr(a, "project", None)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "user_tuning": ngram_user_tuning(extra), "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
          "mmproj": bool(arg_after(extra, *MMPROJ_FLAGS) or getattr(a, "mmproj", None) or any(str(x).startswith(("--mmproj=", "-hf", "--hf-repo")) for x in extra)),
          "embeddings": any(str(x).split("=", 1)[0] in NGRAM_EMBED_FLAGS for x in extra), "np_user": np_in(extra) if np_arg else None, "in_scope_hint": bool(_dense and not h["recurrent"]), "dense": _dense,
          "server_has": False, "fits": None}
