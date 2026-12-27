@@ -16,10 +16,18 @@ index ba2033a54..4fd594be0 100644
      // only the PLE conv uses it, skip the probe for the other models
      cparams.fused_conv_2d_dw = true;
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index d72eee18f..9914c99be 100644
+index d72eee18f..e017cd2e4 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
-@@ -823,7 +823,7 @@ uint32_t llama_memory_hybrid_idx_context::get_n_kpool_new() const {
+@@ -6,6 +6,7 @@
+ #include "llama-model.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cassert>
+ #include <cmath>
+ #include <iterator>
+@@ -823,7 +824,7 @@ uint32_t llama_memory_hybrid_idx_context::get_n_kpool_new() const {
  
  void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells, ggml_tensor * pool_idxs, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
          ggml_tensor * sel_mask, ggml_tensor * new_pool_idxs, ggml_tensor * new_pool_rep,
@@ -28,7 +36,7 @@ index d72eee18f..9914c99be 100644
      GGML_ASSERT(mem != nullptr && mem->get_mem_idx() != nullptr);
      GGML_ASSERT(ggml_backend_buffer_is_host(pool_cells->buffer));
      GGML_ASSERT(ggml_backend_buffer_is_host(pool_idxs->buffer));
-@@ -847,7 +847,15 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -847,7 +848,15 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
      GGML_ASSERT(n_pool == kpool_pad(st.n_pool_ub));
      GGML_ASSERT(st.is_new.size() == st.n_pool_real);
      GGML_ASSERT(pool_mask->ne[0] == (int64_t) n_pool && pool_mask->ne[1] == (int64_t) n_tokens);
@@ -45,7 +53,7 @@ index d72eee18f..9914c99be 100644
      GGML_ASSERT(pool_idxs->ne[0] == (int64_t) kpool && pool_idxs->ne[1] == (int64_t) n_pool);
      GGML_ASSERT(ggml_backend_buffer_is_host(new_pool_idxs->buffer));
      GGML_ASSERT(ggml_nelements(new_pool_idxs) == (int64_t) kpool*n_new_g);
-@@ -956,8 +964,22 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -956,8 +965,22 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
                  nrep[i_new] = gcell(sq, rep);
                  if (npos != nullptr) {
                      // a pooled key is rotated to the M-RoPE position of its first member
@@ -60,9 +68,9 @@ index d72eee18f..9914c99be 100644
 +                    const bool     same  = c < cattn.size() && !cattn.is_empty(c) && cattn.pos_get(c) == sq.cells[j].first;
 +                    const auto &   e     = same ? cattn.ext_get(c) : mem->get_mem_idx()->get_cells(s).ext_get(c);
 +                    if (!same) {
-+                        static bool warned = false;
-+                        if (!warned) {
-+                            warned = true;
++                        // contexts run set_input concurrently: one atomic exchange decides who warns (ENGINE-1876, Codex #13)
++                        static std::atomic<bool> warned{false};
++                        if (!warned.load(std::memory_order_relaxed) && !warned.exchange(true, std::memory_order_relaxed)) {
 +                            LLAMA_LOG_WARN("%s: indexer cell %u (pos %d) is not mirrored by the attention cache: its block key uses the indexer's own 2D position\n",
 +                                    __func__, c, (int) sq.cells[j].first);
 +                        }
@@ -70,7 +78,7 @@ index d72eee18f..9914c99be 100644
                      npos[0*n_new_g + i_new] = sq.cells[j].first;
                      npos[1*n_new_g + i_new] = e.y;
                      npos[2*n_new_g + i_new] = e.x;
-@@ -1027,6 +1049,18 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -1027,6 +1050,18 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
                  (uint32_t) (std::upper_bound(pool_end.begin() + p0, pool_end.begin() + p1, p) - (pool_end.begin() + p0));
              std::fill(row + p0, row + p0 + nv, keep);
  
@@ -89,7 +97,7 @@ index d72eee18f..9914c99be 100644
              // Finite visible pools occupy the first min(nv, n_top) ranked slots.
              if (gm != nullptr) {
                  const uint32_t nvc = std::min(nv, n_top);
-@@ -1048,11 +1082,12 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -1048,11 +1083,12 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
          const llama_pos    p = ubatch->pos[i];
          const auto & sq = lay.seqs[s];
  
@@ -106,7 +114,7 @@ index d72eee18f..9914c99be 100644
              int32_t cell = sentinel;
              bool    real = false;
              if (k < n_tail && by_order) {
-@@ -1067,7 +1102,7 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -1067,7 +1103,7 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
                      real = true;
                  }
              }
@@ -192,15 +200,16 @@ index c376b5792..2d55b34f3 100644
               llm_graph_input_rs * inp,
                      ggml_tensor * cur,
 diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
-index 60acdb0c7..a50d23f09 100644
+index ba8d76645..5075545dd 100644
 --- a/src/models/qwen35.cpp
 +++ b/src/models/qwen35.cpp
-@@ -1,7 +1,28 @@
+@@ -1,7 +1,29 @@
  #include "models.h"
 +#include "llama-memory-hybrid-idx.h"
  #include "llama-memory-recurrent.h"
  #include "llama-impl.h"
  
++#include <atomic>
 +#include <cstdlib>
 +#include <cstring>
 +
@@ -212,9 +221,9 @@ index 60acdb0c7..a50d23f09 100644
 +        return true;
 +    }
 +    if (e != nullptr && *e != '\0' && strcmp(e, "0") != 0) {
-+        static bool said = false;
-+        if (!said) {
-+            said = true;
++        // graphs of several contexts are built concurrently: one atomic exchange decides who warns (ENGINE-1876, Codex #13)
++        static std::atomic<bool> said{false};
++        if (!said.load(std::memory_order_relaxed) && !said.exchange(true, std::memory_order_relaxed)) {
 +            LLAMA_LOG_WARN("%s: LLAMA_QSA='%s' is not 0 or 1: QSA sparse attention stays off\n", __func__, e);
 +        }
 +    }
@@ -224,7 +233,7 @@ index 60acdb0c7..a50d23f09 100644
  void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
      ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
      ml.get_key_or_arr(LLM_KV_ROPE_DIMENSION_SECTIONS,    hparams.rope_sections, 4, true);
-@@ -57,6 +78,9 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
+@@ -67,6 +89,9 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
          hparams.indexer_kpool_row         = 2;
          hparams.indexer_kpool_by_order    = true;
          hparams.indexer_kpool_select_tail = true;
@@ -234,7 +243,7 @@ index 60acdb0c7..a50d23f09 100644
      }
  
      switch (hparams.n_layer()) {
-@@ -239,6 +263,16 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+@@ -249,6 +274,16 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
  
      auto * inp = build_inp_mem_hybrid();
  
@@ -251,7 +260,7 @@ index 60acdb0c7..a50d23f09 100644
      ggml_tensor * inp_pos     = build_inp_pos();
      ggml_tensor * inp_out_ids = build_inp_out_ids();
  
-@@ -264,7 +298,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+@@ -274,7 +309,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
              }
          } else {
              // Full attention layer
@@ -260,7 +269,7 @@ index 60acdb0c7..a50d23f09 100644
          }
  
          if (crop_last) {
-@@ -370,8 +404,404 @@ ggml_tensor * llama_model_qwen35::graph::build_norm_gated(
+@@ -380,8 +415,407 @@ ggml_tensor * llama_model_qwen35::graph::build_norm_gated(
      return ggml_mul(ctx0, normalized, gated_silu);
  }
  
@@ -372,7 +381,10 @@ index 60acdb0c7..a50d23f09 100644
 +    inp->n_kv  = mctx_idx->get_n_kv();
 +    inp->n_new = mctx_hyb->get_n_kpool_new();
 +    // the top blocks plus the tail (the whole own block)
-+    inp->n_sel = kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool;
++    // top-k and kpool are capped at load (0113), so this fits int32; checked anyway, it sizes the row lists (Codex #17)
++    const uint64_t n_sel64 = (uint64_t) kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool;
++    GGML_ASSERT(n_sel64 <= (uint64_t) INT32_MAX && "QSA row list width out of range");
++    inp->n_sel = (uint32_t) n_sel64;
 +    inp->n_group = llm_graph_input_kpool::sel_group(cparams, ubatch);
 +
 +    inp->new_pool_idxs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, inp->n_new);
@@ -665,7 +677,7 @@ index 60acdb0c7..a50d23f09 100644
          ggml_tensor *             cur,
          ggml_tensor *             inp_pos,
          ggml_tensor *             inp_out_ids,
-@@ -379,6 +809,14 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+@@ -389,6 +823,14 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
      const int64_t n_embd_head = hparams.n_embd_head_v();
      GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
  
@@ -680,7 +692,7 @@ index 60acdb0c7..a50d23f09 100644
      // Order: joint QG projection, QG split, Q norm, KV projection, K norm, RoPE, attention
  
      // Qwen3Next uses a single Q projection that outputs query + gate
-@@ -424,9 +862,13 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+@@ -434,9 +876,13 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
      // Attention computation
      const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
  

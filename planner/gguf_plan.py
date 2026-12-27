@@ -1156,14 +1156,21 @@ def gpu_total_free_bytes():
 # counters "GPU Process Memory" Dedicated Usage and Shared Usage of the process: Shared growing while Dedicated sits at the card's size means the driver
 # moved memory to system RAM (the over-commit that ggml's own free-memory reading cannot see). Linux: the AMD card's VRAM and GTT use (device-wide, sysfs)
 # or, for NVIDIA, nvidia-smi's use by the process. Log only.
-def parse_gpu_process_counters(text, pid=None):
+def luid_key_text(luid):
+    """(high, low) -> '0x0000000a_0x0000d1a5', the form _luid reads from a counter path; None for None."""
+    return f"0x{int(luid[0]) & 0xFFFFFFFF:08x}_0x{int(luid[1]) & 0xFFFFFFFF:08x}" if luid else None
+
+
+def parse_gpu_process_counters(text, pid=None, luid=None):
     """(dedicated MiB, shared MiB) from lines of 'counter path|value;...' (Get-Counter output flattened by the launcher); instances of other processes are
-    skipped when pid is given; (None, None) when no counter matched."""
+    skipped when pid is given, and instances of other adapters when luid ((high, low), planner/vram_watch.py resolve_luid) is given (ENGINE-1876, Codex #11);
+    (None, None) when no counter matched."""
     ded = sha = None
+    lk = luid_key_text(luid)
     for item in text.replace("\n", ";").split(";"):
         path, _, val = item.rpartition("|")
         path = path.lower()
-        if "gpu process memory" not in path or (pid is not None and f"pid_{pid}_" not in path):
+        if "gpu process memory" not in path or (pid is not None and f"pid_{pid}_" not in path) or (lk and _luid(path) != lk):
             continue
         try:
             v = float(val) / 1048576
@@ -1287,14 +1294,16 @@ def _luid(path):
     return m.group(1) if m else None
 
 
-def others_dedicated_mib(text, exclude_pid=None):
+def others_dedicated_mib(text, exclude_pid=None, luid=None):
     """MiB of dedicated GPU memory the OTHER programs hold on the card; None when no counter matched.
     2026-11-12 (PC, RX 9070 XT; real capture in tests/data/gpu_counters_pc_20261112_*.csv): the sum of '\\GPU Process Memory(*)\\Dedicated Usage' over the card's own instances was 3.89 GiB while the
     card's '\\GPU Adapter Memory' Dedicated Usage read 1.92 GiB (gputaskman 1.93). It is NOT a cross-adapter or multi-phys double count (the other luids held ~0): the per-process figures
     themselves add up ~2 GiB above what the adapter holds (cause not established). So:
       - with adapter counters in the text: only the card's instances (the adapter with the most dedicated use, as bin/moe_cache_record.py picks it), and never more than that adapter's own
         figure minus our own share (exclude_pid);
-      - without them (older text, a failed second counter): the plain sum over all adapters, as before (the safe side)."""
+      - without them (older text, a failed second counter): the plain sum over all adapters, as before (the safe side).
+    luid ((high, low), planner/vram_watch.py resolve_luid; ENGINE-1876, Codex #11): the card llama-server is placed on, instead of the busiest adapter, and with or
+    without adapter counters only its instances count (an instance name without a LUID still counts, as before)."""
     proc, adapters = [], {}
     for item in text.replace("\n", ";").split(";"):
         path, _, val = item.rpartition("|")
@@ -1309,7 +1318,7 @@ def others_dedicated_mib(text, exclude_pid=None):
                 adapters[lu] = max(adapters.get(lu, 0.0), v)
         elif "gpu process memory" in path and path.endswith("dedicated usage"):
             proc.append((path, v))
-    target = max(adapters, key=adapters.get) if adapters else None
+    target = luid_key_text(luid) if luid else (max(adapters, key=adapters.get) if adapters else None)
     tot, own = None, 0.0
     for path, v in proc:
         mine = exclude_pid is not None and f"pid_{exclude_pid}_" in path
@@ -1319,7 +1328,7 @@ def others_dedicated_mib(text, exclude_pid=None):
             own += v
             continue
         tot = (tot or 0.0) + v
-    if tot is not None and target:
+    if tot is not None and target in adapters:
         tot = min(tot, max(adapters[target] - own, 0.0))
     return tot
 

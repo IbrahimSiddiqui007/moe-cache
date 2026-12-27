@@ -24,7 +24,7 @@ index f41bf0099..c376b5792 100644
      struct graph : public llm_build_delta_net_base {
          graph(const llm_graph_params & params);
 diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
-index 30d246606..60acdb0c7 100644
+index 30d246606..ba8d76645 100644
 --- a/src/models/qwen35.cpp
 +++ b/src/models/qwen35.cpp
 @@ -1,5 +1,6 @@
@@ -34,7 +34,7 @@ index 30d246606..60acdb0c7 100644
  
  void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
      ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
-@@ -22,6 +23,42 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
+@@ -22,6 +23,52 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
          }
      }
  
@@ -68,6 +68,16 @@ index 30d246606..60acdb0c7 100644
 +            throw std::runtime_error(format("QSA needs a compress ratio above 1 that divides the budget, got %u and %u",
 +                                            hparams.indexer_kpool, hparams.indexer_top_k));
 +        }
++        // the sparse graph (0114) pools a block with one view and one add per member on every QSA layer, and its inputs are kpool wide,
++        // so the graph grows with the block width: 2*kpool nodes per layer against the 32 per tensor that qwen35 reserves (a QSA layer
++        // has at least 16 tensors, 512 nodes). The trained model uses 4; a wider block is refused at load instead of building a graph
++        // past its node budget (ENGINE-1876, Codex #17). The budget is capped too, so the derived widths (top-k + one block) fit int32.
++        constexpr uint32_t qsa_max_kpool = 128;
++        constexpr uint32_t qsa_max_top_k = 1u << 24;
++        if (hparams.indexer_kpool > qsa_max_kpool || hparams.indexer_top_k > qsa_max_top_k) {
++            throw std::runtime_error(format("QSA supports a compress ratio up to %u and a top-k up to %u, got %u and %u",
++                                            qsa_max_kpool, qsa_max_top_k, hparams.indexer_kpool, hparams.indexer_top_k));
++        }
 +        // the reference groups the visible tokens in cache order, always keeps the tail block, and caches raw key | pooled key
 +        hparams.indexer_kpool_row         = 2;
 +        hparams.indexer_kpool_by_order    = true;
@@ -77,7 +87,7 @@ index 30d246606..60acdb0c7 100644
      switch (hparams.n_layer()) {
          case 24: type = hparams.n_embd == 1024 ? LLM_TYPE_0_8B : LLM_TYPE_2B; break;
          case 32: type = hparams.n_embd == 2560 ? LLM_TYPE_4B : LLM_TYPE_9B; break;
-@@ -86,6 +123,16 @@ void llama_model_qwen35::load_arch_tensors(llama_model_loader & ml) {
+@@ -86,6 +133,16 @@ void llama_model_qwen35::load_arch_tensors(llama_model_loader & ml) {
              // Q/K normalization for attention layers
              layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", il), { n_embd_head_k }, flags);
              layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", il), { n_embd_head_k }, flags);
@@ -94,7 +104,7 @@ index 30d246606..60acdb0c7 100644
          } else {
              // Linear attention (gated delta net) specific tensors
              // Create tensors with calculated dimensions
-@@ -157,6 +204,19 @@ llama_memory_i * llama_model_qwen35::create_memory(const llama_memory_params & p
+@@ -157,6 +214,19 @@ llama_memory_i * llama_model_qwen35::create_memory(const llama_memory_params & p
      return llama_model_base::create_memory(params, cparams);
  }
  

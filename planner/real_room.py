@@ -486,10 +486,11 @@ def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None)
         return None
 
 
-def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None, pinned=None):
+def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None, pinned=None,
+               luid=None):
     """After the load (ready() true) read our own process's dedicated and shared GPU memory at `delays`, then every `every` seconds while alive(): learn the ceiling and say one
     'moe-cache: warning:' line when paging starts. on_reading(ded, sha) gets every reading (the measurement store uses the first). Stops after 3 readings in a row without a counter.
-    sampler(pid) -> text and sleep(s) are injectable for tests."""
+    sampler(pid) -> text and sleep(s) are injectable for tests. luid: the card's adapter (vram_watch.resolve_luid), so only its instances are read (ENGINE-1876, Codex #11)."""
     from gguf_plan import parse_gpu_process_counters
     sampler = sampler or process_counters_text
     sleep = sleep or time.sleep
@@ -502,7 +503,7 @@ def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=No
         sleep(d)
         if not alive():
             return
-        ded, sha = parse_gpu_process_counters(sampler(pid), pid)
+        ded, sha = parse_gpu_process_counters(sampler(pid), pid, luid)
         if ded is None:
             miss += 1
             if miss >= 3:

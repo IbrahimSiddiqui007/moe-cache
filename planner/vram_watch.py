@@ -206,6 +206,49 @@ def luid_text(luid):
     return f"luid_0x{int(luid[0]) & 0xFFFFFFFF:08x}_0x{int(luid[1]) & 0xFFFFFFFF:08x}" if luid else None
 
 
+def _gpu_norm(t):
+    """An adapter name without (R) / (TM) / (C), case or extra blanks (the same rule as bin/mcinc_sysinfo.py dedicated_for)."""
+    t = re.sub(r"\((?:r|tm|c)\)|[\u00ae\u2122\u00a9]", "", t or "", flags=re.I)
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
+def counter_luids(text):
+    """The adapter LUIDs ((high, low) ints) that '\\GPU Adapter Memory(...)' instances in a counter text ('path|value;...') name, in order, each once."""
+    out = []
+    for item in (text or "").replace("\n", ";").split(";"):
+        path = item.rpartition("|")[0].lower()
+        m = re.search(r"gpu adapter memory\(luid_(0x[0-9a-f]+)_(0x[0-9a-f]+)", path)
+        if m:
+            k = (int(m.group(1), 16), int(m.group(2), 16))
+            if k not in out:
+                out.append(k)
+    return out
+
+
+def resolve_luid(name, total_mib=None, adapters=None, counters=None):
+    """ENGINE-1876 (Codex #11): the LUID of the adapter llama-server was placed on, so every counter read (the server's own use, the other programs' use) is of that card
+    only, never a sum over adapters or the busiest one compared with this card's room. name / total_mib: the card as --list-devices gives it; adapters: DXGI rows
+    (bin/moe_cache_hw.py dxgi_adapters: name, luid, dedicated bytes, software); counters: a counter text, used when DXGI listed nothing.
+    -> (luid or None, how, ambiguous). DXGI: the only hardware adapter, else the one whose name matches (one contains the other, at least 8 letters), several by the
+    same name narrowed to the one within 512 MiB of total_mib. Without DXGI: the only adapter the counters name. ambiguous = no LUID while several adapters could be
+    it: the caller says so and learns nothing for the card on this start."""
+    hw = [a for a in (adapters or []) if a.get("luid") and not a.get("software")]
+    if hw:
+        if len(hw) == 1:
+            return tuple(hw[0]["luid"]), f"the only adapter, {hw[0].get('name')}", False
+        n = _gpu_norm(name)
+        hits = [a for a in hw if len(n) >= 8 and len(_gpu_norm(a.get("name"))) >= 8 and (_gpu_norm(a.get("name")) in n or n in _gpu_norm(a.get("name")))]
+        if len(hits) > 1 and total_mib:
+            hits = [a for a in hits if abs(float(a.get("dedicated") or 0) / 1048576 - float(total_mib)) <= 512]
+        if len(hits) == 1:
+            return tuple(hits[0]["luid"]), f"the adapter named {hits[0].get('name')}", False
+        return None, (f"{len(hits)} of the {len(hw)} adapters match '{name}'" if hits else f"none of the {len(hw)} adapters matches '{name}'"), True
+    seen = counter_luids(counters)
+    if len(seen) == 1:
+        return seen[0], "the only adapter the GPU counters name", False
+    return None, (f"the GPU counters name {len(seen)} adapters and the adapter list could not be read" if seen else "neither the adapter list nor the GPU counters name an adapter"), len(seen) > 1
+
+
 def sum_items(items, pid, luid=None):
     """[(instance, bytes)] of one per-process counter -> MiB for this pid (on the given LUID when known), None when no instance matched (F-8: tested on recorded names)."""
     key, lk, tot, got = f"pid_{int(pid)}_", luid_text(luid), 0.0, False
@@ -298,10 +341,16 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
                 if len(costs) == 5 and sorted(costs)[2] > SLOW_SAMPLE_S:
                     every = SLOW_EVERY_S
                     say(f"moe-cache: GPU spill watch: one reading takes {sorted(costs)[2] * 1000:.0f} ms here (over {SLOW_SAMPLE_S * 1000:.0f} ms, a rule of ours): reading every {SLOW_EVERY_S:.0f} s instead")
-            if ded is None:
+            if ded is None or sha is None:
+                # ENGINE-1876 (Codex #16): a reading needs both counters; the detector cannot judge a dedicated-only (or shared-only) one, so it is a miss like an
+                # unreadable one, and the stop line names the counter that is missing -- never a watch that reads on and can no longer warn
                 miss += 1
+                lost = "Dedicated Usage and Shared Usage" if ded is None and sha is None else ("Shared Usage" if ded is not None else "Dedicated Usage")
                 if miss >= MISS_STOP:
-                    say("moe-cache: GPU spill watch: stopped (llama-server's per-process GPU counters could not be read " + (f"{MISS_STOP} times in a row)" if ever else "at all)"))
+                    whole = ded is None and sha is None
+                    say(("moe-cache: GPU spill watch: stopped" if whole else "moe-cache: warning: GPU spill watch: stopped, a spill can no longer be seen")
+                        + f" (llama-server's per-process GPU counter{'s' if whole else ''} '{lost}' could not be read "
+                        + (f"{MISS_STOP} times in a row)" if ever else "at all)"))
                     break
             else:
                 miss = 0; ever = True

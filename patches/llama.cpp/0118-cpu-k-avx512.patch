@@ -1,6 +1,6 @@
 diff --git a/ggml/src/ggml-cpu/arch/x86/k-avx512.h b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
 new file mode 100644
-index 0000000..33f2f91
+index 000000000..33f2f912f
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
 @@ -0,0 +1,519 @@
@@ -524,18 +524,27 @@ index 0000000..33f2f91
 +// for tests (tests/kernel_variants.cpp in moe-cache): the kernel now in use for each type (-1 not decided yet, 0 AVX2, 1 ymm, 2 zmm)
 +GGML_BACKEND_API int ggml_cpu_k512_state(int t) { return t >= 0 && t < K512_NTYPES ? K512_LOAD(t) : -3; }
 diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
-index 1ba92cc..d76c3b1 100644
+index 1ba92ccd5..94e1fa3e7 100644
 --- a/ggml/src/ggml-cpu/arch/x86/quants.c
 +++ b/ggml/src/ggml-cpu/arch/x86/quants.c
-@@ -352,6 +352,17 @@ static int iq512_enabled(void) {
+@@ -352,6 +352,26 @@ static int iq512_enabled(void) {
      return on;
  }
  
 +// moe-cache patch 0118: a build (or CPU variant) without the AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels says so once when GGML_K_AVX512 asks for them
++// called on every dot product of those types by every worker thread: a cheap read once done, and one compare-exchange decides
++// which thread reads the environment and may print (ENGINE-1876, Codex #7: was a plain static int, a data race)
++#if defined(_MSC_VER) && !defined(__clang__)
++static volatile long k512_note_done = 0;
++#define K512_NOTE_DONE()    (k512_note_done != 0)       // aligned volatile long read: atomic, acquire under MSVC's /volatile:ms (x86 default)
++#define K512_NOTE_CLAIM()   (_InterlockedCompareExchange(&k512_note_done, 1, 0) == 0)
++#else
++static int k512_note_done = 0;
++#define K512_NOTE_DONE()    (__atomic_load_n(&k512_note_done, __ATOMIC_RELAXED) != 0)
++#define K512_NOTE_CLAIM()   __extension__ ({ int k512_note_exp = 0; __atomic_compare_exchange_n(&k512_note_done, &k512_note_exp, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); })
++#endif
 +static void k512_note_unavailable(void) {
-+    static int done = 0;
-+    if (done) return;
-+    done = 1;
++    if (K512_NOTE_DONE() || !K512_NOTE_CLAIM()) return;
 +    const char * e = getenv("GGML_K_AVX512");
 +    if (e && e[0] && !iq512_env_is_off(e)) {
 +        fprintf(stderr, "ggml-cpu: GGML_K_AVX512 set but this CPU library variant has no AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels (needs AVX-512 F/BW/VL/VNNI at compile time); the AVX2 kernels run\n");
@@ -545,7 +554,7 @@ index 1ba92cc..d76c3b1 100644
  void quantize_row_q8_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
      assert(QK8_0 == 32);
      assert(k % QK8_0 == 0);
-@@ -603,6 +614,11 @@ static inline __m128i get_scale_shuffle(int i) {
+@@ -603,6 +623,11 @@ static inline __m128i get_scale_shuffle(int i) {
      };
      return _mm_loadu_si128((const __m128i*)k_shuffle + i);
  }
@@ -557,7 +566,7 @@ index 1ba92cc..d76c3b1 100644
  #endif
  
  void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
-@@ -1064,6 +1080,12 @@ void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
+@@ -1064,6 +1089,12 @@ void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
  
      const int nb = n / QK_MXFP4;
  
@@ -570,7 +579,7 @@ index 1ba92cc..d76c3b1 100644
      int ib = 0;
      float sumf = 0;
  
-@@ -2230,6 +2252,12 @@ void ggml_vec_dot_q4_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+@@ -2230,6 +2261,12 @@ void ggml_vec_dot_q4_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
  
      const int nb = n / QK_K;
  
@@ -583,7 +592,7 @@ index 1ba92cc..d76c3b1 100644
      static const uint32_t kmask1 = 0x3f3f3f3f;
      static const uint32_t kmask2 = 0x0f0f0f0f;
      static const uint32_t kmask3 = 0x03030303;
-@@ -2618,6 +2646,12 @@ void ggml_vec_dot_q6_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+@@ -2618,6 +2655,12 @@ void ggml_vec_dot_q6_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
  
      const int nb = n / QK_K;
  
@@ -596,7 +605,7 @@ index 1ba92cc..d76c3b1 100644
  #if defined __AVX2__
  
      const __m256i m3 = _mm256_set1_epi8(3);
-@@ -4241,6 +4275,12 @@ void ggml_vec_dot_iq4_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
+@@ -4241,6 +4284,12 @@ void ggml_vec_dot_iq4_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
  
      const int nb = n / QK_K;
  
