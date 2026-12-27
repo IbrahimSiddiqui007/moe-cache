@@ -148,6 +148,14 @@ def floor_facts(plan):
     return n, ub, (k, v)
 
 
+def floor_hybrid_why(a, why):
+    """LAUNCHER-1866 (rule 8, PC 12-27 Inkling-2-Mini UD-IQ4_XS): the floor line is said after the plan is made, next to the server command, so when --hybrid was
+    asked for and the plan did not apply it, that line says the refusal itself (the stderr 'not applied' line is further up and easy to miss). Else why unchanged."""
+    if getattr(a, "hybrid", False) and getattr(a, "hybrid_applied", None) is False and getattr(a, "hybrid_not_applied_why", None):
+        return f"not checked: --hybrid NOT applied to this start ({a.hybrid_not_applied_why}), so the plan below is our ordinary plan without the bank"
+    return why
+
+
 def floor_skip_why(a, extra):
     """None when the floor applies; else (why, say_it). The floor holds our own default plan to plain llama.cpp's own plan; it does not judge the comparison arm itself (--stock),
     --exact (unchanged by design), a plan made for the floor's own twin, or a GPU-less run (no placement to compare)."""
@@ -160,7 +168,7 @@ def floor_skip_why(a, extra):
     if getattr(a, "hybrid", False) or str(getattr(a, "gpu_cache", "") or "").strip().lower() not in ("", "off"):
         if getattr(a, "hybrid", False):          # LAUNCHER-1790: decided before the plan, so it cannot know yet whether the bank applies; the stage line says so when it does not
             return ("not checked: you asked for --hybrid, a mode with its own expert placement (a GPU bank, not layers) when it applies; "
-                    "a '--hybrid not applied' line below says when this start runs without it"), True
+                    "a '--hybrid not applied' line says so when this start runs without it"), True
         return f"not checked: you asked for --gpu-cache {a.gpu_cache}, a mode with its own expert placement (a GPU bank or cache, not layers)", True
     if getattr(a, "multi_gpu", False):
         return "not checked: --multi-gpu (prototype) splits the model across cards, which plain llama.cpp's one-card plan does not", True
@@ -299,8 +307,9 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
     if skip is not None:
         plan = _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
         plan.floor = {"applied": False, "why": skip[0]}
+        why = plan.floor["why"] = floor_hybrid_why(a, skip[0])
         if skip[1]:
-            say(f"moe-cache: floor: {skip[0]}")
+            say(f"moe-cache: floor: {why}")
         return plan
     try:
         fit_budget_for(a)                     # one probe budget for every pass (FitBudget is shared by deepcopy): the twin and the re-plan spend from it, never a fresh one
