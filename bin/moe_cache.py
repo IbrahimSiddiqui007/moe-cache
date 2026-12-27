@@ -6220,6 +6220,7 @@ def run_launch_plan(plan):
             user_ot = any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
             kvq = kv_plan_type(extra, kv_q8)
             new, what = dense_oom_replan(cmd, model, ctx, kvq, free, margin, user_ot, free_source=(None if getattr(a, "vram_user", a.vram) else retry_free_source(machine)))
+            REAL_ROOM.pop("dense_k", None)          # critic fb1ebf75 N1: this re-planned start runs another count (or -ub) than the plan said, so the dense record learns nothing from it
             if not new:
                 say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None

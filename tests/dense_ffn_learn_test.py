@@ -44,7 +44,7 @@ check(rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 31 * 86400) is None, "the ba
 print("critic F3: the real bytes of the last layers, not the mean")
 s = store("f3")
 rr.dense_learn(s, DEV, CFG, 0, 2600, 146.2, now=T0)
-big = [176.0] * 24 + [120.0] * 41          # item 040: the last 24 layers' FFN is about 176 MiB each on Qwen3.8-27B UD-IQ4_XS, the mean 146.2
+big = [176.0] * 24 + [120.0] * 41          # a synthetic case (critic fb1ebf75 N2: not item 040, whose spill fell about 125 MiB a layer, under the 146.2 header mean): bigger last layers step fewer
 k = rr.dense_k(s, DEV, CFG, n_layers=65, now=T0, layers_mib=big)
 check(k and k[0] == 16 and "settles in about two starts" in k[1], f"2600 MiB at 176 MiB a layer: 15 cover it, plus one: 16, not 19 ({k and k[0]})")
 
