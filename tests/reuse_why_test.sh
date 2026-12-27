@@ -20,18 +20,32 @@ cat > "$T/t.cpp" <<'EOF'
 #include <cstdio>
 #include <cstring>
 static int fails = 0;
+// N4: the level and the reason text agree for every case checked below: debug only for the two routine reasons
+// with no cap, shift or checkpoint clause after them (the restored-from-cache note aside), info for every other line
+static bool ends_with(const std::string & s, const char * t) { const size_t n = strlen(t); return s.size() >= n && s.compare(s.size() - n, n, t) == 0; }
+static void same_level(const server_reuse_why_in & r) {
+    std::string s = server_reuse_why_line(r);
+    const char * note = "; the slot's prompt was restored from the prompt cache";
+    if (ends_with(s, note)) s.resize(s.size() - strlen(note));
+    const bool want = ends_with(s, "likely reason: new tokens at the end only")
+                   || ends_with(s, "likely reason: the whole prompt is cached; its last token is evaluated again for the logits");
+    if (server_reuse_why_routine(r) != want) { printf("  FAIL level and text disagree: %s\n", s.c_str()); fails++; }
+}
 static void has(const server_reuse_why_in & r, const char * want, const char * what) {
+    same_level(r);
     const std::string s = server_reuse_why_line(r);
     const bool ok = strstr(s.c_str(), want) != nullptr;
     printf("  %s %s\n      %s\n", ok ? "ok  " : "FAIL", what, s.c_str());
     if (!ok) fails++;
 }
 static void level(const server_reuse_why_in & r, bool routine, const char * what) {
+    same_level(r);
     const bool ok = server_reuse_why_routine(r) == routine;
     printf("  %s %s: %s\n", ok ? "ok  " : "FAIL", what, routine ? "debug (routine)" : "info (read again)");
     if (!ok) fails++;
 }
 static void hasnt(const server_reuse_why_in & r, const char * bad, const char * what) {
+    same_level(r);
     const std::string s = server_reuse_why_line(r);
     const bool ok = strstr(s.c_str(), bad) == nullptr;
     printf("  %s %s\n", ok ? "ok  " : "FAIL", what);
