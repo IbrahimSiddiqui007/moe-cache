@@ -410,7 +410,11 @@ struct exec_pool_t {
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
-            mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
+            if (ccd.pin_experts) {
+                mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
+            } else {
+                mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
+            }
             for (int g = 0; g < j->ngroups; g++) {
                 j->gtask[g] = gtasks[slot][g].data();
                 j->gtotal[g] = (int) gtasks[slot][g].size() * j->nch;
