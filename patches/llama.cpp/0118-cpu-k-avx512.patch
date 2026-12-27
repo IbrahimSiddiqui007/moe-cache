@@ -1,6 +1,6 @@
 diff --git a/ggml/src/ggml-cpu/arch/x86/k-avx512.h b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
 new file mode 100644
-index 0000000..ee6de49
+index 0000000..33f2f91
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/arch/x86/k-avx512.h
 @@ -0,0 +1,519 @@
@@ -524,7 +524,7 @@ index 0000000..ee6de49
 +// for tests (tests/kernel_variants.cpp in moe-cache): the kernel now in use for each type (-1 not decided yet, 0 AVX2, 1 ymm, 2 zmm)
 +GGML_BACKEND_API int ggml_cpu_k512_state(int t) { return t >= 0 && t < K512_NTYPES ? K512_LOAD(t) : -3; }
 diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
-index 1ba92cc..3b8a5ea 100644
+index 1ba92cc..d76c3b1 100644
 --- a/ggml/src/ggml-cpu/arch/x86/quants.c
 +++ b/ggml/src/ggml-cpu/arch/x86/quants.c
 @@ -352,6 +352,17 @@ static int iq512_enabled(void) {
