@@ -62,7 +62,7 @@ a = types.SimpleNamespace(hybrid=True, loop_ot=OT[1]); env, ex = [], list(OT)
 out = mc.gpu_cache_stage(a, ex, env, "ls", "m.gguf", "", "off", "0", None, False, __file__, None)
 na = lines("--hybrid not applied")
 check(out == "0" and not env and a.hybrid_applied is False and len(na) == 1 and na[0][1] is True and "looped model" in na[0][0]
-      and "--hybrid --n-cpu-moe 999" in na[0][0] and "not tested" in na[0][0], f"looped-model -ot: one stderr line naming the looped-model rule and the --n-cpu-moe 999 way ({na})")
+      and "--hybrid --n-cpu-moe 999" in na[0][0] and "not tested" in na[0][0] and "about half the decode speed" in na[0][0], f"looped-model -ot: one stderr line naming the looped-model rule and the --n-cpu-moe 999 way ({na})")
 check(a.hybrid_not_applied_why == mc.hybrid_not_applied_loop and "LAUNCHER-" not in mc.hybrid_not_applied_loop, "looped-model -ot: the reason is kept for the floor line, no ticket code")
 _fsrc = open(os.path.join(HERE, "bin", "mcinc_loopfloor.py")).read()
 check("hyb_check = bool(skip is not None and getattr(a, \"hybrid\", False) and skip[1])" in _fsrc and "if hyb_check and getattr(a, \"hybrid_applied\", None) is not False:" in _fsrc,

@@ -770,7 +770,8 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
 
 hybrid_not_applied_loop = ("this is a looped model, and the launcher's looped-model rule placed the experts with an -ot rule (the loop layers' experts kept on the GPU, "
                            "since each is read several times per token), while the GPU bank is built only for a plan that puts every expert on the CPU side; "
-                           "--hybrid --n-cpu-moe 999 asks for that plan (the bank on a looped model is not tested)")
+                           "--hybrid --n-cpu-moe 999 asks for that plan (the bank on a looped model is not tested, and every expert on the CPU side ran this model "
+                           "at about half the decode speed on our test PC, a forecast, unless the bank makes it up)")
 
 
 hybrid_not_applied_ot = ("the expert placement here is an -ot rule (experts of some layers on the CPU, the rest kept on the GPU; the launcher's own or yours), and the GPU bank "
