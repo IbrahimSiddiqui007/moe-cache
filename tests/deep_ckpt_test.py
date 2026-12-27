@@ -140,6 +140,12 @@ for opts_ in (None, {"agent": True}):
     a, ex, txt = stage(opts_, env={"MOE_CACHE_CKPT": "0"})
     check(ex == ["--ctx-checkpoints", "0"] and a.deep_ckpt is None and a.deep_ckpt_row == (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
           and "context checkpoints: off (MOE_CACHE_CKPT=0)" in txt, f"MOE_CACHE_CKPT=0 ({'agent' if opts_ else 'not agent'} mode): --ctx-checkpoints 0 passed, said ({ex}, {a.deep_ckpt_row})")
+for opts_ in ({"exact": True}, {"stock": True}, {"no_deep_ckpt": True}):
+    a, ex, txt = stage(opts_, env={"MOE_CACHE_CKPT": "0"})
+    check(ex == ["--ctx-checkpoints", "0"] and a.deep_ckpt_row == (0, "user", "MOE_CACHE_CKPT=0: checkpoints off") and "context checkpoints: off (MOE_CACHE_CKPT=0)" in txt,
+          f"MOE_CACHE_CKPT=0 with {list(opts_)[0]}: still passed and said (critic 3d0b951a; {ex})")
+a, ex, txt = stage({"exact": True}, env={"MOE_CACHE_CKPT": "0"}, extra=["--ctx-checkpoints", "4"])
+check(ex == ["--ctx-checkpoints", "4"], f"MOE_CACHE_CKPT=0 with your own --ctx-checkpoints 4 and --exact: yours wins, nothing added ({ex})")
 a, ex, txt = stage({"agent": True}, env={"MOE_CACHE_CKPT": "0"})
 a.no_warm, a.project = True, None
 os.environ["MOE_CACHE_CKPT"] = "0"

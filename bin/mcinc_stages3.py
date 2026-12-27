@@ -897,19 +897,19 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     a.deep_ckpt = None
     a.deep_ckpt_row = None
     has = bool(ckpt_reserve_mib(model, ctx, False, extra))
+    # critic 054600422438 G1 and critic 3d0b951a: MOE_CACHE_CKPT=0 turns checkpoints off in every mode, --exact, --stock and --no-deep-checkpoints
+    # included (your own setting; before, only agent_stage passed it, and the off switches below returned first, so llama-server silently kept its own 32)
+    if has and str(os.environ.get("MOE_CACHE_CKPT", "")).strip() == "0" and arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
+        extra += ["--ctx-checkpoints", "0"]
+        a.deep_ckpt_row = (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
+        say("moe-cache: context checkpoints: off (MOE_CACHE_CKPT=0): an edit back in a conversation is read again from the start")
+        return None
     if off:
         if not getattr(a, "stock", False) and has:
             say(f"moe-cache: context checkpoints: deep checkpoints off ({off}): llama-server's own spacing (one per 8192 tokens at most) is kept")
             a.deep_ckpt_row = (0, "user", f"{off}: llama-server's own spacing")
         return None
     if not has:                     # no window layers or recurrent state: no checkpoints, and no --help probe
-        return None
-    # critic 054600422438 G1: MOE_CACHE_CKPT=0 turns checkpoints off in every mode (before, only agent_stage passed it, in agent mode; elsewhere llama-server
-    # silently kept its own 32 at spacing 8192)
-    if str(os.environ.get("MOE_CACHE_CKPT", "")).strip() == "0" and arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
-        extra += ["--ctx-checkpoints", "0"]
-        a.deep_ckpt_row = (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
-        say("moe-cache: context checkpoints: off (MOE_CACHE_CKPT=0): an edit back in a conversation is read again from the start")
         return None
     try:
         help_text = ls_help(ls, machine.run) if machine else ls_help(ls)
