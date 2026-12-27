@@ -483,6 +483,10 @@ def parse_server(argv):
     ap.add_argument("--cpu-only", action="store_true", help="run on the CPU only: --device none and -ngl 0 (also chosen by itself when llama-server lists no GPU)")
     ap.add_argument("--auto-fit", action="store_true")      # MM6: a dense model gets no -ngl 99, so llama.cpp's --fit places the layers; since the dense route (LAUNCHER-732) this is the default for dense models
     ap.add_argument("--cpu-gpu-split", nargs="?", const="auto", default=None, metavar="auto|FRACTION")   # DECODE-917 (patch 0091): the GPU also computes part of the rows of the RAM-held FFN weights (opt-in, CUDA or Vulkan)
+    # ENGINE-1873 P9a: the L3 engine paths, opt-in and not measured (each stays off until its PC A B B A passes, owner E-499). Hidden from the usage text
+    # (argparse.SUPPRESS) so the plan goldens stay byte-identical; docs/reference/configuration.md lists them. --exact refuses them (l3_engine_env).
+    for _f, _d in (("--l3-hot", "l3_hot"), ("--l3-nta", "l3_nta"), ("--l3-cat", "l3_cat"), ("--large-pages", "large_pages"), ("--ccd-wa", "ccd_wa")):
+        ap.add_argument(_f, dest=_d, action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--head-cpu", action="store_true")       # LAUNCHER-1067 (opt-in): a dense model that does not fit keeps its output head in host RAM first (MOE_CACHE_HEAD_CPU=1)
     ap.add_argument("--no-head-cpu", action="store_true")    # LAUNCHER-1067: wins over --head-cpu and MOE_CACHE_HEAD_CPU
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
