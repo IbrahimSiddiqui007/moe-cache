@@ -11,6 +11,11 @@ our test PC: with room left the rise was host-visible memory, a false warning), 
 128 MiB already at the first reading with dedicated within 256 MiB of the plan's room. When the pinned sizes are not known (no buffer lines at the user's log level), only the eviction
 signature counts: dedicated down 128 MiB from its peak AND shared up 128 MiB from its baseline. Warn only: there is no VRAM hot-expert cache to shrink (row gate).
 
+LAUNCHER-1839 part 1, the run-side half of the learned demand bracket: a warning of kind 'spill' also writes one demand record (planner/real_room.py demand_learn,
+filled from the figures the load-time half stashed into the launcher's REAL_ROOM) when the learning is on and the other programs' use stayed near what the plan
+measured -- their use having grown by more than OTHERS_MOVED_MIB means they took the card, not us, and nothing is learned. At most one record per start, and no line
+of its own: the watch's warning is the line.
+
 Pure parts first (SpillDetector, Pinned, parsers: tests feed them fake readings); the Windows sampler and the thread below them. Nothing here raises into the launcher."""
 import os, re, sys, threading, time
 
@@ -239,10 +244,36 @@ class PdhSampler:
             pass
 
 
-def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None):
+def demand_spill(ev, others_now, room, cache_dir):
+    """LAUNCHER-1839 part 1, the record for a spill that began during the run (kind b): called where the watch says its warning line, with the reading that line was made
+    from. A record only when the load itself was judged (its figures were stashed into `room`, the launcher's REAL_ROOM, by the load-time half in bin/mcinc_loadrec.py),
+    the event is kind 'spill' (a start already spilled at its first reading is judged at the load instead), the learning is on, and the other programs' use now is not
+    above what the plan measured by more than OTHERS_MOVED_MIB -- above it they took the card, not us: nothing is learned, and nothing is said beyond the watch's own
+    line. The record keeps the demand the load asked for, not the whole moved figure as its ask. True when a record was written."""
+    try:
+        p = os.path.dirname(os.path.abspath(__file__))
+        if p not in sys.path:
+            sys.path.insert(0, p)
+        import real_room as rr
+        if not rr.enabled() or not room or (ev or {}).get("kind") != "spill":
+            return False
+        dev, cfg = room.get("device"), room.get("demand_config")
+        dem, lay = room.get("demand_mib"), room.get("demand_layer_mib")
+        if not (dev and cfg and dem and lay):
+            return False                # nothing was judged at the load (no buffer lines): no record from the run either
+        plan_others = room.get("others_mib")
+        if others_now is None or plan_others is None or float(others_now) > float(plan_others) + rr.OTHERS_MOVED_MIB:
+            return False                # the other programs' use cannot be read now, or they took the card: not our record
+        return rr.demand_learn(cache_dir, dev, (room.get("demand_room_mib") or room.get("room_mib")), float(dem), float(ev["moved"]), float(lay), plan_others, cfg)
+    except Exception:
+        return False
+
+
+def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None, demand=None):
     """The watch loop (its own thread): waits for ready, settles, then reads every EVERY_S (SLOW_EVERY_S when one sample is slow) while alive(). others() -> the other
     programs' MiB on this card, read once per warning. state (a dict) gets 'det', the detector, so the launcher's exit path says its summary line (V2-5: also after a kill
-    or a crash, when this thread may still be asleep). Returns the detector. Never raises."""
+    or a crash, when this thread may still be asleep). demand ({'room': the launcher's REAL_ROOM, 'cache_dir': the store} or None): a kind 'spill' warning also writes one
+    demand record (LAUNCHER-1839 part 1, demand_spill), at most one per start. Returns the detector. Never raises."""
     sleep = sleep or time.sleep
     clock = clock or time.monotonic
     det = None
@@ -257,6 +288,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
         if state is not None:
             state["det"] = det
         every, costs, miss, ever = EVERY_S, [], 0, False
+        learned = [False]          # LAUNCHER-1839 part 1: at most one demand record per start, however often the watch warns
         while alive():
             t0 = clock()
             ded, sha = smp.sample()
@@ -281,6 +313,11 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
                     except Exception:
                         o = None
                     say(warning_line(ev, o, ncmoe))
+                    if demand is not None and not learned[0]:      # LAUNCHER-1839 part 1: the run-side demand record (kind b)
+                        try:
+                            learned[0] = demand_spill(ev, o, demand.get("room"), demand.get("cache_dir"))
+                        except Exception:
+                            pass
             sleep(every)
         if hasattr(smp, "close"):
             smp.close()

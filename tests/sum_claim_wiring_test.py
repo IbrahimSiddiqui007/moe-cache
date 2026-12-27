@@ -12,7 +12,8 @@ bad = 0
 def check(ok, m):
     global bad
     print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
-check("mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr, S().sum_unclaim.load(" in dev, "dev_supports_op claims the sum nodes through mcsum::claim")
+# LAUNCHER-1806: the device argument also needs the long-prompt block on (a device picked only for --hybrid claims no block sums)
+check("mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr && S().gpu_min_tokens > 0,   /* LAUNCHER-1806: block on only */ S().sum_unclaim.load(" in dev, "dev_supports_op claims the sum nodes through mcsum::claim, with a device only when the block is on")
 check("std::atomic<bool> sum_unclaim" in st, "the state keeps the flag")
 check(re.search(r"s\.gpu_split_blocks\+\+;\s*s\.sum_unclaim\.store\(true", be) is not None, "the split-in-parts return path stops the claim")
 check("mcsum::unclaim_after_block((int) n_chunk, false)" in be and "mcsum::latch_off((int) n_chunk, false, sum_offered, sum_taken)" in be, "the normal end of a block sets the flag from its chunk count (whole -> claim again)")

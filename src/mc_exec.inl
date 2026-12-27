@@ -379,6 +379,37 @@ bool scale_on_host(const ggml_tensor * sc) {
     return sc->buffer && (ggml_backend_buffer_is_host(sc->buffer) || is_our_buft(ggml_backend_buffer_get_type(sc->buffer)));
 }
 
+// ENGINE-1812: why the executor refuses a graph for this expert op's scales (nullptr when the scales are fine); the words follow the
+// once-per-reason lines in exec_eligible, which keeps the graph on llama.cpp's own path
+const char * exec_scale_refusal(const ggml_tensor * nd) {
+    if (mcscale::exec_scale_ok(nd, GGML_TYPE_F32) && !(nd->src[3] && !scale_on_host(nd->src[3]))) {
+        return nullptr;
+    }
+    return nd->src[4] ? "an input scale (scale_b)" : !mcscale::exec_scale_ok(nd, GGML_TYPE_F32) ? "a weight scale of a type or shape it does not apply"
+                                                                                               : "a weight scale that is not in host memory";
+}
+
+// ENGINE-1812: the scale refusal of a graph's first expert op whose weights the plugin holds unrepacked (nullptr when there is none). Unlike
+// exec_eligible, which gives up on the whole graph at any other op, this walk skips such ops and looks on. The start summary reads it for the
+// first graph only: the reasons are properties of the weight and scale tensors, so later graphs with the same expert layers are refused alike;
+// a first graph with no expert op (or only an MTP draft layer) says nothing about the others (critic compact-1 N1, N2)
+const char * graph_scale_refusal(state_t & s, ggml_cgraph * cg) {
+    for (int i = 0; i < ggml_graph_n_nodes(cg); i++) {
+        const ggml_tensor * nd = ggml_graph_node(cg, i);
+        if (nd->op != GGML_OP_MUL_MAT_ID) {
+            continue;
+        }
+        auto it = s.by_tensor.find(nd->src[0]);
+        if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
+            continue;
+        }
+        if (const char * why = exec_scale_refusal(nd)) {
+            return why;
+        }
+    }
+    return nullptr;
+}
+
 // true when every expert op of the graph is a single-token decode step that the executor can reproduce exactly
 bool exec_eligible(state_t & s, ggml_cgraph * cg) {
     if (!s.exec_on || s.repack_tag || s.gpu_min_tokens == 1) {
@@ -396,7 +427,7 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
         if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
             return false;
         }
-        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32) || (nd->src[3] && !scale_on_host(nd->src[3]))) {
+        if (exec_scale_refusal(nd)) {
             // main 12-25 (rule 8): a refusal says why, once per reason, so the executor can never fall back silently on scaled layers again (L24: 906 ops, no word)
             static std::atomic<int> said_b{0}, said_shape{0}, said_dev{0};
             if (nd->src[4]) {
@@ -952,7 +983,7 @@ int exec_fuse_partner(state_t & s, ggml_cgraph * cg, int i, int n_nodes) {
 bool hybrid_requested();       // mc_hybrid.inl
 
 // One line that says what is really active, and why not when something is off (several speed-ups depend on how the plugin was loaded).
-void print_capabilities(state_t & s) {
+void print_capabilities(state_t & s, const char * graph_refusal) {
     std::string o = "moe-cache: active:";
     const bool preload = mcenv::env_on("MOE_CACHE_PRELOAD");
     o += std::string(" load=") + (preload ? "LD_PRELOAD" : "GGML_BACKEND_PATH");
@@ -963,7 +994,11 @@ void print_capabilities(state_t & s) {
                               !strcmp(mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused");
     const std::string exec_off_why = !s.exec_on ? "MOE_CACHE_EXEC=0" : s.repack_tag ? "repacked weights" : s.gpu_min_tokens == 1 ? "gpu_min_tokens=1"
                                    : exec_refused ? "every expert layer carries input scales" : "";
-    const std::string unused = "unused(the executor is off: " + exec_off_why + ")";
+    // ENGINE-1812: an executor that is on but refuses the first graph for its scales (graph_scale_refusal) runs none of these kernels either
+    const bool graph_refused = exec_off_why.empty() && graph_refusal;
+    const std::string unused = graph_refused ? std::string("unused(the executor refuses graphs with ") + graph_refusal + ")"
+                                             : "unused(the executor is off: " + exec_off_why + ")";
+    const bool kernels_idle = !exec_off_why.empty() || graph_refused;
     if (!s.exec_on) {
         o += " executor=off(MOE_CACHE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
@@ -976,14 +1011,15 @@ void print_capabilities(state_t & s) {
              (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") +
              (s.input_scaled_layers.empty() ? std::string() : "; not for " + std::to_string(s.input_scaled_layers.size()) + " of " + std::to_string(s.expert_layers.size()) +
                                                         " expert layers: they carry input scales") +
-             (s.scaled_layers.empty() ? std::string() : "; applies the per-expert weight scales of " + std::to_string(s.scaled_layers.size()) + " expert layers") + ")";
+             (s.scaled_layers.empty() ? std::string() : "; applies the per-expert weight scales of " + std::to_string(s.scaled_layers.size()) + " expert layers") +
+             (graph_refused ? std::string("; refuses the first graph: it carries ") + graph_refusal + ", so graphs like it run on llama.cpp's own path" : std::string()) + ")";
     }
 #ifdef MC_X86_KERNELS
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
                                                                 : !upstream_q2_0_enabled() ? "off(llama.cpp's own)"
-                                                                : exec_off_why.empty() ? "executor(column sums, exact to llama.cpp's #30447)" : unused.c_str())
-                                                               : preload ? "on(interposed)" : exec_off_why.empty() ? "executor only(not preloaded)" : unused.c_str());
-    o += std::string(" iq3_xxs_kernel=") + (!exec_off_why.empty() ? unused.c_str() : fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
+                                                                : !kernels_idle ? "executor(column sums, exact to llama.cpp's #30447)" : unused.c_str())
+                                                               : preload ? "on(interposed)" : !kernels_idle ? "executor only(not preloaded)" : unused.c_str());
+    o += std::string(" iq3_xxs_kernel=") + (kernels_idle ? unused.c_str() : fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
                                                                           : (!g_iq3_eff_picked.load() ? "on(executor, performance cores; efficiency cores pick at first use)"
                                                                           : (g_iq3_eff_library_won.load() ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
                                                                                                    : "on(executor, performance and efficiency cores)")))
@@ -991,7 +1027,7 @@ void print_capabilities(state_t & s) {
                                                                     : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
     o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
-                                       : !exec_off_why.empty() ? unused
+                                       : kernels_idle ? unused
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
                                              + (!fast_iq3_multi() && !upstream_q2_0_enabled() ? " no kernel here" : "") + ")");
 #endif
@@ -1008,7 +1044,7 @@ void print_capabilities(state_t & s) {
     }
     {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
         const bool dflt_src = !strcmp(s.gpu_min_src, "default");
-        if (s.gpu_dev) {
+        if (s.gpu_dev && s.gpu_min_tokens > 0) {          // LAUNCHER-1806: a device picked only for --hybrid is no long-prompt block
             o += " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens" + (dflt_src ? "" : std::string(", ") + s.gpu_min_src) +
                  (s.gpu_pick_why.empty() ? "" : ", " + s.gpu_pick_why) + ")";
         } else if (s.gpu_min_tokens <= 0 && !s.gpu_pick_why.empty()) {
@@ -1023,11 +1059,11 @@ void print_capabilities(state_t & s) {
     // (lib_has_scale_pack) and switches its interim guard off for such a build: keep the text exactly
     o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor never dropping a scale; "packed" builds lack the second
     o += " exec_scales=applied";          // ENGINE-1652 2.1: the executor applies scale_as itself (and refuses scale_b); a build without this word refused every scaled node
-    if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+    if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start (LAUNCHER-1806: block on only)
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }
-    if (s.gpu_dev) {
+    if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {
             o += " gpu_memory=shared(block copy capped at " + std::to_string(sp.cap >> 20) + " MiB" + (s.auto_mode ? ", counted against the cache budget)" : ")");

@@ -897,7 +897,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         static bool reported = false;
         if (!reported) {
             reported = true;
-            print_capabilities(s);
+            print_capabilities(s, s.cache_on ? graph_scale_refusal(s, cg) : nullptr);     // ENGINE-1812: the first graph's scale refusal, if any
         }
     }
     if (!s.cache_on) {
