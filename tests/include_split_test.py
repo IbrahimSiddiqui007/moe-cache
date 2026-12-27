@@ -217,6 +217,23 @@ for st in mod_files:
 for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.join(L.HERE, "tools", "*.py")):
     for m in re.finditer(r"^\s*(?:import|from)\s+(mcmod_\w+)|import_module\(\s*['\"](mcmod_\w+)", open(p, encoding="utf-8").read(), re.M):
         bad.append(f"{os.path.relpath(p, L.HERE)}: imports {m.group(1) or m.group(2)} (include files are never imported)")
+# CLEANUP-1709: every launcher module in bin/ stays under MOD_CEILING lines. EXEMPT is for data, not code (main 12-27); PENDING lists the modules whose
+# split is still to land, each with its row: the list only shrinks, and a module over the ceiling that is in neither list fails.
+EXEMPT = {"moe_cache_ingest_calib": "a data file: one string constant (the imatrix calibration text), no statement to split at (main 12-27)"}
+PENDING = {"moe_cache_ui": "CLEANUP-1736 (codebase-cleanup-1)", "moe_cache_bench": "CLEANUP-1736 (codebase-cleanup-1)",
+           "moe_cache_ingest": "CLEANUP-1709 P2, after LAUNCHER-1858"}
+for p in sorted(glob.glob(os.path.join(L.BIN, "*.py"))):
+    stem = os.path.basename(p)[:-3]
+    if stem == "moe_cache" or stem.startswith(("mcinc_", "mcmod_")):
+        continue      # the launcher itself and the include files have their own ceilings above
+    n = open(p, encoding="utf-8").read().count("\n")
+    if n > MOD_CEILING and stem not in EXEMPT and stem not in PENDING:
+        bad.append(f"bin/{stem}.py: {n} lines, over the module ceiling {MOD_CEILING}: split it into include files (bin/mcmod_<mod>_<area>.py, CLEANUP-1709)")
+    if stem in PENDING and n <= MOD_CEILING:
+        bad.append(f"bin/{stem}.py: {n} lines, under the ceiling: take it off PENDING (the list only shrinks)")
+for stem in list(EXEMPT) + list(PENDING):
+    if not os.path.exists(os.path.join(L.BIN, stem + ".py")):
+        bad.append(f"bin/{stem}.py is gone: take it off EXEMPT / PENDING")
 if "--module-splice-equal" in sys.argv:
     k = sys.argv.index("--module-splice-equal")
     mod, oldp = sys.argv[k + 1], sys.argv[k + 2]
