@@ -8,9 +8,9 @@ import ast, glob, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import launcher_src as L  # noqa: E402
 
-# bin/moe_cache.py gets its 1,000-line ceiling at the last part (P7). Until then other branches keep adding lines to it, so its size is printed,
-# not capped; each move commit is checked with --splice-equal instead (a pure move).
-CEILING = {}
+# bin/moe_cache.py keeps under 1,000 lines (CLEANUP-1697 P7): new launcher code goes into an include file (bin/mcinc_<area>.py) or a split
+# module, never back into moe_cache.py; each move commit is checked with --splice-equal (a pure move).
+CEILING = {"bin/moe_cache.py": 1000}
 INC_MAX = 1000
 # install.sh and install.ps1 search the TEXT of bin/moe_cache.py for own_cache_base (LAUNCHER-1754): it and CACHE_DIR stay in that file (K1, K2).
 # VERSION's line is read as text by bin/moe_cache_claims.py, release.yml, tools/set_version.sh and its test (critic F2 on 015ca60f)
@@ -48,6 +48,8 @@ for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join
 # a test that reads bin/moe_cache.py as text misses every line moved into an include: it reads launcher_src.read_launcher_src() instead
 # (the spliced text). Writing a fake moe_cache.py, or running it, is fine; only opening the file for reading (open(...) in a read mode, or
 # .read_text()/.read_bytes()/.open() on a path) is caught, on one line or spread over several (critic F2 on 015ca60f: mc.__file__, a with-block).
+# Known limit (critic compact-1 N1 on 7114acd8): a path kept in a variable with another name than MC/MC_PY/LAUNCHER/MOE_CACHE_PY is not
+# followed; no test does that today. A new test reads the launcher through tests/launcher_src.py.
 LREF = re.compile(r"""moe_cache\.py["']|\b(?:mc|_mc|moe_cache|MC_MOD)\.__file__\b|^(?:MC|MC_PY|LAUNCHER|MOE_CACHE_PY)$""")
 
 
@@ -79,9 +81,27 @@ def _loop_names(tree, src):
     return out
 
 
+def _is_read(node):
+    f = node.func
+    return (isinstance(f, ast.Name) and f.id in ("open", "io_open") or isinstance(f, ast.Attribute) and f.attr == "open" and isinstance(f.value, ast.Name)
+            and f.value.id in ("io", "codecs") or isinstance(f, ast.Attribute) and f.attr in ("read_text", "read_bytes"))
+
+
+def _reader_funcs(tree):
+    """Names of the file's own functions that read a file, e.g. slow_path_test's joined(*patterns) (CLEANUP-1697 P6: it read moe_cache.py
+    through such a helper and missed the moved lines); a call of one with the launcher's path is a read of the launcher."""
+    return {d.name for d in ast.walk(tree) if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(isinstance(c, ast.Call) and _is_read(c) for c in ast.walk(d))}
+
+
 def _reads_launcher(tree, src):
     loops = _loop_names(tree, src)
+    readers = _reader_funcs(tree)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in readers:
+            if any(LREF.search(ast.get_source_segment(src, a) or "") for a in node.args):
+                yield node.lineno
+            continue
         if not isinstance(node, ast.Call):
             continue
         f = node.func
