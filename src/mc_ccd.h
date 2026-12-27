@@ -1,4 +1,4 @@
-// DECODE-923 (MOE_CACHE_CCD_SPLIT=1, default off): CPU core groups by L3 cache (the two CCDs of a Ryzen 7950X) for the expert executor.
+// DECODE-923 / ENGINE-1767 (MOE_CACHE_CCD_SPLIT, default pinned; split_mode below): CPU core groups by L3 cache (the two CCDs of a Ryzen 7950X) for the expert executor.
 // Parsing and planning are pure functions (tests/ccd_test.cpp, fixtures for both systems); only read_topology() and thread_mask_t touch the OS.
 // A machine with one L3 group, or one this cannot read, gets no plan: the executor then runs exactly as without the setting.
 #pragma once
@@ -133,6 +133,7 @@ struct plan_t {
     std::vector<int> group;        // per thread: its L3 group
     std::vector<int> threads;      // per group: how many threads
     std::vector<int> caller_cpus;  // the hardware threads of the caller's own core (the first core of its group; no worker is put there before the second pass)
+    bool pin_experts = false;      // ENGINE-1767: tasks go to the group that owns their matrix (pin_tasks), not by load (split_tasks)
     int n_groups() const { return (int) threads.size(); }
 };
 
@@ -201,6 +202,35 @@ inline void split_tasks(const int * weight, int n_tasks, const std::vector<int> 
         load[best] += weight[i];
         out[best].push_back(i);
     }
+}
+
+// ENGINE-1767 (MOE_CACHE_CCD_SPLIT=pinned): the L3 group that owns a weight matrix, from the address of its first row (page number, mixed).
+// The same expert lands on the same group token after token, so its rows stay in that group's L3 between tokens; the old split (split_tasks)
+// re-balances every op and sends a hot expert to whichever group is lighter, so its rows are read into both L3s over time.
+inline int home_group(const void * w, int ng) {
+    uint64_t x = (uint64_t) (uintptr_t) w >> 12;
+    x *= 0x9E3779B97F4A7C15ull;
+    return (int) ((x >> 32) % (uint64_t) ng);
+}
+
+// out[g] = task indices whose matrix group g owns, ascending. addr(i) = the first row of task i's matrix. A group with less (or nothing) still
+// helps the others after its own chunks run out (mc_pool.inl work()), so an uneven map costs locality, not idle cores.
+template <class F>
+inline void pin_tasks(int n_tasks, int ng, F addr, std::vector<int> * out) {
+    for (int g = 0; g < ng; g++) { out[g].clear(); }
+    for (int i = 0; i < n_tasks; i++) { out[home_group(addr(i), ng)].push_back(i); }
+}
+
+// MOE_CACHE_CCD_SPLIT: 0 = off (one shared counter, today's placement), 1 = split by load (DECODE-923), 2 = pinned (ENGINE-1767).
+// "pinned" / "pin" = 2, "split" / "load" = 1, otherwise the usual switch words (mc_env.h): on = 2 (the faster one), off = 0; unset or blank = def.
+enum { SPLIT_OFF = 0, SPLIT_LOAD = 1, SPLIT_PINNED = 2 };
+inline int split_mode(const char * v, int def) {
+    std::string s = mcenv::trimmed(v);
+    for (char & ch : s) ch = (char) tolower((unsigned char) ch);
+    if (s.empty()) { return def; }
+    if (s == "pinned" || s == "pin") { return SPLIT_PINNED; }
+    if (s == "split" || s == "load") { return SPLIT_LOAD; }
+    return mcenv::flag_value(s.c_str(), def != SPLIT_OFF) ? SPLIT_PINNED : SPLIT_OFF;
 }
 
 inline std::string describe(const plan_t & p) {
