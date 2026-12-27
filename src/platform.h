@@ -266,12 +266,42 @@ inline ptrdiff_t file_pread(const file_t & f, void * buf, size_t len, uint64_t o
 }
 
 // ---- memory ----
+// ENGINE-1873 P6b (MOE_CACHE_LARGE_PAGES=1, opt-in, default off): Linux asks for transparent huge pages on the plugin's own reservations
+// (madvise MADV_HUGEPAGE; the per-expert decommit with MADV_DONTNEED still works, the kernel splits a huge page it must). Windows large pages
+// must be committed whole and cannot be decommitted per expert, which this cache does on every eviction: not used there (said at start).
+inline bool large_pages_on() {
+    static const bool on = mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false);
+    return on;
+}
 inline void * mem_reserve(size_t size) {
 #ifdef _WIN32
     return VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_READWRITE);
 #else
     void * p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED && large_pages_on()) {
+#ifdef MADV_HUGEPAGE
+        madvise(p, size, MADV_HUGEPAGE);         // a hint: the kernel may refuse (THP "never"); the start line names the THP mode
+#endif
+    }
     return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+// the start line for MOE_CACHE_LARGE_PAGES=1 (nullptr when off)
+inline std::string large_pages_line() {
+    if (!large_pages_on()) { return std::string(); }
+#ifdef _WIN32
+    return "moe-cache: large pages (MOE_CACHE_LARGE_PAGES=1) not used on Windows: its large pages must stay committed as a whole, and the expert cache "
+           "frees single experts on every eviction; the hot-set arena that can use them is a later build (ENGINE-1873 P6c)";
+#else
+    std::string thp = "not reported";
+    if (FILE * f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r")) {
+        char b[128] = {};
+        if (fgets(b, sizeof b, f)) { thp = b; }
+        fclose(f);
+        while (!thp.empty() && (thp.back() == '\n' || thp.back() == ' ')) { thp.pop_back(); }
+    }
+    return "moe-cache: large pages on (MOE_CACHE_LARGE_PAGES=1, opt-in, not measured): the expert cache asks for transparent huge pages "
+           "(madvise MADV_HUGEPAGE; THP mode: " + thp + (thp.find("[never]") != std::string::npos ? "; with [never] the kernel gives none" : "") + ")";
 #endif
 }
 inline void mem_release(void * p, size_t size) {
