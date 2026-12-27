@@ -14,7 +14,9 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 
 **Side effect:** upstream's own `-fit` picks the ubatch from what the devices lend; with the switch on and no `-ub` given, it may pick a larger ubatch on Vulkan (up to 8192). With `-ub` given (the launcher always passes it) nothing changes in the plan.
 
-**Tests:** `test-alloc` `test_reallocation_buffer_id` (a reallocated chunk gives a tensor the same address but a new buffer id); `test-moe-cache-ops` borrow test now also on size-limited GPUs (the test sets the switch), run by CI on lavapipe with the default chunks and with 4 MiB chunks.
+**Hit cost:** the bank list is compared in place before each compute (`src/llama-moe-cache-where.h`): a hit writes and allocates nothing, a miss rewrites the list from the first difference in its own storage (Codex review cfc5c2fa #14).
+
+**Tests:** `test-moe-cache-ops` host `borrow_where` (the same list keeps its storage; a new buffer id, a moved bank, a shorter and a longer list are caught); `test-alloc` `test_reallocation_buffer_id` (a reallocated chunk gives a tensor the same address but a new buffer id); `test-moe-cache-ops` borrow test now also on size-limited GPUs (the test sets the switch), run by CI on lavapipe with the default chunks and with 4 MiB chunks.
 
 **Measured:** not yet. Kill test first (CACHE-1835): cache at its fair size vs the same plus the lent bytes, decode only, on the PC; under 3 % of the whole conversation = parks. `--exact`: the switch is off in the build and the launcher does not set it (the launcher's own `--gpu-cache` is off under `--exact` unless you ask for both: `default_gpu_cache_stage` in `bin/mcinc_stages3.py`, and the out-of-memory message in `bin/mcinc_warm.py` that names "--gpu-cache with --exact"); a later launcher change that turns the switch on keeps it off under `--exact`.
 
