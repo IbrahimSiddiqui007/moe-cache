@@ -29,29 +29,29 @@ def folder(root, name, files):
 
 PIN_ONLY = os.environ.get("CWD_GUARD_PIN_ONLY") == "1"       # the release workflow's Windows step: only the pinned-list comparison
 with tempfile.TemporaryDirectory() as root:
-  if not PIN_ONLY:
-    srv = os.path.join(folder(root, "srv", ["llama-server"]), "llama-server")
-    kit = folder(root, "kit", ["ggml-moe-cache-api2.dll", "ggml-moe-cache-api3.dll", "ggml-moe-cache-api4.dll", "ggml-base.dll", "README_WINDOWS.txt"])
-    build = folder(root, "build", ["libggml-moe-cache.so", "libggml-base.so.0", "libggml.so", "libllama.so"])
-    cuda_w = folder(root, "cuda_w", ["ggml-cuda.dll", "model.gguf"])
-    cpu_l = folder(root, "cpu_l", ["libggml-cpu-x64.so", "libggml-vulkan.so"])
-    plain = folder(root, "plain", ["config.json", "model.safetensors", "ggml-notes.txt", "libggml-cudax.txt"])
-    check(g.cwd_backend_libs(srv, kit, windows=True) == [], "N1: the Windows kit top folder (ggml-moe-cache-api*.dll, ggml-base.dll) is not refused")
-    check(g.cwd_backend_libs(srv, build, windows=False) == [], "N1: a Linux build folder (libggml-moe-cache.so, libggml-base.so.0) is not refused")
-    check(g.cwd_backend_libs(srv, cuda_w, windows=True) == ["ggml-cuda.dll"], "N1: a folder with ggml-cuda.dll is refused on Windows")
-    check(g.cwd_backend_libs(srv, cpu_l, windows=False) == ["libggml-cpu-x64.so", "libggml-vulkan.so"], "N1: libggml-cpu-x64.so and libggml-vulkan.so are refused on Linux")
-    check(g.cwd_backend_libs(srv, cpu_l, windows=True) == [] and g.cwd_backend_libs(srv, cuda_w, windows=False) == [], "N1: the prefix and the extension are the OS's own (ggml scans only those)")
-    check(g.cwd_backend_libs(srv, plain, windows=False) == [] and g.cwd_backend_libs(srv, plain, windows=True) == [], "N1: names that only look similar are not backends")
-    srv_dir = os.path.dirname(srv)
-    open(os.path.join(srv_dir, "libggml-cpu-x64.so"), "w").close()
-    check(g.cwd_backend_libs(srv, srv_dir, windows=False) == [], "N1: the server's own folder is never refused")
-    try:
-        g.refuse_cwd_backends(srv, cpu_l, windows=False)
-        check(False, "refuse_cwd_backends stops a start from a folder with a backend")
-    except SystemExit as e:
-        check("libggml-cpu-x64.so" in str(e) and "nothing was started" in str(e), "refuse_cwd_backends stops with one plain line naming the file")
-    g.refuse_cwd_backends(srv, kit, windows=True)
-    check(True, "refuse_cwd_backends lets the kit folder through")
+    if not PIN_ONLY:
+        srv = os.path.join(folder(root, "srv", ["llama-server"]), "llama-server")
+        kit = folder(root, "kit", ["ggml-moe-cache-api2.dll", "ggml-moe-cache-api3.dll", "ggml-moe-cache-api4.dll", "ggml-base.dll", "README_WINDOWS.txt"])
+        build = folder(root, "build", ["libggml-moe-cache.so", "libggml-base.so.0", "libggml.so", "libllama.so"])
+        cuda_w = folder(root, "cuda_w", ["ggml-cuda.dll", "model.gguf"])
+        cpu_l = folder(root, "cpu_l", ["libggml-cpu-x64.so", "libggml-vulkan.so"])
+        plain = folder(root, "plain", ["config.json", "model.safetensors", "ggml-notes.txt", "libggml-cudax.txt"])
+        check(g.cwd_backend_libs(srv, kit, windows=True) == [], "N1: the Windows kit top folder (ggml-moe-cache-api*.dll, ggml-base.dll) is not refused")
+        check(g.cwd_backend_libs(srv, build, windows=False) == [], "N1: a Linux build folder (libggml-moe-cache.so, libggml-base.so.0) is not refused")
+        check(g.cwd_backend_libs(srv, cuda_w, windows=True) == ["ggml-cuda.dll"], "N1: a folder with ggml-cuda.dll is refused on Windows")
+        check(g.cwd_backend_libs(srv, cpu_l, windows=False) == ["libggml-cpu-x64.so", "libggml-vulkan.so"], "N1: libggml-cpu-x64.so and libggml-vulkan.so are refused on Linux")
+        check(g.cwd_backend_libs(srv, cpu_l, windows=True) == [] and g.cwd_backend_libs(srv, cuda_w, windows=False) == [], "N1: the prefix and the extension are the OS's own (ggml scans only those)")
+        check(g.cwd_backend_libs(srv, plain, windows=False) == [] and g.cwd_backend_libs(srv, plain, windows=True) == [], "N1: names that only look similar are not backends")
+        srv_dir = os.path.dirname(srv)
+        open(os.path.join(srv_dir, "libggml-cpu-x64.so"), "w").close()
+        check(g.cwd_backend_libs(srv, srv_dir, windows=False) == [], "N1: the server's own folder is never refused")
+        try:
+            g.refuse_cwd_backends(srv, cpu_l, windows=False)
+            check(False, "refuse_cwd_backends stops a start from a folder with a backend")
+        except SystemExit as e:
+            check("libggml-cpu-x64.so" in str(e) and "nothing was started" in str(e), "refuse_cwd_backends stops with one plain line naming the file")
+        g.refuse_cwd_backends(srv, kit, windows=True)
+        check(True, "refuse_cwd_backends lets the kit folder through")
 
 # R2: a bare name is looked up on the PATH, not exempted; not found = not exempt. R3: a symlinked server file is exempt in its real folder
     real_dir = folder(root, "real", ["llama-diffusion-cli", "libggml-cpu-x64.so"])
@@ -98,6 +98,8 @@ if os.name != "nt" and not PIN_ONLY:
         open(ls_, "w").write("#!/bin/sh\necho version-ok\n")
         os.chmod(ls_, 0o755)
         old = os.getcwd()
+        old_vc = os.environ.get("MOE_CACHE_LS_VERSION_CACHE")
+        os.environ["MOE_CACHE_LS_VERSION_CACHE"] = "0"        # never write the real ~/.cache
         os.chdir(r2)
         try:
             rel = os.path.join("build", "bin", "llama-server")
@@ -108,6 +110,18 @@ if os.name != "nt" and not PIN_ONLY:
             check("version-ok" in (mc.ls_version_text(rel) or ""), "P2: ls_version_text with a relative path returns the text (not '')")
         finally:
             os.chdir(old)
+            if old_vc is None:
+                os.environ.pop("MOE_CACHE_LS_VERSION_CACHE", None)
+            else:
+                os.environ["MOE_CACHE_LS_VERSION_CACHE"] = old_vc
+
+if not PIN_ONLY:
+    # I1: on-demand saves --llama-server as an absolute path
+    import moe_cache_on_demand as od
+    check(od.absolute_llama_server(["--llama-server", "build/bin/llama-server", "-c", "4096"], "/abs/x/llama-server") == ["--llama-server", "/abs/x/llama-server", "-c", "4096"]
+          and od.absolute_llama_server(["--llama-server=./ls", "-c", "1"], "/abs/x/llama-server") == ["--llama-server=/abs/x/llama-server", "-c", "1"]
+          and od.absolute_llama_server(["-c", "1"], "/abs/x/llama-server") == ["-c", "1"], "I1: on-demand saves a relative --llama-server (either spelling) as the absolute path found; other args are untouched")
+
 
 # R1: the list is the pinned tree's (CI: LLAMA_SRC=llama.cpp, the checkout of the pin)
 pin = os.environ.get("LLAMA_SRC")

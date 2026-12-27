@@ -138,6 +138,22 @@ def custom_key():
         return ""
 
 
+def absolute_llama_server(args, found):
+    """args with --llama-server (both spellings) given as the absolute path of the program found, so what is saved works from any folder."""
+    out, i = [], 0
+    while i < len(args):
+        x = args[i]
+        if x == "--llama-server" and i + 1 < len(args):
+            out += [x, os.path.abspath(found)]
+            i += 2
+            continue
+        if x.startswith("--llama-server="):
+            x = "--llama-server=" + os.path.abspath(found)
+        out.append(x)
+        i += 1
+    return out
+
+
 def model_alias(model, args):
     """The model name the launcher gives llama-server in agent mode (its --alias, else the file name without .gguf and the shard suffix)."""
     extra = mc.split_equals_flags(args[args.index("--") + 1:]) if "--" in args else []          # `--alias=x` too (the launcher gives llama-server the split form)
@@ -1125,6 +1141,8 @@ def on_demand(argv):
                              (r' or set it once: setx LLAMA_SERVER "C:\path\to\llama-server.exe" and open a new window' if mc.WINDOWS else " or set LLAMA_SERVER"))
         if "--llama-server" not in " ".join(args):
             env["LLAMA_SERVER"] = os.path.abspath(found)
+        else:
+            args = absolute_llama_server(args, found)       # the login autostart has another working folder: a relative path typed here would not be found there
         if a.add:
             alias = model_alias(model, args)
             if alias == model_alias(c["model"], c.get("args", [])):
