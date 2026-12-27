@@ -126,7 +126,9 @@
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 16 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); 16 CPU layers where llama.cpp keeps 14: the long-prompt block's room (2 layers; one PC run, forecast; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement); --no-floor turns the check off (built, not measured)"
  ],
- "warnings": [],
+ "warnings": [
+  "moe-cache: learned GPU room: on (Windows, AMD / Intel GPU: a start that spills into shared GPU memory teaches the next start of this plan a smaller room; MOE_CACHE_REAL_ROOM=0 or --exact turns it off)"
+ ],
  "notes": [
   [
    "moe-cache: llama-server build unknown (--version reports no build number: not a usable build count (a shallow clone or a source tarball counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)",
@@ -139,6 +141,10 @@
   [
    "moe-cache: GPU AMD Radeon RX 9070 XT (Vulkan0): 14.65 GiB free (llama-server --list-devices; --vram GiB to override)",
    false
+  ],
+  [
+   "moe-cache: learned GPU room: on (Windows, AMD / Intel GPU: a start that spills into shared GPU memory teaches the next start of this plan a smaller room; MOE_CACHE_REAL_ROOM=0 or --exact turns it off)",
+   true
   ],
   [
    "moe-cache: GPU room: planning with 13.08 GiB, not llama-server's 14.65 GiB (the desktop and other programs hold 1.3 GiB of the card's 15.9 GiB: llama-server's own free figure minus that, minus a 300 MiB reserve for their growth); --vram GiB sets it by hand",
@@ -255,7 +261,8 @@
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 16 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); 16 CPU layers where llama.cpp keeps 14: the long-prompt block's room (2 layers; one PC run, forecast; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement); --no-floor turns the check off (built, not measured)",
-  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_BLOCK_CAP_MIB=\"783\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 16 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0"
+  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_BLOCK_CAP_MIB=\"783\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 16 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0",
+  "moe-cache: learned GPU room: on (Windows, AMD / Intel GPU: a start that spills into shared GPU memory teaches the next start of this plan a smaller room; MOE_CACHE_REAL_ROOM=0 or --exact turns it off)"
  ],
  "autotune": {
   "state": "skipped",

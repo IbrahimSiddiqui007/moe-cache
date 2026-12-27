@@ -232,6 +232,24 @@ del os.environ["MOE_CACHE_REAL_ROOM"]
 check(rr.enabled(), "default: real-room learning is on")
 os.environ["MOE_CACHE_REAL_ROOM"] = "0"
 check(not rr.enabled(), "MOE_CACHE_REAL_ROOM=0: real-room learning is off")
+# critic e2539d2e F1 / F4: with learning on (the default) an empty store gives the pre-load room and one start line; --exact turns it off
+del os.environ["MOE_CACHE_REAL_ROOM"]
+_cd = mc.CACHE_DIR; mc.CACHE_DIR = os.path.join(TMP, "empty_default_store")
+a_on, s_on = stage(SM())
+check(mc.REAL_ROOM.get("device") and sum("learned GPU room: on" in x for x in s_on) == 1 and abs(a_on.room_gib - (15400 - 2400 - 300) / 1024) < 0.01,
+      f"default on, empty store: the pre-load room, the watcher device, one start line ({a_on.room_gib:.2f} GiB)")
+def stage_exact(m):
+    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, exact=True)
+    said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
+    try:
+        mc.gpu_stage(a, "llama-server", True, m)
+    finally:
+        mc.say = sv
+    return a, said
+a_x, s_x = stage_exact(SM())
+check(not mc.REAL_ROOM.get("device") and mc.REAL_ROOM.get("off_why") == "--exact" and not any("learned GPU room: on" in x for x in s_x), "--exact: no learning, no watcher device, no start line")
+mc.CACHE_DIR = _cd
+os.environ["MOE_CACHE_REAL_ROOM"] = "0"
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "default off: a stored measurement is not used")
 mc.CACHE_DIR = os.path.join(TMP, "f4_cache")      # holds a learned ceiling of 12000 MiB (stored above)
 a4b, s4b = stage(SM())

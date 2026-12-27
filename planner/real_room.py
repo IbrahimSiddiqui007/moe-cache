@@ -139,10 +139,20 @@ def room_ceiling(cache_dir, device, now=None):
     return None
 
 
+def off_reason(env=None):
+    """The setting that turns the learning off ('MOE_CACHE_REAL_ROOM=0' ...), or None when it is on."""
+    e = os.environ if env is None else env
+    for k in ("MOE_CACHE_REAL_ROOM", "MOE_CACHE_LEARN_ROOM"):
+        v = e.get(k, "").strip()
+        if v.lower() in ("0", "false", "no", "off"):
+            return f"{k}={v}"
+    return None
+
+
 def enabled(env=None):
-    """LAUNCHER-1131: OPT-IN (owner 2026-11-25, box main37): the learned ceiling, the paging watcher, the stored load measurements and the measured-need fit run only with MOE_CACHE_REAL_ROOM=1
-    (and MOE_CACHE_LEARN_ROOM is not 0, which still turns it off). By default none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133
-    (a separate, stateless step that stays)."""
+    """LAUNCHER-1131 / LAUNCHER-1839: ON BY DEFAULT (owner E-483, 2026-12-27, on a PASS of the A B B A; was opt-in since 2026-11-25): the learned ceiling, the paging watcher, the stored load
+    measurements, the measured-need fit and the demand bracket run unless MOE_CACHE_REAL_ROOM or MOE_CACHE_LEARN_ROOM is 0 / false / no / off (any other value is on). --exact turns it off in
+    bin/mcinc_loads.py real_room_stage. Off: none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133 (a separate, stateless step that stays)."""
     e = os.environ if env is None else env
     off = ("0", "false", "no", "off")
     return e.get("MOE_CACHE_REAL_ROOM", "").strip().lower() not in off and e.get("MOE_CACHE_LEARN_ROOM", "").strip().lower() not in off      # ON by default (owner's word + A B B A, LAUNCHER-1839); either set to 0 turns it off

@@ -277,9 +277,14 @@ def real_room_stage(a, g, machine, extra=None):
         REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
         others = others_dedicated_mib(machine.gpu_process_text())
         how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
-        learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
+        learn = enabled() and not getattr(a, "exact", False)     # MOE_CACHE_REAL_ROOM=0 / LEARN_ROOM=0 / --exact: no learned ceiling, no stored measurements (the pre-load room below stays)
         if not learn:
             REAL_ROOM.pop("device")
+            from real_room import off_reason
+            REAL_ROOM["off_why"] = "--exact" if getattr(a, "exact", False) else (off_reason() or "MOE_CACHE_REAL_ROOM=0")
+        else:
+            say("moe-cache: learned GPU room: on (Windows, AMD / Intel GPU: a start that spills into shared GPU memory teaches the next start of this plan a smaller room; "
+                "MOE_CACHE_REAL_ROOM=0 or --exact turns it off)", err=True)
         if learn:
             REAL_ROOM["demand_config"] = _demand_plan_config(a, extra)     # the plan shape a demand record belongs to; None when it is not known: nothing is learned or reused for it
         ci = room_ceiling_info(CACHE_DIR, g[1]) if learn else None

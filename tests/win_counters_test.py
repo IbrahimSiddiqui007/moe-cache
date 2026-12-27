@@ -4,6 +4,9 @@ The text it builds from PDH instance names must read exactly as the PowerShell t
 when the native read gives nothing; on Windows the real readers run (a runner without GPU counters may read nothing, but nothing may raise).
    python3 tests/win_counters_test.py"""
 import csv, os, sys
+import os
+os.environ.setdefault("MOE_CACHE_REAL_ROOM", "0")      # the learned GPU room is on by default (LAUNCHER-1839): this test checks plans, not learning, so it never reads the real cache
+
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))

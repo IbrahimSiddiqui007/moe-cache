@@ -122,11 +122,11 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
     if not real_room.get("device"):
         if only:
             try:
-                off = not rr.enabled()
+                off = real_room.get("off_why") or rr.off_reason()
             except Exception:
-                off = False
+                off = None
             say_once("gap_nowatch", "moe-cache: GPU overhead: not learned for this load (no GPU room watch on this start: "
-                     + ("MOE_CACHE_LEARN_ROOM=0" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
+                     + (f"{off} is set" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
         return None
     dev, done = real_room["device"], []
     def first_reading(ded, sha):

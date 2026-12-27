@@ -2,6 +2,8 @@
 """MOE_CACHE_PLAN_RULE helpers and the GPU memory log parsers (no model, no GPU): the rule's reserve never falls when -ub or the context grows,
 llama-fit-params output and Windows GPU Process Memory counters are parsed, the log is off unless its switch is set."""
 import os, re, sys
+os.environ.setdefault("MOE_CACHE_REAL_ROOM", "0")      # the learned GPU room is on by default (LAUNCHER-1839): this test checks plans, not learning, so it never reads the real cache
+
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 

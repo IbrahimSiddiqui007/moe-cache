@@ -174,7 +174,7 @@ def stage(store_dir, learn_room=None):
             os.environ.pop("MOE_CACHE_LEARN_ROOM", None)
         else:
             os.environ["MOE_CACHE_LEARN_ROOM"] = sv_lr
-    return a, said
+    return a, [x for x in said if "learned GPU room: on" not in x]      # the default-on start line is checked in real_room_test
 
 
 dw = os.path.join(TMP, "wire")
