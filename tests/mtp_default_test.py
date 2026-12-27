@@ -272,5 +272,18 @@ check(src.count("--no-mtp --no-ngram") == 2, "agent_bench_pair.sh: the stock dry
 src = open(os.path.join(HERE, "tools", "agent_bench_pair.ps1")).read()
 check('[string]$Mtp = "off"' in src and '"off" { "--no-mtp", "--no-ngram" }' in src, "agent_bench_pair.ps1: -Mtp defaults to off (--no-mtp --no-ngram)")
 
+# ---- the --mtp help text says the per-machine rule the code runs (rule 8; the help said "off for a dense model (measured slower)" while mtp_rule_dense turns it on) ----
+rules_ = mc      # the include files share the launcher namespace (not importable alone)
+H = " ".join(mc.SERVER_HELP.split())
+hm = H[H.index("--mtp / --no-mtp"):H.index("--ngram / --no-ngram")]
+check("off for a dense model" not in hm and "measured slower" not in hm, "help: --mtp no longer says MTP is off for a dense model")
+check(f"at least {rules_.MTP_RULE_DENSE_RAM * 100:.0f} % of its weights run from system RAM" in hm and "drops it when the model fits the GPU" in hm,
+      f"help: --mtp names the dense rule's line ({rules_.MTP_RULE_DENSE_RAM * 100:.0f} %, from MTP_RULE_DENSE_RAM) and the off case")
+check(f"under {rules_.MTP_RULE_MOE_LEVEL * 100:.0f} % of its expert layers on the CPU" in hm, f"help: --mtp names the MoE rule's line ({rules_.MTP_RULE_MOE_LEVEL * 100:.0f} %, from MTP_RULE_MOE_LEVEL)")
+r = rules_.mtp_rule_dense(2.0, 10.0)
+check(r and r["on"], "the dense rule itself: 20 % in system RAM -> on (what the help now says)")
+r = rules_.mtp_rule_dense(0.0, 10.0)
+check(r and not r["on"], "the dense rule itself: fits the GPU -> off (what the help now says)")
+
 print("FAIL %d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
