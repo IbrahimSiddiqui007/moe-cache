@@ -918,6 +918,30 @@ check("a quant method the converter in use does not unpack" in row and "20,000" 
 src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")
 
+# Codex review cfc5c2fa #5: the matrix the quantizer is given is part of the cache key, hidden or upper case; replacing it alone is a cache miss
+for label, mname in (("hidden", ".imatrix.dat"), ("upper-case .IMATRIX", "MATRIX.IMATRIX")):
+    d_ = os.path.join(tmp, "imx_" + label.split()[0]); make_model(d_)
+    mp_ = os.path.join(d_, mname)
+    open(mp_, "wb").write(b"matrix-A")
+    check(ing.find_imatrix(d_) == mp_ and mname in ing.input_files(d_), f"#5: a {label} importance matrix is selected and listed among the hashed inputs")
+    pa = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    n0 = len(calls())
+    pa2 = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pa2 == pa and len(calls()) == n0, f"#5: {label} matrix unchanged: the second run is a cache hit")
+    open(mp_, "wb").write(b"matrix-B!")
+    os.utime(mp_, (1, 1))
+    pb_ = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pb_ != pa and calls()[n0:] == ["convert", "quantize", "IQ3_XXS", "imatrix"], f"#5: replacing only the {label} matrix (same quant settings) makes a new file ({calls()[n0:]})")
+
+# Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
+os.environ.pop("PYTHONPATH", None)
+cwd_ = os.getcwd()
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"] == os.path.join(gp, "gguf-py") and "" not in env_["PYTHONPATH"].split(os.pathsep), "#3: with no inherited PYTHONPATH there is no empty (cwd) entry")
+os.environ["PYTHONPATH"] = os.pathsep.join(["", ".", "rel/dir", cwd_, os.path.join(tmp, "ok")])
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"].split(os.pathsep) == [os.path.join(gp, "gguf-py"), os.path.join(tmp, "ok")], f"#3: empty, relative and cwd entries are dropped ({env_['PYTHONPATH']})")
+os.environ.pop("PYTHONPATH", None)
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

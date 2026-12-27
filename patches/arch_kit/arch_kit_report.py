@@ -6,6 +6,7 @@ Outputs: per-position KL(P_ref || P_llama), top-1 agreement, per-probe relative 
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -100,6 +101,7 @@ class Verdict:
     unknown_both: list[str] = field(default_factory=list)     # on both sides, but not a probe this kit knows: not compared
     n_layer_probes: int = 0                                   # per-layer probes compared (0 = the verdict rests on the logits)
     reasons: list[str] = field(default_factory=list)
+    nonfinite_first: str | None = None                        # first probe (graph order) with a NaN or infinity on either side: always a FAIL
     warnings: list[str] = field(default_factory=list)         # a PASS with these is weaker: read them
 
 
@@ -115,7 +117,8 @@ def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int,
     not compared. A shape mismatch is a failure at that probe (reported, never reshaped)."""
     if "logits" not in ref or "logits" not in test:
         raise ValueError("both sides need 'logits'")
-    kl = kld_per_position(ref["logits"], test["logits"])
+    with np.errstate(all="ignore"):       # NaN / inf logits are judged explicitly below; numpy's warnings add nothing
+        kl = kld_per_position(ref["logits"], test["logits"])
     top1 = float(np.mean(ref["logits"].argmax(-1) == test["logits"].argmax(-1)))
     lmax = float(np.max(np.abs(ref["logits"].astype(np.float64) - test["logits"].astype(np.float64))))
     lstd = float(np.mean(ref["logits"].astype(np.float64).std(axis=-1)))
@@ -133,6 +136,15 @@ def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int,
     best_ratio = 0.0
     for name in order:
         r, t = ref[name], test[name]
+        bad = [side for side, a in (("reference", r), ("llama.cpp", t)) if not np.isfinite(a).all()]
+        if bad:      # NaN or infinity compares false against every tolerance: it must be a failure of its own (Codex review cfc5c2fa #6)
+            v.probes.append(ProbeResult(name, tuple(r.shape), float("nan"), float("nan")))
+            v.reasons.append(f"non-finite value (NaN or infinity) at {name} in the {' and '.join(bad)} output")
+            if v.nonfinite_first is None:
+                v.nonfinite_first = name
+            if v.first_over is None:
+                v.first_over = name
+            continue
         if r.shape != t.shape:
             v.probes.append(ProbeResult(name, tuple(t.shape), float("inf"), float("inf")))
             v.reasons.append(f"shape differs at {name}: ref {tuple(r.shape)} vs llama {tuple(t.shape)}")
@@ -150,6 +162,8 @@ def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int,
                 best_ratio, v.biggest_jump = ratio, name
         prev = max(e, 1e-12)
 
+    if not (math.isfinite(v.kld_mean) and math.isfinite(v.kld_max)) and v.nonfinite_first is None:
+        v.reasons.append(f"KLD is not a finite number (mean {v.kld_mean}, max {v.kld_max})")
     if v.kld_mean > kld_tol:
         v.reasons.append(f"mean KLD {v.kld_mean:.3e} > {kld_tol:g}")
     if v.kld_max > kld_tol:

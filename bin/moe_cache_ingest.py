@@ -441,8 +441,12 @@ def sha256_file(fn, chunk=8 << 20):
 
 
 def input_files(folder):
-    return sorted(n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n)) and not n.startswith(".")
-                  and (n.endswith(INPUT_EXT) or ("imatrix" in n.lower() and n.lower().endswith((".dat", ".gguf")))))
+    names = {n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n)) and not n.startswith(".")
+             and (n.endswith(INPUT_EXT) or ("imatrix" in n.lower() and n.lower().endswith((".dat", ".gguf"))))}
+    imx = find_imatrix(folder)          # the matrix the quantizer is given is always hashed, hidden or upper case (Codex review cfc5c2fa #5)
+    if imx:
+        names.add(os.path.basename(imx))
+    return sorted(names)
 
 
 def memo_trusted(st, m, windows=None):
@@ -636,18 +640,36 @@ def quantization_method(cfg):
     return str(q.get("quant_method") or q.get("quant_type") or "unknown").lower()
 
 
+def trusted_pythonpath(entries, cwd=None):
+    """The entries of a Python search path that are safe to hand to a child: nonempty, absolute, and not the working directory (an empty entry, ".",
+    or a relative one makes Python import from the current folder, which can be an untrusted model folder: Codex review cfc5c2fa #3)."""
+    here = os.path.normcase(os.path.realpath(cwd if cwd is not None else os.getcwd()))
+    out = []
+    for e in entries:
+        if not e or not os.path.isabs(e) or os.path.normcase(os.path.realpath(e)) == here:
+            continue
+        out.append(e)
+    return out
+
+
 def converter_env(conv):
     env = dict(os.environ)
     gp = os.path.join(os.path.dirname(os.path.abspath(conv)), "gguf-py")
-    if os.path.isdir(gp):
-        env["PYTHONPATH"] = gp + os.pathsep + env.get("PYTHONPATH", "")
+    inherited = [e for e in env.get("PYTHONPATH", "").split(os.pathsep)]
+    keep = ([gp] if os.path.isdir(gp) else []) + inherited
+    clean = trusted_pythonpath(keep)
+    if clean:
+        env["PYTHONPATH"] = os.pathsep.join(clean)
+    else:
+        env.pop("PYTHONPATH", None)
     return env
 
 
 def check_python(py, conv):
     """Refuse, in one plain line, a python that cannot run the converter (the converter's --help imports everything it needs and exits)."""
     try:
-        r = subprocess.run([py, conv, "--help"], env=converter_env(conv), capture_output=True, text=True, timeout=300)
+        r = subprocess.run([py, conv, "--help"], env=converter_env(conv), capture_output=True, text=True, timeout=300,
+                           cwd=os.path.dirname(os.path.abspath(conv)))
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Refuse(f"{py} cannot run the converter ({e}); set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, transformers and gguf")
     if r.returncode != 0:
@@ -859,6 +881,8 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     out_fn, meta_fn = os.path.join(dest, stem + ".gguf"), os.path.join(dest, stem + ".ingest.json")
     if imx:
         tools["imatrix_sha256"] = hashes.get(os.path.basename(imx))
+        if not tools["imatrix_sha256"]:
+            raise Refuse(f"the importance matrix {os.path.basename(imx)} is not among the hashed inputs, so a cached file could not be told from one made with an older matrix; not continuing")
     tools = {k: v for k, v in tools.items() if v is not None}
     if not force:
         got = reuse(key, tools)
@@ -1047,4 +1071,6 @@ def rewrite_argv(argv, convert=True):
 
 
 if __name__ == "__main__":
+    _here = os.path.dirname(os.path.abspath(__file__))      # the sibling modules (moe_cache, ...) are imported lazily from here
+    sys.path[:] = [_here] + [e for e in trusted_pythonpath(sys.path) if e != _here]      # no "" or cwd entry (Codex review cfc5c2fa #3)
     sys.exit(main(sys.argv[1:]))

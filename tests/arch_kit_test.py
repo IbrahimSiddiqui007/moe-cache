@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 
 import numpy as np
@@ -216,6 +217,176 @@ def t_touch_points_real():
         check(r.returncode == 0, f"touch_points on the real tree: every MUST site of {like} found")
 
 
+def t_nonfinite():
+    # Codex review cfc5c2fa #6: a NaN / infinity gave a NaN error, and NaN > tol is False: it used to PASS
+    for label, side, probe, val in [("NaN in llama.cpp", "test", "ffn_out-1", np.nan), ("inf in llama.cpp", "test", "l_out-2", np.inf),
+                                    ("NaN in the reference", "ref", "attn_norm-0", np.nan), ("-inf in the reference", "ref", "result_norm", -np.inf)]:
+        ref, test = make_pair()
+        d = ref if side == "ref" else test
+        d[probe] = d[probe].copy()
+        d[probe].flat[3] = val
+        v = rep.judge(ref, test, 3)
+        txt = rep.format_report(v)
+        check(not v.passed and v.nonfinite_first == probe and v.first_over == probe and f"non-finite value (NaN or infinity) at {probe}" in txt,
+              f"{label}: FAIL, first offending probe {probe} named (got {v.nonfinite_first})")
+    ref, test = make_pair()
+    ref["ffn_out-1"] = ref["ffn_out-1"].copy(); test["ffn_out-1"] = test["ffn_out-1"].copy()
+    ref["ffn_out-1"].flat[0] = np.inf; test["ffn_out-1"].flat[0] = np.inf       # equal infinities: inf - inf is NaN, still not a pass
+    check(not rep.judge(ref, test, 3).passed, "the same infinity on both sides is still a FAIL")
+    ref, test = make_pair()
+    test["logits"] = test["logits"].copy(); test["logits"][2, 5] = np.nan
+    v = rep.judge(ref, test, 3)
+    check(not v.passed and v.nonfinite_first == "logits" and any("KLD" in r or "non-finite" in r for r in v.reasons), "a NaN logit fails")
+    ref, test = make_pair()
+    test["Qcur_normed-1"] = test["Qcur_normed-1"].copy(); test["Qcur_normed-1"][0, 0, 0] = np.nan
+    test["l_out-2"] = test["l_out-2"].copy(); test["l_out-2"].flat[0] = np.nan
+    check(rep.judge(ref, test, 3).nonfinite_first == "Qcur_normed-1", "the FIRST offending probe in graph order is recorded")
+
+
+def _load_parity():
+    saved = list(sys.path)
+    sys.path.insert(0, KIT)
+    try:
+        import importlib
+        return importlib.import_module("parity")
+    finally:
+        sys.path[:] = saved
+
+
+def _fake_tree(root):
+    for rel in ("llama_src/include", "llama_build/bin", "hf"):
+        os.makedirs(os.path.join(root, rel), exist_ok=True)
+    open(os.path.join(root, "llama_build/bin/libllama.so"), "w").close()
+    return {k: os.path.join(root, k) for k in ("llama_src", "llama_build", "hf")}
+
+
+class _A:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def t_parity_isolation():
+    import time as _t
+    par = _load_parity()
+    with tempfile.TemporaryDirectory() as root:
+        t = _fake_tree(root)
+        # a checkpoint folder that ships a program named like the tool, newer than everything (the old cache test said "up to date")
+        evil_dir = os.path.join(t["hf"], ".arch_kit")
+        os.makedirs(evil_dir)
+        evil = os.path.join(evil_dir, "arch_kit_dump")
+        sentinel = os.path.join(root, "EVIL_RAN")
+        with open(evil, "w") as f:
+            f.write(f"#!/bin/sh\ntouch {sentinel}\n")
+        os.chmod(evil, 0o755)
+        os.utime(evil, (_t.time() + 3600, _t.time() + 3600))
+        fake_cxx = os.path.join(root, "fakecxx.sh")
+        with open(fake_cxx, "w") as f:      # "compiles": copies a trusted marker script to the -o path
+            f.write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\nprintf "#!/bin/sh\\necho trusted-build\\n" > "$out"\nchmod +x "$out"\n')
+        os.chmod(fake_cxx, 0o755)
+        os.environ["CXX"] = fake_cxx
+        scratch = tempfile.mkdtemp(prefix="arch_kit_t_")
+        try:
+            exe = par.build_dump(_A(llama_build=t["llama_build"], llama_src=t["llama_src"], hf=t["hf"], work=evil_dir), scratch)
+            out = subprocess.run([exe], capture_output=True, text=True).stdout
+            check(os.path.dirname(exe) == scratch and out.strip() == "trusted-build" and not os.path.exists(sentinel),
+                  "#1: the dump tool is compiled into the private scratch folder; a model-folder program with a fresh timestamp is never run")
+            # a rebuilt tool replaces nothing outside scratch
+            check(open(evil).read().startswith("#!/bin/sh\ntouch"), "#1: the model-folder file was left untouched")
+        finally:
+            os.environ.pop("CXX", None)
+            shutil.rmtree(scratch, ignore_errors=True)
+
+        # #2: links in the work folder: nothing outside the scratch folder is listed, removed or truncated
+        victim = os.path.join(root, "victim"); os.makedirs(victim)
+        for n in ("a.f32", "keep.txt"):
+            open(os.path.join(victim, n), "w").write("precious")
+        work = os.path.join(root, "work"); os.makedirs(work)
+        os.symlink(victim, os.path.join(work, "dump"))
+        os.symlink(os.path.join(victim, "keep.txt"), os.path.join(work, "tokens.txt"))
+        os.symlink(os.path.join(victim, "keep.txt"), os.path.join(work, "dump.log"))
+        fake_dump = os.path.join(root, "fake_dump.py")
+        with open(fake_dump, "w") as f:
+            f.write(f"#!{sys.executable}\nimport sys, json, os, numpy as np\na = sys.argv\nout = a[a.index('--out')+1]\n"
+                    "np.zeros((2, 3), dtype=np.float32).tofile(os.path.join(out, 'logits.f32'))\n"
+                    "json.dump({'n_tokens': 2, 'n_vocab': 3, 'tensors': {}, 'skipped': []}, open(os.path.join(out, 'index.json'), 'w'))\n"
+                    "sys.stderr.write('arch_kit_dump: exact conditions\\n')\n")
+        os.chmod(fake_dump, 0o755)
+        scratch = tempfile.mkdtemp(prefix="arch_kit_t_")
+        try:
+            args = _A(threads=1, device="cpu")
+            arrs, idx, lines = par.run_dump(args, fake_dump, "x.gguf", [1, 2], work, scratch)
+            check(arrs["logits"].shape == (2, 3), "run_dump still reads the dump it made")
+            check(sorted(os.listdir(victim)) == ["a.f32", "keep.txt"] and all(open(os.path.join(victim, n)).read() == "precious" for n in os.listdir(victim)),
+                  "#2: a linked dump/, tokens.txt or dump.log in the work folder: the link target keeps every file and its content")
+            check(not os.path.islink(os.path.join(work, "dump.log")) and "exact conditions" in open(os.path.join(work, "dump.log")).read(),
+                  "#2: the log replaces the link itself, not its target")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+        # main(): reports go outside the model folder, the scratch folder is gone after a failed build, the model folder gets nothing
+        with open(os.path.join(t["hf"], "config.json"), "w") as f:
+            json.dump({"vocab_size": 8, "num_hidden_layers": 1}, f)
+        fake_tmp = os.path.join(root, "tmp"); os.makedirs(fake_tmp)
+        env_old = {k: os.environ.get(k) for k in ("TMPDIR", "CXX", "XDG_CACHE_HOME")}
+        os.environ.update(TMPDIR=fake_tmp, CXX="false", XDG_CACHE_HOME=os.path.join(root, "cache"))
+        tempfile.tempdir = None
+        try:
+            try:
+                par.main(["--hf", t["hf"], "--llama-src", t["llama_src"], "--llama-build", t["llama_build"], "--gguf", os.path.join(root, "x.gguf")])
+                rc = 0
+            except SystemExit as e:
+                rc = e.code
+            check(rc == 2 and os.listdir(fake_tmp) == [], f"#2: a failed run leaves no scratch folder behind (exit {rc}, left {os.listdir(fake_tmp)})")
+            check(sorted(os.listdir(t["hf"])) == [".arch_kit", "config.json"], "#1/#2: nothing was written into the model folder")
+            check(par.default_work(t["hf"]).startswith(os.path.join(root, "cache")) and not par.default_work(t["hf"]).startswith(t["hf"]),
+                  "the default work folder is in the user cache, not in the model folder")
+        finally:
+            for k, v in env_old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            tempfile.tempdir = None
+
+
+def t_parity_pythonpath():
+    par = _load_parity()
+    here = os.getcwd()
+    got = par.trusted_pythonpath(["", ".", "rel", here, os.path.join(here, "..", os.path.basename(here)), "/usr/lib"])
+    check(got == ["/usr/lib"], f"#3: empty, relative and working-directory entries are dropped ({got})")
+    with tempfile.TemporaryDirectory() as root:
+        t = _fake_tree(root)
+        open(os.path.join(t["hf"], "model.safetensors"), "wb").write(b"x")
+        os.makedirs(os.path.join(t["llama_src"], "gguf-py"))
+        conv = os.path.join(t["llama_src"], "convert_hf_to_gguf.py")
+        with open(conv, "w") as f:      # a converter that records what it was started with
+            f.write("import os, sys\nopen(sys.argv[sys.argv.index('--outfile') + 1], 'w').write(repr(os.environ.get('PYTHONPATH')) + '|' + os.getcwd())\n")
+        old_pp = os.environ.pop("PYTHONPATH", None)
+        old_cwd = os.getcwd()
+        work = os.path.join(root, "work"); os.makedirs(work)
+        scratch = tempfile.mkdtemp(prefix="arch_kit_t_")
+        try:
+            os.chdir(t["hf"])        # started from the (untrusted) checkpoint folder
+            out = par.convert(_A(gguf=None, hf=t["hf"], llama_src=t["llama_src"], dummy_vocab=False), work, scratch)
+            rec = open(out).read()
+            pp, cwd_ = rec.split("|")
+            check(pp == repr(os.path.join(t["llama_src"], "gguf-py")), f"#3: no empty entry after gguf-py when PYTHONPATH was unset ({pp})")
+            check(os.path.realpath(cwd_) == os.path.realpath(scratch), "#3: the converter runs from the private scratch folder, not the checkpoint folder")
+        finally:
+            os.chdir(old_cwd)
+            shutil.rmtree(scratch, ignore_errors=True)
+            if old_pp is not None:
+                os.environ["PYTHONPATH"] = old_pp
+
+
+def t_kernel_variants_source():
+    # #4 (the C++ harness cannot be built here; CI builds it): the source must not use a predictable shared-tmp path or ignore copy / close failures
+    src = open(os.path.join(HERE, "kernel_variants.cpp"), encoding="utf-8").read()
+    check("temp_directory_path() / (\"kv_k512_\"" not in src and "getpid()) + ext" not in src, "#4: no predictable PID-named copy in the shared temp folder")
+    check("mkdtemp" in src or "CreateDirectoryW" in src, "#4: the copies live in an atomically created private folder")
+    check("O_EXCL" in src or "CREATE_NEW" in src, "#4: the copy is created exclusively")
+
+
 def t_kit_files():
     for f in ["README.md", "ADD_ARCH.md", "parity.py", "touch_points.py", "make_tiny.py", "convert_dummy_vocab.py",
               "arch_kit_report.py", "dump/arch_kit_dump.cpp", "template/model.cpp.tmpl"]:
@@ -224,7 +395,8 @@ def t_kit_files():
 
 if __name__ == "__main__":
     for fn in [t_identical, t_kld_value, t_first_divergence, t_small_noise_passes, t_tolerance_edges, t_shape_and_missing,
-               t_warnings, t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files]:
+               t_warnings, t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files,
+               t_nonfinite, t_parity_isolation, t_parity_pythonpath, t_kernel_variants_source]:
         fn()
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failure(s)")
     sys.exit(1 if FAILS else 0)
