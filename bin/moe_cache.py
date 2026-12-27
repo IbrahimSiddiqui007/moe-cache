@@ -1736,6 +1736,16 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
                 say("moe-cache: --exact: llama.cpp's AVX-512 IQ kernels off (GGML_IQ_AVX512=0; they are on by default, bit-identical to the AVX2 ones)")
             else:
                 say(f"moe-cache: --exact: your GGML_IQ_AVX512={_iq_user!r} is kept (--exact would set 0); llama.cpp prints whether its AVX-512 IQ kernels are on")
+        # ENGINE-1757 (patch 0118): the AVX-512 Q4_K/Q6_K/IQ4_XS/MXFP4 kernels are on by default where their start check picks them (bit-identical to the AVX2
+        # ones); --exact turns them off the same way, unless you set GGML_K_AVX512 yourself.
+        _k_user = os.environ.get("GGML_K_AVX512")
+        if _k_user is None:
+            env.append(("GGML_K_AVX512", "0"))           # harmless on an official llama.cpp (it ignores it); the plan line only where the server carries patch 0118
+        if _pm and "0118" in _pm.group(1).split(","):
+            if _k_user is None:
+                say("moe-cache: --exact: llama.cpp's AVX-512 Q4_K/Q6_K/IQ4_XS/MXFP4 kernels off (GGML_K_AVX512=0; they are on by default where their start check picks them, bit-identical to the AVX2 ones)")
+            else:
+                say(f"moe-cache: --exact: your GGML_K_AVX512={_k_user!r} is kept (--exact would set 0); llama.cpp prints whether its AVX-512 Q4_K/Q6_K/IQ4_XS/MXFP4 kernels are on")
     # DECODE-1424 (patch 0112, off unless GGML_VK_MMVQ_IQ=1): the Vulkan integer-dot mat-vec for IQ2/IQ3 weights quantizes the activations to q8_1, so its
     # answers are not plain llama.cpp's. --exact turns it off even when you set it yourself (critic 274f85dd F5, main's ruling 2026-12-24) and says so.
     if getattr(a, "exact", False) and (os.environ.get("GGML_VK_MMVQ_IQ") or "").strip() == "1":

@@ -104,4 +104,25 @@ open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + mo
 check(get_iq(["--exact"], True, ls=PL) == [] and "your GGML_IQ_AVX512='1' is kept" in OUT[0], "--exact, user set 1, server with 0108: nothing added and the plan line says the user's value is kept (R22)")
 check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "no --exact, user set 1: nothing added, no launcher line (llama.cpp prints its own)")
 os.environ.pop("GGML_IQ_AVX512", None)
+# ENGINE-1757 (patch 0118): --exact passes GGML_K_AVX512=0 the same way (all platforms, both engines), the user's own value wins, the plan line only with 0118.
+def get_k(args, win, stock=False, ls="llama-server"):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, ls, "lib.so", "m.gguf", "p", stock, "off", M(win))[3]
+    OUT[0] = buf.getvalue()
+    return [v for k, v in e if k == "GGML_K_AVX512"]
+os.environ.pop("GGML_K_AVX512", None)
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108,0118 built in\n")
+check(get_k([], True, ls=PL) == [] and "Q4_K/Q6_K" not in OUT[0], "K: default: GGML_K_AVX512 not passed (llama.cpp's own start pick), no launcher line")
+check(get_k(["--exact"], True, ls=PL) == ["0"] and "AVX-512 Q4_K/Q6_K/IQ4_XS/MXFP4 kernels off" in OUT[0], "K: --exact, server with 0118: GGML_K_AVX512=0 and the plan line")
+check(get_k(["--exact"], False, ls=PL, stock=True) == ["0"], "K: --exact, Linux stock engine: also 0")
+check(get_iq(["--exact"], True, ls=PL) == ["0"] and "AVX-512 IQ kernels off" in OUT[0], "K: with 0118 too, GGML_IQ_AVX512 still gets 0 and its own line")
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108 built in\n")
+check(get_k(["--exact"], True, ls=PL) == ["0"] and "Q4_K/Q6_K" not in OUT[0], "K: --exact, server without 0118: 0 passed (harmless), no plan line")
+os.environ["GGML_K_AVX512"] = "1"
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108,0118 built in\n")
+check(get_k(["--exact"], True, ls=PL) == [] and "your GGML_K_AVX512='1' is kept" in OUT[0], "K: --exact, user set 1, server with 0118: nothing added and the line says the user's value is kept")
+check(get_k([], True, ls=PL) == [] and "Q4_K/Q6_K" not in OUT[0], "K: no --exact, user set 1: nothing added, no launcher line")
+os.environ.pop("GGML_K_AVX512", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)
