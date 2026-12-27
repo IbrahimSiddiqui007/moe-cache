@@ -330,6 +330,13 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement%s\n",
                     server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
         }
+        if (mcenv::env_flag("MOE_CACHE_L3_CAT", false)) {      // ENGINE-1873 P8: opt-in, Linux resctrl, needs root
+            static std::atomic<int> cat_n{0};
+            bool bad = false;
+            const double frac = mcresctrl::cat_frac(getenv("MOE_CACHE_L3_CAT_FRAC"), &bad);
+            const std::string l = s.pool->cat.setup("/sys/fs/resctrl", frac, cat_n++);
+            fprintf(stderr, "moe-cache: L3 way split %s%s\n", l.c_str(), bad ? " (MOE_CACHE_L3_CAT_FRAC not a number: 0.80 used)" : "");
+        }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
     }

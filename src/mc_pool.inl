@@ -143,6 +143,7 @@ struct exec_pool_t {
     bool l3_nta = false;                            // ENGINE-1873 P5: MOE_CACHE_L3_NTA=1 (opt-in, AMD only; review F10/F14: unproven on Zen until the 0b mechanism test)
     bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
     mcl3hot::hot_t l3hot;
+    mcresctrl::cat_t cat;                           // ENGINE-1873 P8: MOE_CACHE_L3_CAT=1 (opt-in, Linux resctrl): set before start(), each worker joins its group
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
@@ -324,6 +325,12 @@ struct exec_pool_t {
                 // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
                 // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
                 const bool pinned = mcccd::pin_this_thread(cpu);
+                if (cat.on && !cat.join_exec()) {      // ENGINE-1873 P8: the thread into the executor's L3 way group
+                    static std::atomic<int> cat_said{0};
+                    if (cat_said++ == 0) {
+                        fprintf(stderr, "moe-cache: note: an executor thread could not join its L3 way group (%s); such threads keep the rest share\n", strerror(errno));
+                    }
+                }
                 if (cpu >= 0 && !pinned) {      // critic 4f4648fb F1: a plan whose pin the OS refused (a CPU outside this process's limit) is said, not silent
                     static std::atomic<int> said{0};
                     if (said++ == 0) {
