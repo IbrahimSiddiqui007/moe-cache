@@ -952,6 +952,16 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
             s.exec_type_ops[w->type]++;
             s.exec_type_bytes[w->type] += bytes;
         }
+        if (s.stats) {      // ENGINE-1873 P6a
+            const tinfo_t & tk = *s.tensors[s.by_tensor.at(w)];
+            const uint64_t eb = (uint64_t) w->nb[1] * (uint64_t) w->ne[1];
+            for (const exec_task_t & t : p[k].tasks) {
+                const int64_t e = (int64_t) ((t.w - (const char *) w->data) / (ptrdiff_t) w->nb[2]);
+                const node_t & nd = s.nodes[(size_t) (tk.node0 + e)];
+                (nd.resident ? s.exec_bytes_resident : s.exec_bytes_mapped).fetch_add(eb, std::memory_order_relaxed);
+                if (t.home >= 0) { s.exec_bytes_hot.fetch_add(eb, std::memory_order_relaxed); }
+            }
+        }
         s.exec_ops++;
         if (p[k].nd->src[3]) {
             s.exec_scaled_ops++;

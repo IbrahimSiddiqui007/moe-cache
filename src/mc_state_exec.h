@@ -35,4 +35,7 @@ struct state_exec_t {
     uint64_t stepaside_graphs = 0, stepaside_waits = 0;   // executor graphs handed back to llama.cpp with everything resident / of them, graphs that had to wait for a load
     // per weight type: wall time of the expert products (includes waiting for experts still loading), ops, expert bytes touched
     std::atomic<uint64_t> exec_type_ns[64] = {}, exec_type_ops[64] = {}, exec_type_bytes[64] = {};
+    // ENGINE-1873 P6a (MOE_CACHE_STATS only, review F15/F29): expert bytes the executor read from the plugin's own cache vs the model file mapping,
+    // and of them the L3 hot set's (MOE_CACHE_L3_HOT); counted on the caller thread after each op
+    std::atomic<uint64_t> exec_bytes_resident{0}, exec_bytes_mapped{0}, exec_bytes_hot{0};
 };

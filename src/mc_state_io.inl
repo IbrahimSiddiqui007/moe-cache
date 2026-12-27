@@ -434,6 +434,12 @@
                 fprintf(stderr, "moe-cache: executor stepped aside (all resident) in %llu graphs; %llu of them waited for experts still loading\n",
                         (unsigned long long) stepaside_graphs, (unsigned long long) stepaside_waits);
             }
+            if (exec_on && exec_bytes_resident.load() + exec_bytes_mapped.load()) {      // ENGINE-1873 P6a
+                const double all = (double) (exec_bytes_resident.load() + exec_bytes_mapped.load());
+                fprintf(stderr, "moe-cache: executor expert data: %.1f GB from the plugin's own cache, %.1f GB from the model file mapping (%.1f %%); "
+                                "L3 hot set %.1f GB (%.1f %%, MOE_CACHE_L3_HOT)\n", exec_bytes_resident.load() / 1e9, exec_bytes_mapped.load() / 1e9,
+                        100.0 * (double) exec_bytes_mapped.load() / all, exec_bytes_hot.load() / 1e9, 100.0 * (double) exec_bytes_hot.load() / all);
+            }
             if (exec_on) {
                 for (int ty = 0; ty < 64; ty++) {
                     if (exec_type_ops[ty]) {
