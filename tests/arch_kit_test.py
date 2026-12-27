@@ -266,6 +266,9 @@ class _A:
 
 
 def t_parity_isolation():
+    if os.name == "nt":      # fake compiler / dump tool are shell and python scripts with exec bits, links and a TMPDIR: POSIX only (the Windows runner runs this file in llama_patched.yml)
+        print("skip t_parity_isolation on Windows")
+        return
     import time as _t
     par = _load_parity()
     with tempfile.TemporaryDirectory() as root:
