@@ -219,6 +219,27 @@ check(tt and t5 and tt[3]["need_gib"] > t5[3]["need_gib"] + 0.5, f"F1: dense_gpu
 tu = mc.dense_gpu_fit_pair(mk(ub="auto", plan_ub=4096), mdl, ctx, M(), with_q4=True)
 check(tu and abs(tu[3]["need_gib"] - tt[3]["need_gib"]) < 1e-6, "F1: the user's own -ub after `--` (plan_ub) counts the same")
 
+# --- LAUNCHER-1839 part 3 r2 on a REAL dense header (the synthetic 24-layer dense GGUF, not a faked layout): model_layout counts expert layers only (0 here),
+#     so the room stage must find the layers through ffn_layers; before this fix a real dense model never learned (found 12-27) ---
+import gguf_plan as _gp  # noqa: E402
+check(_gp.model_layout(mdl)["n_layers"] == 0 and len(_gp.ffn_layers(mdl)[0]) == 24, "the dense header: model_layout n_layers 0 (expert layers only), ffn_layers reads its 24 layers")
+def stage_dense():
+    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, model=mdl, ctx=65536)
+    said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
+    try:
+        mc.gpu_stage(a, "llama-server", True, SM())
+    finally:
+        mc.say = sv
+    return a
+_cdd = mc.CACHE_DIR; mc.CACHE_DIR = os.path.join(TMP, "dense_real_header")
+ad = stage_dense()
+check(mc.REAL_ROOM.get("dense_learn") is True and getattr(ad, "dense_ffn_k", None) is None, "a real dense header: the stage marks a dense start (so its spill is learned); nothing learned yet")
+_cfg = mc.REAL_ROOM["demand_config"]
+rr.dense_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", _cfg, 0, 600, _gp.ffn_layer_mib(mdl))
+ad = stage_dense()
+check(getattr(ad, "dense_ffn_k", 0) >= 2 and "last" in (getattr(ad, "dense_ffn_line", "") or ""), f"with a dense record: the next start of the shape gets a learned count ({getattr(ad, 'dense_ffn_k', None)})")
+mc.CACHE_DIR = _cdd
+
 # --- critic F4: the off switch ---
 os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "F4: MOE_CACHE_LEARN_ROOM=0: a stored measurement is not used")
@@ -249,7 +270,7 @@ def stage_exact(m):
 a_x, s_x = stage_exact(SM())
 check(not mc.REAL_ROOM.get("device") and mc.REAL_ROOM.get("off_why") == "--exact" and not any("learned GPU room: on" in x for x in s_x), "--exact: no learning, no watcher device, no start line")
 # main 12-27 (rule 6): the dense FFN learning has its own start line and off switches; it follows the learned room
-def stage_dense(**kw):
+def stage_dense_sw(**kw):
     a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, model=mdl, **kw)
     said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
     try:
@@ -257,12 +278,12 @@ def stage_dense(**kw):
     finally:
         mc.say = sv
     return [x for x in said if "dense FFN learning" in x]
-d_on = stage_dense()
+d_on = stage_dense_sw()
 check(len(d_on) == 1 and "dense FFN learning: on" in d_on[0] and "MOE_CACHE_DENSE_LEARN=0 or --no-dense-learn" in d_on[0], f"a dense model, default: one 'dense FFN learning: on' line with its off switches ({d_on})")
-d_flag = stage_dense(no_dense_learn=True)
+d_flag = stage_dense_sw(no_dense_learn=True)
 check(d_flag == ["moe-cache: dense FFN learning: off (--no-dense-learn)"] and not mc.REAL_ROOM.get("dense_learn") and mc.REAL_ROOM.get("device"), f"--no-dense-learn: off, said, nothing learned; the learned room stays on ({d_flag})")
 os.environ["MOE_CACHE_DENSE_LEARN"] = "0"
-d_env = stage_dense()
+d_env = stage_dense_sw()
 check(d_env == ["moe-cache: dense FFN learning: off (MOE_CACHE_DENSE_LEARN=0)"] and not mc.REAL_ROOM.get("dense_learn") and not rr.dense_enabled() and rr.enabled(),
       f"MOE_CACHE_DENSE_LEARN=0: off and said; dense_learn / dense_k refuse; the room learning stays on ({d_env})")
 del os.environ["MOE_CACHE_DENSE_LEARN"]

@@ -82,10 +82,10 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
                 lay = None          # an unreadable header: no layer size, so nothing is learned (said in the warning)
             if lay and lay.get("expert_bytes_per_layer"):
                 layer_mib = lay["expert_bytes_per_layer"] / 1048576
-        # LAUNCHER-1839 part 3 r2: a dense model (its header read and shows layers but no experts) is learned by how many of its last layers had their FFN weights in RAM
+        # LAUNCHER-1839 part 3 r2: a dense model (its header read, no experts, and its FFN layers read: gguf_plan.ffn_layer_mib) is learned by how many of its last layers had their FFN weights in RAM
         # (planner/real_room.py dense_learn), stepped by one layer's FFN weights. Only with one GPU device holding buffers (critic 0f0063ff F2, F3)
         dense_ffn = None
-        if not layer_mib and lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer") and len(by_dev) <= 1 and real_room.get("dense_k") is not None:      # critic a56dc14c F1: only the count that really ran
+        if not layer_mib and lay and not lay.get("expert_bytes_per_layer") and len(by_dev) <= 1 and real_room.get("dense_k") is not None:      # model_layout's n_layers counts expert layers only (0 on a dense model): ffn_layer_mib reads the layers      # critic a56dc14c F1: only the count that really ran
             import gguf_plan
             dense_ffn = gguf_plan.ffn_layer_mib(mp)
         real_room["demand_mib"] = expected          # what this start asked of the card; the run-side record (a spill during the run) reuses it

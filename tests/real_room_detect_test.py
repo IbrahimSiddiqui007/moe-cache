@@ -133,7 +133,7 @@ BUF_DENSE = ["load_tensors: offloaded 62/66 layers to GPU",
              "sched_reserve: Vulkan_Host compute buffer size =   134.49 MiB"]
 DMDL = os.path.join(TMP, "Qwen3.8-27B-UD-IQ4_XS.gguf")     # no such file: model_layout is faked per case below
 _real_layout = gp.model_layout
-DENSE_LAY = {"n_layers": 66, "expert_bytes_per_layer": 0, "other_bytes": 0, "table_bytes": 0, "total_bytes": 13 * 2**30, "mtp_blocks": 1}
+DENSE_LAY = {"n_layers": 0, "expert_bytes_per_layer": 0, "other_bytes": 0, "table_bytes": 0, "total_bytes": 13 * 2**30, "mtp_blocks": 1}
 gp.model_layout = lambda path: dict(DENSE_LAY) if path == DMDL else _real_layout(path)
 FFN = 146.2          # one layer's FFN weights of Qwen3.8-27B UD-IQ4_XS: (12042.66 / 62 * 66 - 9309.75) / 24 from the item 040 load lines (F24 against D)
 _real_ffn = gp.ffn_layer_mib
@@ -162,9 +162,10 @@ check(r is not None and r[0] == 18 and "between 17 layers" in r[1] and "19 that 
 def _lay_raise(path):
     raise ValueError("bad header")
 for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
-                        ("a header that reads no layers", lambda path: {"n_layers": 0, "expert_bytes_per_layer": 0}, BUF_DENSE),
+                        ("a header whose FFN layers do not read", lambda path: dict(DENSE_LAY), BUF_DENSE),
                         ("a dense model on two GPUs ('offloaded' counts both)", lambda path: dict(DENSE_LAY), BUF_DENSE + ["load_tensors:      Vulkan0 model buffer size =  2000.00 MiB"])):
     gp.model_layout = lambda path, f=fake: f(path) if path == DMDL else _real_layout(path)
+    gp.ffn_layer_mib = (lambda path: None) if what.startswith("a header whose FFN") else (lambda path: FFN if path == DMDL else _real_ffn(path))
     dx = os.path.join(TMP, "dense_no_" + str(abs(hash(what)) % 10**6))
     said, st = watch(dx, 12321.3, buf, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG, dense_k=0))
     check(dem(dx) == {} and den(dx) == {} and not any("plans a smaller GPU room" in x or "more layers in RAM" in x for x in said), f"{what}: no dense record, the warning says nothing is learned")

@@ -291,19 +291,18 @@ def real_room_stage(a, g, machine, extra=None):
                 from gguf_plan import model_layout, ffn_layers
                 from real_room import dense_k
                 lay = model_layout(a.model) if getattr(a, "model", None) else None
+                fl = ffn_layers(a.model) if lay and not lay.get("expert_bytes_per_layer") else None      # model_layout's n_layers counts expert layers only (0 on a dense model)
+                main = sorted((b for b in fl[0] if b < fl[1] - fl[2]), reverse=True) if fl else []
                 from real_room import dense_off_reason
                 dense_off = "--no-dense-learn" if getattr(a, "no_dense_learn", False) else dense_off_reason()
-                is_dense = bool(lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer"))
-                if is_dense:          # rule 6: the dense learning's own start line, on or off and why
+                if main:          # rule 6: the dense learning's own start line, on or off and why
                     say("moe-cache: dense FFN learning: " + (f"off ({dense_off})" if dense_off else
                         "on (a dense start that spills into shared GPU memory teaches the next start of this model, context and KV how many of its last layers keep their FFN weights in RAM; "
                         "MOE_CACHE_DENSE_LEARN=0 or --no-dense-learn turns it off)"), err=True)
-                if is_dense and not dense_off and REAL_ROOM.get("demand_config"):
+                if main and not dense_off and REAL_ROOM.get("demand_config"):
                     REAL_ROOM["dense_learn"] = True        # a dense model on this path: command_stage sets REAL_ROOM["dense_k"] to the count that really runs (critic a56dc14c F1)
-                    fl = ffn_layers(a.model)
-                    main = sorted((b for b in fl[0] if b < fl[1] - fl[2]), reverse=True) if fl else []
-                    got = dense_k(CACHE_DIR, g[1], REAL_ROOM["demand_config"], n_layers=len(main) or lay["n_layers"],
-                                  layers_mib=[fl[0][b] / 1048576 for b in main] if main else None)
+                    got = dense_k(CACHE_DIR, g[1], REAL_ROOM["demand_config"], n_layers=len(main),
+                                  layers_mib=[fl[0][b] / 1048576 for b in main])
                     if got:
                         a.dense_ffn_k, a.dense_ffn_line = got        # applied (and said) only where the command really gets the -ot (bin/moe_cache.py command_stage)
             except Exception:
