@@ -4,7 +4,7 @@
 Synthetic PE32+ DLLs (built here byte by byte, so the test needs no compiler) and, when the compilers are on the machine, real
 ones: a mingw DLL with __declspec(dllexport) and a gcc .so. The cases: a patched kit passes; a kit whose VNNI variants lack the
 symbol (an official build: what kit 847ceea8 was) fails; a non-VNNI variant with it fails; --expect none on an official kit
-passes and on a patched kit fails; a kit with no VNNI variant fails; no CPU library, a non-folder and a broken file exit 2.
+passes and on a patched kit fails; a kit with no VNNI variant fails; a variant the check does not know fails; no CPU library, a non-folder and a broken file exit 2.
 """
 import os
 import shutil
@@ -117,9 +117,14 @@ class K512KitCheck(unittest.TestCase):
         self.kit(set(), variants=["x64", "haswell", "skylakex"])
         self.assertEqual(self.run_check(), 1)
 
-    def test_unknown_variant_is_not_judged(self):
+    def test_unknown_variant_fails_loudly(self):
+        # rule 8: a variant the lists do not name fails, with or without the symbol (it may be a new AVX-512 VNNI one)
         self.kit(set(VNNI) | {"zen6"}, variants=WIN_VARIANTS + ["zen6"])
-        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.run_check(), 1)
+        self.tearDown(); self.setUp()
+        self.kit(set(VNNI), variants=WIN_VARIANTS + ["zen6"])
+        self.assertEqual(self.run_check(), 1)
+        self.assertEqual(self.run_check("--expect", "none"), 1)
 
     def test_no_library_and_bad_input(self):
         self.assertEqual(self.run_check(), 2)

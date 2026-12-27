@@ -124,7 +124,9 @@ def check(folder, expect):
         elif variant in OTHER_VARIANTS:
             want = False
         else:
-            print("k512 kit check: note: %s is a CPU variant this check does not know (export %s: %s); not judged" % (fn, SYMBOL, "yes" if has else "no"))
+            # rule 8, no silent skip: a variant upstream added (or renamed) may be an AVX-512 VNNI one that should carry the kernels; list it above
+            print("k512 kit check: FAIL %s is a CPU variant this check does not know (export %s: %s): add it to VNNI_VARIANTS or OTHER_VARIANTS" % (fn, SYMBOL, "yes" if has else "no"))
+            bad += 1
             continue
         ok = has == want
         bad += not ok
