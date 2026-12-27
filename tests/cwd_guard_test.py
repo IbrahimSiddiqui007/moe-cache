@@ -51,6 +51,35 @@ with tempfile.TemporaryDirectory() as root:
     g.refuse_cwd_backends(srv, kit, windows=True)
     check(True, "refuse_cwd_backends lets the kit folder through")
 
+# R2: a bare name is looked up on the PATH, not exempted; not found = not exempt. R3: a symlinked server file is exempt in its real folder
+    real_dir = folder(root, "real", ["llama-diffusion-cli", "libggml-cpu-x64.so"])
+    other = folder(root, "other", ["libggml-cpu-x64.so"])
+    pathdir = folder(root, "pathdir", ["llama-diffusion-cli"])
+    old_path = os.environ.get("PATH", "")
+    os.chmod(os.path.join(pathdir, "llama-diffusion-cli"), 0o755)
+    os.environ["PATH"] = pathdir + os.pathsep + old_path
+    try:
+        check(g.cwd_backend_libs("llama-diffusion-cli", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name found on the PATH is NOT exempt in a folder that holds a backend (the old code exempted every bare name)")
+        check(g.cwd_backend_libs("llama-diffusion-cli", pathdir, windows=False) == [], "R2: a bare name found on the PATH, cwd = the folder it was found in: exempt")
+        check(g.cwd_backend_libs("no-such-program-xyz", other, windows=False) == ["libggml-cpu-x64.so"], "R2: a bare name that cannot be found is not exempt")
+    finally:
+        os.environ["PATH"] = old_path
+    link = os.path.join(folder(root, "binlink", []), "llama-server")
+    os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
+    check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
+    check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
+    zd = folder(root, "zd", ["libggml-zdnn.so", "libggml-hrx-x.so"])
+    check(g.cwd_backend_libs(srv, zd, windows=False) == ["libggml-hrx-x.so", "libggml-zdnn.so"], "R1: zdnn and hrx backends are refused")
+
+# R1: the list is the pinned tree's (CI: LLAMA_SRC=llama.cpp, the checkout of the pin)
+pin = os.environ.get("LLAMA_SRC")
+if pin:
+    reg = open(os.path.join(pin, "ggml", "src", "ggml-backend-reg.cpp"), encoding="utf-8").read()
+    names = set(re.findall(r'ggml_backend_load_best\("([a-z0-9_]+)"', reg))
+    check(names and names == set(g.BACKENDS), f"R1: BACKENDS is exactly the backends the pinned tree loads (pin {sorted(names)} vs ours {sorted(g.BACKENDS)})")
+else:
+    print("skip the pinned-tree check of BACKENDS (set LLAMA_SRC=<llama.cpp checkout>)")
+
 # N3: every start of a llama.cpp child goes through the guard (or starts in the tool's own folder when it takes no path)
 def src(n):
     return open(os.path.join(HERE, "bin", n), encoding="utf-8").read()

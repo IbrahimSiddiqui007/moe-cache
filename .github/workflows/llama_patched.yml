@@ -62,6 +62,10 @@ jobs:
         if: matrix.variant == 'patched'
         shell: bash
         run: ARCH_KIT_LLAMA_SRC=llama.cpp python -I tests/arch_kit_test.py
+      - name: The current-folder guard's backend list against the pinned tree (TOOLS-1875; model-free; a pin move that adds a backend fails here)
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: LLAMA_SRC=llama.cpp python -I tests/cwd_guard_test.py
       - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
         shell: bash
         run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"

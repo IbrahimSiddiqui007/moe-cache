@@ -42,6 +42,7 @@ def learn(argv):
     prompts = [l.strip() for l in open(a.prompts, encoding="utf-8") if l.strip()]
     before = os.path.getmtime(out) if os.path.isfile(out) else None
     import tempfile
+    _mc.refuse_cwd_backends(a.llama_server)        # before the log file is made: a refusal leaves nothing behind
     logf = tempfile.NamedTemporaryFile(prefix="moe-cache-learn.", suffix=".log", delete=False)
     _mc.say(f"learning from {len(prompts)} prompts, {a.tokens} tokens each; profile -> {out}")
     load, _ = _mc.plugin_load_env(a.llama_server, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
