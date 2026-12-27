@@ -186,7 +186,7 @@ def main(argv=None):
         if not sep or not path or not arm:
             ap.error(f"--run {spec!r}: give PATH:ARM")
         label = "/".join(scrub(os.path.abspath(path).replace("\\", "/")).split("/")[-3:])    # user folder names replaced first, then item folder, run folder, file
-        items.append((json.load(open(path, encoding="utf-8")), arm, label))
+        items.append((json.load(open(path, encoding="utf-8-sig")), arm, label))
     try:
         rec = merge(items, a.order, a.note, a.allow_diff)
     except ValueError as e:

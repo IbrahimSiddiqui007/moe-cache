@@ -90,10 +90,10 @@ try:
     mc.busy_programs = slow_busy
     mc.win_tool = lambda n: n
     mc.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0)
-    t0 = time.time()
+    t0 = time.monotonic()
     with contextlib.redirect_stderr(io.StringIO()):
         mc.warn_heavy_background()
-    dt = time.time() - t0
+    dt = time.monotonic() - t0
     check(dt < 1.0, f"warn_heavy_background returns at once while the sample runs ({dt:.2f} s)")
     check(started.wait(2), "the busy sample still runs (in its own thread)")
 finally:
@@ -129,7 +129,7 @@ if sys.platform.startswith("linux"):
         except OSError:
             return False
     def stopped(l, label):
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             l.wait(timeout=8); ok = True
         except subprocess.TimeoutExpired:
@@ -140,7 +140,7 @@ if sys.platform.startswith("linux"):
             os.kill(l.child, 9)
         if l.poll() is None:
             l.kill()
-        check(ok and gone, f"{label}: the launcher exits and the hung server (pid {l.child}) is gone ({time.time() - t0:.1f} s)")
+        check(ok and gone, f"{label}: the launcher exits and the hung server (pid {l.child}) is gone ({time.monotonic() - t0:.1f} s)")
     # three Ctrl-C: terminate (ignored), then kill
     l = launch({"T1": "100", "T2": "200"}); time.sleep(0.5)
     for _ in range(3):
@@ -175,8 +175,8 @@ if sys.platform.startswith("linux"):
     child2 = ("import signal,time,os,sys; n=[0]\n"
               "def h(sig, f):\n n[0]+=1; print('GOT', signal.Signals(sig).name, n[0], flush=True)\n"
               "signal.signal(signal.SIGTERM, h); signal.signal(signal.SIGINT, h); print('PID', os.getpid(), flush=True)\n"
-              "t=time.time()\n"
-              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
               "time.sleep(1.0)\n"
               "sys.exit(1 if n[0] > 1 else 0)")
     drv2 = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler); s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
@@ -208,8 +208,8 @@ for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a
     child3 = ("import signal,time,os,sys; n=[0]\n"
               "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
               "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
-              "t=time.time()\n"
-              "while time.time()-t < 4: time.sleep(0.05)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 4: time.sleep(0.05)\n"
               "sys.exit(0)")
     drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
             "m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
@@ -241,8 +241,8 @@ if sys.platform.startswith("linux"):
     child4 = ("import signal,time,os,sys; n=[0]\n"
               "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
               "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
-              "t=time.time()\n"
-              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
               "time.sleep(1.0)\n"
               "sys.exit(1 if n[0] > 1 else 0)")
     drv4 = ("import sys,os,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
@@ -266,14 +266,15 @@ check("_own_group_child" in launcher_src.read_launcher_src() and "_own_group_chi
 
 # DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
 # second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
+# TEST-1827: every interval in this file uses time.monotonic() (CLOCK_MONOTONIC is shared by the child process): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the real 10 s grace read 8.2-8.5 s. The launcher's own grace is monotonic.
 def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
     """Runs run_child_once in a driver with `setup` (python statements on m), sends SIGTERM to the launcher at the times in `sends` (s after the child is up).
-    Returns (GOT lines with their time.time(), LAUNCHER-RC lines, stderr, the time.time() of the first send, seconds the launcher took)."""
+    Returns (GOT lines with their time.monotonic(), LAUNCHER-RC lines, stderr, the time.monotonic() of the first send, seconds the launcher took)."""
     child = ("import signal,time,os,sys; n=[0]\n"
-             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.time(), flush=True)\n"
+             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.monotonic(), flush=True)\n"
              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
-             "t=time.time()\n"
-             f"while time.time()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
+             "t=time.monotonic()\n"
+             f"while time.monotonic()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
              "sys.exit(0)")
     drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
            "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, None); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
@@ -285,16 +286,16 @@ def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
     while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
         time.sleep(0.05)
     time.sleep(0.3)
-    t0 = time.time(); m0 = time.monotonic(); first = None
+    t0 = time.monotonic(); m0 = time.monotonic(); first = None
     for at in sends:
         time.sleep(max(0, m0 + at - time.monotonic()))
-        first = first or time.time()
+        first = first or time.monotonic()
         os.kill(lp.pid, signal.SIGTERM)
     try:
         lp.wait(timeout=child_s + 15)
     except subprocess.TimeoutExpired:
         os.killpg(lp.pid, 9)
-    took = time.time() - t0
+    took = time.monotonic() - t0
     time.sleep(0.2)
     err = lp.stderr.read()
     return ([x.split() for x in lines if x.startswith("GOT")], [x.strip() for x in lines if x.startswith("LAUNCHER-RC")], err, first, took)
@@ -339,8 +340,8 @@ if sys.platform.startswith("linux"):
     child5 = ("import signal,time,os,sys\n"
               "signal.signal(signal.SIGTERM, lambda s, f: print('GOT', flush=True)); print('PID', os.getpid(), flush=True)\n"
               "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
-              "t=time.time()\n"
-              "while time.time()-t < 20: time.sleep(0.05)\n")
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20: time.sleep(0.05)\n")
     for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('moe-cache-server.service', True)", "systemd's own stop")):
         drv5 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
                 "m.systemd_kills_group=%s; m.systemd_stopping=lambda u: True; m.STOP_KILL_S=2.0; "
@@ -375,8 +376,8 @@ if sys.platform.startswith("linux"):
               "def h(s, f):\n time.sleep(0.3); signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n"
               "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
               "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
-              "t=time.time()\n"
-              "while time.time()-t < 20: time.sleep(0.05)\n")
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20: time.sleep(0.05)\n")
     drv6 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
             "m.systemd_kills_group=lambda: False; m.nvidia_driver_version=lambda path=None: None; "
             "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
@@ -499,13 +500,13 @@ try:
     signal.signal(signal.SIGINT, signal.default_int_handler)
     threading.Thread.start, mc.subprocess.Popen = no_pump, keep_popen2
     threading.Thread(target=ctrl_c_later, daemon=True).start()
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         mc.run_child_once([sys.executable, "-c", stubborn], dict(os.environ), allow_sleep=True)
         err2 = None
     except BaseException as e:
         err2 = e
-    took = time.time() - t0
+    took = time.monotonic() - t0
 finally:
     threading.Thread.start, mc.subprocess.Popen = real_start, real_popen
     signal.signal(signal.SIGINT, real_handler2)

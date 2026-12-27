@@ -102,7 +102,7 @@ def make_turn(seed, index, attempt=0):
 
 def load_script(path):
     """--script FILE: a JSON list of user messages (strings) played in order instead of the seeded script."""
-    data = json.load(open(path, encoding="utf-8"))
+    data = json.load(open(path, encoding="utf-8-sig"))
     return [{"index": i, "kind": "script", "text": t if isinstance(t, str) else t.get("text", "")} for i, t in enumerate(data)]
 
 
@@ -483,7 +483,7 @@ def save_answers_file(path, answers, meta):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True, full_answers=False):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -622,6 +622,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 log(f"  [{arm}] turn {n:3d}: WARNING: the request differs from the reference's (forced run not comparable from here)")
         if keep_answers:
             row["answer_head"] = r["text"][:400]          # the first 400 characters of the visible answer: what the 1-2 token answers actually say
+        if full_answers and keep_answers:      # --no-keep-answers wins: no answer text is saved at all (critic e7a093df F4)
+            row["answer_text"] = r["text"]                # TOOLS-1562: the whole visible answer in the run json, so the same-meaning quality gate can read a speed arm's answers in full
         if forced is not None and not r["error"]:
             ref = forced[n] if n < len(forced) else None
             if ref is None:
@@ -968,7 +970,7 @@ def build_record(runs, a):
             e[k] = run.get(k, rr.NR)
         e["settings"] = run.get("settings") or rr.NR
         e["server_log_facts"] = run.get("server_log_facts") or rr.NR
-        e["turns"] = run["turns"]
+        e["turns"] = [{k: v for k, v in tn.items() if k != "answer_text"} for tn in run["turns"]]      # critic e7a093df F5: the whole answers stay in the run json; a record that can be published never carries them
         e["bands"] = run["bands"]
         e["stop_reason"] = run["stop_reason"]
         e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
@@ -1039,6 +1041,7 @@ def _run_args(p):
     p.add_argument("--hint", help="the sentence added to every user message instead of the default one")
     p.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0, greedy)")
     p.add_argument("--empty-marker", default="(no visible answer)", help="what goes into the history when an answer has no visible text (default '(no visible answer)'; '' stores an empty answer)")
+    p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); assemble leaves it out of the record. Unlike --save-answers (one answers file of a reference run, to force later runs), this keeps EVERY run's own answers beside its result, so the same-meaning gate can read each A/B arm. --no-keep-answers wins")
     p.add_argument("--no-keep-answers", action="store_true", help="do not save the first 400 characters of every answer in the run")
     p.add_argument("--min-median-answer", type=int, default=MIN_MEDIAN_ANSWER, help="warn when the median answer is under this many tokens (default %d)" % MIN_MEDIAN_ANSWER)
     p.add_argument("--ignore-eos", action="store_true", help="make every answer exactly --max-tokens long (the model may ramble)")
@@ -1083,6 +1086,8 @@ def _one(a, url, arm, log=print):
     if sc and sc < ctx:
         log(f"the server's context is {sc}, below --ctx {ctx}: using {sc}")
         ctx = sc
+    if getattr(a, "full_answers", False) and a.no_keep_answers:
+        log("--full-answers ignored: --no-keep-answers wins, so no answer text is saved")      # critic cdb7198b L2: never silent
     stats = Stats(a.stats_pid, a.stats_log) if a.stats_pid and a.stats_log else None
     script = load_script(a.script) if a.script else None
     log(f"conversation: arm {arm}, {url}, context {ctx}, {a.max_tokens} tokens per answer, seed {a.seed}, temperature {a.temperature}, system {'neutral' if a.system == 'neutral' else ('custom' if a.system else 'original')}, thinking {'off' if no_think else 'server default'}, answer hint {'on' if hint else 'off'}")
@@ -1096,7 +1101,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True), full_answers=getattr(a, "full_answers", False))
     try:
         import moe_cache_record as rr
         lines = []
@@ -1140,7 +1145,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.cmd == "spread":
-        d = json.load(open(a.file, encoding="utf-8"))
+        d = json.load(open(a.file, encoding="utf-8-sig"))
         print(spread_table(d["runs"] if "runs" in d else [d]))
         return 0
     if a.cmd == "run":
@@ -1165,7 +1170,7 @@ def main(argv=None):
         print(band_table(runs))
         return 0
     if a.cmd == "assemble":
-        runs = [json.load(open(f, encoding="utf-8")) for f in a.runs]
+        runs = [json.load(open(f, encoding="utf-8-sig")) for f in a.runs]
         rec = build_record(runs, a)
         import moe_cache_record as rr
         errs = rr.validate(rec, rr.load_schema()) if rr.load_schema() else []
@@ -1175,7 +1180,7 @@ def main(argv=None):
         print(band_table(runs))
         return 1 if errs else 0
     if a.cmd == "table":
-        d = json.load(open(a.file, encoding="utf-8"))
+        d = json.load(open(a.file, encoding="utf-8-sig"))
         runs = d["runs"] if "runs" in d and "record_schema" in d else [d]
         for r in runs:
             r.setdefault("final_depth", r.get("prompt_tokens"))
