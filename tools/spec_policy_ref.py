@@ -48,12 +48,13 @@ class CostModel:
         if pred > 0 and t > OUTLIER_X * pred:
             return False
         f = [1.0, float(n), float(x)]
-        Pf = [sum(self.P[i][j] * f[j] for j in range(3)) for i in range(3)]
-        denom = RLS_LAMBDA + sum(f[i] * Pf[i] for i in range(3))
+        # plain left-to-right sums (not sum(): CPython 3.12+ compensates it), so a C++ port can match bit for bit
+        Pf = [self.P[i][0] * f[0] + self.P[i][1] * f[1] + self.P[i][2] * f[2] for i in range(3)]
+        denom = RLS_LAMBDA + (f[0] * Pf[0] + f[1] * Pf[1] + f[2] * Pf[2])
         k = [Pf[i] / denom for i in range(3)]
         err = t - pred
         self.theta = [self.theta[i] + k[i] * err for i in range(3)]
-        fP = [sum(f[i] * self.P[i][j] for i in range(3)) for j in range(3)]
+        fP = [f[0] * self.P[0][j] + f[1] * self.P[1][j] + f[2] * self.P[2][j] for j in range(3)]
         self.P = [[(self.P[i][j] - k[i] * fP[j]) / RLS_LAMBDA for j in range(3)] for i in range(3)]
         # keep the model physical: no negative step or per-token cost
         self.theta = [max(self.theta[0], 1e-3), max(self.theta[1], 0.0), max(self.theta[2], 0.0)]
