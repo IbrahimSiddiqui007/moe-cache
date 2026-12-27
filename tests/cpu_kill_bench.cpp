@@ -358,9 +358,11 @@ int main(int argc, char ** argv) {
             hot_share /= zs;
             printf("mem %s: %d layers x %d experts of %.2f MiB, hot set %d per layer = %.1f MiB (0.80 x %.0f MiB L3), Zipf(1) share of reads on hot experts ~%.1f %% (one pick)\n",
                    q.name, L, E, mat / 1048576.0, H, (double) H * L * mat / 1048576.0, l3_total / 1048576.0, hot_share * 100);
-            struct var_t { const char * name; bool huge; int pf; };      // pf: 0 none, 1 NTA on cold, 2 NTA on all, 3 T0 on cold
-            const var_t V[] = { { "base", false, 0 }, { "nta_cold", false, 1 }, { "nta_all", false, 2 }, { "t0_cold", false, 3 }, { "huge", true, 0 }, { "huge_nta_cold", true, 1 } };
-            const int NV = 6;
+            // pf: 0 none, 1 NTA on cold, 2 NTA on all, 3 T0 on cold, 4 "today": T0 two rows ahead on every row (src/mc_pool.inl, the executor's own prefetch)
+            struct var_t { const char * name; bool huge; int pf; };
+            const var_t V[] = { { "today", false, 4 }, { "base", false, 0 }, { "nta_cold", false, 1 }, { "nta_all", false, 2 }, { "t0_cold", false, 3 }, { "huge", true, 4 },
+                                { "huge_nta_cold", true, 1 } };
+            const int NV = 7;
             std::vector<std::vector<double>> got(NV);
             pool_t P;
             P.start(std::vector<int>(order.begin(), order.begin() + T));
@@ -374,10 +376,13 @@ int main(int argc, char ** argv) {
                 float local[128];
                 auto do_chunk = [&](int e, bool hot, int c) {
                     const uint8_t * w = base + ((size_t) layer * E + (size_t) e) % (size_t) nexp * mat + (size_t) c * chunk * rs;
-                    const int use = (pf == 2 || ((pf == 1 || pf == 3) && !hot)) ? pf : 0;
+                    const int use = (pf == 2 || pf == 4 || ((pf == 1 || pf == 3) && !hot)) ? pf : 0;
+                    const int dist = pf == 4 ? 2 : pd;
                     for (int r = 0; r < chunk; r++) {
-                        if (use && c * chunk + r + pd < rows) {
-                            const uint8_t * nx = w + (size_t) (r + pd) * rs;
+                        if (use == 4) {
+                            if (r + 2 < chunk) { _mm_prefetch((const char *) (w + (size_t) (r + 2) * rs), _MM_HINT_T0); }     // as mc_pool.inl: one line, 2 rows ahead, inside the chunk
+                        } else if (use && c * chunk + r + dist < rows) {
+                            const uint8_t * nx = w + (size_t) (r + dist) * rs;
                             if (use == 3) { for (size_t o = 0; o < rs; o += 64) _mm_prefetch((const char *) nx + o, _MM_HINT_T0); }
                             else { for (size_t o = 0; o < rs; o += 64) _mm_prefetch((const char *) nx + o, _MM_HINT_NTA); }
                         }
@@ -424,15 +429,15 @@ int main(int argc, char ** argv) {
             }
             auto med = [&](int v) { std::vector<double> x = got[(size_t) v]; if (x.empty()) return 0.0; std::sort(x.begin(), x.end()); return x[x.size() / 2]; };
             const double b0 = med(0);
-            std::string sl = "SUMMARY mem " + std::string(q.name) + " T=" + std::to_string(T) + " layers=" + std::to_string(L) + " hot/layer=" + std::to_string(H) + ": base " +
+            std::string sl = "SUMMARY mem " + std::string(q.name) + " T=" + std::to_string(T) + " layers=" + std::to_string(L) + " hot/layer=" + std::to_string(H) + ": today " +
                              std::to_string(b0).substr(0, 7) + " tok/s;";
             for (int v = 1; v < NV; v++) {
                 char b[96];
                 if (got[(size_t) v].empty()) snprintf(b, sizeof b, " %s not run (%s);", V[v].name, how_h.c_str());
-                else snprintf(b, sizeof b, " %s/base %.3f;", V[v].name, b0 > 0 ? med(v) / b0 : 0.0);
+                else snprintf(b, sizeof b, " %s/today %.3f;", V[v].name, b0 > 0 ? med(v) / b0 : 0.0);
                 sl += b;
             }
-            summary.push_back(sl + " (bar: nta_cold and huge >= 1.02)");
+            summary.push_back(sl + " (today = the executor's own T0 prefetch 2 rows ahead, 4 KiB pages; bar: nta_cold/today and huge/today >= 1.02)");
         }
         for (const auto & sline : summary) printf("%s\n", sline.c_str());
         printf("label: microbench on this machine only (forecast for decode), not a decode result\n");
