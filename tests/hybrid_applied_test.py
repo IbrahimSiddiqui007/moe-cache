@@ -65,8 +65,21 @@ check(out == "0" and not env and a.hybrid_applied is False and len(na) == 1 and 
       and "--hybrid --n-cpu-moe 999" in na[0][0] and "not tested" in na[0][0] and "about half the decode speed" in na[0][0], f"looped-model -ot: one stderr line naming the looped-model rule and the --n-cpu-moe 999 way ({na})")
 check(a.hybrid_not_applied_why == mc.hybrid_not_applied_loop and "LAUNCHER-" not in mc.hybrid_not_applied_loop, "looped-model -ot: the reason is kept for the floor line, no ticket code")
 _fsrc = open(os.path.join(HERE, "bin", "mcinc_loopfloor.py")).read()
-check("hyb_check = bool(skip is not None and getattr(a, \"hybrid\", False) and skip[1])" in _fsrc and "if hyb_check and getattr(a, \"hybrid_applied\", None) is not False:" in _fsrc,
-      "the floor no longer skips --hybrid before the plan: the first plan decides (bank applied = skip as before; not applied = the floor checks it)")
+def _ns(**kw):
+    d = dict(hybrid=True, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="off", multi_gpu=False)
+    d.update(kw)
+    return types.SimpleNamespace(**d)
+for kw, want, what in (({}, True, "--hybrid alone"), ({"no_floor": True}, False, "--hybrid --no-floor (your off flag wins)"),
+                       ({"multi_gpu": True}, False, "--hybrid --multi-gpu (the floor's one-card twin does not apply)"),
+                       ({"gpu_cache": "auto"}, False, "--hybrid with --gpu-cache auto (its own skip)"), ({"hybrid": False, "gpu_cache": "auto"}, False, "no --hybrid")):
+    _a = _ns(**kw); _sk = mc.floor_skip_why(_a, [])
+    check(bool(_sk is not None and mc.hybrid_only_skip(_a, [], _sk)) is want, f"critic a79f1645 F1/F2: {what}: the floor's hybrid-only path {'runs' if want else 'does not run'} ({_sk and _sk[0][:50]})")
+check("if skip is not None and hybrid_only_skip(a, extra, skip):" in _fsrc and "hyb_check" not in _fsrc,
+      "the floor no longer skips --hybrid before the plan: a quiet first plan decides (bank applied = the old skip; not applied = made again under the floor)")
+_k = _fsrc.index("def _floor_plan_checked(")
+check(_fsrc.index("a.floor_active = a0.floor_active = True", _k) > _k and _fsrc.index("if skip is not None and hybrid_only_skip(") < _k
+      and "floor_active" not in _fsrc[_fsrc.index("if skip is not None and hybrid_only_skip("):_fsrc.index("def hybrid_only_skip(")],
+      "critic a79f1645 F3: the bank-applied plan is made without floor_active (the nearly-fits rule sees no floor there, as before)")
 check("--hybrid NOT applied to this start (" in _fsrc and "held to the floor like any other" in _fsrc, "a plan whose --hybrid was not applied says so after the floor line, next to the command")
 _s3 = open(os.path.join(HERE, "bin", "mcinc_stages3.py")).read()
 check('extra += ["-ot", rx]; a.loop_ot = rx' in _s3 and "a.loop_ot = None" in _s3, "the looped-model stage records the -ot rule it adds (and resets it)")
