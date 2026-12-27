@@ -370,6 +370,54 @@ int main() {
         for (int x : q.cpu) { CHECK(x < 16); }
     }
 
+    // ENGINE-1873 P2: L3 budget and hot-set fill
+    {
+        bool bad = true;
+        CHECK(budget_frac(nullptr, &bad) == 0.80 && !bad && budget_frac("  ") == 0.80);
+        CHECK(budget_frac("0.5", &bad) == 0.5 && !bad && budget_frac("0") == 0.0 && budget_frac("2") == 0.95 && budget_frac("-1") == 0.0);
+        CHECK(budget_frac("x", &bad) == 0.80 && bad && budget_frac("0.6x", &bad) == 0.80 && bad && budget_frac("nan", &bad) == 0.80 && bad);
+        const uint64_t MiB = 1ull << 20;
+        // 7950X: 2 x 32 MiB, 8 threads each: equal
+        const budget_t b7 = make_budget(l2, { 8, 8 }, 0.80);
+        CHECK(b7.bytes.size() == 2 && b7.bytes[0] == (uint64_t) (32 * MiB * 0.80) && b7.bytes[0] == b7.bytes[1] && !b7.assumed);
+        CHECK(std::abs(b7.share[0] - 0.5) < 1e-9 && b7.total() == 2 * b7.bytes[0]);
+        CHECK(describe_budget(b7, 0.80) == "hot-set budget 0.80 x L3: 25.6 + 25.6 MiB (shares 50 / 50 %)");
+        // 9950X3D: 96 + 32 MiB, equal threads: 3:1
+        const topo_t x3d = from_linux(linux_16c("98304K", "32768K"));
+        const budget_t b3 = make_budget(x3d, { 8, 8 }, 0.80);
+        CHECK(std::abs(b3.share[0] - 0.75) < 1e-6 && std::abs(b3.share[1] - 0.25) < 1e-6);
+        // 9950X3D with 4 threads on the V-Cache CCD and 12 on the other: budget x threads = 1:1
+        const budget_t b3t = make_budget(x3d, { 4, 12 }, 0.80);
+        CHECK(std::abs(b3t.share[0] - 0.5) < 1e-6);
+        // unknown size: 32 MiB assumed, said
+        std::vector<linux_cpu_t> nosz = linux_7950x();
+        for (auto & c : nosz) { c.size = ""; }
+        const budget_t bu = make_budget(from_linux(nosz), { 8, 8 }, 0.80);
+        CHECK(bu.assumed && bu.bytes[0] == (uint64_t) (32 * MiB * 0.80) && describe_budget(bu, 0.80).find("assumed") != std::string::npos);
+        // frac 0: nothing pinned
+        const budget_t b0 = make_budget(l2, { 8, 8 }, 0.0);
+        CHECK(b0.total() == 0 && b0.share[0] == 0.0);
+        std::vector<int> a0 = assign_hot({ MiB, MiB }, b0);
+        CHECK((a0 == std::vector<int>{ -1, -1 }));
+        // fill: 1 MiB experts on the 7950X: 25 per group (25.6 MiB each), alternating, the rest not hot
+        std::vector<uint64_t> sz(60, MiB);
+        std::vector<int> a = assign_hot(sz, b7);
+        int c0 = 0, c1 = 0, none = 0;
+        for (int h : a) { c0 += h == 0; c1 += h == 1; none += h < 0; }
+        CHECK(c0 == 25 && c1 == 25 && none == 10 && a[0] == 0 && a[1] == 1 && a[50] == -1);
+        // 9950X3D: 3:1 placed, the big group fills to its 76.8 MiB, the small one to 25.6
+        std::vector<int> a3 = assign_hot(std::vector<uint64_t>(120, MiB), b3);
+        c0 = c1 = 0;
+        for (size_t i = 0; i < a3.size(); i++) { c0 += a3[i] == 0; c1 += a3[i] == 1; if (i == 39) { CHECK(c0 == 30 && c1 == 10); } }
+        CHECK(c0 == 76 && c1 == 25);
+        // one expert bigger than any group: skipped, smaller ones after it still placed; deterministic
+        std::vector<int> ab = assign_hot({ 30 * MiB, MiB }, b7);
+        CHECK((ab == std::vector<int>{ -1, 0 }) && (assign_hot({ 30 * MiB, MiB }, b7) == ab));
+        // EPYC 9684X: 12 x 96 MiB, 8 threads each: equal twelfths
+        const budget_t be = make_budget(from_linux(linux_9684x()), std::vector<int>(12, 8), 0.80);
+        CHECK(be.bytes.size() == 12 && std::abs(be.share[11] - 1.0 / 12) < 1e-9 && be.total() == 12 * (uint64_t) (96 * MiB * 0.80));
+    }
+
     // MOE_CACHE_CCD_SPLIT words
     CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
     CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);

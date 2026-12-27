@@ -350,6 +350,90 @@ inline std::string describe(const plan_t & p) {
     return s;
 }
 
+// ---- ENGINE-1873 P2: the L3 budget of the hot set (used by MOE_CACHE_L3_HOT, P3; nothing here runs unless that is on) ----
+constexpr double L3_FRAC_DEFAULT = 0.80, L3_FRAC_MAX = 0.95;
+constexpr uint64_t L3_ASSUMED = 32ull << 20;          // a group whose L3 size is not reported (said in the start line)
+
+// MOE_CACHE_L3_BUDGET_FRAC: share of each group's L3 the pinned hot set may fill; unset/blank = 0.80; a number is clamped to 0-0.95;
+// anything else = 0.80 and *bad = true (the caller says so)
+inline double budget_frac(const char * v, bool * bad = nullptr) {
+    if (bad) { *bad = false; }
+    const std::string t = mcenv::trimmed(v);
+    if (t.empty()) { return L3_FRAC_DEFAULT; }
+    char * end = nullptr;
+    const double f = strtod(t.c_str(), &end);
+    if (end == t.c_str() || *end != 0 || !(f == f)) {
+        if (bad) { *bad = true; }
+        return L3_FRAC_DEFAULT;
+    }
+    return std::max(0.0, std::min(L3_FRAC_MAX, f));
+}
+
+struct budget_t {
+    std::vector<uint64_t> bytes;   // per group: frac x its L3
+    std::vector<double>   share;   // per group: its part of the hot bytes, proportional to budget x threads (review F34: a big-L3 group with
+                                   // few threads would otherwise get hot experts it cannot compute in time); sums to 1 when any budget
+    bool assumed = false;          // some group's L3 size was not reported: L3_ASSUMED used
+    uint64_t total() const { uint64_t t = 0; for (uint64_t b : bytes) { t += b; } return t; }
+};
+
+// threads[g] = the plan's threads per group (plan_t::threads); an empty or shorter vector counts 1 thread for a missing group
+inline budget_t make_budget(const topo_t & t, const std::vector<int> & threads, double frac) {
+    budget_t b;
+    double wsum = 0;
+    std::vector<double> w;
+    for (size_t g = 0; g < t.size(); g++) {
+        const uint64_t l3 = t[g].l3_bytes ? t[g].l3_bytes : L3_ASSUMED;
+        b.assumed = b.assumed || !t[g].l3_bytes;
+        b.bytes.push_back((uint64_t) ((double) l3 * frac));
+        const int th = g < threads.size() ? std::max(0, threads[g]) : 1;
+        w.push_back((double) b.bytes.back() * th);
+        wsum += w.back();
+    }
+    for (double x : w) { b.share.push_back(wsum > 0 ? x / wsum : 0.0); }
+    return b;
+}
+
+// the home group of each hot expert, in the order given (most expected traffic first: EMA x bytes, P3). Each expert goes to the group whose
+// filled bytes are furthest under its share of what is placed so far, among the groups it still fits in; -1 = fits nowhere (not hot).
+// Deterministic: ties go to the lower group.
+inline std::vector<int> assign_hot(const std::vector<uint64_t> & sizes, const budget_t & b) {
+    const size_t ng = b.bytes.size();
+    std::vector<uint64_t> used(ng, 0);
+    std::vector<int> out(sizes.size(), -1);
+    uint64_t placed = 0;
+    for (size_t i = 0; i < sizes.size(); i++) {
+        int best = -1;
+        double best_gap = 0;
+        for (size_t g = 0; g < ng; g++) {
+            if (b.share[g] <= 0 || used[g] + sizes[i] > b.bytes[g]) { continue; }
+            const double gap = b.share[g] * (double) (placed + sizes[i]) - (double) used[g];     // how far under its share this group would be
+            if (best < 0 || gap > best_gap) { best = (int) g; best_gap = gap; }
+        }
+        if (best >= 0) {
+            out[i] = best;
+            used[(size_t) best] += sizes[i];
+            placed += sizes[i];
+        }
+    }
+    return out;
+}
+
+// start line words: "hot-set budget 0.80 x L3: 25.6 + 25.6 MiB (shares 50 / 50 %)"
+inline std::string describe_budget(const budget_t & b, double frac) {
+    char h[64];
+    snprintf(h, sizeof h, "hot-set budget %.2f x L3:", frac);
+    std::string s = h, sh;
+    for (size_t g = 0; g < b.bytes.size(); g++) {
+        char x[48];
+        snprintf(x, sizeof x, "%s %.1f", g ? " +" : "", (double) b.bytes[g] / 1048576.0);
+        s += x;
+        snprintf(x, sizeof x, "%s%.0f", g ? " / " : "", b.share[g] * 100.0);
+        sh += x;
+    }
+    return s + " MiB (shares " + sh + " %)" + (b.assumed ? " (32 MiB L3 assumed where the size is not reported)" : "");
+}
+
 // ---- the running machine ----
 
 #if defined(_WIN32)
