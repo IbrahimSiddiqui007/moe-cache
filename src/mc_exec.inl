@@ -909,6 +909,9 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
     s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name);
+    for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
+        mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
+    }
     if (s.pool->l3hot_on && !mcabort::stop_requested(mcabort::global())) {     // ENGINE-1873 P3b: the hot set learns from completed ops only (review F27c)
         mcl3hot::hot_t & h = s.pool->l3hot;
         for (int k = 0; k < n; k++) {
@@ -934,9 +937,6 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
                 h.observe(tidx, &e, 1, t.ncol);
             }
         }
-    }
-    for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
-        mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
     }
     const uint64_t rn = etimes ? exec_now_ns() - tp0 : 0;
     if (etimes && s.stats) {     // the summary used to print only at a clean shutdown, which a stopped server (PC runs) never reaches: print it as the run goes
