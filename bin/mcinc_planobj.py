@@ -86,9 +86,10 @@ SERVER_HELP = """\
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
            Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release; one contended laptop run with experts on the CPU took 18 % longer, not a speed figure). ON BY DEFAULT
-           for a MoE model with the head inside its file (owner 2026-12-21: drafting is on for users, off only in our own speed tests, which pass --no-mtp --no-ngram); off for a dense model
-           (measured slower), a separate head file, --stock and --exact, and when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory,
-           restarts once without it. One line says why it is on or off
+           for a model with the head inside its file (owner 2026-12-21: drafting is on for users, off only in our own speed tests, which pass --no-mtp --no-ngram), decided per machine:
+           a MoE model keeps it when the MTP plan puts under 70 % of its expert layers on the CPU; a dense model keeps it when at least 10 % of its weights run from system RAM
+           without MTP and drops it when the model fits the GPU (in between, and where the rule cannot tell, the forecast decides). Off for a separate head file, --stock and --exact,
+           and when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory, restarts once without it. One line says why it is on or off
 --ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
            so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. ON BY DEFAULT for any dense, non-recurrent model (measured only on Qwen3-4B wholly on the GPU; the start line says what is not measured); --no-ngram, MOE_CACHE_NGRAM=0 and --exact turn it off;
            drafting in your own --spec-type / -md / --draft* arguments wins
