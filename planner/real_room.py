@@ -15,6 +15,8 @@ NEAR_ROOM_MIB = 1024        # dedicated memory this close to the room (or closer
 SERVER_DEFAULT_NP = 4        # llama-server's slots when -np is not given (or -1, auto)
 MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
+DEMAND_FLOOR_MIB = 1024     # the learned demand room never cuts under today's room by more than two expert layers plus this; a rule of ours, not a measurement (so it is not in OUR_PC_CONSTANTS)
+DEMAND_REPROBE_CLEAN_N = 3  # after this many clean starts at the learned target, one re-probe half an expert layer higher; a rule of ours, not a measurement
 
 # LAUNCHER-1154 (R19): every constant above comes from our test PC (Windows, AMD RX 9070 XT, one machine), not from the user's machine; the plan and `moe_cache.py room` say so where they use one.
 OUR_PC_CONSTANTS = {"GPU_PAGED_MIB": GPU_PAGED_MIB, "NEAR_ROOM_MIB": NEAR_ROOM_MIB, "ROOM_KEEP_S": ROOM_KEEP_S, "OTHERS_MOVED_MIB": OTHERS_MOVED_MIB}
@@ -236,6 +238,112 @@ def room_learn(cache_dir, device, ded, sha, now=None, room_mib=None, others_mib=
         st[device] = d
         _write_json(_store_file(cache_dir), st)
     return paging
+
+
+# ---- the learned demand bracket (one entry per GPU in the same gpu_room.json, under "demand") ----
+
+
+def demand_config(model, ctx, ctk, ctv, ub):
+    """What a demand record belongs to: the model file's name, the context, the KV types and the -ub the plan asks for. The launcher's own later trims
+    (the tuner moving -ub, a KV step-down forced by the room) are not part of it: the start that learns and the start that reuses must build this the
+    same way, before the room is set, so a record is always found again. None on bad input."""
+    try:
+        return [os.path.basename(str(model)), int(ctx), str(ctk), str(ctv), int(ub)]
+    except (TypeError, ValueError):
+        return None
+
+
+def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib, others_mib, config, now=None):
+    """Record one start of this plan shape against the card's real ceiling. room_mib = the pre-load room this start planned with; demand_mib = the device
+    memory its buffers asked of the card (what llama.cpp logged at load plus the plugin's own GPU buffers; the part that went to shared system memory counts
+    too); spilled_mib > 0 a paging start, 0 a clean one; layer_mib = one expert layer's size as the planner sizes it; config = demand_config(...) of this
+    plan (the launcher stashes it in REAL_ROOM["demand_config"] at the room stage; the final command's own -ub can differ after the tuner trimmed, and both
+    sides must use the same tuple, so take the stash, not the command line).
+    A paging record keeps the LOWEST-demand one as "bad" (a higher-demand paging start does not loosen it) and drops an "ok" that is not under it; a clean
+    record becomes "ok" only under bad.demand. One entry per GPU: another config replaces it whole. Three clean starts at the learned target arm one
+    re-probe (demand_room adds half a layer; the next record learned here consumes it and the count restarts). The store is re-read right before the
+    write (the caller may call twice in one start). True when the store changed."""
+    if not enabled() or demand_mib is None or not config:
+        return False
+    try:
+        room_mib, demand_mib, layer_mib = float(room_mib), float(demand_mib), float(layer_mib)
+        spilled_mib = float(spilled_mib or 0.0)
+        now = float(now or time.time())
+        if not (room_mib > 0 and demand_mib > 0 and layer_mib > 0):
+            return False
+        st = _read_json(_store_file(cache_dir))       # re-read right before the write: a second call in the same start, or another process, may have written
+        d = st.get(device) or {}
+        dem = dict(d.get("demand") or {})
+        if list(dem.get("config") or []) != list(config):
+            dem = {"config": list(config)}             # another config does not reuse the entry: it is replaced
+        bad = dem.get("bad") or {}
+        if spilled_mib > 0:
+            rec = {"room": round(room_mib), "demand": round(demand_mib), "layer": round(layer_mib), "spilled": round(spilled_mib), "t": now}
+            if others_mib is not None:
+                rec["others_mib"] = round(float(others_mib))     # what the other programs held when this record was learned (the moved check compares it)
+            if not bad or demand_mib < float(bad.get("demand", float("inf"))):
+                dem["bad"] = rec                      # the lowest-demand paging record is the tightest one
+                ok = dem.get("ok") or {}
+                if ok and float(ok.get("demand", 0.0)) >= demand_mib:
+                    dem.pop("ok", None)               # the clean bracket must stay under the bad record
+            dem["clean_n"] = 0                        # a paging start re-learns the target: the clean count restarts
+        else:
+            ok = dem.get("ok") or {}
+            if demand_mib < float(bad.get("demand", float("inf"))) and demand_mib > float(ok.get("demand", -1.0)):
+                dem["ok"] = {"room": round(room_mib), "demand": round(demand_mib), "t": now}      # the highest-demand clean record under bad.demand
+            n = int(dem.get("clean_n") or 0)
+            dem["clean_n"] = 0 if n >= DEMAND_REPROBE_CLEAN_N else n + 1     # the count restarts once the re-probe it armed has run (paging restarts it too)
+        dem["t"] = now
+        d["demand"] = dem
+        st[device] = d
+        return _write_json(_store_file(cache_dir), st)
+    except (TypeError, ValueError):
+        return False
+
+
+def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
+    """(room MiB, the start line) a start of this plan shape should plan with, or None. Used only when enabled() is on, the record is under ROOM_KEEP_S old,
+    the other programs' use has not moved by more than OTHERS_MOVED_MIB and the config matches. The target: no clean record known -> one expert layer under
+    the bad record's demand; with one, the middle of the bracket, or the clean record's own demand once the two are within a layer (the stop rule). The room
+    is the bad record's room minus what its demand had above the target, capped at today's room (a record never raises the room; a cap is silent). It never
+    goes under today's room minus two expert layers minus DEMAND_FLOOR_MIB: there it is not trusted, today's room is kept and the line says so."""
+    if not enabled() or room_mib is None or not config:
+        return None
+    dem = ((_read_json(_store_file(cache_dir)).get(device) or {}).get("demand") or {})
+    if list(dem.get("config") or []) != list(config):
+        return None
+    bad = dem.get("bad") or {}
+    try:
+        now = float(now or time.time())
+        if not bad or now - float(dem.get("t", 0)) > ROOM_KEEP_S:
+            return None
+        bd, bl, br = float(bad["demand"]), float(bad["layer"]), float(bad["room"])
+        if not (bd > 0 and bl > 0 and br > 0):
+            return None
+        if others_mib is not None and bad.get("others_mib") is not None and abs(float(others_mib) - float(bad["others_mib"])) > OTHERS_MOVED_MIB:
+            return None                                # the desktop moved: measure again, do not wait for the 30 days
+        ok = dem.get("ok") or {}
+        okd = float(ok["demand"]) if ok.get("demand") is not None and float(ok["demand"]) < bd else None
+        target = bd - bl if okd is None else (okd if bd - okd <= bl else (okd + bd) / 2.0)
+        if int(dem.get("clean_n") or 0) >= DEMAND_REPROBE_CLEAN_N:
+            target += bl / 2.0                         # three clean starts at the learned target: one re-probe, half an expert layer higher
+        new_room = br - (bd - target)
+        if new_room >= float(room_mib):
+            return None                                # today's room is already at or under it: nothing changes, nothing is said
+        z = int(bad.get("spilled") or 0)
+        age = _age_text(max(0, int(now - float(bad.get("t") or 0))))
+        where = "between what ran clean and what did not" if okd is not None else "one layer under it"
+        if new_room < float(room_mib) - 2.0 * bl - DEMAND_FLOOR_MIB:
+            return float(room_mib), (f"moe-cache: GPU room: an earlier start on this card (same model, context and KV) moved {z} MiB of llama-server's memory "
+                                      f"into shared system memory, which slows it, but the room it points to ({new_room / 1024:.2f} GiB) is under this start's "
+                                      f"guard floor (today's room minus two expert layers minus {DEMAND_FLOOR_MIB} MiB, a rule of ours, so one record never cuts "
+                                      f"the room that deep): planning with today's {float(room_mib) / 1024:.2f} GiB (MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+        return int(new_room), (f"moe-cache: GPU room: planning with {new_room / 1024:.2f} GiB, not {float(room_mib) / 1024:.2f} GiB: an earlier start on this card "
+                               f"(same model, context and KV) moved {z} MiB of llama-server's memory into shared system memory, which slows it; planning for "
+                               f"{target:.0f} MiB of GPU memory, {where} (learned {age} ago; our rule: a layer under it, re-tried higher after "
+                               f"{DEMAND_REPROBE_CLEAN_N} clean starts; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+    except (TypeError, ValueError):
+        return None
 
 
 def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None, pinned=None):
