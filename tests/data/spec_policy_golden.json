@@ -1,5 +1,5 @@
 {
- "note": "DECODE-1741 policy reference vectors; regenerate with tools/spec_policy_ref.py --write-golden",
+ "note": "adaptive draft policy reference vectors; regenerate with tools/spec_policy_ref.py --write-golden",
  "params": {
   "n_max": 16,
   "n_max_mtp": 2,

@@ -131,7 +131,7 @@ class PolicyTest(unittest.TestCase):
 
 class GoldenTest(unittest.TestCase):
     def test_golden_current(self):
-        with open(os.path.join(ROOT, "tests", "data", "spec_policy_golden.json")) as f:
+        with open(os.path.join(ROOT, "tests", "data", "spec_policy_golden.json"), encoding="utf-8") as f:
             stored = json.load(f)["vectors"]
         self.assertEqual(json.loads(json.dumps(sp.golden_vectors())), stored,
                          "regenerate: python3 tools/spec_policy_ref.py --write-golden tests/data/spec_policy_golden.json")

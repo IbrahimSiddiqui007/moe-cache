@@ -1,4 +1,4 @@
-# Adaptive draft policy (DECODE-1741): design
+# Adaptive draft policy: design
 
 Status: design and reference model only. Not built into the engine yet. The engine part is built only if the P0b kill screen passes its bar (its spec is kept outside this repository); if P0b fails, this branch stays unmerged.
 
@@ -14,7 +14,7 @@ At each decode step the policy picks **which drafter runs** (n-gram, MTP, none) 
 | Accepted count k of the last draft, and the drafter that made it | `common_speculative_accept` | none |
 | n-gram match length m of the current candidate draft | ngram-simple's lookup (runs first today) | already done |
 | Drafter confidence q_i per drafted position (MTP head softmax prob of its own pick) | MTP draft, as the existing p_min check reads it | already done |
-| Target confidence g of the last sampled token (top-1 prob) | the sampler's candidate array, when the chain already ran softmax; else "unknown" | one read |
+| Target confidence g of the last sampled token (top-1 prob) | the sampler's candidate array, when the sampler already ran softmax; else "unknown" | one read |
 | Regime r (think / prose / code-JSON / tool-call) | a small state machine over the emitted token text | O(token text length) |
 
 Full-vocab entropy is NOT used: computing it costs one exp per vocab entry (about 150k), far over the 5 us budget. The "zero-lag entropy gate" uses the target's top-1 prob g of the last sampled token (a one-read proxy for low entropy) and, for MTP, its own q_1.

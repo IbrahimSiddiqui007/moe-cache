@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference model of the adaptive draft policy (DECODE-1741). Design: docs/reference/spec_policy_design.md.
+"""Reference model of the adaptive draft policy. Design: docs/reference/spec_policy_design.md.
 
 Pure Python, no engine. The C++ port must give the same decision (drafter and n) for every vector in
 tests/data/spec_policy_golden.json; doubles and the same order of operations are used on purpose.
@@ -245,8 +245,8 @@ def golden_vectors():
 
 def main(argv):
     if len(argv) == 3 and argv[1] == "--write-golden":
-        with open(argv[2], "w") as f:
-            json.dump({"note": "DECODE-1741 policy reference vectors; regenerate with tools/spec_policy_ref.py --write-golden",
+        with open(argv[2], "w", encoding="utf-8") as f:
+            json.dump({"note": "adaptive draft policy reference vectors; regenerate with tools/spec_policy_ref.py --write-golden",
                        "params": {"n_max": 16, "n_max_mtp": 2, "n_rs_seq": 1, "have_mtp": True},
                        "vectors": golden_vectors()}, f, indent=1)
             f.write("\n")
