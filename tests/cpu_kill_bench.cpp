@@ -1,23 +1,25 @@
 // Kill tests for two CPU-side speed ideas, no model needed (cpu-kernels-1, 2026-12-27). Loads llama.cpp's own CPU library like
-// tests/kernel_variants.cpp and times its one-row dot kernels the way the plugin's executor calls them (src/mc_pool.inl: 32-row chunks taken
+// tests/kernel_variants.cpp and times its one-row dot kernels the way the plugin's executor calls them (src/mc_pool.inl: 128-row chunks, the default MOE_CACHE_EXEC_CHUNK, taken
 // from a shared counter by every thread).
 //
 //   ENGINE-1757 (AVX-512 kernels for IQ4_XS / Q4_K / Q6_K / MXFP4): is the executor's expert matmul limited by the kernel or by RAM?
 //     "dram"   = streaming read GB/s with T threads (the bound no kernel can beat);
 //     "lib"    = GB/s of weight bytes through llama.cpp's own vec_dot over cold experts (2 GiB pool, random experts), T threads;
-//     ceiling  = 1 - lib / dram: the most of that op's time any faster kernel could save at T threads;
+//     "chunks" = the same 8 random experts x 128-row chunks read with a plain streaming loop (the RAM bound in the executor's own access pattern);
+//     ceiling  = 1 - lib / chunks: the most of that op's time any faster kernel could save at T threads (a screen: forecast, a weak kill at best);
 //     "hot"    = ns per row with the weights in L2 (the kernel's own speed, what a faster kernel changes).
 //     "layout" = 8 rows read in lockstep (an 8-row kernel on today's rows) vs one sequential stream (an interleaved repack): bounds the repack.
 //   ENGINE-1767 (CCD-pinned expert rows): per token, L layers x 8 of 128 experts (Zipf-hot routing), three ways to share the work:
-//     "shared"  = today: one counter, every thread takes any chunk (an expert's rows spread over both CCDs);
+//     "shared"  = pinned-shared: one counter, every thread takes any chunk (an expert's rows spread over both CCDs);
 //     "split"   = DECODE-923: tasks spread over the L3 groups by load each op (an expert may change group from token to token);
 //     "pinned"  = the idea: expert e always on group e % groups (its rows stay in one L3), groups help each other only when their own run out.
-//     All threads pinned one per physical core in every mode, so only the work split differs. Reported: tokens/s per mode, pinned/shared.
+//     All threads pinned one per physical core in every mode, so only the work split differs (today's executor default is the CCD split off and
+//     its own pinning: "shared" here is pinned-shared, so a win over it is conservative and a miss is a weak kill). Reported: tokens/s per mode.
 //
 // Build (Linux):   g++ -O2 -std=c++17 -pthread -Isrc tests/cpu_kill_bench.cpp -o /tmp/cpu_kill_bench -ldl
 // Build (Windows): x86_64-w64-mingw32-g++ -O2 -std=c++17 -Isrc tests/cpu_kill_bench.cpp -o cpu_kill_bench.exe -static -static-libgcc -static-libstdc++
 // Run:             cpu_kill_bench <dir with ggml-base + ggml-cpu> [quick] [threads=1,8,16] [pool_mib=2048] [layers=40]
-//   "quick" = short timings (CI smoke: checks it runs, numbers meaningless). Output: one "result" line per measurement, then "SUMMARY" lines.
+//   "quick" = short timings (checks it runs, numbers meaningless; not run by CI). Output: one "result" line per measurement, then "SUMMARY" lines.
 // Every number here is a microbench on the machine it ran on (label: forecast for decode), never a decode result.
 #include <algorithm>
 #include <atomic>
@@ -293,7 +295,7 @@ int main(int argc, char ** argv) {
         std::sort(gbs.begin(), gbs.end());
         const double d = dram[std::to_string(T)];
         printf("result layout T=%d lockstep8_GBps=%.2f sequential_GBps=%.2f ratio=%.3f\n", T, gbs[gbs.size() / 2], d, d > 0 ? gbs[gbs.size() / 2] / d : 0.0);
-        snprintf(line, sizeof line, "SUMMARY layout T=%d: 8-row lockstep reads at %.3f of one stream (an interleaved repack could gain at most %.1f %% of read time)",
+        snprintf(line, sizeof line, "SUMMARY layout T=%d (two read loops, not kernels): 8-row lockstep reads at %.3f of one stream (an interleaved repack could gain at most %.1f %% of read time)",
                  T, d > 0 ? gbs[gbs.size() / 2] / d : 0.0, d > 0 ? std::max(0.0, (1.0 - gbs[gbs.size() / 2] / d) * 100.0) : 0.0);
         summary.push_back(line);
     }
@@ -363,9 +365,27 @@ int main(int argc, char ** argv) {
                 tokens++;
             } while ((t1 = now_s()) - t0 < tmeas);
             const double gbs = bytes / (t1 - t0) / 1e9, d = dram[std::to_string(T)];
-            printf("result lib %s T=%d cold_GBps=%.2f dram_GBps=%.2f ops=%d\n", q.name, T, gbs, d, tokens);
-            snprintf(line, sizeof line, "SUMMARY ENGINE-1757 %s T=%d: library %.2f GB/s vs RAM %.2f GB/s: a faster kernel could save at most %.1f %% of this op's time",
-                     q.name, T, gbs, d, d > 0 ? std::max(0.0, (1.0 - gbs / d) * 100.0) : 0.0);
+            // the RAM bound in the same access pattern: the same experts and chunks, read with the streaming loop instead of vec_dot
+            std::function<void(int)> fr = [&](int) {
+                uint64_t sx = 0;
+                for (int c; (c = next.fetch_add(1, std::memory_order_relaxed)) < 8 * nch;)
+                    sx ^= read_span(pool + (size_t) ex[c / nch] * mat + (size_t) (c % nch) * chunk * rs, (size_t) chunk * rs);
+                g_sink ^= sx;
+            };
+            std::mt19937 r5(5);
+            size_t rbytes = 0;
+            const double u0 = now_s();
+            double u1;
+            do {
+                for (int k = 0; k < 8; k++) ex[k] = (int) (r5() % (unsigned) nexp);
+                next = 0;
+                P.run(fr);
+                rbytes += 8 * mat;
+            } while ((u1 = now_s()) - u0 < tmeas);
+            const double cg = rbytes / (u1 - u0) / 1e9;
+            printf("result lib %s T=%d cold_GBps=%.2f chunks_read_GBps=%.2f stream_GBps=%.2f ops=%d\n", q.name, T, gbs, cg, d, tokens);
+            snprintf(line, sizeof line, "SUMMARY ENGINE-1757 %s T=%d: library %.2f GB/s vs the same chunks read plainly %.2f GB/s: a faster kernel could save at most %.1f %% of this op's time (screen, forecast)",
+                     q.name, T, gbs, cg, cg > 0 ? std::max(0.0, (1.0 - gbs / cg) * 100.0) : 0.0);
             summary.push_back(line);
         }
 
@@ -446,7 +466,7 @@ int main(int argc, char ** argv) {
                 printf("result ccd %s layers=%d mode=%s T=%d tokens_per_s=%.3f\n", q.name, LL, MN[mode], T, tps[mode]);
             }
             if (ngroups >= 2) {
-                snprintf(line, sizeof line, "SUMMARY ENGINE-1767 %s layers=%d%s: pinned/shared %.3f, pinned/split %.3f (bar 1.03)", q.name, LL,
+                snprintf(line, sizeof line, "SUMMARY ENGINE-1767 %s layers=%d%s: pinned/pinned-shared %.3f, pinned/split %.3f (bar 1.03)", q.name, LL,
                          pass ? " (small: hot set fits the L3s, upper bound)" : "", tps[2] / tps[0], tps[1] > 0 ? tps[2] / tps[1] : 0.0);
             } else {
                 snprintf(line, sizeof line, "SUMMARY ENGINE-1767 %s: one L3 group on this CPU, nothing to pin", q.name);
