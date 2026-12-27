@@ -177,7 +177,7 @@
             if (pool && (pool->l3hot_on || pool->cat.on || exec_bytes_resident.load() + exec_bytes_mapped.load())) {
                 // ENGINE-1873 P9b: the L3 engine paths. bytes_* are counted only with MOE_CACHE_STATS (P6a); hot_* after each change of the hot set
                 j += ",\"l3\":{\"hot\":" + std::to_string(pool->l3hot_on ? 1 : 0) + ",\"nosteal\":" + std::to_string(pool->l3hot_on && pool->l3_nosteal ? 1 : 0) +
-                     ",\"nta\":" + std::to_string(pool->l3_nta ? 1 : 0) + ",\"cat\":" + std::to_string(pool->cat.on ? 1 : 0) +
+                     ",\"nta\":" + std::to_string(pool->l3_pf == 2 ? 1 : 0) + ",\"pf\":" + std::to_string(pool->l3_pf) + ",\"cat\":" + std::to_string(pool->cat.on ? 1 : 0) +
                      ",\"budget\":" + std::to_string(pool->l3budget.total()) + ",\"hot_experts\":" + std::to_string(pool->l3_hot_n.load()) +
                      ",\"hot_bytes\":" + std::to_string(pool->l3_hot_b.load()) + ",\"refreshes\":" + std::to_string(pool->l3_refreshes.load()) +
                      ",\"changes\":" + std::to_string(pool->l3_changes.load()) + ",\"bytes_resident\":" + std::to_string(exec_bytes_resident.load()) +

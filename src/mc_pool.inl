@@ -112,7 +112,7 @@ struct exec_job_t {
     struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
     // ENGINE-1873 P4: lists 0..ng-1 = each group's hot tasks (own threads only), ng..2ng-1 = its shared ones; steal_hot = the guard opened (once per op)
     bool     nosteal = false;
-    bool     nta = false;          // ENGINE-1873 P5: cold rows (task.home < 0) prefetched with PREFETCHNTA instead of T0
+    int      l3pf = 0;             // ENGINE-1873 P5b: 0 = today (T0 2 rows ahead, every row); 1 = cold rows (home < 0) T0 4 rows ahead, hot rows none; 2 = the same with NTA
     int      gthreads[mcccd::MAXG] = {};
     alignas(64) std::atomic<bool> steal_hot{false};
 };
@@ -140,7 +140,8 @@ struct exec_pool_t {
     mcccd::plan_t ccd;                              // DECODE-923: empty unless the CCD split is on (then thread 0 = the caller, thread i = worker i - 1)
     // ENGINE-1873 P3b (MOE_CACHE_L3_HOT, default off): this pool's hot set. Only the caller thread touches it (task build and after each op), never a worker
     bool l3hot_on = false;
-    bool l3_nta = false;                            // ENGINE-1873 P5: MOE_CACHE_L3_NTA=1 (opt-in, AMD only; review F10/F14: unproven on Zen until the 0b mechanism test)
+    int  l3_pf = 0;                                 // ENGINE-1873 P5b: MOE_CACHE_L3_PF=1 (1, x86) / MOE_CACHE_L3_NTA=1 (2, AMD only); opt-in. 0b microbench n1228l3mem (7950X, a
+                                                    // forecast): cold T0 4 ahead / hot none 1.05-1.08 x today, the NTA form 1.05; the hint matters less than the distance
     bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
     mcl3hot::hot_t l3hot;
     mcresctrl::cat_t cat;
@@ -251,8 +252,10 @@ struct exec_pool_t {
                 }
                 const int ne00 = (int) j->ne00;
                 const char * wr = t.w + (size_t) r0 * nb01;
-                const bool nta = j->nta && t.home < 0;     // ENGINE-1873 P5 (MOE_CACHE_L3_NTA): a cold expert's rows are fetched non-temporal, so they do not push the hot set out
-                (void) nta;
+                // ENGINE-1873 P5b: the prefetch of this task's rows (prefetch only: same bytes computed). Hot rows sit in this group's L3 already
+                const int64_t pfd = j->l3pf == 0 ? 2 : t.home >= 0 ? 0 : 4;
+                const bool pfn = j->l3pf == 2;
+                (void) pfd; (void) pfn;
 #ifdef _WIN32
                 wh.task = &t;          // idea D16: the task is the same for every row of the chunk, so it is stored once, the row once per row
 #endif
@@ -264,7 +267,7 @@ struct exec_pool_t {
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { if (nta) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); } }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
 #ifdef _WIN32
                         wh.r = r;
@@ -280,7 +283,7 @@ struct exec_pool_t {
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { if (nta) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); } }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
                         float * outs[EXEC_MAXCOL];
                         for (int k = 0; k < t.ncol; k++) outs[k] = &t.dsts[k][r];
@@ -293,7 +296,7 @@ struct exec_pool_t {
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { if (nta) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); } }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
 #ifdef _WIN32
                         wh.r = r;
@@ -436,7 +439,7 @@ struct exec_pool_t {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
             j->nosteal = l3hot_on && l3_nosteal && ccd.pin_experts && 2 * j->ngroups <= mcccd::MAXG;
-            j->nta = l3hot_on && l3_nta;
+            j->l3pf = l3hot_on ? l3_pf : 0;
             j->steal_hot.store(false, std::memory_order_relaxed);
             if (j->nosteal) {      // ENGINE-1873 P4: hot lists (own threads) and shared lists per group
                 mcccd::pin_tasks_hotcold(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);

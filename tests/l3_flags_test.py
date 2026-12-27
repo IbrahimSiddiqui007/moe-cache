@@ -34,8 +34,10 @@ for v in VARS:
 base = get([])
 check(base == {} and "MOE_CACHE_L3" not in OUT[0] and "--l3-" not in OUT[0], "no flag: no variable and no line (default plan unchanged)")
 check(get(["--l3-hot"]) == {"MOE_CACHE_L3_HOT": "1"} and "--l3-hot: MOE_CACHE_L3_HOT=1" in OUT[0] and "not measured" in OUT[0], "--l3-hot sets MOE_CACHE_L3_HOT=1 with a line")
-check(get(["--l3-hot", "--l3-nta", "--l3-cat", "--large-pages", "--ccd-wa"]) == {v: "1" for v in VARS}, "every flag sets its variable")
+check(get(["--l3-hot", "--l3-nta", "--l3-pf", "--l3-cat", "--large-pages", "--ccd-wa"]) == {v: "1" for v in VARS}, "every flag sets its variable")
 check(get(["--l3-nta"]) == {} and "needs --l3-hot" in OUT[0], "--l3-nta alone is refused (needs the hot set)")
+check(get(["--l3-pf"]) == {} and "--l3-pf not used: it needs --l3-hot" in OUT[0], "--l3-pf alone is refused (needs the hot set)")
+check(get(["--l3-hot", "--l3-pf"]) == {"MOE_CACHE_L3_HOT": "1", "MOE_CACHE_L3_PF": "1"}, "--l3-hot --l3-pf: both set")
 os.environ["MOE_CACHE_L3_HOT"] = "1"
 check(get(["--l3-nta"]) == {"MOE_CACHE_L3_NTA": "1"}, "--l3-nta with your MOE_CACHE_L3_HOT=1: set")
 check(get(["--l3-hot"]) == {} and "MOE_CACHE_L3_HOT=1 (" in OUT[0], "--l3-hot with your MOE_CACHE_L3_HOT=1: not added twice, said")

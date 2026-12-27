@@ -312,15 +312,22 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         s.pool->l3hot.init((int) s.tensors.size(), ne);
                         s.pool->l3hot_on = true;
                         s.pool->l3_nosteal = mcenv::env_flag("MOE_CACHE_L3_NOSTEAL", true);   // ENGINE-1873 P4
-                        if (mcenv::env_flag("MOE_CACHE_L3_NTA", false)) {      // ENGINE-1873 P5: opt-in, AMD only (review F14), x86 only (F12)
+                        // ENGINE-1873 P5b: the hot set's prefetch (opt-in, x86 only, review F12). MOE_CACHE_L3_PF=1: rows of experts outside the hot set prefetched
+                        // 4 rows ahead, hot rows not at all; MOE_CACHE_L3_NTA=1: the same with PREFETCHNTA (AMD only, review F14)
+                        const bool want_nta = mcenv::env_flag("MOE_CACHE_L3_NTA", false), want_pf = mcenv::env_flag("MOE_CACHE_L3_PF", false);
+                        if (want_nta || want_pf) {
 #if defined(__x86_64__) || defined(_M_X64)
-                            const bool amd = __builtin_cpu_is("amd");
+                            const bool x86 = true, amd = __builtin_cpu_is("amd");
 #else
-                            const bool amd = false;
+                            const bool x86 = false, amd = false;
 #endif
-                            s.pool->l3_nta = amd;
-                            fprintf(stderr, "moe-cache: L3 cold-row PREFETCHNTA %s\n", amd ? "on (MOE_CACHE_L3_NTA=1, opt-in, not measured): rows of experts outside the hot set are "
-                                            "prefetched non-temporal" : "not used: MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known)");
+                            s.pool->l3_pf = !x86 ? 0 : want_nta && amd ? 2 : want_pf ? 1 : 0;
+                            fprintf(stderr, "moe-cache: L3 prefetch %s\n",
+                                    s.pool->l3_pf == 2 ? "on (MOE_CACHE_L3_NTA=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead, non-temporal; hot rows not prefetched"
+                                    : s.pool->l3_pf == 1 ? (want_nta ? "on in its T0 form (MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only; MOE_CACHE_L3_PF=1 is set): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched"
+                                                                     : "on (MOE_CACHE_L3_PF=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched")
+                                    : !x86 ? "not used: MOE_CACHE_L3_PF / MOE_CACHE_L3_NTA are for x86 CPUs only"
+                                    : "not used: MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known); MOE_CACHE_L3_PF=1 is the T0 form");
                         }
                         fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
                                         "each, %s%s; %s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),

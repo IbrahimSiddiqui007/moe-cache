@@ -524,7 +524,8 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
 
 # ENGINE-1873 P9a: launcher flag -> plugin variable for the L3 engine paths (all opt-in, not measured; the plugin prints whether each one is used and why not)
 L3_FLAGS = (("l3_hot", "--l3-hot", "MOE_CACHE_L3_HOT", "the L3 hot set: the most-used experts stay on one L3 cache group each"),
-            ("l3_nta", "--l3-nta", "MOE_CACHE_L3_NTA", "cold-row PREFETCHNTA (AMD x86 only; needs --l3-hot)"),
+            ("l3_nta", "--l3-nta", "MOE_CACHE_L3_NTA", "cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x86 only; needs --l3-hot)"),
+            ("l3_pf", "--l3-pf", "MOE_CACHE_L3_PF", "cold rows prefetched 4 ahead, hot rows not (x86; needs --l3-hot)"),
             ("l3_cat", "--l3-cat", "MOE_CACHE_L3_CAT", "an L3 way split through Linux resctrl (needs root)"),
             ("large_pages", "--large-pages", "MOE_CACHE_LARGE_PAGES", "large pages for the expert cache (Linux transparent huge pages)"),
             ("ccd_wa", "--ccd-wa", "MOE_CACHE_CCD_WA", "the weight / attention CCD split: the expert executor on the L3 groups outside llama.cpp's -C / -Cr mask"))
@@ -547,8 +548,8 @@ def l3_engine_env(a, env, environ=None, stock=False):
             if exact:
                 say(f"moe-cache: --exact: {flag} not used ({what}; opt-in and not measured, --exact keeps the plain path)")
                 continue
-            if dest == "l3_nta" and not hot:
-                say(f"moe-cache: {flag} not used: it needs --l3-hot (the plugin fetches only the rows of experts outside the hot set non-temporal)", err=True)
+            if dest in ("l3_nta", "l3_pf") and not hot:
+                say(f"moe-cache: {flag} not used: it needs --l3-hot (it changes how the rows of experts outside the hot set are prefetched)", err=True)
                 continue
             if user is not None and user.strip() != "1":
                 say(f"moe-cache: {flag}: your {var}={user!r} is kept (the flag would set 1)")
