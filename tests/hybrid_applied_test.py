@@ -78,7 +78,7 @@ check("if skip is not None and hybrid_only_skip(a, extra, skip):" in _fsrc and "
       "the floor no longer skips --hybrid before the plan: a quiet first plan decides (bank applied = the old skip; not applied = made again under the floor)")
 _k = _fsrc.index("def _floor_plan_checked(")
 check(_fsrc.index("a.floor_active = a0.floor_active = True", _k) > _k and _fsrc.index("if skip is not None and hybrid_only_skip(") < _k
-      and "floor_active" not in _fsrc[_fsrc.index("if skip is not None and hybrid_only_skip("):_fsrc.index("def hybrid_only_skip(")],
+      and "floor_active" not in _fsrc[_fsrc.index("if skip is not None and hybrid_only_skip("):_k],
       "critic a79f1645 F3: the bank-applied plan is made without floor_active (the nearly-fits rule sees no floor there, as before)")
 check("--hybrid NOT applied to this start (" in _fsrc and "held to the floor like any other" in _fsrc, "a plan whose --hybrid was not applied says so after the floor line, next to the command")
 _s3 = open(os.path.join(HERE, "bin", "mcinc_stages3.py")).read()

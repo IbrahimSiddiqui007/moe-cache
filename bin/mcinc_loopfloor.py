@@ -340,17 +340,6 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
     return _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet)
 
 
-def hybrid_only_skip(a, extra, skip):
-    """LAUNCHER-1866 critic a79f1645 F1/F2: True when the floor's skip is the --hybrid one and nothing else would skip it: --no-floor, --multi-gpu, --gpu-cache and
-    the rest keep their own skip (the options are judged again with --hybrid left out)."""
-    if not getattr(a, "hybrid", False) or not skip[0].startswith("not checked: you asked for --hybrid"):
-        return False
-    import copy
-    b = copy.copy(a)
-    b.hybrid = False
-    return floor_skip_why(b, extra) is None
-
-
 def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
     """_floor_plan's checking path (the floor applies)."""
     import copy

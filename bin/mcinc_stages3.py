@@ -768,6 +768,17 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
     return ncmoe
 
 
+def hybrid_only_skip(a, extra, skip):
+    """LAUNCHER-1866 critic a79f1645 F1/F2: True when the floor's skip is the --hybrid one and nothing else would skip it: --no-floor, --multi-gpu, --gpu-cache and
+    the rest keep their own skip (the options are judged again with --hybrid left out)."""
+    if not getattr(a, "hybrid", False) or not skip[0].startswith("not checked: you asked for --hybrid"):
+        return False
+    import copy
+    b = copy.copy(a)
+    b.hybrid = False
+    return floor_skip_why(b, extra) is None
+
+
 hybrid_not_applied_loop = ("this is a looped model, and the launcher's looped-model rule placed the experts with an -ot rule (the loop layers' experts kept on the GPU, "
                            "since each is read several times per token), while the GPU bank is built only for a plan that puts every expert on the CPU side; "
                            "--hybrid --n-cpu-moe 999 asks for that plan (the bank on a looped model is not tested, and every expert on the CPU side ran this model "
