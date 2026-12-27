@@ -93,8 +93,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(got.startswith("PlanError") and "does not look like a MoE" in got, "LAUNCHER-732: planner on a dense header (no expert_count): PlanError 'not a MoE', not TypeError (" + got[:40] + ")")
     import gguf_plan as gp                  # LAUNCHER-732 lever (a): FFN weights in RAM for a dense model bigger than the GPU
     big, small = 64 * GIB, 0.85 * GIB
+    TIED = 2048 * 32000 * 2      # LAUNCHER-1067: this header has no output.weight, so its token_embd copy is the GPU output layer and is counted on the GPU
     r_fit = gp.dense_ffn_split(dense, 8192, big)
-    r_some = gp.dense_ffn_split(dense, 8192, 1.20 * GIB, margin_gib=0.0)
+    r_some = gp.dense_ffn_split(dense, 8192, 1.20 * GIB + TIED, margin_gib=0.0)
     r_none = gp.dense_ffn_split(dense, 8192, small, margin_gib=0.0)
     check(r_fit and r_fit["fits_all"] and r_fit["n_off"] == 0, "dense_ffn_split: model fits the GPU -> nothing moved")
     check(r_some and r_some["n_off"] and r_some["first_layer"] + r_some["n_off"] == r_some["n_layers"], "dense_ffn_split: too big -> the FFN of the LAST layers goes to RAM (%s)" % str(r_some and (r_some["first_layer"], r_some["n_off"])))
@@ -108,11 +109,11 @@ with tempfile.TemporaryDirectory() as tmp:
     A = types.SimpleNamespace(vram=None, gpu_margin=None, no_ffn_ram=False)
     import contextlib, io as _io
     with contextlib.redirect_stdout(_io.StringIO()):
-        ot = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB), [])
+        ot = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB + TIED), [])
         mc.MMPROJ_VRAM_HEADROOM = int(0.02 * GIB)
-        ot_mm = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB), [], mm_bytes=int(0.05 * GIB))
-        ot_user = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB), ["-ot", "x"])
-        ot_off = mc.dense_ffn_override(types.SimpleNamespace(vram=None, gpu_margin=None, no_ffn_ram=True), dense, 8192, False, None, GpuMachine(1.5 * GIB), [])
+        ot_mm = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB + TIED), [], mm_bytes=int(0.05 * GIB))
+        ot_user = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(1.5 * GIB + TIED), ["-ot", "x"])
+        ot_off = mc.dense_ffn_override(types.SimpleNamespace(vram=None, gpu_margin=None, no_ffn_ram=True), dense, 8192, False, None, GpuMachine(1.5 * GIB + TIED), [])
         ot_big = mc.dense_ffn_override(A, dense, 8192, False, None, GpuMachine(64 * GIB), [])
     check(bool(ot) and ot.startswith("blk\\.(") and ot.endswith("\\.weight=CPU"), "dense_ffn_override: too big for the GPU -> an -ot text for the last layers")
     check(bool(ot_mm) and len(ot_mm) > len(ot), "dense_ffn_override: a vision projector takes GPU memory -> more FFN layers in RAM")
