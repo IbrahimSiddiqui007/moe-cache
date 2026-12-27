@@ -206,13 +206,28 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
 #else
         setenv("GGML_K_AVX512", MODES[m], 1);
 #endif
+#if defined(RTLD_DEEPBIND)
+        // the copy must call its own vec_dot: without DEEPBIND the ELF loader binds its symbols to the library loaded first (RTLD_GLOBAL above)
+        h[m] = dlopen(copies[m].c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+#else
         h[m] = dlopen(copies[m].c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
         if (!h[m]) { printf("k512: cannot load the copy %s: NO\n", copies[m].c_str()); return 1; }
         auto ci = (void (*)()) dlsym(h[m], "ggml_cpu_init");
         if (ci) ci();
         tr[m] = (const traits_cpu * (*)(int)) dlsym(h[m], "ggml_get_type_traits_cpu");
         st[m] = (int (*)(int)) dlsym(h[m], "ggml_cpu_k512_state");
         if (!tr[m] || !st[m]) { printf("k512: the copy %s lacks its symbols: NO\n", copies[m].c_str()); return 1; }
+        // each copy reads GGML_K_AVX512 at its first call per type: make that call now, while this copy's value is set
+        for (int ty : { 23, 12, 14, 39 }) {
+            const traits_cpu * t = tr[m](ty);
+            const traits_cpu * ta = tr[m](t->vec_dot_type);
+            std::vector<float> f(256, 0.5f);
+            std::vector<uint8_t> wq(1024, 0), aq(1024, 0);
+            ta->from_float(f.data(), aq.data(), 256);
+            float v = 0;
+            t->vec_dot(256, &v, 0, wq.data(), 0, aq.data(), 0, 1);
+        }
     }
     const k512_type_t types[] = {
         { "iq4_xs", 23, 0, 0, 1, 256, 136 }, { "q4_K", 12, 1, 0, 2, 256, 144 }, { "q6_K", 14, 2, 208, 1, 256, 210 }, { "mxfp4", 39, 3, -1, 0, 32, 17 },
@@ -265,7 +280,10 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
                         float out[3];
                         for (int m = 0; m < 3; m++) tr[m](ty.type)->vec_dot((int) n, &out[m], 0, row, 0, a.data(), 0, 1);
                         cmp++;
-                        for (int m = 1; m < 3; m++) if (memcmp(&out[0], &out[m], 4) != 0) bad[m]++;
+                        for (int m = 1; m < 3; m++) if (memcmp(&out[0], &out[m], 4) != 0) {
+                            if (bad[m]++ < 3) printf("k512 %-6s %s mismatch: n=%lld pass %d row %lld: avx2 %.9g (%08x) vs %.9g (%08x)\n", ty.name, KN[m], (long long) n, pass, (long long) r,
+                                                     out[0], *(const uint32_t *) &out[0], out[m], *(const uint32_t *) &out[m]);
+                        }
                     }
                 }
             }
