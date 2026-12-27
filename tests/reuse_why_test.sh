@@ -53,6 +53,7 @@ int main() {
     r.n_prefix = 1200; r.n_past = 1200; r.used_before = true;
     has(r, "1200 of 5000 tokens reused", "cap: numbers");
     has(r, "; reuse stops at token 1200: a child request starts from the prefix it shares with its parent", "cap: named with its position");
+    has(r, "likely reason: the cached prompt matches the new one up to token 4000; reuse stops", "cap with the whole cache matching: not called new tokens at the end");
     r.cap = nullptr; r.n_cap = 4000; r.n_prefix = 4000; r.n_past = 4000;
     hasnt(r, "reuse stops", "no cap: no cap text");
     // chunks shifted past the first difference are named
@@ -113,6 +114,8 @@ grep -q '^+ *reuse_why.n_lcp = n_past;' "$P" || fail "0117: the first differing 
 grep -q '^+ *reuse_why.ckpt_failed = true;' "$P" || fail "0117: a failed checkpoint load is recorded"
 grep -q '^+ *reuse_why.n_cap = n_past;' "$P" || fail "0117: n_past after the child, decision and aLoRA caps is recorded"
 [ "$(grep -c '^+ *reuse_why.cap = "' "$P")" = 3 ] || fail "0117: each of the three caps names itself"
+# a cap is named only when its own min lowered n_past (two caps: the binding one, not the last one checked)
+[ "$(grep -cE '^\+ *if \(n_past < np_(shared|dec|alora)\) \{' "$P")" = 3 ] || fail "0117: each cap is named only when it lowered n_past"
 grep -q '^+ *reuse_why.n_shift = n_past - reuse_why.n_cap;' "$P" || fail "0117: tokens reused by chunk shifting are recorded"
 # every place that drops a slot's cache names why (stock: prompt_clear() with no reason)
 grep -q '^+    void prompt_clear(const char \* why = "cleared") {' "$P" || fail "0117: prompt_clear takes the reason"
