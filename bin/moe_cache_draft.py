@@ -496,8 +496,8 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
     if want or agent:
         return True, (f"moe-cache: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(_mc.MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {_mc.MTP_GAIN}){'' if want else '; the per-machine rule after the GPU plan keeps it or takes it off; --no-mtp turns it off'}")
-    return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build): this model has an MTP head; --mtp turns it on for "
-                   f"faster decode ({_mc.MTP_GAIN}; the output can differ slightly for some models)")
+    return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build: held since 2026-12-28 because greedy answers with MTP on changed more than "
+                   f"they should, and one got stuck, while we fix it): this model has an MTP head; --mtp turns it on for faster decode ({_mc.MTP_GAIN}; the output can differ)")
 
 
 _HEAD_WORDS = ("draft", "head", "nextn", "mtp")
