@@ -106,6 +106,15 @@ dg3 = os.path.join(TMP, "igpu_one")
 said, st = watch(dg3, 12392.7, [l.replace("Vulkan0", "Vulkan1") for l in BUF6], real_room=state())
 check(any("GPU spill at load" in x for x in said), f"one GPU device holds every buffer (device not stashed): it is judged as the card ({said[:1]})")
 
+print("critic F2: one clean start with extra GPU memory at load does not raise the overhead and hide a later spill")
+df2 = os.path.join(TMP, "inflated")
+for held in (12636.8, 12636.8, 12417.1 + 480):                       # two clean +220 starts, then one with +480 (an allocation at load)
+    watch(df2, held, BUF7)
+check(abs(rr.demand_overhead(df2, DEV) - 219.7) < 0.2, f"the overhead is the median of the recent clean starts, not the highest ({rr.demand_overhead(df2, DEV)})")
+said, st = watch(df2, 12679.1 + 219.7 - 529.06, BUF6)                   # a later start whose 529 MiB compute buffer went to shared memory
+check(any("GPU spill at load" in x for x in said), f"the later 529 MiB spill is still caught ({said[:1]})")
+check(not rr.demand_overhead_learn(df2, DEV, 600), "a +600 MiB gap is outside the kept band (a rule of ours): not learned")
+
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")
 said, st = watch(d1, 12392.7, ["load_tensors: offloaded 41/41 layers to GPU"])
@@ -122,7 +131,7 @@ check(said == [NOT_JUDGED] and dem(d1) == {}, "no dedicated reading: not judged 
 print("the clean start (7 CPU expert layers): silent, the +220 MiB driver overhead learned, an ok record")
 d2 = os.path.join(TMP, "clean")
 said, st = watch(d2, 12636.8, BUF7)
-check(said == [] and dem(d2).get("overhead_mib") == 219.7 and dem(d2).get("ok", {}).get("demand") == 12417 and dem(d2).get("config") == CFG
+check(said == [] and rr.demand_overhead(d2, DEV) == 219.7 and dem(d2).get("ok", {}).get("demand") == 12417 and dem(d2).get("config") == CFG
       and abs(st.get("demand_mib", 0) - 12417.1) < 0.01 and abs(st.get("demand_layer_mib", 0) - LAY) < 0.01 and "bad" not in dem(d2),
       f"clean: no line, overhead 219.7 learned, the ok record at the buffers' ask, the figures stashed for the run side ({dem(d2).get('ok')})")
 
@@ -158,7 +167,7 @@ BUFF = ["load_tensors: offloaded 41/41 layers to GPU",
         "llama_memory_recurrent:    Vulkan0 RS buffer size =   251.25 MiB",
         "sched_reserve:    Vulkan0 compute buffer size =  1562.01 MiB"]
 said, st = watch(d5, 14320.75, BUFF)
-check(said == [] and dem(d5).get("ok", {}).get("demand") == 14294 and dem(d5).get("overhead_mib") == 27.0 and "bad" not in dem(d5),
+check(said == [] and dem(d5).get("ok", {}).get("demand") == 14294 and rr.demand_overhead(d5, DEV) == 27.0 and "bad" not in dem(d5),
       "clean at another size: silent, the ok record and the small overhead learned")
 
 

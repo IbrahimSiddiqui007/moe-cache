@@ -346,6 +346,9 @@ def real_room_stage(a, g, machine, extra=None):
                 say(demand_txt)          # the guard floor kept today's room; the line says so
             return
         if why_demand:
+            # critic F6: the pre-load room line (what the desktop holds) is still said, then the demand line that lowers it
+            say(f"moe-cache: GPU room: the card's room before learning is {(REAL_ROOM.get('room_mib') or room) / 1024:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+                f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth)")
             say(demand_txt)             # the learned demand bracket's own line (it names today's room, the one the plan would otherwise take)
             return
         # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent

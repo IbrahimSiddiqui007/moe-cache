@@ -16,9 +16,9 @@ SERVER_DEFAULT_NP = 4        # llama-server's slots when -np is not given (or -1
 MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
 DEMAND_FLOOR_MIB = 1024     # the learned demand room never cuts under today's room by more than two expert layers plus this; a rule of ours, not a measurement (so it is not in OUR_PC_CONSTANTS)
-DEMAND_REPROBE_CLEAN_N = 3  # after this many clean starts at the learned target, one re-probe half an expert layer higher; a rule of ours, not a measurement
+DEMAND_OVERHEAD_N = 5       # the driver overhead is the median of this many recent clean starts (one inflated start does not move it); a rule of ours, not a measurement
 DEMAND_OVERHEAD_MIN_MIB = -128   # LAUNCHER-1839 part 1 (rules of ours, not measurements, so they are not in OUR_PC_CONSTANTS): a clean start's (held - buffers) is kept as this
-DEMAND_OVERHEAD_MAX_MIB = 1024   # card's driver overhead only inside this range: below it the reading is noise around a start that paged a little, above it something else had
+DEMAND_OVERHEAD_MAX_MIB = 512    # card's driver overhead only inside this range: below it the reading is noise around a start that paged a little, above it something else had
                                  # allocated on the card by then (the plugin's per-prompt block, a draft): neither describes the driver
 
 # LAUNCHER-1154 (R19): every constant above comes from our test PC (Windows, AMD RX 9070 XT, one machine), not from the user's machine; the plan and `moe_cache.py room` say so where they use one.
@@ -263,8 +263,9 @@ def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib
     plan (the launcher stashes it in REAL_ROOM["demand_config"] at the room stage; the final command's own -ub can differ after the tuner trimmed, and both
     sides must use the same tuple, so take the stash, not the command line).
     A paging record keeps the LOWEST-demand one as "bad" (a higher-demand paging start does not loosen it) and drops an "ok" that is not under it; a clean
-    record becomes "ok" only under bad.demand. One entry per GPU: another config replaces it whole. Three clean starts at the learned target arm one
-    re-probe (demand_room adds half a layer; the next record learned here consumes it and the count restarts). The store is re-read right before the
+    record becomes "ok" only under bad.demand. One entry per GPU: another config replaces it whole. The paging record ages by its own time (30 days, ROOM_KEEP_S):
+    then it is forgotten and the next start plans at the full room again, the only way the card's limit is re-tried (critic F1: a half-layer re-probe did
+    not change the plan). The store is re-read right before the
     write (the caller may call twice in one start). True when the store changed."""
     if not enabled() or demand_mib is None or not config:
         return False
@@ -280,7 +281,7 @@ def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib
         dem = dict(old_dem)
         if list(dem.get("config") or []) != list(config):
             dem = {"config": list(config)}             # another config does not reuse the bracket: it is replaced
-            dem.update({k: old_dem[k] for k in ("overhead_mib", "overhead_t") if k in old_dem})     # the driver overhead (part 1, demand_overhead) is this card's, not this plan shape's: it stays
+            dem.update({k: old_dem[k] for k in ("overhead_mib", "overhead_t", "overhead_recent") if k in old_dem})     # the driver overhead (part 1, demand_overhead) is this card's, not this plan shape's: it stays
         bad = dem.get("bad") or {}
         if spilled_mib > 0:
             rec = {"room": round(room_mib), "demand": round(demand_mib), "layer": round(layer_mib), "spilled": round(spilled_mib), "t": now}
@@ -291,13 +292,10 @@ def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib
                 ok = dem.get("ok") or {}
                 if ok and float(ok.get("demand", 0.0)) >= demand_mib:
                     dem.pop("ok", None)               # the clean bracket must stay under the bad record
-            dem["clean_n"] = 0                        # a paging start re-learns the target: the clean count restarts
         else:
             ok = dem.get("ok") or {}
             if demand_mib < float(bad.get("demand", float("inf"))) and demand_mib > float(ok.get("demand", -1.0)):
                 dem["ok"] = {"room": round(room_mib), "demand": round(demand_mib), "t": now}      # the highest-demand clean record under bad.demand
-            n = int(dem.get("clean_n") or 0)
-            dem["clean_n"] = 0 if n >= DEMAND_REPROBE_CLEAN_N else n + 1     # the count restarts once the re-probe it armed has run (paging restarts it too)
         dem["t"] = now
         d["demand"] = dem
         st[device] = d
@@ -307,40 +305,43 @@ def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib
 
 
 def demand_overhead(cache_dir, device, now=None):
-    """The driver overhead (MiB) learned for this GPU, or None (never learned, older than ROOM_KEEP_S, unreadable). LAUNCHER-1839 part 1: a clean start holds a little more
+    """The driver overhead (MiB) learned for this GPU, or None (no clean start in the last ROOM_KEEP_S, unreadable). LAUNCHER-1839 part 1: a clean start holds a little more
     than its buffers (on our test PC +220 MiB, the driver's own memory), so the load-time judgment adds this to what a start asks before comparing it with what the server
-    got. Per GPU, not per plan shape: it lives in the device's demand entry beside the bracket and survives another config's records."""
+    got. The median of the last DEMAND_OVERHEAD_N clean starts (critic F2: one start with extra GPU memory at load must not raise it and hide a later spill). Per GPU,
+    not per plan shape: it lives in the device's demand entry beside the bracket and survives another config's records."""
     try:
+        now = float(now or time.time())
         dem = (_read_json(_store_file(cache_dir)).get(device) or {}).get("demand") or {}
-        age = (now or time.time()) - float(dem.get("overhead_t", 0))
-        return float(dem["overhead_mib"]) if dem.get("overhead_mib") is not None and 0 <= age <= ROOM_KEEP_S else None
+        gaps = sorted(float(g) for g, t in (dem.get("overhead_recent") or []) if 0 <= now - float(t) <= ROOM_KEEP_S)
+        if not gaps:
+            return None
+        n = len(gaps)
+        return gaps[n // 2] if n % 2 else (gaps[n // 2 - 1] + gaps[n // 2]) / 2.0
     except (TypeError, ValueError):
         return None
 
 
 def demand_overhead_learn(cache_dir, device, gap_mib, now=None):
-    """One clean start's (held - buffers): kept only inside [DEMAND_OVERHEAD_MIN_MIB, DEMAND_OVERHEAD_MAX_MIB], as the highest of the last ROOM_KEEP_S days -- the figure
-    keeps the time of the clean start that set it, so it ages out 30 days after that start even while later clean starts keep coming. Re-read right before the write, like
-    demand_learn (both are called for the same reading). True when the store changed."""
+    """One clean start's (held - buffers): kept only inside [DEMAND_OVERHEAD_MIN_MIB, DEMAND_OVERHEAD_MAX_MIB] (rules of ours), appended to the device's last
+    DEMAND_OVERHEAD_N clean gaps (each with its time, so it ages out after ROOM_KEEP_S). Re-read right before the write, like demand_learn (both are called for the same
+    reading). True when the store changed."""
     if not enabled():
         return False
     try:
         gap_mib, now = float(gap_mib), float(now or time.time())
         if not (DEMAND_OVERHEAD_MIN_MIB <= gap_mib <= DEMAND_OVERHEAD_MAX_MIB):
             return False
-        old = demand_overhead(cache_dir, device, now=now)
-        if old is not None and old >= gap_mib:
-            return False                      # a smaller clean gap neither lowers the learned figure nor refreshes its age
         st = _read_json(_store_file(cache_dir))       # re-read right before the write: the bracket's own demand_learn may have written a moment ago
         d = st.get(device) or {}
         dem = dict(d.get("demand") or {})
-        dem["overhead_mib"], dem["overhead_t"] = round(gap_mib, 1), now
+        recent = [[float(g), float(t)] for g, t in (dem.get("overhead_recent") or []) if 0 <= now - float(t) <= ROOM_KEEP_S]
+        dem["overhead_recent"] = (recent + [[round(gap_mib, 1), now]])[-DEMAND_OVERHEAD_N:]
+        dem.pop("overhead_mib", None); dem.pop("overhead_t", None)
         d["demand"] = dem
         st[device] = d
         return _write_json(_store_file(cache_dir), st)
     except (TypeError, ValueError):
         return False
-
 
 def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
     """(room MiB, the start line) a start of this plan shape should plan with, or None. Used only when enabled() is on, the record is under ROOM_KEEP_S old,
@@ -356,7 +357,7 @@ def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
     bad = dem.get("bad") or {}
     try:
         now = float(now or time.time())
-        if not bad or now - float(dem.get("t", 0)) > ROOM_KEEP_S:
+        if not bad or now - float(bad.get("t", 0)) > ROOM_KEEP_S:      # the paging record ages by its own time: clean starts do not keep it alive
             return None
         bd, bl, br = float(bad["demand"]), float(bad["layer"]), float(bad["room"])
         if not (bd > 0 and bl > 0 and br > 0):
@@ -366,8 +367,6 @@ def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
         ok = dem.get("ok") or {}
         okd = float(ok["demand"]) if ok.get("demand") is not None and float(ok["demand"]) < bd else None
         target = bd - bl if okd is None else (okd if bd - okd <= bl else (okd + bd) / 2.0)
-        if int(dem.get("clean_n") or 0) >= DEMAND_REPROBE_CLEAN_N:
-            target += bl / 2.0                         # three clean starts at the learned target: one re-probe, half an expert layer higher
         new_room = br - (bd - target)
         if new_room >= float(room_mib):
             return None                                # today's room is already at or under it: nothing changes, nothing is said
@@ -381,8 +380,8 @@ def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
                                       f"the room that deep): planning with today's {float(room_mib) / 1024:.2f} GiB (MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
         return int(new_room), (f"moe-cache: GPU room: planning with {new_room / 1024:.2f} GiB, not {float(room_mib) / 1024:.2f} GiB: an earlier start on this card "
                                f"(same model, context and KV) moved {z} MiB of llama-server's memory into shared system memory, which slows it; planning for "
-                               f"{target:.0f} MiB of GPU memory, {where} (learned {age} ago; our rule: a layer under it, re-tried higher after "
-                               f"{DEMAND_REPROBE_CLEAN_N} clean starts; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+                               f"{target:.0f} MiB of GPU memory, {where} (learned {age} ago; our rule: a layer under it, forgotten 30 days after that "
+                               f"start, which then runs once at the full room again; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
     except (TypeError, ValueError):
         return None
 

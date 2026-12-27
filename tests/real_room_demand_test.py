@@ -50,7 +50,7 @@ check(r3 is not None and r3[0] == 13725 and "planning for 12693 MiB" in r3[1],
 # --- bad is the lowest-demand paging record; ok stays under it ---
 check(rr.demand_learn(d, DEV, 13791, 12800, 900, 280, 1127, CFG, now=T0 + 10800) is True, "a paging start at a lower demand is learned")
 st = rr._read_json(rr._store_file(d))[DEV]["demand"]
-check(st["bad"]["demand"] == 12800 and st["ok"]["demand"] == 12693 and st["clean_n"] == 0, "a lower-demand paging start narrows bad, the clean record under it stays, the clean count restarts")
+check(st["bad"]["demand"] == 12800 and st["ok"]["demand"] == 12693, "a lower-demand paging start narrows bad, the clean record under it stays")
 r4 = rr.demand_room(d, DEV, 13993, 1127, CFG, now=T0 + 10860)
 check(r4 is not None and r4[0] == 13791 - (12800 - 12693), f"the narrowed bracket plans against the new bad record's own room (room {13791 - (12800 - 12693)}): {r4 and r4[0]}")
 check(rr.demand_learn(d, DEV, 13998, 13100, 500, 280, 1127, CFG, now=T0 + 14400) is True, "a paging start at a higher demand is learned too")
@@ -74,15 +74,18 @@ check(rr.demand_learn(d, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Othe
 dov = os.path.join(TMP, "overhead")
 check(rr.demand_overhead(dov, DEV, now=T0) is None, "overhead: nothing learned -> None")
 check(rr.demand_overhead_learn(dov, DEV, 219.7, now=T0) is True and rr.demand_overhead(dov, DEV, now=T0 + 60) == 219.7, "overhead: a clean start's +219.7 MiB is kept and read back")
-check(rr.demand_overhead_learn(dov, DEV, 50.0, now=T0 + 3600) is False and rr.demand_overhead(dov, DEV, now=T0 + 3600) == 219.7,
-      "overhead: a smaller clean gap neither lowers the figure nor refreshes its age")
-check(rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7200) is True and rr.demand_overhead(dov, DEV, now=T0 + 7260) == 300.0, "overhead: a higher clean gap becomes the figure")
-check(rr.demand_overhead(dov, DEV, now=T0 + 7200 + rr.ROOM_KEEP_S + 5) is None, "overhead: 30 days after the clean start that set it, it is gone")
-check(rr.demand_overhead_learn(dov, DEV, 2000.0, now=T0 + 10800) is False, "overhead: above 1024 MiB (a rule of ours): not kept")
+check(rr.demand_overhead_learn(dov, DEV, 50.0, now=T0 + 3600) is True and rr.demand_overhead(dov, DEV, now=T0 + 3600) == (219.7 + 50.0) / 2,
+      "overhead: the median of the recent clean starts (two: their middle)")
+check(rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7200) is True and rr.demand_overhead(dov, DEV, now=T0 + 7260) == 219.7, "overhead: three clean starts: the middle one")
+for k in range(4):
+    rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7300 + k)
+check(rr.demand_overhead(dov, DEV, now=T0 + 7400) == 300.0, "overhead: only the last 5 clean starts count")
+check(rr.demand_overhead(dov, DEV, now=T0 + 7303 + rr.ROOM_KEEP_S + 5) is None, "overhead: 30 days after the last clean start it is gone")
+check(rr.demand_overhead_learn(dov, DEV, 600.0, now=T0 + 10800) is False, "overhead: above 512 MiB (a rule of ours): not kept")
 dov2 = os.path.join(TMP, "overhead_edges")
 check(rr.demand_overhead_learn(dov2, "GPU O1", -200.0, now=T0) is False, "overhead: under -128 MiB (a rule of ours): not kept")
-check(rr.demand_overhead_learn(dov2, "GPU O2", -128.0, now=T0) is True and rr.demand_overhead_learn(dov2, "GPU O2", 1024.0, now=T0 + 60) is True
-      and rr.demand_overhead(dov2, "GPU O2", now=T0 + 120) == 1024.0 and rr.demand_overhead(dov2, "GPU O1", now=T0 + 120) is None,
+check(rr.demand_overhead_learn(dov2, "GPU O2", -128.0, now=T0) is True and rr.demand_overhead_learn(dov2, "GPU O2", 512.0, now=T0 + 60) is True
+      and rr.demand_overhead(dov2, "GPU O2", now=T0 + 120) == 192.0 and rr.demand_overhead(dov2, "GPU O1", now=T0 + 120) is None,
       "overhead: the range's ends are kept, and the figure is per GPU")
 check(rr.demand_learn(dov, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Other-27B-Q4_K_M.gguf", 65536, "f16", "f16", 2048), now=T0 + 14400) is True
       and rr._read_json(rr._store_file(dov))[DEV]["demand"]["bad"]["demand"] == 9500 and rr.demand_overhead(dov, DEV, now=T0 + 14460) == 300.0,
@@ -99,31 +102,14 @@ check(g1 is not None and g1[0] == 15500 and "guard floor" in g1[1] and "planning
       f"under today's room minus two expert layers minus 1024 MiB: today's room is kept and the line says so: {g1}")
 check(rr.demand_room(dg, DEV, 13000, 1127, CFG, now=T0 + 60) is None, "the learned room above today's room: capped silently (a record never raises the room)")
 
-# --- the re-probe: after 3 clean starts, half a layer higher once; a paging re-probe narrows bad ---
-dp = os.path.join(TMP, "reprobe")
-rr.demand_learn(dp, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
-for i in range(3):
-    rr.demand_learn(dp, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 3600 * (i + 1))
-p1 = rr.demand_room(dp, DEV, 13993, 1127, CFG, now=T0 + 4 * 3600)
-check(p1 is not None and p1[0] == 13865 and "planning for 12833 MiB" in p1[1], f"3 clean starts at the learned target: one re-probe, half a layer higher (target 12833, room 13865): {p1}")
-rr.demand_learn(dp, DEV, 13865, 12833, 700, 280, 1127, CFG, now=T0 + 5 * 3600)       # the re-probe start paged
-stp = rr._read_json(rr._store_file(dp))[DEV]["demand"]
-p2 = rr.demand_room(dp, DEV, 13993, 1127, CFG, now=T0 + 5 * 3600 + 60)
-check(stp["bad"]["demand"] == 12833 and stp["clean_n"] == 0 and p2 is not None and p2[0] == round(13865 - (12833 - (12420 + 12833) / 2.0)),
-      f"a paging re-probe narrows bad (its own room and demand become the record) and the clean count restarts: {p2}")
-p3 = rr.demand_room(dp, DEV, 13993, 1127, CFG, now=T0 + 5 * 3600 + 120)
-check(p3 is not None and p3[0] == p2[0], "after the re-probe's outcome the half-layer step is spent: the plan no longer re-probes")
-
-# --- a clean re-probe moves ok up and re-arms the count ---
-dc = os.path.join(TMP, "reprobe_clean")
-rr.demand_learn(dc, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
-for i in range(3):
-    rr.demand_learn(dc, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 3600 * (i + 1))
-c1 = rr.demand_room(dc, DEV, 13993, 1127, CFG, now=T0 + 4 * 3600)
-rr.demand_learn(dc, DEV, c1[0], 12833, 0, 280, 1127, CFG, now=T0 + 5 * 3600)         # the re-probe start ran clean at its target
-c2 = rr.demand_room(dc, DEV, 13993, 1127, CFG, now=T0 + 5 * 3600 + 60)
-check(rr._read_json(rr._store_file(dc))[DEV]["demand"]["ok"]["demand"] == 12833 and c2 is not None and c2[0] == 13998 - (12966 - 12833),
-      f"a clean re-probe raises ok to its own demand and the count restarts (no step while it rebuilds): {c2}")
+# --- critic F1: the paging record ages by its own time; clean starts do not keep it alive ---
+dx = os.path.join(TMP, "expiry")
+rr.demand_learn(dx, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
+for i in range(40):
+    rr.demand_learn(dx, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 86400 * (i + 1))      # a clean start every day for 40 days
+check(rr.demand_room(dx, DEV, 13993, 1127, CFG, now=T0 + 29 * 86400) is not None, "day 29: the paging record is still used")
+check(rr.demand_room(dx, DEV, 13993, 1127, CFG, now=T0 + 31 * 86400) is None,
+      "day 31: the paging record is forgotten although clean starts kept coming (it ages by its own time; the next start plans at the full room)")
 
 # --- the off flags ---
 dof = os.path.join(TMP, "off")
@@ -182,10 +168,10 @@ check(abs(a0.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len([x for x in 
 rr.demand_learn(dw, DEV, 12700, 12600, 1100, 280, 2400, rr.demand_config(MDL, 8192, "f16", "f16", 512))
 a1, s1 = stage(dw)
 rline = [x for x in s1 if "GPU room" in x]
-check(abs(a1.room_gib - 12420 / 1024) < 0.01 and rline == [x for x in s1 if "an earlier start" in x]
-      and "planning with 12.13 GiB, not 12.40 GiB" in rline[0] and "planning for 12320 MiB" in rline[0] and not a1.room_fresh
+check(abs(a1.room_gib - 12420 / 1024) < 0.01 and len(rline) == 2 and "the card's room before learning is 12.40 GiB" in rline[0] and "the desktop and other programs hold" in rline[0]
+      and "an earlier start" in rline[1] and "planning with 12.13 GiB, not 12.40 GiB" in rline[1] and "planning for 12320 MiB" in rline[1] and not a1.room_fresh
       and mc.REAL_ROOM.get("room_mib") == 12700 and mc.REAL_ROOM.get("demand_room_mib") == 12420,
-      f"a stored record: the room is the bracket's (12.13 GiB), one line, and the watcher keeps the pre-load room: {[x[:90] for x in rline]}")
+      f"a stored record: the room is the bracket's (12.13 GiB), the pre-load room line then the demand line (critic F6), and the watcher keeps the pre-load room: {[x[:90] for x in rline]}")
 a2, s2 = stage(dw, learn_room="0")
 check(abs(a2.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not any("an earlier start" in x for x in s2), "MOE_CACHE_LEARN_ROOM=0: the record is ignored, the pre-load room stays")
 dwg = os.path.join(TMP, "wire_guard")
