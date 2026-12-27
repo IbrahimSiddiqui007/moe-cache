@@ -3454,6 +3454,29 @@ def gpu_cache_no_size_text(gcache, tuned, static):
             f"(experts of {static} layers stay on the CPU side)")
 
 
+def gpu_cache_room_check(gcmib, tuned):
+    """LAUNCHER-1844: a numeric --gpu-cache against the GPU room the tuner planned with (tuned["cache_room_mib"]: the card's free memory after the rest of the model, the KV
+    cache, the compute buffer, the reserve, the long-prompt block on the plugin path and, with MTP, the draft's own compute buffer that a cache needs; every expert on the CPU
+    side; the same room an auto cache is sized from; room_mib for a plan from before that key). A bigger cache is cut to the room; a room under 512 MiB refuses the cache
+    (the caller then uses the planner's static GPU layers). No room figure (no tuner ran, or no GPU memory information): the size stands and a line says it was not checked.
+    --multi-gpu does not split a --gpu-cache plan (multi_gpu_apply: "the one-card plan stands"), so this is the one card's room. Returns the size to use as text ("" = no cache)."""
+    t = tuned or {}
+    room = t.get("cache_room_mib", t.get("room_mib"))
+    if room is None:
+        say(f"moe-cache: --gpu-cache: {gcmib} MiB not checked against the GPU's free memory (the planner gave no room figure for this plan): "
+            "a cache bigger than the card can hold fails the load or spills into shared GPU memory")
+        return gcmib
+    room = int(room)
+    if int(gcmib) <= room:
+        return gcmib
+    left = ("after the rest of the model, the KV cache, the compute buffer and the reserve" + ("" if not t.get("plugin") else ", and the long-prompt GPU block's room") + " (planner estimate)")
+    if room < 512:
+        say(f"moe-cache: --gpu-cache: {gcmib} MiB refused: only {max(room, 0)} MiB of GPU memory is left {left}, using the planner's static GPU layers")
+        return ""
+    say(f"moe-cache: --gpu-cache: {gcmib} MiB capped to {room} MiB: the GPU memory left {left}; a bigger cache fails the load or spills into shared GPU memory")
+    return str(room)
+
+
 def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, stock, profile, machine, ctx=None):
     """ENGINE-029, stage "GPU expert cache and hybrid bank": the size of llama.cpp's GPU expert cache (--gpu-cache auto/MiB, capped by one Vulkan device buffer), or the hybrid bank (--hybrid); both put every expert on the CPU side (n_cpu_moe 999). env and extra grow in place. Returns n_cpu_moe as text."""
     LAUNCHER_CACHE[0] = False
@@ -3476,8 +3499,10 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
                 say(f"moe-cache: --gpu-cache: {gcmib} MiB capped to {cap} MiB: on Vulkan each of llama.cpp's cache banks must fit in one device buffer "
                     f"({lim / 2**20:.0f} MiB on this GPU), a bigger cache aborts the load")
                 gcmib = str(cap)
+            if gcache != "auto":
+                gcmib = gpu_cache_room_check(gcmib, tuned)
         if gcmib and int(gcmib) < 512:
-            say(f"moe-cache: --gpu-cache: only {gcmib} MiB of VRAM would be left, using the planner's static GPU layers"); gcmib = ""
+            say(f"moe-cache: --gpu-cache: {gcmib} MiB is under the smallest useful cache (512 MiB), using the planner's static GPU layers"); gcmib = ""
         if not gcmib:
             ncmoe = static                # "using the planner's static GPU layers": the placement's own answer
         if gcmib:
