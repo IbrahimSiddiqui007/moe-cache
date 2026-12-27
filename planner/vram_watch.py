@@ -230,7 +230,7 @@ def resolve_luid(name, total_mib=None, adapters=None, counters=None):
     only, never a sum over adapters or the busiest one compared with this card's room. name / total_mib: the card as --list-devices gives it; adapters: DXGI rows
     (bin/moe_cache_hw.py dxgi_adapters: name, luid, dedicated bytes, software); counters: a counter text, used when DXGI listed nothing.
     -> (luid or None, how, ambiguous). DXGI: the only hardware adapter, else the one whose name matches (one contains the other, at least 8 letters), several by the
-    same name narrowed to the one within 512 MiB of total_mib. Without DXGI: the only adapter the counters name. ambiguous = no LUID while several adapters could be
+    same name narrowed to the one within 512 MiB of total_mib, no name match = the only adapter within 512 MiB of total_mib. Without DXGI: the only adapter the counters name. ambiguous = no LUID while several adapters could be
     it: the caller says so and learns nothing for the card on this start."""
     hw = [a for a in (adapters or []) if a.get("luid") and not a.get("software")]
     if hw:
@@ -238,10 +238,16 @@ def resolve_luid(name, total_mib=None, adapters=None, counters=None):
             return tuple(hw[0]["luid"]), f"the only adapter, {hw[0].get('name')}", False
         n = _gpu_norm(name)
         hits = [a for a in hw if len(n) >= 8 and len(_gpu_norm(a.get("name"))) >= 8 and (_gpu_norm(a.get("name")) in n or n in _gpu_norm(a.get("name")))]
+        size_ok = lambda a: total_mib and abs(float(a.get("dedicated") or 0) / 1048576 - float(total_mib)) <= 512
         if len(hits) > 1 and total_mib:
-            hits = [a for a in hits if abs(float(a.get("dedicated") or 0) / 1048576 - float(total_mib)) <= 512]
+            hits = [a for a in hits if size_ok(a)]
         if len(hits) == 1:
             return tuple(hits[0]["luid"]), f"the adapter named {hits[0].get('name')}", False
+        if not hits and total_mib:
+            # critic F1 (compact-1 on 0e566a21): DXGI and --list-devices may spell the card differently; then the only adapter of the card's size is it
+            by_size = [a for a in hw if size_ok(a)]
+            if len(by_size) == 1:
+                return tuple(by_size[0]["luid"]), f"the only adapter of {float(total_mib):.0f} MiB, {by_size[0].get('name')}", False
         return None, (f"{len(hits)} of the {len(hw)} adapters match '{name}'" if hits else f"none of the {len(hw)} adapters matches '{name}'"), True
     seen = counter_luids(counters)
     if len(seen) == 1:

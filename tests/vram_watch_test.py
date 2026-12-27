@@ -249,6 +249,8 @@ r = vw.resolve_luid("NVIDIA GeForce RTX 4070", 12282, [A("NVIDIA GeForce RTX 407
 check(r[0] is None and r[2] and "2 of the 2" in r[1], f"two identical cards: ambiguous, said ({r})")
 r = vw.resolve_luid("NVIDIA GeForce RTX 4070", 12282, [A("NVIDIA GeForce RTX 4070", 1, 12), A("NVIDIA GeForce RTX 4070 Ti SUPER", 2, 16)], "")
 check(r[0] == (0, 1) and not r[2], f"two cards of one name family: the one of the listed size ({r})")
+r = vw.resolve_luid("Radeon RX 9070 XT (RADV GFX1201)", 16304, [igpu, A("AMD Radeon(TM) RX 9070 XT Graphics", 0xd1a5, 15.9)], "")
+check(r[0] == (0, 0xd1a5) and not r[2] and "16304 MiB" in r[1], f"critic F1: iGPU + card, the names spelled differently: the only adapter of the card's size ({r})")
 r = vw.resolve_luid("Intel(R) Arc(TM) A770", 16000, [A("AMD Radeon RX 7600", 1, 8), A("NVIDIA GeForce RTX 3060", 2, 12)], "")
 check(r[0] is None and r[2] and "none of the 2" in r[1], f"no adapter by that name among several: ambiguous ({r})")
 TXT = (r"\GPU Adapter Memory(luid_0x00000000_0x0000D1A5_phys_0)\Dedicated Usage|2013265920;"
