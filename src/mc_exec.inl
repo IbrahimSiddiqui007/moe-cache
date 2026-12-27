@@ -917,7 +917,16 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
             if (s.pool->l3hot_first < 0) { s.pool->l3hot_first = tidx; }
             if (tidx == s.pool->l3hot_first) {        // the token clock: once per forward pass, by the op's tokens
                 h.advance((int) p[k].nd->src[2]->ne[1]);
-                if (h.due()) { h.refresh(s.pool->l3budget); }
+                if (h.due()) {
+                    if (h.refresh(s.pool->l3budget)) {      // ENGINE-1873 P9b: the stats JSON's copy, only when the set changed
+                        uint64_t b = 0;
+                        for (int g = 0; g < (int) s.pool->l3budget.bytes.size(); g++) { b += h.hot_bytes(g); }
+                        s.pool->l3_hot_n.store(h.hot_count(), std::memory_order_relaxed);
+                        s.pool->l3_hot_b.store(b, std::memory_order_relaxed);
+                        s.pool->l3_changes.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    s.pool->l3_refreshes.fetch_add(1, std::memory_order_relaxed);
+                }
             }
             for (const exec_task_t & t : p[k].tasks) {
                 const int e = (int) ((t.w - (const char *) wk->data) / (ptrdiff_t) wk->nb[2]);

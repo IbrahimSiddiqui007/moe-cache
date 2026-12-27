@@ -55,5 +55,21 @@ with contextlib.redirect_stdout(u), contextlib.redirect_stderr(u):
     except SystemExit:
         pass
 check("--l3-hot" not in u.getvalue() and "--large-pages" not in u.getvalue(), "hidden from the usage / help text (plan goldens unchanged)")
+
+# ENGINE-1873 P9b: the control page's L3 tile reads the plugin snapshot's "l3" object (no object = no tile)
+import types  # noqa: E402
+import moe_cache_ui as ui  # noqa: E402
+r = types.SimpleNamespace(snap=None, prev_snap=None, cache={}, mon=types.SimpleNamespace(add_snapshot=lambda t, s: None))
+ui.Runner.take_snapshot(r, {"hits": 1, "misses": 1})
+check("l3" not in r.cache, "control page: no l3 object in the snapshot, no l3 entry")
+ui.Runner.take_snapshot(r, {"hits": 2, "misses": 2, "l3": {"hot": 1, "nta": 0, "cat": 1, "hot_experts": 40, "hot_bytes": 50 << 20, "budget": 52 << 20,
+                                                          "bytes_resident": 750, "bytes_mapped": 250, "bytes_hot": 300}})
+l3 = r.cache.get("l3") or {}
+check(l3.get("hot") is True and l3.get("experts") == 40 and abs((l3.get("share") or 0) - 0.3) < 1e-9 and l3.get("cat") is True and l3.get("nta") is False,
+      f"control page: hot set size, share of expert bytes 300 / 1000, way split ({l3})")
+ui.Runner.take_snapshot(r, {"hits": 3, "misses": 3, "l3": {"hot": 1, "hot_experts": 5, "hot_bytes": 1}})
+check(r.cache["l3"]["share"] is None, "control page: no byte counts (MOE_CACHE_STATS off): share not recorded, not 0")
+html = open(os.path.join(HERE, "..", "ui", "index.html"), encoding="utf-8").read()
+check('id="s-l3-box" hidden' in html and "c.l3.share" in html, "control page: the L3 tile exists, hidden unless the hot set is on")
 print("l3_flags_test: " + ("FAIL %d" % len(FAILS) if FAILS else "OK"))
 sys.exit(1 if FAILS else 0)

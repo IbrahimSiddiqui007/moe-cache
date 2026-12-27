@@ -143,7 +143,8 @@ struct exec_pool_t {
     bool l3_nta = false;                            // ENGINE-1873 P5: MOE_CACHE_L3_NTA=1 (opt-in, AMD only; review F10/F14: unproven on Zen until the 0b mechanism test)
     bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
     mcl3hot::hot_t l3hot;
-    mcresctrl::cat_t cat;                           // ENGINE-1873 P8: MOE_CACHE_L3_CAT=1 (opt-in, Linux resctrl): set before start(), each worker joins its group
+    mcresctrl::cat_t cat;
+    std::atomic<uint64_t> l3_hot_n{0}, l3_hot_b{0}, l3_refreshes{0}, l3_changes{0};   // ENGINE-1873 P9b: for the stats JSON (written by the caller thread after a refresh)                           // ENGINE-1873 P8: MOE_CACHE_L3_CAT=1 (opt-in, Linux resctrl): set before start(), each worker joins its group
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
