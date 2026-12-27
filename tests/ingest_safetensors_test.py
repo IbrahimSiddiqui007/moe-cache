@@ -406,6 +406,14 @@ _kr = ing.hash_inputs(m1, os.path.join(cache, "models"))
 _mm = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
 _mr = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
 check(_mm[os.path.abspath(rc_)][:4] == [None] * 4 and _mr is not None and _mr[1] == _kr[1], "real clock: a file written just now is listed, not trusted, and still found by a memo-only lookup")
+# critic 039e397b: the real clock with a 70 MiB file written just now (hashes in well under RACY_NS): listed racy, and a memo-only lookup still finds it
+bg2 = os.path.join(m1, "model-mid.safetensors"); open(bg2, "wb").write(b"\1" * (70 << 20))
+_kr2 = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm2 = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr2 = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(os.path.basename(bg2) in ing.input_files(m1) and _mm2[os.path.abspath(bg2)][0] is None and _mr2 is not None and _mr2[1] == _kr2[1],
+      "real clock: a 70 MiB file written just now is listed racy and a memo-only lookup still finds the key (hashed again, cheap)")
+os.remove(bg2)
 ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 class FS:  # a fake stat
     st_size, st_mtime_ns, st_ino, st_ctime_ns = 100, 5, 7, 9

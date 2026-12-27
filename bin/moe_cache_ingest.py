@@ -481,7 +481,9 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
     # memo_only: a small file that is not trusted is hashed anyway (cheap): on Windows always, and since LAUNCHER-1858 on every system, because a small file
     # changed just before an ingest is not remembered (racy) and must not make check / doctor say 'not ingested yet'. Off Windows only a file the memo
     # has seen before (its path is listed): a new folder is still never hashed by check / doctor
-    small_ok = lambda n: os.path.getsize(os.path.join(folder, n)) < WIN_MEMO_MIN and (win or os.path.abspath(os.path.join(folder, n)) in memo)
+    # a racy-listed file (no stat: entry[0] is None) was hashed in under RACY_NS last time, so hashing it again here is cheap whatever its size (critic 039e397b)
+    racy_listed = lambda n: (memo.get(os.path.abspath(os.path.join(folder, n))) or [0])[0] is None
+    small_ok = lambda n: racy_listed(n) or (os.path.getsize(os.path.join(folder, n)) < WIN_MEMO_MIN and (win or os.path.abspath(os.path.join(folder, n)) in memo))
     if memo_only and any(not small_ok(n) for n in todo):
         return None
     if todo and not memo_only:
