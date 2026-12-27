@@ -114,6 +114,11 @@ check(abs(rr.demand_overhead(df2, DEV) - 219.7) < 0.2, f"the overhead is the med
 said, st = watch(df2, 12679.1 + 219.7 - 529.06, BUF6)                   # a later start whose 529 MiB compute buffer went to shared memory
 check(any("GPU spill at load" in x for x in said), f"the later 529 MiB spill is still caught ({said[:1]})")
 check(not rr.demand_overhead_learn(df2, DEV, 600), "a +600 MiB gap is outside the kept band (a rule of ours): not learned")
+dn2 = os.path.join(TMP, "inflated_first")
+watch(dn2, 12417.1 + 480, BUF7)                                          # critic N2: the FIRST clean start is the inflated one
+check(rr.demand_overhead(dn2, DEV) is None, "one clean start known: the overhead is not used yet (under 3, a rule of ours)")
+said, st = watch(dn2, 12679.1 + 219.7 - 529.06, BUF6)
+check(any("GPU spill at load" in x for x in said), f"so a 529 MiB spill after one inflated start is still caught ({said[:1]})")
 
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")
@@ -131,9 +136,9 @@ check(said == [NOT_JUDGED] and dem(d1) == {}, "no dedicated reading: not judged 
 print("the clean start (7 CPU expert layers): silent, the +220 MiB driver overhead learned, an ok record")
 d2 = os.path.join(TMP, "clean")
 said, st = watch(d2, 12636.8, BUF7)
-check(said == [] and rr.demand_overhead(d2, DEV) == 219.7 and dem(d2).get("ok", {}).get("demand") == 12417 and dem(d2).get("config") == CFG
+check(said == [] and rr.demand_overhead(d2, DEV) is None and [g for g, _ in dem(d2).get("overhead_recent", [])] == [219.7] and dem(d2).get("ok", {}).get("demand") == 12417 and dem(d2).get("config") == CFG
       and abs(st.get("demand_mib", 0) - 12417.1) < 0.01 and abs(st.get("demand_layer_mib", 0) - LAY) < 0.01 and "bad" not in dem(d2),
-      f"clean: no line, overhead 219.7 learned, the ok record at the buffers' ask, the figures stashed for the run side ({dem(d2).get('ok')})")
+      f"clean: no line, the +219.7 gap kept (not used until 3 clean starts, critic N2), the ok record at the buffers' ask, the figures stashed for the run side ({dem(d2).get('ok')})")
 
 print("the paging start at load (6 CPU expert layers, nothing learned yet): one warning line, a bad record, the next room lower")
 d3 = os.path.join(TMP, "page")
@@ -152,7 +157,7 @@ check(r3 is not None and r3[0] == 13998 - round(LAY) and "one layer under it" in
 
 print("the same paging start with the +220 MiB overhead learned: the shortfall counts it, the card's figure survives the record")
 d4 = os.path.join(TMP, "page220")
-check(rr.demand_overhead_learn(d4, DEV, 219.7) is True, "the clean start's figure is stored first")
+check(all(rr.demand_overhead_learn(d4, DEV, 219.7) for _ in range(3)), "three clean starts' figures are stored first")
 said, st = watch(d4, 12392.7, BUF6)
 ln = next((x for x in said if "spill at load" in x), "")
 check(len(said) == 1 and "(220 MiB of driver overhead learned on this card), so about 506 MiB sit in shared system memory" in ln,
@@ -167,7 +172,7 @@ BUFF = ["load_tensors: offloaded 41/41 layers to GPU",
         "llama_memory_recurrent:    Vulkan0 RS buffer size =   251.25 MiB",
         "sched_reserve:    Vulkan0 compute buffer size =  1562.01 MiB"]
 said, st = watch(d5, 14320.75, BUFF)
-check(said == [] and dem(d5).get("ok", {}).get("demand") == 14294 and rr.demand_overhead(d5, DEV) == 27.0 and "bad" not in dem(d5),
+check(said == [] and dem(d5).get("ok", {}).get("demand") == 14294 and [g for g, _ in dem(d5).get("overhead_recent", [])] == [27.0] and "bad" not in dem(d5),
       "clean at another size: silent, the ok record and the small overhead learned")
 
 
@@ -197,7 +202,7 @@ SPILL_ROWS = [(13100.0, 8.0)] * 3 + [(12900.0, 275.0)] * 4   # baseline 8, then 
 
 print("a spill during the run (kind b), the other programs steady: one record at the load's own ask")
 d6 = os.path.join(TMP, "runspill")
-rr.demand_overhead_learn(d6, DEV, 219.7)                     # the PC case: the card's +220 MiB was already learned when this spill came
+[rr.demand_overhead_learn(d6, DEV, 219.7) for _ in range(3)]  # the PC case: the card's +220 MiB was already learned when this spill came
 rows = Rows(SPILL_ROWS)
 said = []
 vw.run(9, said.append, lambda: bool(rows.rows), lambda: True, pin0(), room_mib=13998, sampler=rows, sleep=lambda s: None, clock=lambda: 0.0,

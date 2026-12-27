@@ -73,9 +73,9 @@ check(rr.demand_learn(d, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Othe
 # --- LAUNCHER-1839 part 1: the card's driver overhead, learned from clean starts (per GPU, in the same demand entry) ---
 dov = os.path.join(TMP, "overhead")
 check(rr.demand_overhead(dov, DEV, now=T0) is None, "overhead: nothing learned -> None")
-check(rr.demand_overhead_learn(dov, DEV, 219.7, now=T0) is True and rr.demand_overhead(dov, DEV, now=T0 + 60) == 219.7, "overhead: a clean start's +219.7 MiB is kept and read back")
-check(rr.demand_overhead_learn(dov, DEV, 50.0, now=T0 + 3600) is True and rr.demand_overhead(dov, DEV, now=T0 + 3600) == (219.7 + 50.0) / 2,
-      "overhead: the median of the recent clean starts (two: their middle)")
+check(rr.demand_overhead_learn(dov, DEV, 219.7, now=T0) is True and rr.demand_overhead(dov, DEV, now=T0 + 60) is None, "overhead: one clean start is kept but not used (under 3, critic N2)")
+check(rr.demand_overhead_learn(dov, DEV, 50.0, now=T0 + 3600) is True and rr.demand_overhead(dov, DEV, now=T0 + 3600) is None,
+      "overhead: two clean starts: still not used")
 check(rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7200) is True and rr.demand_overhead(dov, DEV, now=T0 + 7260) == 219.7, "overhead: three clean starts: the middle one")
 for k in range(4):
     rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7300 + k)
@@ -85,7 +85,8 @@ check(rr.demand_overhead_learn(dov, DEV, 600.0, now=T0 + 10800) is False, "overh
 dov2 = os.path.join(TMP, "overhead_edges")
 check(rr.demand_overhead_learn(dov2, "GPU O1", -200.0, now=T0) is False, "overhead: under -128 MiB (a rule of ours): not kept")
 check(rr.demand_overhead_learn(dov2, "GPU O2", -128.0, now=T0) is True and rr.demand_overhead_learn(dov2, "GPU O2", 512.0, now=T0 + 60) is True
-      and rr.demand_overhead(dov2, "GPU O2", now=T0 + 120) == 192.0 and rr.demand_overhead(dov2, "GPU O1", now=T0 + 120) is None,
+      and rr.demand_overhead_learn(dov2, "GPU O2", 100.0, now=T0 + 90) is True
+      and rr.demand_overhead(dov2, "GPU O2", now=T0 + 120) == 100.0 and rr.demand_overhead(dov2, "GPU O1", now=T0 + 120) is None,
       "overhead: the range's ends are kept, and the figure is per GPU")
 check(rr.demand_learn(dov, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Other-27B-Q4_K_M.gguf", 65536, "f16", "f16", 2048), now=T0 + 14400) is True
       and rr._read_json(rr._store_file(dov))[DEV]["demand"]["bad"]["demand"] == 9500 and rr.demand_overhead(dov, DEV, now=T0 + 14460) == 300.0,
@@ -105,11 +106,24 @@ check(rr.demand_room(dg, DEV, 13000, 1127, CFG, now=T0 + 60) is None, "the learn
 # --- critic F1: the paging record ages by its own time; clean starts do not keep it alive ---
 dx = os.path.join(TMP, "expiry")
 rr.demand_learn(dx, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
-for i in range(40):
-    rr.demand_learn(dx, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 86400 * (i + 1))      # a clean start every day for 40 days
-check(rr.demand_room(dx, DEV, 13993, 1127, CFG, now=T0 + 29 * 86400) is not None, "day 29: the paging record is still used")
+for i in range(29):
+    rr.demand_learn(dx, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 86400 * (i + 1))      # a clean start every day
+check(rr.demand_room(dx, DEV, 13993, 1127, CFG, now=T0 + 29 * 86400 + 60) is not None, "day 29: the paging record is still used")
+for i in range(29, 40):
+    rr.demand_learn(dx, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 86400 * (i + 1))
 check(rr.demand_room(dx, DEV, 13993, 1127, CFG, now=T0 + 31 * 86400) is None,
       "day 31: the paging record is forgotten although clean starts kept coming (it ages by its own time; the next start plans at the full room)")
+
+# --- critic N1: after the record expires, a spill at the same demand is learned again ---
+dr = os.path.join(TMP, "relearn")
+rr.demand_learn(dr, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
+for i in range(31):
+    rr.demand_learn(dr, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 86400 * (i + 1))
+check(rr.demand_room(dr, DEV, 13993, 1127, CFG, now=T0 + 31 * 86400 + 60) is None, "day 31: expired, the start plans at the full room")
+rr.demand_learn(dr, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0 + 31 * 86400 + 600)       # it spills again with the same buffers
+rl = rr.demand_room(dr, DEV, 13993, 1127, CFG, now=T0 + 31 * 86400 + 700)
+check(rl is not None and rl[0] == 13725 and "between what ran clean and what did not" in rl[1],
+      f"the same spill after expiry is learned afresh, with day 31's own clean start as the clean side (room 13725): {rl and rl[0]}")
 
 # --- the off flags ---
 dof = os.path.join(TMP, "off")

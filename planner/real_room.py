@@ -16,6 +16,7 @@ SERVER_DEFAULT_NP = 4        # llama-server's slots when -np is not given (or -1
 MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
 DEMAND_FLOOR_MIB = 1024     # the learned demand room never cuts under today's room by more than two expert layers plus this; a rule of ours, not a measurement (so it is not in OUR_PC_CONSTANTS)
+DEMAND_OVERHEAD_MIN_N = 3   # the overhead is used only once this many recent clean starts are known; a rule of ours, not a measurement
 DEMAND_OVERHEAD_N = 5       # the driver overhead is the median of this many recent clean starts (one inflated start does not move it); a rule of ours, not a measurement
 DEMAND_OVERHEAD_MIN_MIB = -128   # LAUNCHER-1839 part 1 (rules of ours, not measurements, so they are not in OUR_PC_CONSTANTS): a clean start's (held - buffers) is kept as this
 DEMAND_OVERHEAD_MAX_MIB = 512    # card's driver overhead only inside this range: below it the reading is noise around a start that paged a little, above it something else had
@@ -247,7 +248,8 @@ def room_learn(cache_dir, device, ded, sha, now=None, room_mib=None, others_mib=
 
 
 def demand_config(model, ctx, ctk, ctv, ub):
-    """What a demand record belongs to: the model file's name, the context, the KV types and the -ub the plan asks for. The launcher's own later trims
+    """The key has no engine, MTP or -np (the engine is picked after the room stage, and both sides must build the key the same way); ub is the -ub the plan ASKS for.
+    What a demand record belongs to: the model file's name, the context, the KV types and the -ub the plan asks for. The launcher's own later trims
     (the tuner moving -ub, a KV step-down forced by the room) are not part of it: the start that learns and the start that reuses must build this the
     same way, before the room is set, so a record is always found again. None on bad input."""
     try:
@@ -283,11 +285,16 @@ def demand_learn(cache_dir, device, room_mib, demand_mib, spilled_mib, layer_mib
             dem = {"config": list(config)}             # another config does not reuse the bracket: it is replaced
             dem.update({k: old_dem[k] for k in ("overhead_mib", "overhead_t", "overhead_recent") if k in old_dem})     # the driver overhead (part 1, demand_overhead) is this card's, not this plan shape's: it stays
         bad = dem.get("bad") or {}
+        try:
+            if bad and now - float(bad.get("t", 0)) > ROOM_KEEP_S:
+                bad = {}; dem.pop("bad", None); dem.pop("ok", None)      # critic N1: an expired paging record is absent here too, so the next spill is learned afresh
+        except (TypeError, ValueError):
+            bad = {}; dem.pop("bad", None); dem.pop("ok", None)
         if spilled_mib > 0:
             rec = {"room": round(room_mib), "demand": round(demand_mib), "layer": round(layer_mib), "spilled": round(spilled_mib), "t": now}
             if others_mib is not None:
                 rec["others_mib"] = round(float(others_mib))     # what the other programs held when this record was learned (the moved check compares it)
-            if not bad or demand_mib < float(bad.get("demand", float("inf"))):
+            if not bad or demand_mib <= float(bad.get("demand", float("inf"))):      # equal or lower: the record (and its time) is refreshed
                 dem["bad"] = rec                      # the lowest-demand paging record is the tightest one
                 ok = dem.get("ok") or {}
                 if ok and float(ok.get("demand", 0.0)) >= demand_mib:
@@ -313,8 +320,8 @@ def demand_overhead(cache_dir, device, now=None):
         now = float(now or time.time())
         dem = (_read_json(_store_file(cache_dir)).get(device) or {}).get("demand") or {}
         gaps = sorted(float(g) for g, t in (dem.get("overhead_recent") or []) if 0 <= now - float(t) <= ROOM_KEEP_S)
-        if not gaps:
-            return None
+        if len(gaps) < DEMAND_OVERHEAD_MIN_N:
+            return None      # critic N2: under 3 clean starts the figure is not trusted (one inflated first start would hide a spill); none learned = 0
         n = len(gaps)
         return gaps[n // 2] if n % 2 else (gaps[n // 2 - 1] + gaps[n // 2]) / 2.0
     except (TypeError, ValueError):
