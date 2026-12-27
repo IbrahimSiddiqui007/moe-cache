@@ -70,6 +70,27 @@ check(rr.demand_learn(d, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Othe
       and rr._read_json(rr._store_file(d))[DEV]["demand"]["bad"]["demand"] == 9500 and "ok" not in rr._read_json(rr._store_file(d))[DEV]["demand"],
       "a start of another plan shape replaces the entry whole (its bad record only, no borrowed ok)")
 
+# --- LAUNCHER-1839 part 1: the card's driver overhead, learned from clean starts (per GPU, in the same demand entry) ---
+dov = os.path.join(TMP, "overhead")
+check(rr.demand_overhead(dov, DEV, now=T0) is None, "overhead: nothing learned -> None")
+check(rr.demand_overhead_learn(dov, DEV, 219.7, now=T0) is True and rr.demand_overhead(dov, DEV, now=T0 + 60) == 219.7, "overhead: a clean start's +219.7 MiB is kept and read back")
+check(rr.demand_overhead_learn(dov, DEV, 50.0, now=T0 + 3600) is False and rr.demand_overhead(dov, DEV, now=T0 + 3600) == 219.7,
+      "overhead: a smaller clean gap neither lowers the figure nor refreshes its age")
+check(rr.demand_overhead_learn(dov, DEV, 300.0, now=T0 + 7200) is True and rr.demand_overhead(dov, DEV, now=T0 + 7260) == 300.0, "overhead: a higher clean gap becomes the figure")
+check(rr.demand_overhead(dov, DEV, now=T0 + 7200 + rr.ROOM_KEEP_S + 5) is None, "overhead: 30 days after the clean start that set it, it is gone")
+check(rr.demand_overhead_learn(dov, DEV, 2000.0, now=T0 + 10800) is False, "overhead: above 1024 MiB (a rule of ours): not kept")
+dov2 = os.path.join(TMP, "overhead_edges")
+check(rr.demand_overhead_learn(dov2, "GPU O1", -200.0, now=T0) is False, "overhead: under -128 MiB (a rule of ours): not kept")
+check(rr.demand_overhead_learn(dov2, "GPU O2", -128.0, now=T0) is True and rr.demand_overhead_learn(dov2, "GPU O2", 1024.0, now=T0 + 60) is True
+      and rr.demand_overhead(dov2, "GPU O2", now=T0 + 120) == 1024.0 and rr.demand_overhead(dov2, "GPU O1", now=T0 + 120) is None,
+      "overhead: the range's ends are kept, and the figure is per GPU")
+check(rr.demand_learn(dov, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Other-27B-Q4_K_M.gguf", 65536, "f16", "f16", 2048), now=T0 + 14400) is True
+      and rr._read_json(rr._store_file(dov))[DEV]["demand"]["bad"]["demand"] == 9500 and rr.demand_overhead(dov, DEV, now=T0 + 14460) == 300.0,
+      "overhead: another plan shape replaces the bracket but not the card's own overhead figure (per device, not per config)")
+os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
+check(rr.demand_overhead_learn(dov2, "GPU O3", 100.0, now=T0) is False, "overhead: MOE_CACHE_LEARN_ROOM=0 writes nothing")
+del os.environ["MOE_CACHE_LEARN_ROOM"]
+
 # --- the guard floor and the cap ---
 dg = os.path.join(TMP, "guard")
 rr.demand_learn(dg, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
