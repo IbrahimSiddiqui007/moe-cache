@@ -84,6 +84,34 @@ try:
         check(mc.dense_k_ran(aa, None, extra, room) is None and "dense_k" not in room, f"{what}: no count, so no record")
     room = {"dense_k": 7}
     check(mc.dense_k_ran(a, ot, [], room) is None and "dense_k" not in room, "not a dense start of the room stage (your -ngl skips the stage's branch; CPU-only, MoE): no count")
+    print("rule 8 (main 12-27): the dense spill lines count the FFN weights the learned -ot puts in RAM")
+    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19)
+    n_, g_ = mc.learned_ffn_ram(a, "m.gguf", extra=[])
+    check(n_ == 19 and abs(g_ - 19 * 150 / 1024) < 1e-9, f"the learned count before the command: 19 layers, {19 * 150 / 1024:.2f} GiB ({n_}, {g_:.2f})")
+    check(mc.learned_ffn_ram(a, "m.gguf", extra=["-ngl", "40"]) == (0, 0.0) and mc.learned_ffn_ram(types.SimpleNamespace(no_ffn_ram=True, dense_ffn_k=19), "m.gguf") == (0, 0.0),
+          "your -ngl or --no-ffn-ram: the count is not applied, nothing is subtracted")
+    check(mc.learned_ffn_ram(types.SimpleNamespace(dense_ffn_k=19, no_auto_fit=True, auto_fit=False), "m.gguf") == (0, 0.0)
+          and mc.learned_ffn_ram(types.SimpleNamespace(dense_ffn_k=19, cpu_only=True), "m.gguf") == (0, 0.0),
+          "critic 3b9e22a9 N1: --no-auto-fit or CPU-only: command_stage applies no -ot, so nothing is subtracted")
+    n_, g_ = mc.learned_ffn_ram(types.SimpleNamespace(), "m.gguf", cmd=["llama-server", "-ngl", "99", "-ot", ot])
+    check(n_ == 19, f"from the -ot in the command: 19 blocks ({n_})")
+    real_pair, real_entry = mc.dense_gpu_fit_pair, mc.kv_fit_entry
+    mc.dense_gpu_fit_pair = lambda *x, **k: ("x", "y", "z")
+    mach = type("M", (), {"windows": True})()
+    au = types.SimpleNamespace(exact=False, model="m.gguf", ub="auto")
+    def unruled(over, cmd):
+        mc.kv_fit_entry = lambda *x, **k: {"fits": False, "over_gib": over, "need_gib": 13.4, "free_gib": 13.1, "margin_gib": 0.0, "measured": False, "np1_saves_gib": 0.44}
+        said.clear()
+        mc.dense_spill_unruled_line(au, cmd, 65536, "ls", mach, [])
+        return " ".join(said)
+    try:
+        base = ["llama-server", "-m", "m.gguf", "-ngl", "99"]
+        check("0.3 GiB over" in unruled(0.3, base), "no -ot: the spill line as before (0.3 GiB over)")
+        check(unruled(0.3, base + ["-ot", ot]) == "", "the learned -ot covers the 0.3 GiB: no spill line")
+        txt = unruled(4.0, base + ["-ot", ot])
+        check(f"{4.0 - 19 * 150 / 1024:.1f} GiB over" in txt, f"the learned -ot covers part: the line says what is left ({txt[:120]})")
+    finally:
+        mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
 finally:
     mc.say = sv
     gp.ffn_layers = real_ffn
