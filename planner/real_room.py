@@ -150,7 +150,7 @@ def off_reason(env=None):
 
 
 def enabled(env=None):
-    """LAUNCHER-1131 / LAUNCHER-1839: ON BY DEFAULT (owner E-483, 2026-12-27, on a PASS of the A B B A; was opt-in since 2026-11-25): the learned ceiling, the paging watcher, the stored load
+    """LAUNCHER-1131 / LAUNCHER-1839: ON BY DEFAULT (owner E-483, 2026-12-27; A B B A n1228abba1839 item 030 PASS on our test PC, booked on LAUNCHER-1839; was opt-in since 2026-11-25): the learned ceiling, the paging watcher, the stored load
     measurements, the measured-need fit and the demand bracket run unless MOE_CACHE_REAL_ROOM or MOE_CACHE_LEARN_ROOM is 0 / false / no / off (any other value is on). --exact turns it off in
     bin/mcinc_loads.py real_room_stage. Off: none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133 (a separate, stateless step that stays)."""
     e = os.environ if env is None else env
