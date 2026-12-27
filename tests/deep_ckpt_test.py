@@ -55,8 +55,10 @@ check(mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, None) is None, "no h
 # LAUNCHER-1848 (rule 8, main 12-27): your count alone keeps our min step 0; your step alone keeps our fitted count; both = yours, nothing added
 p = mc.deep_ckpt_plan(model, 8192, ["--ctx-checkpoints", "4"], 2 * GIB, 24 * GIB, HELP)
 check(p and p["args"] == ["--checkpoint-min-step", "0"] and p["n"] == 4 and p["user"] == "count", f"your --ctx-checkpoints 4: kept, our min step 0 added ({p and p['args']})")
-check(p and "4 (yours, --ctx-checkpoints)" in p["line"] and "min step 0 (ours" in p["line"] and "8192" in p["line"] and "GiB of host RAM" in p["line"],
-      f"its line names the count (yours), the step (ours) and the RAM ({p and p['line']})")
+check(p and "4 (yours, --ctx-checkpoints)" in p["line"] and "min step 0 (ours" in p["line"] and "8192" in p["line"] and "kept free" not in p["line"]
+      and "WARNING" not in p["line"], f"its line names the count (yours) and the step (ours), no RAM claim (the reserve stage says it) ({p and p['line']})")
+p = mc.deep_ckpt_plan(model, 8192, ["--ctx-checkpoints", "1000"], 2 * GIB, 24 * GIB, HELP)
+check(p and p["n"] == 1000 and "WARNING: 1000 checkpoints could take up to" in p["line"], f"your count is not clamped, but a huge one warns ({p and p['line'][-160:]})")
 p = mc.deep_ckpt_plan(model, 8192, ["-ctxcp", "4"], 2 * GIB, 24 * GIB, HELP)
 check(p and p["args"] == ["--checkpoint-min-step", "0"], "your -ctxcp 4: the same")
 p = mc.deep_ckpt_plan(model, 8192, ["--checkpoint-min-step", "4096"], 2 * GIB, 24 * GIB, HELP)
@@ -128,6 +130,23 @@ a, ex, txt = stage({"agent": True}, extra=["--ctx-checkpoints", "8"])
 check(hasattr(mc, "agent_stage"), "agent_stage is reachable from the test"); a.no_warm, a.project = True, None; mc.agent_stage(a, ex, model)
 check(ex.count("--ctx-checkpoints") == 1 and mc.arg_after(ex, "--ctx-checkpoints") == "8" and mc.arg_after(ex, "--checkpoint-min-step") == "0",
       f"agent mode with your count: one --ctx-checkpoints (yours), min step 0 ({ex})")
+for extra_, env_, want in ((["--ctx-checkpoints", "abc"], None, "your --ctx-checkpoints abc"), ([], {"MOE_CACHE_CKPT": "0"}, "MOE_CACHE_CKPT=0 (checkpoints off)"),
+                           (["--ctx-checkpoints", "4", "--checkpoint-min-step", "64"], None, "count and spacing (both yours)")):
+    a, ex, txt = stage(env=env_, extra=extra_)
+    check(a.deep_ckpt is None and a.deep_ckpt_row and want in a.deep_ckpt_row[2], f"row text for {extra_ or env_}: its own cause ({a.deep_ckpt_row})")
+a, ex, txt = stage(extra=["--ctx-checkpoints", "0"])
+check(a.deep_ckpt is None and a.deep_ckpt_row is None and ex == ["--ctx-checkpoints", "0"], "your --ctx-checkpoints 0: checkpoints off, nothing added, no row")
+a, ex, txt = stage(help_text=OLD_HELP, extra=["--ctx-checkpoints", "4"])
+check(a.deep_ckpt_row and "no --checkpoint-min-step" in a.deep_ckpt_row[2], f"row text for an old server: its own cause ({a.deep_ckpt_row})")
+a, ex, txt = stage({"agent": True}, env={"MOE_CACHE_CKPT": "4"})
+a.no_warm, a.project = True, None
+saved = os.environ.get("MOE_CACHE_CKPT"); os.environ["MOE_CACHE_CKPT"] = "4"
+try:
+    mc.agent_stage(a, ex, model)
+finally:
+    os.environ.pop("MOE_CACHE_CKPT") if saved is None else os.environ.__setitem__("MOE_CACHE_CKPT", saved)
+check(ex.count("--ctx-checkpoints") == 1 and mc.arg_after(ex, "--ctx-checkpoints") == "4" and mc.arg_after(ex, "--checkpoint-min-step") == "0",
+      f"agent mode with MOE_CACHE_CKPT=4: one count (4), min step 0 ({ex})")
 a, ex, txt = stage({"agent": True})
 check(a.deep_ckpt and mc.arg_after(ex, "--ctx-checkpoints") == "32", "agent mode: deep too (agent_stage then keeps it instead of its 8)")
 

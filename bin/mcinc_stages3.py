@@ -832,11 +832,14 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
             one = gguf_plan.ckpt_bytes(model, kv_q8=False, tokens=int(ctx) if ctx else None)
         except Exception:
             one = None
-        each = one / 2**20 if one else 0.0
+        each = one / 2**20 if one else 0.0           # f16 KV: the larger size (the reserve stage sizes it by the plan's KV and says the RAM it keeps)
         mib = int(n * each + 0.999) if each else 0
-        size_txt = f", about {each:.0f} MiB each = {mib / 1024:.2f} GiB of host RAM kept free for them" if each else ""
-        line = (f"moe-cache: context checkpoints: {n} (yours, {n_src}), min step 0 (ours: llama.cpp's own 8192 would thin them so an edit far back is "
-                f"read again from the start; --checkpoint-min-step after -- sets yours){size_txt}; --no-deep-checkpoints turns ours off")
+        # critic 653f5b14 N2: your count is not clamped (it is yours), but a count whose checkpoints could take over half the server's memory says so
+        big = (f"; WARNING: {n} checkpoints could take up to {mib / 1024:.1f} GiB when they fill, over half of the {avail / 2**30:.1f} GiB this server may use"
+               if each and avail and mib * 2**20 > avail / 2 else "")
+        # critic 653f5b14 F2/N1/N3: no RAM claim here (the reserve stage says what it keeps, by the plan's KV type), and the depth benefit is measured at 32, not at your count
+        line = (f"moe-cache: context checkpoints: {n} (yours, {n_src}), min step 0 (ours: llama.cpp's own 8192 thins them, so an edit far back may be read "
+                f"again from the start; --checkpoint-min-step after -- sets yours){big}; --no-deep-checkpoints turns ours off")
         return {"n": n, "each": each, "mib": mib, "source": f"your {n_src}", "line": line, "user": "count",
                 # MOE_CACHE_CKPT is a count no flag carries yet (agent_stage reads it only in agent mode): pass it here so it holds in every mode
                 "args": (["--ctx-checkpoints", str(n)] if n_src == "MOE_CACHE_CKPT" else []) + ["--checkpoint-min-step", "0"]}
@@ -869,6 +872,26 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n), "--checkpoint-min-step", "0"]}
 
 
+def deep_ckpt_skip_why(extra, help_text):
+    """critic 653f5b14 F1: the plan-file row's reason when deep_ckpt_plan added nothing, one text per cause (checked in deep_ckpt_plan's order)."""
+    n = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    env_n = str(os.environ.get("MOE_CACHE_CKPT", "")).strip()
+    step = arg_after(list(extra), "--checkpoint-min-step")
+    if n is not None and step is not None:
+        return "not applied: your own checkpoint count and spacing (both yours)"
+    if not help_text or "--checkpoint-min-step" not in str(help_text):
+        return "not applied: this llama-server has no --checkpoint-min-step"
+    if n is not None:
+        return ("not applied: your --ctx-checkpoints 0 turns checkpoints off" if str(n).strip() == "0"
+                else f"not applied: your --ctx-checkpoints {n} is not a whole number (passed to llama-server as given)" if not re.fullmatch(r"[0-9]+", str(n))
+                else "not applied: your --ctx-checkpoints (no size for this model's checkpoints)")
+    if env_n and not env_n.isdigit():
+        return f"not applied: MOE_CACHE_CKPT={env_n} is not a whole number"
+    if env_n.isdigit() and int(env_n) <= 0:
+        return "not applied: MOE_CACHE_CKPT=0 (checkpoints off)"
+    return f"not applied: fewer than {DEEP_CKPT_MIN} fit in the RAM left"
+
+
 def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     """SERVER-1743: add the deep checkpoints (deep_ckpt_plan) to extra in place, before agent_stage (which then keeps them instead of its 8). Off with
     --no-deep-checkpoints, MOE_CACHE_DEEP_CKPT=0, --exact or --stock (the comparison arm); each says so in one line when the model has checkpoints."""
@@ -896,8 +919,7 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
                            (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)"))
         say(plan["line"])
     elif has:
-        a.deep_ckpt_row = (0, "probe", "not applied: both your own checkpoint count and spacing, a llama-server without --checkpoint-min-step, or fewer than "
-                           f"{DEEP_CKPT_MIN} fit in the RAM left")
+        a.deep_ckpt_row = (0, "probe", deep_ckpt_skip_why(extra, help_text))
     return plan
 
 
