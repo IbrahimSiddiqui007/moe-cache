@@ -523,6 +523,9 @@ def parse_server(argv):
             ap.error(unknown_args_message(bad, options=ap._option_string_actions, tool_flags=binary_flags(_arg_value(argv, "--llama-server") or default_llama_server())))
     a, unknown = ap.parse_known_args(fast_levels_only(argv))
     WATCH_OFF[:] = [f for f, on in (("--no-vram-watch", a.no_vram_watch), ("--no-stall-watch", a.no_stall_watch)) if on]       # LAUNCHER-1744
+    # LAUNCHER-1813 (rule 8): a switch given both on and off; the lines are printed once, by server(), for the user's own command line (critic 2baa32c4 F1/F2:
+    # the re-plans parse again, some with a switch the launcher added); abbreviations are resolved as argparse resolved them (N1)
+    a.switch_conflicts = switch_conflicts([_resolve_opt(t, ap._option_string_actions) for t in fast_levels_only(argv)])
     if unknown:
         ap.error(unknown_args_message(unknown, options=ap._option_string_actions,
                                       tool_flags=binary_flags(a.llama_server) if any(str(x).startswith("-") for x in unknown) else None))
@@ -542,6 +545,36 @@ def parse_server(argv):
             a.exact = True
     HANDOVER_FLAG_OFF[0] = bool(getattr(a, "no_handover", False))      # DEFAULTS-1613: read by handover_switch (phase A and B)
     return a, extra, argv
+
+
+# (on, off, what, winner): winner "last" = one argparse dest, the last one typed wins; else the switch the launcher's own rule keeps (critic 2baa32c4 N2:
+# --auto-fit is read first (moe_cache.py auto-fit stage), --no-long-prompt and --no-share-ram are each checked before their on switch)
+SWITCH_PAIRS = (("--mtp", "--no-mtp", "MTP drafting", "last"), ("--ngram", "--no-ngram", "n-gram drafting", "last"),
+                ("--auto-fit", "--no-auto-fit", "auto-fit for a dense model", "--auto-fit"),
+                ("--long-prompt", "--no-long-prompt", "long-prompt mode", "--no-long-prompt"),
+                ("--share-ram", "--no-share-ram", "the other-servers RAM check", "--no-share-ram"))
+
+
+def _resolve_opt(t, options):
+    """An abbreviated option (--ngr) as argparse reads it: the one option it is a unique prefix of; else the token itself."""
+    if not t.startswith("--") or t in options:
+        return t
+    hits = [o for o in options if o.startswith(t.split("=", 1)[0])]
+    return hits[0] if len(hits) == 1 else t
+
+
+def switch_conflicts(argv):
+    """LAUNCHER-1813: one line per switch given both on and off (--ngram ... --no-ngram), naming the one that wins and the rule: the last typed for a pair that
+    shares one argparse dest, else the launcher's fixed rule. Only the launcher's own arguments count (argv is what comes before `--`); found by a test spec
+    that appended --no-ngram after --ngram (DEFAULTS-1761 PC VOID)."""
+    out = []
+    for on, off, what, rule in SWITCH_PAIRS:
+        seen = [t for t in argv if t in (on, off)]
+        if on in seen and off in seen:
+            win = seen[-1] if rule == "last" else rule
+            why = f"the last one ({win}) wins" if rule == "last" else f"{win} wins (whatever the order)"
+            out.append(f"moe-cache: both {on} and {off} given: {why}, so {what} is {'on' if win == on else 'off'}")
+    return out
 
 
 FAST_LEVELS = ("1", "2", "kv", "fewer")
@@ -778,6 +811,8 @@ def install_setup_sigterm(a=None):
 def server(argv):
     full_argv = list(argv)
     a, extra, argv = parse_server(argv)
+    for line in getattr(a, "switch_conflicts", []):       # LAUNCHER-1813: the user's own command line, once (never from a re-plan's parse)
+        print(line, file=sys.stderr)
     install_setup_sigterm(a)         # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
     if a.print_systemd:
         if not a.model:
