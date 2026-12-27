@@ -16,6 +16,11 @@ on:
   schedule:
     - cron: "30 6 * * *"     # experimental (no nightly on main: main only moves at a release and the release gate runs the checks on the tag; TOOLS-1305) (AUD-001: scheduled runs always use the workflow file on main, so the ref is picked below; the file must be on main first)
 
+# TOOLS-1878 (owner E-509): as windows.yml: a newer run for the same ref cancels the older one; scheduled, experimental and main runs are never cancelled.
+concurrency:
+  group: identity-${{ (github.event_name == 'schedule' || (inputs.ref || github.ref) == 'experimental' || (inputs.ref || github.ref) == 'main' || (inputs.ref || github.ref) == 'refs/heads/experimental' || (inputs.ref || github.ref) == 'refs/heads/main') && github.run_id || (inputs.ref || github.ref) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

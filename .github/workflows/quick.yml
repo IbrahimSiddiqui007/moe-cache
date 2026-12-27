@@ -9,6 +9,13 @@ on:
     branches: [experimental, main]
   workflow_dispatch:
 
+# TOOLS-1878 (owner E-509): a newer run on the same branch cancels the older one; experimental and main runs each get their own group
+# (the run id), so nothing cancels them. A push to claude/** already runs quick: do NOT also dispatch quick after a push (the dispatch
+# would cancel the push run and start again); dispatch only windows.yml / identity.yml after a push.
+concurrency:
+  group: quick-${{ (github.ref == 'refs/heads/experimental' || github.ref == 'refs/heads/main') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

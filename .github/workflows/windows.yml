@@ -16,6 +16,12 @@ on:
   schedule:
     - cron: "30 4 * * *"     # experimental (AUD-001: scheduled runs always use the workflow file on main, so the ref is picked below; the file must be on main first)
 
+# TOOLS-1878 (owner E-509): a newer run for the same ref (the ref input, else the branch) cancels the older one; scheduled runs and runs
+# of experimental or main each get their own group (the run id), so nothing cancels them.
+concurrency:
+  group: windows-${{ (github.event_name == 'schedule' || (inputs.ref || github.ref) == 'experimental' || (inputs.ref || github.ref) == 'main' || (inputs.ref || github.ref) == 'refs/heads/experimental' || (inputs.ref || github.ref) == 'refs/heads/main') && github.run_id || (inputs.ref || github.ref) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
