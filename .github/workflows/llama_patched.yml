@@ -374,7 +374,8 @@ jobs:
           grep -q "^test_reallocation_buffer_id PASSED" ../../../alloc_test.log || { echo "FAIL: test_reallocation_buffer_id did not pass"; grep -n reallocation_buffer_id ../../../alloc_test.log; exit 1; }
           for blk in default 4194304; do
             echo "== chunk size $blk"
-            if [ $blk = default ]; then unset GGML_VK_SUBALLOCATION_BLOCK_SIZE; else export GGML_VK_SUBALLOCATION_BLOCK_SIZE=$blk; fi
+            # small chunks: a small graph may grow one and reallocate the buffer between two small graphs; the test then allows a refill (at most 3)
+            if [ $blk = default ]; then unset GGML_VK_SUBALLOCATION_BLOCK_SIZE LLAMA_TEST_BORROW_EXTRA_FILLS; else export GGML_VK_SUBALLOCATION_BLOCK_SIZE=$blk LLAMA_TEST_BORROW_EXTRA_FILLS=1; fi
             GGML_VK_VISIBLE_DEVICES=0 ./test-moe-cache-ops 2>&1 | tee ../../../moecache_$blk.log | tail -4
             # the borrow test must RUN on the Vulkan device (a skip proves nothing)
             awk '/^Vulkan/{v=1} /^[^ ]/ && !/^Vulkan/{v=0} v && /borrow: OK/{ok=1} END{exit !ok}' ../../../moecache_$blk.log || { echo "FAIL: the borrow test did not pass on Vulkan with chunk size $blk"; cat ../../../moecache_$blk.log; exit 1; }
