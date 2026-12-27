@@ -275,6 +275,22 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
             } else {
                 s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
+                if (s.exec_l3hot) {      // ENGINE-1873 P3b: the L3 hot set (opt-in)
+                    if (const char * no = mcl3hot::usable(s.exec_ccd, s.pool->ccd.n_groups())) {
+                        fprintf(stderr, "moe-cache: L3 hot set not used: %s\n", no);
+                    } else {
+                        bool bad = false;
+                        const double frac = mcccd::budget_frac(getenv("MOE_CACHE_L3_BUDGET_FRAC"), &bad);
+                        s.pool->l3budget = mcccd::make_budget(mcccd::restrict(topo, server_cpus), s.pool->ccd.threads, frac);
+                        int ne = 0;
+                        for (const auto & tp : s.tensors) { ne = std::max(ne, (int) tp->n_expert); }
+                        s.pool->l3hot.init((int) s.tensors.size(), ne);
+                        s.pool->l3hot_on = true;
+                        fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
+                                        "each, %s%s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
+                                bad ? " (MOE_CACHE_L3_BUDGET_FRAC not a number: 0.80 used)" : "");
+                    }
+                }
                 fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
                                 "This also pins the executor threads inside the L3 groups%s: %s\n",
                         s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk.c_str(),

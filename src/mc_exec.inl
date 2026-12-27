@@ -813,6 +813,9 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                 nt.dot = dot;
                 nt.mdot = mdot;
                 nt.nb01 = w->nb[1];
+                if (s.pool && s.pool->l3hot_on) {         // ENGINE-1873 P3b: a hot expert's group (caller thread; the table changes only after an op, in exec_run_prepared)
+                    nt.home = s.pool->l3hot.home(s.by_tensor.at(w), e);
+                }
                 if (ti_ < 0) {
                     used_e.push_back(e);
                 }
@@ -906,6 +909,23 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
     s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name);
+    if (s.pool->l3hot_on && !mcabort::stop_requested(mcabort::global())) {     // ENGINE-1873 P3b: the hot set learns from completed ops only (review F27c)
+        mcl3hot::hot_t & h = s.pool->l3hot;
+        for (int k = 0; k < n; k++) {
+            const ggml_tensor * wk = p[k].w;
+            const int tidx = s.by_tensor.at(wk);
+            if (s.pool->l3hot_first < 0) { s.pool->l3hot_first = tidx; }
+            if (tidx == s.pool->l3hot_first) {        // the token clock: once per forward pass, by the op's tokens
+                h.advance((int) p[k].nd->src[2]->ne[1]);
+                if (h.due()) { h.refresh(s.pool->l3budget); }
+            }
+            for (const exec_task_t & t : p[k].tasks) {
+                const int e = (int) ((t.w - (const char *) wk->data) / (ptrdiff_t) wk->nb[2]);
+                h.set_bytes(tidx, e, (uint64_t) wk->nb[2]);
+                h.observe(tidx, &e, 1, t.ncol);
+            }
+        }
+    }
     for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
         mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
     }

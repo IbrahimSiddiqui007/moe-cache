@@ -66,6 +66,7 @@ struct exec_task_t {
     ggml_vec_dot_t dot = nullptr;   // idea D04: this task's own kernel and row stride (the job's when null / 0), so ops of different weight types can share one job
     size_t       nb01 = 0;
     exec_multi_t mdot = nullptr;    // DECODE-818: multi-column kernel matching dot (used when ncol > 1)
+    int          home = -1;         // ENGINE-1873 P3b (MOE_CACHE_L3_HOT): the L3 group of a hot expert, set when the task is built; -1 = by address
 };
 
 #ifdef _WIN32
@@ -132,6 +133,11 @@ struct exec_pool_t {
     exec_job_t jobs[2];
     int which = 0;
     mcccd::plan_t ccd;                              // DECODE-923: empty unless the CCD split is on (then thread 0 = the caller, thread i = worker i - 1)
+    // ENGINE-1873 P3b (MOE_CACHE_L3_HOT, default off): this pool's hot set. Only the caller thread touches it (task build and after each op), never a worker
+    bool l3hot_on = false;
+    mcl3hot::hot_t l3hot;
+    mcccd::budget_t l3budget;
+    int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
     std::vector<int> gweight;
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
@@ -402,7 +408,11 @@ struct exec_pool_t {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
             if (ccd.pin_experts) {
-                mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
+                if (l3hot_on) {      // ENGINE-1873 P3b: hot experts on the group the hot set gave them (off: the same call as before)
+                    mcccd::pin_tasks_home(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);
+                } else {
+                    mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
+                }
             } else {
                 mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
             }

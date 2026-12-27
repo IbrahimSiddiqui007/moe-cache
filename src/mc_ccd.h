@@ -327,6 +327,16 @@ inline void pin_tasks(int n_tasks, int ng, F addr, std::vector<int> * out) {
     for (int i = 0; i < n_tasks; i++) { out[home_group(addr(i), ng)].push_back(i); }
 }
 
+// ENGINE-1873 P3b: as pin_tasks, but a task with home(i) in 0..ng-1 (a hot expert of MOE_CACHE_L3_HOT) goes to that group; others by address
+template <class F, class H>
+inline void pin_tasks_home(int n_tasks, int ng, F addr, H home, std::vector<int> * out) {
+    for (int g = 0; g < ng; g++) { out[g].clear(); }
+    for (int i = 0; i < n_tasks; i++) {
+        const int h = home(i);
+        out[h >= 0 && h < ng ? h : home_group(addr(i), ng)].push_back(i);
+    }
+}
+
 // MOE_CACHE_CCD_SPLIT: 0 = off (one shared counter, today's placement), 1 = split by load (DECODE-923), 2 = pinned (ENGINE-1767).
 // "pinned" / "pin" = 2, "split" / "load" = 1, otherwise the usual switch words (mc_env.h): on = 2 (the faster one), off = 0; unset or blank = def.
 enum { SPLIT_OFF = 0, SPLIT_LOAD = 1, SPLIT_PINNED = 2 };

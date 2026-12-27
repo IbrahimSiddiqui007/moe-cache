@@ -91,6 +91,7 @@
 #include "mc_ctx_size.h"
 #include "mc_cat.h"
 #include "mc_ccd.h"
+#include "mc_l3hot.h"
 #include <cstdarg>
 #include "mc_shared_gpu.h"
 #include "mc_prefill_cost.h"

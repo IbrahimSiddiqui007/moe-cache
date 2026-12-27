@@ -418,6 +418,25 @@ int main() {
         CHECK(be.bytes.size() == 12 && std::abs(be.share[11] - 1.0 / 12) < 1e-9 && be.total() == 12 * (uint64_t) (96 * MiB * 0.80));
     }
 
+    // ENGINE-1873 P3b: a home in range wins, -1 or out of range = by address; every task once, ascending
+    {
+        std::vector<char> mem((size_t) 64 << 20);
+        auto mat = [&](int e) { return (const void *) (mem.data() + (size_t) e * (256 << 10)); };
+        const std::vector<int> hm = { -1, 1, 0, 5, -3, 1, -1, 0 };
+        pin_tasks_home(8, 2, [&](int i) { return mat(i); }, [&](int i) { return hm[(size_t) i]; }, out);
+        std::vector<int> got;
+        for (int g = 0; g < 2; g++) { CHECK(std::is_sorted(out[g].begin(), out[g].end())); got.insert(got.end(), out[g].begin(), out[g].end()); }
+        std::sort(got.begin(), got.end());
+        CHECK((got == std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7 }));
+        auto in = [&](int g, int i) { return std::find(out[g].begin(), out[g].end(), i) != out[g].end(); };
+        CHECK(in(1, 1) && in(0, 2) && in(1, 5) && in(0, 7));
+        for (int i : { 0, 3, 4, 6 }) { CHECK(in(home_group(mat(i), 2), i)); }
+        std::vector<int> ref[MAXG];
+        pin_tasks(8, 2, [&](int i) { return mat(i); }, ref);
+        pin_tasks_home(8, 2, [&](int i) { return mat(i); }, [](int) { return -1; }, out);
+        CHECK(out[0] == ref[0] && out[1] == ref[1]);              // no homes = exactly pin_tasks
+    }
+
     // MOE_CACHE_CCD_SPLIT words
     CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
     CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);

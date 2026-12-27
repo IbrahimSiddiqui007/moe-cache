@@ -23,6 +23,7 @@ struct state_exec_t {
     int    exec_readers = 4;
     int    exec_ccd = mcccd::SPLIT_PINNED;              // MOE_CACHE_CCD_SPLIT (mcccd::split_mode): each L3 group (CCD) gets its own share of the expert work, threads pinned inside it;
                                                         // ENGINE-1767 default: each expert matrix stays on one group (pinned); =split the DECODE-923 load split; =0 off
+    bool   exec_l3hot = false;                          // ENGINE-1873 P3b MOE_CACHE_L3_HOT=1 (default off, rule 6: unmeasured): an L3-pinned hot set of experts per CCD
     std::unique_ptr<exec_pool_t> pool;
     std::vector<std::thread> readers;
     std::mutex rq_mu;
