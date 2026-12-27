@@ -3455,11 +3455,13 @@ def gpu_cache_no_size_text(gcache, tuned, static):
 
 
 def gpu_cache_room_check(gcmib, tuned):
-    """LAUNCHER-1844: a numeric --gpu-cache against the GPU room the tuner planned with (tuned["room_mib"]: the card's free memory after the rest of the model, the KV cache,
-    the compute buffer, the reserve and the long-prompt block, every expert on the CPU side; the same room an auto cache is sized from). A bigger cache is cut to the room;
-    a room under 512 MiB refuses the cache (the caller then uses the planner's static GPU layers). No room figure (no tuner, no GPU memory information, a multi-GPU plan):
-    the size stands and a line says it was not checked. Returns the size to use as text ("" = no cache)."""
-    room = (tuned or {}).get("room_mib")
+    """LAUNCHER-1844: a numeric --gpu-cache against the GPU room the tuner planned with (tuned["cache_room_mib"]: the card's free memory after the rest of the model, the KV
+    cache, the compute buffer, the reserve, the long-prompt block on the plugin path and, with MTP, the draft's own compute buffer that a cache needs; every expert on the CPU
+    side; the same room an auto cache is sized from; room_mib for a plan from before that key). A bigger cache is cut to the room; a room under 512 MiB refuses the cache
+    (the caller then uses the planner's static GPU layers). No room figure (no tuner ran, or no GPU memory information): the size stands and a line says it was not checked.
+    --multi-gpu does not split a --gpu-cache plan (multi_gpu_apply: "the one-card plan stands"), so this is the one card's room. Returns the size to use as text ("" = no cache)."""
+    t = tuned or {}
+    room = t.get("cache_room_mib", t.get("room_mib"))
     if room is None:
         say(f"moe-cache: --gpu-cache: {gcmib} MiB not checked against the GPU's free memory (the planner gave no room figure for this plan): "
             "a cache bigger than the card can hold fails the load or spills into shared GPU memory")
@@ -3467,7 +3469,7 @@ def gpu_cache_room_check(gcmib, tuned):
     room = int(room)
     if int(gcmib) <= room:
         return gcmib
-    left = "after the rest of the model, the KV cache, the compute buffer and the reserve (planner)"
+    left = ("after the rest of the model, the KV cache, the compute buffer and the reserve" + ("" if not t.get("plugin") else ", and the long-prompt GPU block's room") + " (planner estimate)")
     if room < 512:
         say(f"moe-cache: --gpu-cache: {gcmib} MiB refused: only {max(room, 0)} MiB of GPU memory is left {left}, using the planner's static GPU layers")
         return ""

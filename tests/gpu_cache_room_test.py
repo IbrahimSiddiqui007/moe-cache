@@ -48,6 +48,13 @@ check(r == "2000" and "not checked against the GPU's free memory" in t, "no tune
 r, t = helper("2000", {"n_cpu_moe": 999, "gpu_cache_mib": 0, "why": []})
 check(r == "2000" and "not checked" in t, "a plan without room_mib (no GPU information, multi-GPU): not checked line")
 
+r, t = helper("8000", {"room_mib": 6000, "cache_room_mib": 5000})
+check(r == "5000" and "capped to 5000 MiB" in t, "critic N1: the MTP-aware cache room (cache_room_mib) wins over room_mib")
+r, t = helper("8000", {"room_mib": 6000, "cache_room_mib": 5000, "plugin": True})
+check("long-prompt GPU block" in t and "fits" not in t, "critic N3: the plugin path names the long-prompt block's room; no 'fits' wording")
+r, t = helper("8000", {"room_mib": 6000})
+check("long-prompt" not in t and "planner estimate" in t, "stock path: no block named, said to be an estimate")
+
 with tempfile.TemporaryDirectory() as tmp:
     model = os.path.join(tmp, "moe.gguf"); lp.make_synthetic_model(model, n_layers=40, ne1=256)      # about 8.7 GiB, 40 expert layers
     a = plan(model, tmp, ["--gpu-cache", "auto"])
@@ -69,5 +76,11 @@ with tempfile.TemporaryDirectory() as tmp:
     p = plan(model, tmp, ["--gpu-cache", "300"])
     check(p["cache"] is None and "under the smallest useful cache (512 MiB)" in p["out"] and "of VRAM would be left" not in p["out"],
           "a cache under 512 MiB: the floor text says so, not a VRAM check that does not exist")
+    # critic N2: --multi-gpu does not split a --gpu-cache plan (the one-card plan stands), and the one card's room still caps it
+    lp.MACHINES["linux_2cuda"] = dict(lp.MACHINES["linux"], listing=lp.LINUX_LIST + "  CUDA1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
+    r = lp.run_case("linux_2cuda", ["--vram", "8", "--multi-gpu", "--gpu-cache", "14000"], [], model, tmp, call=stock_env)
+    c = next((l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l), "")
+    mgc = c.split("--moe-cache-mib ")[1].split()[0] if "--moe-cache-mib " in c else None
+    check("14000 MiB capped to" in r["stdout"] and mgc is not None and int(mgc) < 8 * 1024, f"--multi-gpu --gpu-cache 14000 on two 8 GiB cards: the one-card cap applies (cache {mgc} MiB)")
 print("gpu_cache_room_test: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

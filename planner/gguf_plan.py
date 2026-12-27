@@ -2728,7 +2728,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
-            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {}),
+            "room_mib": int(room // MiB), "cache_room_mib": int((room - own_c if own_c else room) // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {}),
             **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {}),
             **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {}),
             **({"ub_over": ub_over} if ub_over else {})}
