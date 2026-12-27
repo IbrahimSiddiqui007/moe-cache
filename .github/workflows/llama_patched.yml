@@ -343,7 +343,7 @@ jobs:
         run: |
           set -o pipefail
           cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON 2>&1 | tee cmake_configure.log
-          T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split"; fi
+          T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split test-alloc test-moe-cache-ops"; fi
           cmake --build build --config Release --target $T -j $(nproc) 2>&1 | tee cmake_build.log
           # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
           grep "UI: " cmake_configure.log cmake_build.log || true
@@ -369,6 +369,22 @@ jobs:
           done
           grep -q "ggml_vulkan: codegen .* from " ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: codegen generated no pipeline in the default (on) arm: the test does not test it"; exit 1; }
           if grep -q "ggml_vulkan: codegen .* from " ../cg_off_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with GGML_VK_DISABLE_CODEGEN=1"; exit 1; fi
+      - name: "MoE cache lends a size-limited compute buffer (patch 0116): buffer ids survive no reallocation; the borrow test on Vulkan (lavapipe) with the default 1 GiB chunks and with small chunks"
+        if: matrix.variant == 'patched'
+        working-directory: llama.cpp/build/bin
+        run: |
+          set -e
+          ./test-alloc 2>&1 | tee ../../../alloc_test.log | tail -3
+          grep -q "^test_reallocation_buffer_id PASSED" ../../../alloc_test.log || { echo "FAIL: test_reallocation_buffer_id did not pass"; grep -n reallocation_buffer_id ../../../alloc_test.log; exit 1; }
+          for blk in default 4194304; do
+            echo "== chunk size $blk"
+            # small chunks: a small graph may grow one and reallocate the buffer between two small graphs; the test then allows a refill (at most 3)
+            if [ $blk = default ]; then unset GGML_VK_SUBALLOCATION_BLOCK_SIZE LLAMA_TEST_BORROW_EXTRA_FILLS; else export GGML_VK_SUBALLOCATION_BLOCK_SIZE=$blk LLAMA_TEST_BORROW_EXTRA_FILLS=1; fi
+            GGML_VK_VISIBLE_DEVICES=0 ./test-moe-cache-ops 2>&1 | tee ../../../moecache_$blk.log | tail -4
+            # the borrow test must RUN on the Vulkan device (a skip proves nothing)
+            awk '/^Vulkan/{v=1} /^[^ ]/ && !/^Vulkan/{v=0} v && /borrow: OK/{ok=1} END{exit !ok}' ../../../moecache_$blk.log || { echo "FAIL: the borrow test did not pass on Vulkan with chunk size $blk"; cat ../../../moecache_$blk.log; exit 1; }
+            grep -q " 0 failed" ../../../moecache_$blk.log || { echo "FAIL: test-moe-cache-ops failed"; exit 1; }
+          done
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp/build/bin
