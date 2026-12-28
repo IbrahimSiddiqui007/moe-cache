@@ -39,8 +39,8 @@ def cpu_expert_layers(cmd, model=None):
     if model:      # ENGINE-1639 / rule 8: with the model file, the layers come from the shared per-tensor helper (planner/gguf_plan.py cpu_override_bytes, the same one the launcher's placement line and the RAM figure use), not from a second matcher
         try:
             here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
-            if here not in sys.path:
-                sys.path.insert(0, here)
+            from moe_cache_syspath import path_first
+            path_first(here)      # LAUNCHER-1903, LAUNCHER-1906
             from gguf_plan import cpu_override_bytes
             r = cpu_override_bytes(model, cmd, only_experts=True)
             if r is not None:
@@ -66,8 +66,8 @@ def _class(name):
     """LAUNCHER-1225 step 2: the setting's answer class (exact / placement / quality / input), planner/never_list.json; "unknown" when the table cannot be read."""
     try:
         here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
-        if here not in sys.path:
-            sys.path.insert(0, here)
+        from moe_cache_syspath import path_first
+        path_first(here)      # LAUNCHER-1903, LAUNCHER-1906
         import never_list
         return never_list.answer_class(name)[0]
     except Exception:
@@ -281,11 +281,11 @@ def build(plan):
     elif mtp and getattr(a, "approx_spec", False):
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
-        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (since 2026-12-21: drafting is on for users, off in our speed tests); --no-mtp turns it off"))
+        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (on when its mode-table row is on; off by default since 2026-12-28, a wrong-output guard); --no-mtp turns it off"))
     elif getattr(a, "mtp_fit_off", None):
         rows.append(_row("mtp", False, "probe", f"off: {a.mtp_fit_off}; --mtp keeps it on"))
     else:
-        rows.append(_row("mtp", False, "constant", "off: no MTP head in the model file, a dense model (measured slower), a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on"))
+        rows.append(_row("mtp", False, "constant", "off: off by default since 2026-12-28 (a wrong-output guard: answers with MTP on differed in a check); also off for no MTP head in the model file, a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on"))
 
     # prompt cache
     cr = _after(cmd, "--cache-ram")

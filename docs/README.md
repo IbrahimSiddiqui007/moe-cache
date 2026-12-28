@@ -31,6 +31,9 @@ One naming rule: files are `lowercase-kebab-case.md`; `README.md` and the releas
 | [security](reference/security.md) | privacy and what the server exposes |
 | [benchmark template](reference/benchmark-template.md), [conversation bench](reference/conversation-bench.md), [bench-record schema](reference/bench-record.schema.json) | how numbers are measured and recorded |
 | [systemd unit](reference/moe-cache-server.service) | run the server as a user service on Linux |
+| [llama.cpp patches](../patches/llama.cpp/README.md) | every patch in the bundled llama.cpp, its switch and whether it is on by default |
+| [arch kit](../patches/arch_kit/README.md) | add a model architecture that llama.cpp does not have yet to the bundled llama.cpp |
+| [launch-plan contract](../rust/moe-cache-cli/CONTRACT.md) | what a launcher run takes in and gives out, which the Rust launcher must match |
 
 ## Results and releases
 

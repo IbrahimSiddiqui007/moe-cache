@@ -6,7 +6,7 @@ fails = 0
 BARE = re.compile(r'\[\s*"(powershell|tasklist|taskkill)"\s*,')
 for f in sorted(glob.glob(os.path.join(ROOT, "bin", "*.py")) + glob.glob(os.path.join(ROOT, "planner", "*.py"))):
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
-        if BARE.search(line) and "moe_cache_record" not in f:
+        if BARE.search(line) and "moe_cache_record" not in f and "mcmod_record_" not in f:      # CLEANUP-1709: the record tool's include files share its exemption
             print("FAIL bare Windows tool in %s:%d: %s" % (os.path.relpath(f, ROOT), n, line.strip())); fails += 1
 sys.path.insert(0, os.path.join(ROOT, "bin")); sys.path.insert(0, os.path.join(ROOT, "planner"))
 import gguf_plan

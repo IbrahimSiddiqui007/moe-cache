@@ -66,6 +66,48 @@ d = dead_pid()
 check(pf.pid_alive(d) is False, "pid_alive: an ended child does not")
 check(pf.pid_alive(None) is True and pf.pid_alive("x") is True and pf.pid_alive(0) is True, "pid_alive: an unreadable pid counts as alive (the file is kept)")
 
+# LAUNCHER-1861 (b): wait_pid_gone, and the ROOM_SETTLE_S limit it is called with (MOE_CACHE_ROOM_SETTLE_S, parsed once at import)
+os.environ["XDG_CACHE_HOME"] = os.path.join(tempfile.mkdtemp(prefix="moe-1861-"), "cache")      # the import below must not touch the user's cache
+import moe_cache as mc  # noqa: E402
+
+
+class _FT:
+    def __init__(self): self.t = 0.0
+    def monotonic(self): return self.t
+    def sleep(self, s): self.t += s          # the fake clock advances by the slept amount: no test really sleeps
+
+
+ft = _FT()
+check(mc.wait_pid_gone(0, 20, alive=lambda p: 1 / 0, clock=ft.monotonic, sleep=ft.sleep) == 0.0 and ft.t == 0.0,
+      "wait_pid_gone: a falsy pid returns 0.0 at once (nothing polled, nothing slept)")
+polls = [0]
+
+
+def _dies_on_poll_9(pid):
+    polls[0] += 1
+    return polls[0] < 9          # alive for 8 polls, gone on the 9th
+
+
+check(abs(mc.wait_pid_gone(4242, 20, alive=_dies_on_poll_9, clock=ft.monotonic, sleep=ft.sleep) - 2.0) < 1e-9,
+      "wait_pid_gone: one 0.25 s sleep per poll, the seconds waited when it ends")
+check(mc.wait_pid_gone(4242, 1, alive=lambda pid: True, clock=ft.monotonic, sleep=ft.sleep) is None and ft.t == 3.0,
+      "wait_pid_gone: still alive at the limit -> None")
+
+
+def _room_settle_s_of(val):
+    e = dict(os.environ)
+    if val is None:
+        e.pop("MOE_CACHE_ROOM_SETTLE_S", None)
+    else:
+        e["MOE_CACHE_ROOM_SETTLE_S"] = val
+    r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import moe_cache as mc; print(mc.ROOM_SETTLE_S)" % os.path.join(HERE, "bin")],
+                       capture_output=True, text=True, env=e)
+    return r.stdout.strip()
+
+
+check(_room_settle_s_of(None) == "20" and _room_settle_s_of("0") == "0.0" and _room_settle_s_of("7.5") == "7.5" and _room_settle_s_of("junk") == "20",
+      "ROOM_SETTLE_S: 20 by default, MOE_CACHE_ROOM_SETTLE_S overrides it (0 turns the wait off), a bad value keeps 20")
+
 with tempfile.TemporaryDirectory() as t:
     def put(name, rec):
         with open(os.path.join(t, name), "w", encoding="utf-8") as f:
@@ -139,7 +181,7 @@ check('rec["launcher_pid"] = os.getpid()' in src and "pf.sweep_dead(os.path.dirn
       "plan_file_stage writes launcher_pid and sweeps before its own write")
 check("moe_cache_stopevent.listen(win_stop)" in src and "moe_cache_stopevent.release(win_stop)" in src, "the launcher listens for the stop event and releases its handler when the run ends (Windows branch)")
 for name in ("moe_cache_ui.py", "moe_cache_on_demand.py"):
-    s = open(os.path.join(HERE, "bin", name), encoding="utf-8").read()
+    s = launcher_src.read_bin(name)      # CLEANUP-1709: a split module with its include files
     check("stopevent.request_stop(p.pid, timeout=45, proc=p)" in s, name + ": the Windows stop asks the launcher first, terminate stays the fallback")
 
 print("lau1765_stop_test: %s" % ("PASS" if not fails else "FAIL (%d)" % len(fails)))

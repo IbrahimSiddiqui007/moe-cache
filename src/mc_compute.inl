@@ -606,15 +606,112 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         }
 #endif
         s.pool.reset(new exec_pool_t());
-        if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
-            const char * off = getenv("MOE_CACHE_CPU_PIN");
-            const bool try_read = pins.empty() && extra == 0 && !mcenv::is_off(off);
-            const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
-            if (why) {
-                fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
+        // ENGINE-1873 (Codex review cfc5c2fa #8): llama.cpp's -C / -Cr CPUs of the role this pool serves (decode or batch: mcargs::role_params by its thread
+        // count), unless MOE_CACHE_CPU_PIN=off or MOE_CACHE_CPU_MASK (g_pin_off / g_pin_env, set by pin_cpus() above). No executor thread leaves them.
+        std::vector<int> server_cpus;
+        if (!g_pin_off && !g_pin_env) {
+#if defined(_WIN32)
+            // critic 4f4648fb F3: llama.cpp's Windows affinity (ggml-cpu.c ggml_thread_apply_affinity, SetThreadAffinityMask) uses CPUs 0-63 only and
+            // ignores the rest with a warning, so the executor follows the same part of the mask
+            server_cpus = mcargs::role_cpus(server_args(), n, 64);
+#else
+            server_cpus = mcargs::role_cpus(server_args(), n, mcccd::MAXCPU);
+#endif
+        }
+        // ENGINE-1873 P7 (MOE_CACHE_CCD_WA=1, opt-in, not measured): the executor on the L3 groups outside llama.cpp's -C / -Cr mask (attention there)
+        std::vector<int> wa_cpus;
+        if (mcenv::env_flag("MOE_CACHE_CCD_WA", false)) {
+            // critic 011df4a1 F4: the real reason first; the split is only planned where the CCD split below can follow it
+            const char * cpu_pin = getenv("MOE_CACHE_CPU_PIN");
+            const char * no = g_pin_off || mcenv::is_off(cpu_pin) ? "MOE_CACHE_CPU_PIN=off"
+                            : g_pin_env ? "MOE_CACHE_CPU_MASK is set (the threads keep that mask)"
+                            : !pins.empty() ? "the threads already have a CPU mask (the performance-core pin)"
+                            : extra > 0 ? "efficiency-core workers are in use"
+                            : s.exec_ccd == mcccd::SPLIT_OFF ? "the CCD split is off (MOE_CACHE_CCD_SPLIT=0)"
+                            : server_cpus.empty() ? "llama.cpp has no -C / -Cr mask for the attention threads" : nullptr;
+            const mcccd::topo_t all = no ? mcccd::topo_t() : mcccd::read_topology();
+            const mcccd::topo_t rest = server_cpus.empty() ? mcccd::topo_t() : mcccd::outside(all, server_cpus);
+            for (const auto & g : rest) { for (const auto & c : g.cores) { wa_cpus.insert(wa_cpus.end(), c.begin(), c.end()); } }
+            std::sort(wa_cpus.begin(), wa_cpus.end());
+            if (wa_cpus.empty()) {
+                fprintf(stderr, "moe-cache: weight / attention CCD split (MOE_CACHE_CCD_WA=1) not used: %s; the executor threads keep their placement\n",
+                        no ? no : "every L3 group has a CPU of llama.cpp's -C / -Cr mask");
             } else {
-                fprintf(stderr, "moe-cache: CCD split on: %d L3 groups, %s\n", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+                fprintf(stderr, "moe-cache: weight / attention CCD split planned (MOE_CACHE_CCD_WA=1, opt-in, not measured): llama.cpp's threads on its -C / -Cr mask "
+                                "(%zu CPUs), the expert executor on the %zu L3 group(s) outside it (%zu CPUs); the CCD split line below says whether it is applied\n",
+                        server_cpus.size(), rest.size(), wa_cpus.size());
+                server_cpus = wa_cpus;      // the executor's mask from here on: the plan is made inside these groups
             }
+        }
+        if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
+            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            // ENGINE-1873 (#9): the topology is read only when the split could use it (and the read never changes a thread's CPUs: mc_ccd.h allowed_masks)
+            const bool skip = mcenv::is_off(off) || !pins.empty() || extra > 0;
+            const mcccd::topo_t topo = skip ? mcccd::topo_t() : mcccd::read_topology();
+            const char * why = mcccd::setup(topo, !pins.empty(), extra, off, n, s.pool->ccd, cpus, server_cpus);
+            // ENGINE-1767 (rule 6): one line with the check's inputs and its result; ENGINE-1873: with the L3 layout (groups, cores, CPUs, size)
+            const std::string mask_words = !pins.empty() ? std::string("a CPU mask")
+                                         : !server_cpus.empty() ? "llama.cpp's -C / -Cr mask (" + std::to_string(server_cpus.size()) + " CPUs)" : std::string("no CPU mask");
+            const std::string chk = (skip ? std::string("L3 groups not read") : mcccd::describe_topo(topo)) + ", " + mask_words + ", " + std::to_string(extra) +
+                                    " efficiency-core worker(s)" + (mcenv::is_off(off) ? ", MOE_CACHE_CPU_PIN=off" : "");
+            if (why) {
+                mcccd::spread_over(server_cpus, cpus);
+                fprintf(stderr, "moe-cache: CCD split not used (check: %s): %s; the executor threads keep their placement%s\n", chk.c_str(), why,
+                        server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
+            } else {
+                s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
+                if (s.exec_l3hot) {      // ENGINE-1873 P3b: the L3 hot set (opt-in)
+                    if (const char * no = mcl3hot::usable(s.exec_ccd, s.pool->ccd.n_groups())) {
+                        fprintf(stderr, "moe-cache: L3 hot set not used: %s\n", no);
+                    } else {
+                        bool bad = false;
+                        const double frac = mcccd::budget_frac(getenv("MOE_CACHE_L3_BUDGET_FRAC"), &bad);
+                        s.pool->l3budget = mcccd::make_budget(mcccd::restrict(topo, server_cpus), s.pool->ccd.threads, frac);
+                        int ne = 0;
+                        for (const auto & tp : s.tensors) { ne = std::max(ne, (int) tp->n_expert); }
+                        s.pool->l3hot.init((int) s.tensors.size(), ne);
+                        s.pool->l3hot_on = true;
+                        s.pool->l3_nosteal = mcenv::env_flag("MOE_CACHE_L3_NOSTEAL", true);   // ENGINE-1873 P4
+                        // ENGINE-1873 P5b: the hot set's prefetch (opt-in, x86 only, review F12). MOE_CACHE_L3_PF=1: rows of experts outside the hot set prefetched
+                        // 4 rows ahead, hot rows not at all; MOE_CACHE_L3_NTA=1: the same with PREFETCHNTA (AMD only, review F14)
+                        const bool want_nta = mcenv::env_flag("MOE_CACHE_L3_NTA", false), want_pf = mcenv::env_flag("MOE_CACHE_L3_PF", false);
+                        if (want_nta || want_pf) {
+#if defined(__x86_64__) || defined(_M_X64)
+                            const bool x86 = true, amd = __builtin_cpu_is("amd");
+#else
+                            const bool x86 = false, amd = false;
+#endif
+                            s.pool->l3_pf = !x86 ? 0 : want_nta && amd ? 2 : want_pf ? 1 : 0;
+                            fprintf(stderr, "moe-cache: L3 prefetch %s\n",
+                                    s.pool->l3_pf == 2 ? "on (MOE_CACHE_L3_NTA=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead, non-temporal; hot rows not prefetched"
+                                    : s.pool->l3_pf == 1 ? (want_nta ? "on in its T0 form (MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only; MOE_CACHE_L3_PF=1 is set): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched"
+                                                                     : "on (MOE_CACHE_L3_PF=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched")
+                                    : !x86 ? "not used: MOE_CACHE_L3_PF / MOE_CACHE_L3_NTA are for x86 CPUs only"
+                                    : "not used: MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known); MOE_CACHE_L3_PF=1 is the T0 form");
+                        }
+                        fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
+                                        "each, %s%s; %s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
+                                s.pool->l3_nosteal ? "other groups take a hot expert's rows only when its group is far behind (MOE_CACHE_L3_NOSTEAL=0: always)"
+                                                   : "MOE_CACHE_L3_NOSTEAL=0: any group takes hot rows",
+                                bad ? " (MOE_CACHE_L3_BUDGET_FRAC not a number: 0.80 used)" : "");
+                    }
+                }
+                fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
+                                "This also pins the executor threads inside the L3 groups%s: %s\n",
+                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk.c_str(),
+                        server_cpus.empty() ? "" : " and inside llama.cpp's -C / -Cr mask", mcccd::describe(s.pool->ccd).c_str());
+            }
+        } else {
+            mcccd::spread_over(server_cpus, cpus);
+            fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement%s\n",
+                    server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
+        }
+        if (mcenv::env_flag("MOE_CACHE_L3_CAT", false)) {      // ENGINE-1873 P8: opt-in, Linux resctrl, needs root
+            static std::atomic<int> cat_n{0};
+            bool bad = false;
+            const double frac = mcresctrl::cat_frac(getenv("MOE_CACHE_L3_CAT_FRAC"), &bad);
+            const std::string l = s.pool->cat.setup("/sys/fs/resctrl", frac, cat_n++);
+            fprintf(stderr, "moe-cache: L3 way split %s%s\n", l.c_str(), bad ? " (MOE_CACHE_L3_CAT_FRAC not a number: 0.80 used)" : "");
         }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);

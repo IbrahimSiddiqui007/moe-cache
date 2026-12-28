@@ -265,6 +265,10 @@ check(L.take_api_key_from_args(x) == "SECRET" and x == ["-c", "8192", "--alias",
 x = ["--api-key=S2", "-c", "1"]
 check(L.take_api_key_from_args(x) == "S2" and x == ["-c", "1"], "api key: --api-key=KEY form removed too")
 check(L.take_api_key_from_args(["-c", "1"]) is None, "api key: none given -> None")
+x = ["--api-key", "--x", "-c", "1"]       # words after `--`: the server's own parser always takes the next word as the key (TOOLS-1900 N6; the launcher's api_key_stage reads them this way)
+check(L.take_api_key_from_args(x) == "--x" and x == ["-c", "1"], "api key: a key that starts with -- after -- is still taken and removed (llama-server reads it so)")
+x = ["--api-key", "--x"]
+check(L.take_api_key_from_args(x, launcher_words=True) is None and x == ["--api-key", "--x"], "api key: on the launcher's own words a next option is no key, both words are left for argparse")
 check(L.key_for("http://127.0.0.1:1", "given") == "given", "api key: an explicit key wins (no request made)")
 snip = L.agent_snippets(8080, "m", 65536, "TOPSECRET", hide_key=True)
 check("TOPSECRET" not in snip and "bin/moe_cache.py key" in snip, "api key: the launcher's agent printout does not show the key")
@@ -430,8 +434,12 @@ check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["
 _ls_help_saved = L.ls_help
 L.ls_help = lambda ls, run=None: "--spec-type draft-mtp --spec-draft-n-max N -c, --ctx-size N"
 try:
+    import moe_cache_approx as _ax_mtp
+    check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True) == [], "mtp_args: dense + --agent -> no MTP while its row is off (DECODE-1860 guard)")
+    _ax_mtp.token_mode("mtp")["status"] = "kept"      # the default-on path, kept tested for when the gate passes (this process only)
     check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True)[:2] == ["--spec-type", "draft-mtp"], "mtp_args: dense + --agent -> the --spec-type args (LAUNCHER-1641: the forecast stage decides after the fit)")
 finally:
+    _ax_mtp.token_mode("mtp")["status"] = "lost"
     L.ls_help = _ls_help_saved
 L.say = _say
 

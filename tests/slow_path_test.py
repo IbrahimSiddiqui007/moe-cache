@@ -26,6 +26,7 @@ check(kinds == {"no-mem-1": "no-mem", "no-mem-big": "no-mem", "no-op": "no-op", 
 check("short by 1 MiB" in mc.slow_path_note(lines["no-mem-1"])[1] and "539" in mc.slow_path_note(lines["no-mem-1"])[1], "538 vs 539 MiB says it is short by 1 MiB")
 check("short by" not in mc.slow_path_note(lines["no-mem-big"])[1] and "lower --vram" in mc.slow_path_note(lines["no-mem-big"])[1], "a big gap does not say 'short by'")
 check(mc.slow_path_note("moe-cache: long-prompt block for 8192 tokens: uploading only the 40 of 256 experts it uses") is None, "'uploading only the n of m experts' is expected and stays quiet")
+check(mc.slow_path_note("moe-cache: long-prompt block for 8192 tokens: uploading whole expert tensors (shown once)") is None, "ENGINE-1616: the whole-tensor upload line is expected and stays quiet (it is not the no-RAM slow path)")
 check(mc.slow_path_note("llama-server: prompt processing 100 %") is None, "other lines stay quiet")
 # the patterns still match the plugin source's format strings
 src = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read()
@@ -56,7 +57,10 @@ def joined(*patterns):
     return "".join(re.sub(r'"[ \t]*\n[ \t]*f?"', "", open(p, encoding="utf-8").read()) for pat in patterns for p in sorted(glob.glob(os.path.join(HERE, *pat.split("/")))))
 
 plugin = joined("src/*.inl", "src/*.h", "src/*.cpp")
-launcher = joined("bin/moe_cache.py", "bin/moe_cache_draft.py")      # CLEANUP-812: the MTP lines moved to moe_cache_draft.py
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402
+# The launcher is bin/moe_cache.py with its include files (CLEANUP-1697), plus moe_cache_draft.py (CLEANUP-812: the MTP lines moved there).
+launcher = re.sub(r'"[ \t]*\n[ \t]*f?"', "", launcher_src.read_launcher_src()) + joined("bin/moe_cache_draft.py")
 for text, reader in (("plugin disabled", "plugin_off_line"), ("not loaded, the model loads the normal way", "plugin_off_line"), ("moe-cache: cache mode", "check --run"),
                      (logs.STATS_PREFIX, "the page's counters"), ("moe-cache: approximate routing (skip): %llu low-ranked picks looked at, %llu given up", "the Monitor"),
                      ("moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks", "the Monitor")):

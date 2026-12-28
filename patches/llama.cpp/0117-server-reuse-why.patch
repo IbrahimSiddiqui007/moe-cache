@@ -1,0 +1,359 @@
+moe-cache patch 0117 (AGENTS-602): one log line per request with the prompt tokens reused, read again and the likely reason; a routine reuse at debug level (-v), a read-again at info. LLAMA_REUSE_WHY=0 turns it off, and its extra prefix scans with it.
+
+diff --git a/tools/server/server-reuse-why.h b/tools/server/server-reuse-why.h
+new file mode 100644
+--- /dev/null
++++ b/tools/server/server-reuse-why.h
+@@ -0,0 +1,114 @@
++#pragma once
++
++// moe-cache patch 0117 (AGENTS-602): one plain line per request saying how much of the prompt was reused
++// from the slot's KV cache and, when it was read again, the likely reason. A log line only: nothing that is
++// computed changes. LLAMA_REUSE_WHY=0 turns the line off, and with it the extra prefix scans it needs.
++// A routine reuse (only new tokens at the end, or the whole prompt cached) is logged at debug level (-v);
++// a request that reads cached tokens again is logged at info level.
++
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++
++struct server_reuse_why_in {
++    int          n_prompt    = 0;       // tokens in the new prompt
++    int          n_cached    = 0;       // tokens the slot held when the new prompt was compared with it
++    int          n_lcp       = 0;       // first position where the cached and the new tokens differ
++    int          n_cap       = -1;      // reusable tokens after the caps below (-1: not reached)
++    const char * cap         = nullptr; // the last cap that lowered reuse before the first differing token (nullptr: none)
++    int          n_shift     = 0;       // tokens reused past n_cap by shifting cached chunks (--cache-reuse)
++    int          n_prefix    = 0;       // reusable tokens before any checkpoint was looked for
++    int          n_past      = 0;       // tokens reused in the end
++    const char * cache_off   = nullptr; // why this request does not reuse any cache (nullptr: it does)
++    const char * cleared     = nullptr; // why the slot's cache was dropped before this request (nullptr: it was not)
++    bool         from_cache  = false;   // the slot's prompt was restored from the RAM or disk prompt cache for this request
++    bool         used_before = false;   // the slot held a prompt at some point since the server started
++    bool         ckpt_failed = false;   // a checkpoint restored from a slot file did not load
++};
++
++static inline bool server_reuse_why_on() {
++    static const bool on = [] { const char * v = getenv("LLAMA_REUSE_WHY"); return !(v && v[0] == '0'); }();
++    return on;
++}
++
++// true when nothing cached was read again: no cache off, the slot held tokens, the new prompt differs from
++// them only after their end (or not at all), no cap or chunk shift, and the checkpoint step lost nothing
++static inline bool server_reuse_why_routine(const server_reuse_why_in & r) {
++    if (r.cache_off || r.n_cached == 0 || r.ckpt_failed) {
++        return false;
++    }
++    if (r.n_lcp < r.n_cached && r.n_lcp < r.n_prompt) {
++        return false;
++    }
++    if (r.cap && r.n_cap >= 0 && r.n_cap < r.n_lcp) {
++        return false;
++    }
++    if (r.n_shift > 0) {
++        return false;
++    }
++    if (r.n_prefix > 0 && r.n_past + 1 < r.n_prefix) {
++        return false;
++    }
++    return true;
++}
++
++static inline std::string server_reuse_why_line(const server_reuse_why_in & r) {
++    const int n_new = r.n_prompt - r.n_past;
++    char head[160];
++    snprintf(head, sizeof(head), "prompt reuse: %d of %d tokens reused, %d read again", r.n_past, r.n_prompt, n_new);
++
++    char why[320];
++    if (r.cache_off) {
++        snprintf(why, sizeof(why), "no cache reuse for this request (%s)", r.cache_off);
++    } else if (r.n_cached == 0) {
++        if (r.cleared) {
++            snprintf(why, sizeof(why), "the slot's cache was dropped before this request (%s)", r.cleared);
++        } else if (!r.used_before) {
++            snprintf(why, sizeof(why), "nothing cached on this slot yet (first request on it since the server started)");
++        } else {
++            snprintf(why, sizeof(why), "the slot held no tokens");
++        }
++    } else if (r.n_lcp >= r.n_prompt) {
++        snprintf(why, sizeof(why), "the whole prompt is cached; its last token is evaluated again for the logits");
++    } else if (r.n_lcp < r.n_cached) {
++        snprintf(why, sizeof(why), "the prompt differs from the cached one at token %d (of %d cached)%s", r.n_lcp, r.n_cached,
++                 4 * r.n_lcp < r.n_cached ? ": an edit near the start, or the slot held another conversation" : "");
++    } else if (r.cap && r.n_cap >= 0 && r.n_cap < r.n_lcp) {
++        snprintf(why, sizeof(why), "the cached prompt matches the new one up to token %d", r.n_lcp);
++    } else {
++        snprintf(why, sizeof(why), "new tokens at the end only");
++    }
++
++    // a cap below the first differing token, and chunks reused past it
++    char cap[256] = "";
++    if (!r.cache_off && r.cap && r.n_cap >= 0 && r.n_cap < r.n_lcp) {
++        snprintf(cap, sizeof(cap), "; reuse stops at token %d: %s", r.n_cap, r.cap);
++    }
++    char shift[160] = "";
++    if (!r.cache_off && r.n_shift > 0) {
++        snprintf(shift, sizeof(shift), "; %d more tokens reused by shifting cached chunks (--cache-reuse)", r.n_shift);
++    }
++
++    // the checkpoint step comes after the prefix: say it as well when it lost tokens
++    char ckpt[256] = "";
++    if (!r.cache_off && r.n_prefix > 0 && r.n_past + 1 < r.n_prefix) {
++        if (r.ckpt_failed) {
++            snprintf(ckpt, sizeof(ckpt), "; a checkpoint restored from a slot file did not load");
++        } else if (r.n_past == 0) {
++            snprintf(ckpt, sizeof(ckpt), "; no context checkpoint at or before token %d (SWA, hybrid or recurrent memory keeps no state there)", r.n_prefix);
++        } else {
++            snprintf(ckpt, sizeof(ckpt), "; went back to the context checkpoint at token %d, the memory (SWA, hybrid or recurrent) cannot reuse up to token %d", r.n_past, r.n_prefix);
++        }
++    }
++
++    std::string out = head;
++    out += "; likely reason: ";
++    out += why;
++    out += cap;
++    out += shift;
++    out += ckpt;
++    if (r.from_cache && r.n_cached > 0) {
++        out += "; the slot's prompt was restored from the prompt cache";
++    }
++    return out;
++}
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,4 +1,5 @@
+ #include "server-context.h"
++#include "server-reuse-why.h"
+ #include <atomic>
+ #include <thread>
+ #include "base64.hpp"
+@@ -421,9 +422,18 @@
+         return res;
+     }
+ 
+-    void prompt_clear() {
++    // patch 0117: why the cached prompt was dropped, whether it came from the prompt cache, whether the slot ever held one
++    const char * reuse_cleared    = nullptr;
++    bool         reuse_from_cache = false;
++    bool         reuse_used       = false;
++
++    void prompt_clear(const char * why = "cleared") {
+         SLT_TRC(*this, "clearing prompt with %zu tokens\n", prompt.tokens.size());
+ 
++        if (prompt.tokens.size() > 0) {
++            reuse_cleared = why;
++        }
++
+         mem.seq_rm(id, -1, -1);
+ 
+         prompt.clear();
+@@ -733,12 +743,12 @@
+             // do not keep context of the child slots - the parent's context is enough
+             // nor of the stateless slots - no task ever reuses it
+             if (task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {
+-                prompt_clear();
++                prompt_clear("the previous request on this slot keeps no cache: a child, stateless, audio or realtime task");
+             }
+ 
+             // mtmd_helper always re-eval the whole prompt
+             if (task->type == SERVER_TASK_TYPE_TTS) {
+-                prompt_clear();
++                prompt_clear("the previous request on this slot was text to speech, which keeps no cache");
+             }
+ 
+             callback_on_reset(*this);
+@@ -2165,7 +2175,7 @@
+                 kept_key[slot.id] = 0;
+                 if (params_base.kv_unified) {
+                     // [TAG_IDLE_SLOT_CLEAR]
+-                    slot.prompt_clear();
++                    slot.prompt_clear("idle slot moved to the prompt cache to free the KV cache for another request");
+                 }
+             }
+         }
+@@ -2181,8 +2191,14 @@
+ 
+         const auto lora = get_task_lora(task);
+ 
++        // patch 0117: a restore that shares more with the new prompt than the slot did came from the prompt cache
++        // (the two prefix scans run only while the reuse line is on)
++        const bool reuse_why_on = server_reuse_why_on();
++        const int  n_lcp_slot   = reuse_why_on ? (int) slot.prompt.tokens.get_common_prefix(task.tokens) : 0;
++        slot.reuse_from_cache = false;
++
+         if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+-            slot.prompt_clear();
++            slot.prompt_clear("restoring this conversation from the prompt cache failed");
+ 
+             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
+             // the cache entry is kept on failure, so free those slots and retry once
+@@ -2194,11 +2210,16 @@
+                 SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
+ 
+                 if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+-                    slot.prompt_clear();
++                    slot.prompt_clear("restoring this conversation from the prompt cache failed, also after clearing idle slots");
+                 }
+             }
+         }
+ 
++        if (reuse_why_on && slot.prompt.n_tokens() > 0 && (int) slot.prompt.tokens.get_common_prefix(task.tokens) > n_lcp_slot) {
++            slot.reuse_from_cache = true;
++            slot.reuse_cleared    = nullptr;
++        }
++
+         prompt_cache->update();
+ 
+         SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+@@ -2224,7 +2245,7 @@
+             if (slot.prompt.n_tokens() > 0) {
+                 SRV_WRN("purging slot %d with %zu tokens\n", slot.id, slot.prompt.tokens.size());
+ 
+-                slot.prompt_clear();
++                slot.prompt_clear("evicted: the KV cache ran out of room for another request");
+ 
+                 res = true;
+ 
+@@ -3813,7 +3834,7 @@
+                     // Erase token cache
+                     const size_t n_erased = slot->prompt.tokens.size();
+ 
+-                    slot->prompt_clear();
++                    slot->prompt_clear("erased by a /slots erase request");
+ 
+                     auto res = std::make_unique<server_task_result_slot_erase>();
+                     res->id       = task.id;
+@@ -3902,7 +3923,7 @@
+                 slot.release();
+ 
+                 // the failed batch may not have reached the memory, so the cached prompt cannot be trusted
+-                slot.prompt_clear();
++                slot.prompt_clear("an earlier request on this slot failed");
+             }
+         }
+     }
+@@ -4538,6 +4559,14 @@
+                         // keep track how many tokens we can reuse from the previous state
+                         int n_past = 0;
+ 
++                        // patch 0117: the inputs of the reuse line
++                        server_reuse_why_in reuse_why;
++                        reuse_why.n_cached    = slot.prompt.n_tokens();
++                        reuse_why.cleared     = slot.reuse_cleared;
++                        reuse_why.from_cache  = slot.reuse_from_cache;
++                        reuse_why.used_before = slot.reuse_used || reuse_why.n_cached > 0;
++                        reuse_why.cache_off   = "the request is processed in one batch";
++
+                         // empty prompt passed -> release the slot and send empty response
+                         if (input_tokens.empty()) {
+                             SLT_WRN(slot, "%s", "empty prompt - releasing slot\n");
+@@ -4602,26 +4631,45 @@
+                                 return;
+                             }
+ 
++                            reuse_why.cache_off = !slot.task->params.cache_prompt ? "cache_prompt is false"
++                                          : slot.task->is_stateless()        ? "a stateless task"
++                                          : is_enc_dec                       ? "an encoder-decoder model reads its prompt again"
++                                          : nullptr;
++
+                             // an encoder-decoder model processes the prompt again, so its media chunks go to the encoder again
+                             if (slot.task->params.cache_prompt && !slot.task->is_stateless() && !is_enc_dec) {
+                                 // reuse any previously computed tokens that are common with the new prompt
+                                 n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
++                                reuse_why.n_lcp = n_past;
+ 
+                                 // the children start from the shared prefix, do not go past it
+                                 if (slot.task->n_tokens_shared > 0) {
++                                    const int np_shared = n_past;
+                                     n_past = std::min(n_past, slot.task->n_tokens_shared);
++                                    if (n_past < np_shared) {
++                                        reuse_why.cap = "a child request starts from the prefix it shares with its parent";
++                                    }
+                                 }
+ 
+                                 // the outputs of a decision are read from the batch, so its first position must be evaluated
+                                 if (n_decision_first >= 0) {
++                                    const int np_dec = n_past;
+                                     n_past = std::min(n_past, n_decision_first);
++                                    if (n_past < np_dec) {
++                                        reuse_why.cap = "a decision evaluates its question and options again";
++                                    }
+                                 }
+ 
+                                 // if there is an alora invoked, don't cache after the invocation start
+                                 if (slot.alora_invocation_start > 0) {
+                                     SLT_DBG(slot, "only caching to alora invocation start (n_past = %d, alora_invocation_start = %d)\n", n_past, slot.alora_invocation_start);
++                                    const int np_alora = n_past;
+                                     n_past = std::min(n_past, slot.alora_invocation_start - 1);
++                                    if (n_past < np_alora) {
++                                        reuse_why.cap = "an aLoRA adapter is not cached past its invocation start";
++                                    }
+                                 }
++                                reuse_why.n_cap = n_past;
+ 
+                                 const auto n_cache_reuse = slot.task->params.n_cache_reuse;
+ 
+@@ -4684,6 +4732,7 @@
+                                     }
+ 
+                                     SLT_DBG(slot, "after context reuse, new n_past = %d\n", n_past);
++                                    reuse_why.n_shift = n_past - reuse_why.n_cap;
+                                 }
+                             } else {
+                                 // if we don't cache the prompt, we have to remove all previous tokens
+@@ -4694,6 +4743,7 @@
+ 
+                             // number of cached tokens shared with the new prompt, before any checkpoint is restored
+                             const int n_prefix = n_past;
++                            reuse_why.n_prefix = n_prefix;
+ 
+                             // ref: https://github.com/ggml-org/llama.cpp/pull/24110
+                             const bool has_new_tokens = (n_past < slot.task->n_tokens());
+@@ -4762,6 +4812,7 @@
+                                         // restored from a slot file, not guaranteed to load - fall back to full prompt re-processing
+                                         SLT_WRN(slot, "%s", "failed to load context checkpoint restored from a slot file\n");
+                                         reuse = {};
++                                        reuse_why.ckpt_failed = true;
+                                     } else {
+                                         // restore the draft's speculative state
+                                         common_speculative_set_state(spec.get(), slot.id, cur.data_spec);
+@@ -4803,6 +4854,20 @@
+                         slot.stats.n_prompt_cached    = n_past;
+                         slot.stats.n_prompt_processed = 0;
+ 
++                        if (server_reuse_why_on()) {
++                            reuse_why.n_prompt = slot.task->n_tokens();
++                            reuse_why.n_past   = n_past;
++                            // a routine reuse goes to the debug log (-v); a request that reads cached tokens again to the info log
++                            if (server_reuse_why_routine(reuse_why)) {
++                                SLT_DBG(slot, "%s\n", server_reuse_why_line(reuse_why).c_str());
++                            } else {
++                                SLT_INF(slot, "%s\n", server_reuse_why_line(reuse_why).c_str());
++                            }
++                        }
++                        slot.reuse_cleared    = nullptr;
++                        slot.reuse_from_cache = false;
++                        slot.reuse_used       = true;
++
+                         metrics.add_prompt_cached(n_past);
+ 
+                         slot.prompt.tokens.keep_first(n_past);
+@@ -5216,7 +5281,7 @@
+ 
+         // cells shared with another slot (see copy_prefix_to) stay with it, only the cells of this request are freed
+         // prompt_clear() ends the sharing, the recompute fills cells of its own
+-        victim->prompt_clear();
++        victim->prompt_clear("paused to free KV cache for another request (KV preemption)");
+         victim->state         = SLOT_STATE_PREEMPTED;
+         victim->preempt_epoch = n_slot_release;
+ 
+@@ -5309,7 +5374,7 @@
+ 
+                             // note: it's complicated to keep track of how much of the current batch has been
+                             //       processed before the error occurred, so we simply clear the entire context
+-                            slot.prompt_clear();
++                            slot.prompt_clear("a decode error cleared the whole context");
+                         }
+                     }
+ 

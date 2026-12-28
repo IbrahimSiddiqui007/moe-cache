@@ -420,6 +420,7 @@ button.danger { border-color:var(--ink); }
           <div class="stat"><b id="s-pre">–</b><span>prefill tok/s</span></div>
           <div class="stat"><b id="s-hit">–</b><span>cache hit</span></div>
           <div class="stat"><b id="s-read">–</b><span>Expert MB/s</span></div>
+          <div class="stat" id="s-l3-box" hidden title="ENGINE-1873: opt-in, not measured"><b id="s-l3">–</b><span id="s-l3-l">L3 hot set</span></div>
           <div class="stat" title=""><b id="s-ram">–</b><span id="s-ram-l">RAM</span></div>
           <div class="stat"><b id="s-vram">–</b><span id="s-vram-l">VRAM</span></div>
         </div>
@@ -688,7 +689,7 @@ const APPROXHINT = { "": "Off. Every tier below changes some answers: they are N
   safe: "Safe: answers are NOT identical to stock. The KV cache is stored in 8 bit (mean KL 0.0045-0.015 against f16 on 512-token test windows at 4k-8k; one model failed the strict same-top-token limit there; 0.009-0.011 at 32k-60k in one probe, machine not recorded; not measured at 64k+) and, if the model has the head, it drafts 2 tokens ahead and checks them. Every expert is still computed. Limit: KL 0.015, same top token 95 %.",
   careful: "Careful: answers are NOT identical to stock. Rarely picked experts that are not in RAM are skipped (about 1 token in 40-50 differs; faster only in a laptop test, no win on the PC), 8-bit KV cache, own drafting. Limit: KL 0.040, same top token 90 %.",
   aggressive: "Aggressive: answers are NOT identical to stock. Up to 4 low-ranked experts per token are skipped (about 1 token in 28 differs); for memory much smaller than the model. Fastest, least faithful. Limit: KL 0.060, same top token 88 %." };
-const MTPHINT = { auto: "Off: MTP drafting is opt-in, in Agent mode too. On uses the model's MTP head when llama-server supports it (speculative decoding; faster decode, the output can differ slightly for some models); the plan's Why list says what it will do.",
+const MTPHINT = { auto: "Off: MTP drafting is off by default since 2026-12-28 (a wrong-output guard: in a check, answers with MTP on differed and one got stuck where MTP off answered; held until that is fixed). On uses the model's MTP head when llama-server supports it (speculative decoding; faster decode, the output can differ slightly for some models); the plan's Why list says what it will do.",
                   on: "--mtp: always use the model's MTP head (Start stops with a message when the model or llama-server cannot).",
                   off: "--no-mtp: never." };
 const ENGINEHINT = { auto: "Stock llama-server when the model fits in RAM and all its experts fit on the card; moe-cache when it does not fit, or when some expert layers stay on the CPU (recommended).",
@@ -997,6 +998,11 @@ async function pollOnce() {
   $("s-pre").textContent = l.prefill_tps != null ? l.prefill_tps.toFixed(0) : "–";
   $("s-hit").textContent = c.hit_rate != null ? (c.hit_rate * 100).toFixed(1) + " %" : c.hit_rate_total != null ? (c.hit_rate_total * 100).toFixed(1) + " %" : "–";
   $("s-read").textContent = c.read_mbs != null ? c.read_mbs.toFixed(0) : "–";
+  $("s-l3-box").hidden = !(c.l3 && c.l3.hot);     // ENGINE-1873 P9b: share of expert bytes read from the L3 hot set (MOE_CACHE_STATS), else its size
+  if (c.l3 && c.l3.hot) {
+    $("s-l3").textContent = c.l3.share != null ? (c.l3.share * 100).toFixed(1) + " %" : c.l3.hot_bytes != null ? (c.l3.hot_bytes / 2 ** 20).toFixed(0) + " MiB" : "–";
+    $("s-l3-l").textContent = `L3 hot set · ${c.l3.experts ?? 0} experts` + (c.l3.share != null ? " · share of expert bytes" : "") + (c.l3.nta ? " · NTA" : "") + (c.l3.cat ? " · way split" : "");
+  }
   if (c.resident != null) { $("s-ram").textContent = `${(c.resident / 1e9).toFixed(1)}/${fmtGB(c.budget)}`; $("s-ram-l").textContent = "expert cache used / budget"; }
   else { $("s-ram").textContent = st.server_rss != null ? fmtGB(st.server_rss) : fmtGB(sy.ram_total - sy.ram_avail); $("s-ram-l").textContent = st.server_rss != null ? `llama-server RAM (${fmtGB(sy.ram_avail)} free)` : "RAM used (system)"; }
   $("s-vram").textContent = sy.vram_total ? `${((sy.vram_total - sy.vram_free) / 2 ** 30).toFixed(1)}/${fmtGiB(sy.vram_total)}` : "–";
