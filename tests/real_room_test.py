@@ -189,8 +189,8 @@ class SM:
     def win_dedicated_vram(self): return {"AMD Radeon RX 9070 XT": 16304 << 20}
     others = 2400
     def gpu_process_text(self): return line(100, "dedicated", self.others) if self.others else ""
-def stage(m):
-    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None)
+def stage(m, **kw):
+    a = types.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None, **kw)
     said = []; sv = mc.say; mc.say = lambda t, err=False: said.append(t)
     try:
         mc.gpu_stage(a, "llama-server", True, m)
@@ -336,8 +336,9 @@ class SMS:
         return t
 
 
-def settle_stage(reads, servers):
-    """stage() with a fake other_llama_servers and a fake clock that advances by the slept amount (no test really sleeps); -> (a, the said lines, reads of the counters)."""
+def settle_stage(reads, servers, **kw):
+    """stage() with a fake other_llama_servers and a fake clock that advances by the slept amount (no test really sleeps); kw reach the planned options `a`
+    (dry_run / plan_json for the plan-only case); -> (a, the said lines, reads of the counters)."""
     m = SMS(); m.reads = list(reads)
     real_ols, real_time = mc.other_llama_servers, mc.time
 
@@ -348,7 +349,7 @@ def settle_stage(reads, servers):
         def __getattr__(self, k): return getattr(self._r, k)
     mc.other_llama_servers, mc.time = (lambda: list(servers)), FT(real_time)
     try:
-        a, said = stage(m)
+        a, said = stage(m, **kw)
     finally:
         mc.other_llama_servers, mc.time = real_ols, real_time
     return a, said, m.n
@@ -366,11 +367,25 @@ a_b, s_b, n_b = settle_stage([sv(11000) + ";" + game] * 3 + [game], [(777, 1 << 
 check(abs(a_b.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and n_b == 4
       and any("GPU room: waited 3 s for a stopping llama-server (pid 777) to free 10.7 GiB of the card" in x for x in s_b),
       f"b: the room comes from the last reading and one line says the wait ({n_b} reads, {[x for x in s_b if 'waited' in x]})")
-# c: a live second server, steady for 3 reads: it counts as other programs and the wait stops there
-a_c, s_c, n_c = settle_stage([line(778, "dedicated", 6000) + ";" + game] * 4, [(778, 1 << 30)])
-check(abs(a_c.room_gib * 1024 - 6700) < 1 and n_c == 4
-      and any("GPU room: another llama-server (pid 778) holds 5.9 GiB of this card: planning with what is left" in x for x in s_c),
-      f"c: a live second server stops the wait after the 3 steady reads and counts as other programs ({n_c} reads, {[x for x in s_c if 'llama-server' in x]})")
+# c: a live second server that is GROWING (6000 -> 6200 -> 6400 -> 6600 MiB, one read each): the figure does not fall, so the wait stops after the
+# 3 re-reads with the "another llama-server" line (the old steady-spread rule would have waited the full 20 s for it) and it counts as other programs
+a_c, s_c, n_c = settle_stage([line(778, "dedicated", mib) + ";" + game for mib in (6000, 6200, 6400, 6600)], [(778, 1 << 30)])
+check(abs(a_c.room_gib * 1024 - 6100) < 1 and n_c == 4
+      and any("GPU room: another llama-server (pid 778) holds 6.4 GiB of this card: planning with what is left" in x for x in s_c)
+      and not any("still holds" in x for x in s_c),
+      f"c: a growing second server stops the wait after the 3 re-reads (not the limit) and counts as other programs ({n_c} reads, {[x for x in s_c if 'llama-server' in x]})")
+# c2: a dying server whose hold FALLS read by read (11000 -> 9000 -> 7000 -> gone): the wait goes on while the figure falls, and the ended case ends it
+a_c2, s_c2, n_c2 = settle_stage([sv(11000) + ";" + game, sv(9000) + ";" + game, sv(7000) + ";" + game, game], [(777, 1 << 30)])
+check(abs(a_c2.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and n_c2 == 4
+      and any("GPU room: waited 3 s for a stopping llama-server (pid 777) to free 10.7 GiB of the card" in x for x in s_c2)
+      and not any("another llama-server" in x for x in s_c2),
+      f"c2: a falling hold is waited for to the end, not counted as a live server ({n_c2} reads, {[x for x in s_c2 if 'waited' in x]})")
+# c3: a plan-only run (--dry-run / --plan-json; the control page's describe and plan calls plan with --plan-json) starts no server: no settle wait
+# even with a dying server listed (one read, no line) -- no start of ours is about to claim the card
+for _plan_only in ("dry_run", "plan_json"):
+    a_c3, s_c3, n_c3 = settle_stage([sv(11000) + ";" + game], [(777, 1 << 30)], **{_plan_only: True})
+    check(n_c3 == 1 and not any("GPU room: waited" in x or "another llama-server" in x or "still holds" in x for x in s_c3),
+          f"c3: a plan-only run ({_plan_only} set) with a dying server listed: one read, no wait, no line ({n_c3} reads)")
 # d: still changing at the limit: the line names the hold and the room the plan uses
 a_d, s_d, n_d = settle_stage([sv(11000 - 100 * k) + ";" + game for k in range(21)], [(777, 1 << 30)])
 check(n_d == 21 and abs(a_d.room_gib - 3700 / 1024) < 0.01

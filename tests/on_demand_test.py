@@ -687,7 +687,9 @@ def _alive_for(n):          # alive for the first n polls, gone after
 
 
 def _stop_case(child, alive):
-    """Start the fake server, stop it with the faked child pid and alive polls (a fake clock, no real sleep); -> (the stop's log lines, wait_pid_gone calls, the fake clock)."""
+    """Start the fake server, stop it with the faked child pid and alive polls (a fake clock, no real sleep); -> (the stop's log lines, wait_pid_gone calls, the fake clock).
+    The stop runs with WINDOWS faked True: _settle_child waits only on Windows, and these cases must run on Linux CI too. The fake covers only the stop: the
+    start before it (bs.ensure -> _life) still sees the real platform, which alone passes Popen's Windows-only creationflags."""
     bs.ensure("settle case")
     del sl[:]
     clk = [0.0]
@@ -695,7 +697,12 @@ def _stop_case(child, alive):
     ui.child_pid = lambda pid: child
     mc.wait_pid_gone = lambda pid, lim, **k: (called.__setitem__(0, called[0] + 1) or
                                               _real_wpg(pid, lim, alive=alive, clock=lambda: clk[0], sleep=lambda s: clk.__setitem__(0, clk[0] + s)))
-    bs._stop_locked("settle case")
+    real_windows = od.WINDOWS
+    od.WINDOWS = True
+    try:
+        bs._stop_locked("settle case")
+    finally:
+        od.WINDOWS = real_windows
     return list(sl), called[0], clk[0]
 
 

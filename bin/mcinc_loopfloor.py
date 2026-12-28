@@ -230,13 +230,20 @@ def _floor_block_layers(plan):
         return 0
 
 
+def _floor_user_ub(a, extra):
+    """True when the micro-batch is the user's own: a --ub / --ubatch-size they gave (after `--`), a.ub set (not "auto"), or a mode they asked for that sets its
+    own -ub (--fast, --approx, --long-prompt). The ONE test for it: _floor_compare and the LAUNCHER-1861 (a) fixed--ub re-plan guard in _floor_plan_checked ask
+    through this helper, so the two cannot drift apart (the guard used to copy _floor_compare's expression term by term)."""
+    return (str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
+            or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))
+
+
 def _floor_compare(a, extra, ours, twin):
     """-> dict: the floor's verdict on `ours` against the stock twin: ok, the three numbers both ways, the pin a re-plan needs, and the line to print."""
     n_o, ub_o, kv_o = floor_facts(ours)
     n_s, ub_s, kv_s = floor_facts(twin)
     user_n = getattr(a, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in extra)
-    user_ub = (str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
-               or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
+    user_ub = _floor_user_ub(a, extra)     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
     bad, pin, why = [], {}, []
     pa = getattr(ours, "a", None) or a          # the planned options carry the measured-win flags (lp_shape35, lp_kv), the copy made before planning does not
     win_e = floor_ub_win(pa, ub_o)
@@ -464,10 +471,8 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         # time doubled). Whatever loses the cap, the plan is made ONCE more with the micro-batch FIXED at the twin's -ub (replan's ub_fixed, the launcher's own --ub path, so it
         # cannot be lost the same way), and taken only when it holds the cap without more CPU expert layers than the kept plan; else the kept plan stays, its NOT MET line stays
         # true and the options are restored (plan.a / plan.extra are the live objects, so a dropped trial puts them back, as _floor_offset_plan does). Your own -ub is never
-        # touched: the same user_ub test _floor_compare uses, read on a0 (the floor's own fixed -ub is not "yours").
-        if ("ub_max" in pin and isinstance(v2["ours"][1], int) and v2["ours"][1] > pin["ub_max"]
-                and not (str(getattr(a0, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in x0)
-                         or bool(getattr(a0, "fast", None)) or bool(getattr(a0, "approx", None)) or bool(getattr(a0, "long_prompt", False)))):
+        # touched: the same _floor_user_ub test _floor_compare uses, read on a0 (the floor's own fixed -ub is not "yours").
+        if "ub_max" in pin and isinstance(v2["ours"][1], int) and v2["ours"][1] > pin["ub_max"] and not _floor_user_ub(a0, x0):
             keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
             taken = False
             try:

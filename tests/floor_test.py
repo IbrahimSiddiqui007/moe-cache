@@ -508,7 +508,7 @@ def main():
         check(all(argv61) and argv61[0] == argv61[1] == argv61[2],
               f"1861 (b): the same pc16 case three times in the same tmp gives the same plan (parsed: {[a is not None for a in argv61]}, "
               f"equal: {argv61[0] == argv61[1] == argv61[2]})")
-        # LAUNCHER-1861 (c): your own -ub is never "fixed" by the guard (the same user_ub test _floor_compare uses): with the cap lost the same way, a typed --ub 4096
+        # LAUNCHER-1861 (c): your own -ub is never "fixed" by the guard (the same _floor_user_ub test _floor_compare uses): with the cap lost the same way, a typed --ub 4096
         # stays 4096 (the twin runs it too: it is your option, both plans get it); the floor line may say NOT MET, as before the fix.
         try:
             r = lpt.run_case("pc16", ["--ram", "24", "--ctx", "65536", "--ub", "4096"], [], twin, tmp, flag="--plan-json", call=lost_cap)

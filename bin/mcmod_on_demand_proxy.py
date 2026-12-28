@@ -10,7 +10,7 @@ NOT_FOUND_PROBES = ("/api/v1/models", "/api/tags", "/v1/props", "/version")
 CHOICE_FILE = os.path.join(mc.CACHE_DIR, "on-demand.json")
 LOG_FILE = os.path.join(mc.CACHE_DIR, "on-demand.log")       # the launcher's and llama-server's output
 PID_FILE = os.path.join(mc.CACHE_DIR, "on-demand.pid")
-STOP_WORST_S = 60 + (30 if WINDOWS else 0) + 5      # the longest a normal stop holds the server lock: p.wait(60), plus the 30 s usage-profile save on Windows, plus a beat
+STOP_WORST_S = 60 + ((30 + mc.ROOM_SETTLE_S) if WINDOWS else 0) + 5      # the longest a normal stop holds the server lock: p.wait(60), plus on Windows the 30 s usage-profile save and the ROOM_SETTLE_S wait for llama-server to end (LAUNCHER-1861 (b): _settle_child holds the lock while it waits, and it waits only on Windows), plus a beat
 LOAD_STOP_GRACE = 15         # SERVER-836: seconds a stop() during a model load waits after SIGTERM before it kills the launcher (not on macOS)
 CUSTOM_KEY_FILE = os.path.join(mc.CACHE_DIR, "on-demand.key")      # the --api-key given with the default model (mode 0600)
 LISTENER_LOG = os.path.join(mc.CACHE_DIR, "on-demand-listener.log")   # the listener's own lines when it has no console (Windows)
@@ -344,11 +344,13 @@ class Backend:
             self.log(f"the server ended by itself (exit code {rc}); the next request starts it again. Output: {LOG_FILE}")
 
     def _settle_child(self, kid):
-        """LAUNCHER-1861 (b): after a stop, wait for the stopped llama-server child to end: the job object kills it asynchronously when the launcher is
+        """LAUNCHER-1861 (b): after a stop, wait for the stopped llama-server child to end: the Windows job object kills it asynchronously when the launcher is
         terminated, so the launcher process having ended says nothing about it, and a start that follows within seconds would otherwise count the GPU memory
-        it still holds among the other programs' and plan with far too little room. -> the text for the stop log line ('' without a wait); a child still
-        alive at the limit gets its own line."""
-        if not kid or not (mc.ROOM_SETTLE_S > 0):
+        it still holds among the other programs' and plan with far too little room. Windows only: on Linux and macOS pid_alive (os.kill(pid, 0)) answers true
+        for an unreaped zombie, so a non-reaping init (a container, WSL) would make every stop wait the full limit, and there llama-server dies with its
+        launcher (Linux PR_SET_PDEATHSIG) once the launcher has been waited for, so there is nothing left to wait for. -> the text for the stop log line
+        ('' without a wait); a child still alive at the limit gets its own line."""
+        if not kid or not WINDOWS or not (mc.ROOM_SETTLE_S > 0):
             return ""
         s = mc.wait_pid_gone(kid, mc.ROOM_SETTLE_S)
         if s is None:

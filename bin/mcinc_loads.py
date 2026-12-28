@@ -293,12 +293,17 @@ def real_room_stage(a, g, machine, extra=None):
         # can still be tearing down on Windows and still hold most of the card: the one read above counts it among the other programs and the plan puts every
         # expert layer on the CPU (the owner's PC, RX 9070 XT 16 GB: about 11 GiB still held seconds after the stop, 2 GiB of room planned, prompts about 3x
         # slower). While a llama-server that is not this launcher's own holds more than 256 MiB of this card, re-read the counters every second and plan with
-        # the last reading; pids whose hold stays steady over 3 reads are a live second server (a user running two models) and count as today. Linux, macOS,
-        # no counters, MOE_CACHE_ROOM_SETTLE_S=0, no other llama-server on the card or any error: exactly as before (no wait, no line).
+        # the last reading. The wait goes on only while the held memory FALLS: after 3 re-reads whose figure did not fall by at least 64 MiB (the oldest of the
+        # last 3 reads against the newest) the server counts as the other programs' use, as today -- a live second server (a user running two models), whether
+        # steady or still loading and growing its KV cache, would otherwise make every start wait the full limit. A plan that starts no server (--dry-run,
+        # --plan-json; the control page's describe and plan calls plan with --plan-json) skips the wait entirely: no start of ours is about to claim the card
+        # (the counters are still read once, as before). Linux, macOS, no counters, MOE_CACHE_ROOM_SETTLE_S=0, no other llama-server on the card or any error:
+        # exactly as before (no wait, no line).
         settle_still = None       # (pids, held MiB) when the limit ran out with a server still holding the card; its line names the room the plan uses, so it is said where the room is settled below
         first_others, first_text = others, text
         try:
-            if others is not None and (machine.windows if hasattr(machine, "windows") else WINDOWS) and ROOM_SETTLE_S > 0:
+            if others is not None and (machine.windows if hasattr(machine, "windows") else WINDOWS) and ROOM_SETTLE_S > 0 \
+                    and not (getattr(a, "dry_run", False) or getattr(a, "plan_json", False)):
                 try:
                     out_pids = [q for q, _b in other_llama_servers()]
                 except Exception:
@@ -329,7 +334,8 @@ def real_room_stage(a, g, machine, extra=None):
                                 say(f"moe-cache: GPU room: waited {waited:.0f} s for a stopping llama-server (pid {pids}) to free "
                                     f"{max(0.0, first_others - (others if others is not None else 0.0)) / 1024:.1f} GiB of the card")
                             break
-                        if live == wait_pids and len(hist) >= 3 and all(h is not None for h in hist) and max(hist) - min(hist) < 64.0:
+                        if len(hist) >= 3 and all(h is not None for h in hist) and hist[0] - hist[-1] < 64.0:
+                            # not falling by 64 MiB over the last 3 re-reads: a live server (steady or growing), not one giving the card back
                             waited = time.monotonic() - t_settle
                             if waited >= 1:
                                 say(f"moe-cache: GPU room: another llama-server (pid {pids}) holds {sum((by_pid.get(q) or 0.0) for q in live) / 1024:.1f} GiB of "
