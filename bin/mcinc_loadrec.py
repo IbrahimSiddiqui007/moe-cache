@@ -825,7 +825,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 if pn:
                     seen["purge"] = True
                     say(pn, err=True)
-            if b"moe-cache:" in line:
+            if b"moe-cache:" in line or b"njae:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
                 if "long-prompt block" in seen["last"]:      # ENGINE-1616 (issue 4): which block path this start took, quoted if its start check fails

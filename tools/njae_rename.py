@@ -59,6 +59,7 @@ def rewrite_text(s, code=False):
     s = (ENV_CODE_RE if code else ENV_RE).sub("NJAE_", s)
     s = CMD_RE.sub(r"njae-\1", s)
     s = PYCMD_RE.sub("njae ", s)
+    s = re.sub(r"(?<=\\[nrt])moe-cache(?=:)", "njae", s)      # "\nmoe-cache: ..." in a C / Python string
     return WORD_RE.sub("njae", s)
 
 
