@@ -801,3 +801,18 @@ def learned_ffn_ram(a, model, cmd=None, extra=()):
         return len(off), sum(ffn.get(b, 0) for b in off) / 2**30
     except Exception:
         return 0, 0.0
+
+
+def head_fit_rule(a, r, ctx, mm_bytes=0):
+    """LAUNCHER-1916 (rule 8): the head rule on the --fit path, only when the plan r (dense_gpu_fit with the head moved) then puts EVERY layer on the GPU, margin included.
+    llama.cpp's --fit refuses to run beside any tensor override, so a head rule there turns --fit off and llama.cpp loads every layer on the GPU: a plan that still does not fit
+    would spill into shared GPU memory (LAUNCHER-1889 PC 030: 1157 MiB at 120k). Then the head stays where --fit puts it and one line says why. -> the rule or None.
+    mm_bytes (critic ffff126a F1): a vision projector's weights sit in the same VRAM, with its compute headroom (as the FFN path counts them); dense_gpu_fit does not see it."""
+    mm_gib = (mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30 if mm_bytes else 0.0
+    if r and r.get("head_cpu") and (not r.get("fits") or r["need_gib"] + mm_gib > r["free_gib"]):
+        need = r["need_gib"] + mm_gib
+        say(f"moe-cache: output head: stays where llama.cpp's --fit puts it: even with the head in host RAM the model and its KV cache"
+            f"{' and the vision projector' if mm_gib else ''} need {need:.1f} GiB of {r['free_gib']:.1f} GiB free at {ctx} tokens, and an -ot of ours would turn --fit off "
+            "(llama.cpp refuses to fit beside any tensor override); --fit places the layers")
+        return None
+    return head_cpu_part(a, r)

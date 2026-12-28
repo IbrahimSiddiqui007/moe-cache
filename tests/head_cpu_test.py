@@ -166,6 +166,18 @@ with tempfile.TemporaryDirectory() as tmp:
     ru = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], ["-ot", "blk\\.3\\.ffn_up\\.weight=CPU"], hyb, tmp)
     check("output\\.weight$=CPU" not in cmdline(ru) and "your -ot after -- turns llama.cpp's --fit off" in ru["stdout"] and "llama.cpp's --fit places the layers by free GPU memory" not in ru["stdout"],
           "LAUNCHER-1916: your own -ot on the --fit branch: no head rule of ours, and one line says your -ot turns --fit off (never 'llama.cpp's --fit places the layers')")
+    # critic ffff126a F1: a vision projector sits in the same VRAM (the FFN path counts it; dense_gpu_fit does not): the head plan counts it too
+    hv = os.path.join(tmp, "hv", "hybrid-dense-Q4.gguf"); os.makedirs(os.path.dirname(hv)); make_dense(hv, False, interval=4)
+    pj = os.path.join(tmp, "hv", "mmproj-hybrid-f16.gguf"); open(pj, "wb").write(b"GGUF"); sparsefile.truncate_path(pj, 600 * 2**20)
+    rv = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192", "--mmproj", "auto"], [], hv, tmp)      # 2.68 GiB + 0.6 GiB projector + 0.47 GiB headroom > 3.0
+    check("output\\.weight$=CPU" not in cmdline(rv) and " -ngl " not in cmdline(rv) and "and the vision projector need" in rv["stdout"] and "mmproj-hybrid-f16.gguf" in cmdline(rv),
+          "critic ffff126a F1: with a vision projector the head plan counts it: short with it, so no head rule and no -ngl 999; --fit places the layers, one line says why")
+    # critic ffff126a N1: an out-of-memory re-plan of our head plan goes back to --fit (no FFN rule that would replace the head rule and keep -ngl 999)
+    hcmd = ["ls", "-m", hyb, "-c", "8192", "-fa", "on", "-ot", "^output\\.weight$=CPU", "-ngl", "999"]
+    new_, what_ = mc.dense_oom_replan(hcmd, hyb, 8192, True, 2.0 * GIB, 0.25)
+    check(new_ is not None and "-ot" not in new_ and "-ngl" not in new_ and "--fit places the layers" in what_ and mc.DENSE_PLACEMENT_WATCH[0] == "llama.cpp's --fit",
+          f"critic ffff126a N1: the re-plan drops the head rule and -ngl 999, --fit places the layers, the read-back says --fit ({what_})")
+    mc.DENSE_PLACEMENT_WATCH[0] = False
     rn9 = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192", "--no-head-cpu"], [], hyb, tmp)
     check("output\\.weight$=CPU" not in cmdline(rn9) and " -ngl " not in cmdline(rn9) and "llama.cpp's --fit places the layers by free GPU memory" in rn9["stdout"],
           "LAUNCHER-1916: --no-head-cpu on the --fit branch: --fit places the layers, as before")

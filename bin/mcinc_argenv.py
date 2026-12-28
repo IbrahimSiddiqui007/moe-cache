@@ -203,17 +203,6 @@ def head_cpu_part(a, r):
     return head_cpu_rule(h["tensor"])
 
 
-def head_fit_rule(a, r, ctx):
-    """LAUNCHER-1916 (rule 8): the head rule on the --fit path, only when the plan r (dense_gpu_fit with the head moved) then puts EVERY layer on the GPU, margin included.
-    llama.cpp's --fit refuses to run beside any tensor override, so a head rule there turns --fit off and llama.cpp loads every layer on the GPU: a plan that still does not fit
-    would spill into shared GPU memory (LAUNCHER-1889 PC 030: 1157 MiB at 120k). Then the head stays where --fit puts it and one line says why. -> the rule or None."""
-    if r and r.get("head_cpu") and not r.get("fits"):
-        say(f"moe-cache: output head: stays where llama.cpp's --fit puts it: even with the head in host RAM the model and its KV cache need {r['need_gib']:.1f} GiB of "
-            f"{r['free_gib']:.1f} GiB free at {ctx} tokens, and an -ot of ours would turn --fit off (llama.cpp refuses to fit beside any tensor override); --fit places the layers")
-        return None
-    return head_cpu_part(a, r)
-
-
 def planned_kv(a, extra, kv_q8):
     """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
     (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
@@ -319,6 +308,13 @@ def dense_oom_replan(cmd, model, ctx, kv_q8, free_bytes, margin_gib, user_ot=Fal
     micro-batch (-ub, its compute buffer is what scales), or a larger llama.cpp --fit margin (-fitt, +512 MiB) when --fit places the layers. Your own -ot / -ngl stand (user_ot)."""
     if user_ot:
         return None, "your own -ot stands"
+    i_ot, i_ngl = (cmd.index("-ot") if "-ot" in cmd else -1), (cmd.index("-ngl") if "-ngl" in cmd else -1)
+    if i_ot >= 0 and i_ngl >= 0 and cmd[i_ngl + 1] == "999" and re.fullmatch(r"\^[A-Za-z0-9_\\.]+\$=CPU", cmd[i_ot + 1]):
+        # critic ffff126a N1 (LAUNCHER-1916): our head plan (-ngl 999, the head rule alone) did not fit at load: back to --fit with the head on the GPU, which places the layers by the
+        # memory free now (llama.cpp's own margin), instead of an FFN rule that would replace the head rule and leave -ngl 999 with the head silently back on the GPU
+        new = [x for j, x in enumerate(cmd) if j not in (i_ot, i_ot + 1, i_ngl, i_ngl + 1)]
+        DENSE_PLACEMENT_WATCH[0] = "llama.cpp's --fit"
+        return new, "the output head back on the GPU and no -ngl: llama.cpp's --fit places the layers (the plan with every layer on the GPU did not fit at load)"
     try:
         planner_path()
         from gguf_plan import dense_ffn_split
@@ -627,13 +623,14 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             else:
                 pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra), head=True)
                 hplan = kv_fit_entry(pair, *planned_kv(a, extra, kv_q8), model)      # critic a42560d4 F1: at the KV type kv_stage picked
-                hrule = head_fit_rule(a, hplan, ctx)
+                hrule = head_fit_rule(a, hplan, ctx, mm_bytes)
             if hrule:
                 cmd += ["-ot", hrule, "-ngl", "999"]
                 head_ngl = True
                 a.head_cpu_rule = hrule          # LAUNCHER-1889: the RAM check below finds the plan by its rule
         if hrule:
-            need_ = f"{hplan['need_gib']:.1f} GiB of {hplan['free_gib']:.1f} GiB free" if hplan else "the plan above"
+            mm_ = f" and the vision projector ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30:.1f} GiB)" if mm_bytes else ""
+            need_ = f"{hplan['need_gib'] + ((mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30 if mm_bytes else 0.0):.1f} GiB{mm_} of {hplan['free_gib']:.1f} GiB free" if hplan else "the plan it made"
             say(f"moe-cache: dense model, no experts: every layer on the GPU (-ngl 999) with the output head in host RAM: our plan needs {need_} at {ctx} tokens, margin included; "
                 "llama.cpp's --fit is off for this start (it refuses to run beside any tensor override, -ot), so this plan, not --fit, places the layers (--no-head-cpu brings --fit back)")
         elif user_ot:          # (no -ngl of yours: this branch runs only without one)
