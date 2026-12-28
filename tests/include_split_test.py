@@ -236,6 +236,16 @@ for p in sorted(glob.glob(os.path.join(L.BIN, "*.py"))):
 for stem in list(EXEMPT) + list(PENDING):
     if not os.path.exists(os.path.join(L.BIN, stem + ".py")):
         bad.append(f"bin/{stem}.py is gone: take it off EXEMPT / PENDING")
+# CLEANUP-1709 (critic N1 on a57ac98b): a split module that a host imports with its cwd AHEAD of bin/ (sys.path = ['', bin, ...]) still takes the
+# include loader from its own folder, never a moe_cache_codecache.py planted in the cwd (an untrusted model folder can be the cwd).
+import subprocess, tempfile  # noqa: E402
+with tempfile.TemporaryDirectory() as _evil:
+    with open(os.path.join(_evil, "moe_cache_codecache.py"), "w", encoding="utf-8") as f:
+        f.write("raise SystemExit('PLANTED codecache imported')\n")
+    for mod in ("moe_cache_ingest", "moe_cache_record"):
+        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path[:0] = ['', %r]; import %s" % (L.BIN, mod)], cwd=_evil, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or "PLANTED" in (r.stdout + r.stderr):
+            bad.append(f"bin/{mod}.py imported with the cwd ahead of bin/ took the cwd's moe_cache_codecache.py (rc {r.returncode}: {(r.stdout + r.stderr).strip()[-200:]})")
 if "--module-splice-equal" in sys.argv:
     k = sys.argv.index("--module-splice-equal")
     mod, oldp = sys.argv[k + 1], sys.argv[k + 2]

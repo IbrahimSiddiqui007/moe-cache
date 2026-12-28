@@ -17,7 +17,7 @@ The quant follows the model size (the start line prints the rule that picked it)
 Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
 next to llama-server / in ~/llama.cpp) and llama-quantize (MOE_CACHE_QUANTIZE, or next to llama-server, or on PATH)."""
 import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # its includes' loader is found from its own folder whatever the caller's path (python -I, any cwd)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if sys.path[:1] != [os.path.dirname(os.path.abspath(__file__))] else None   # its own folder FIRST: its includes' loader comes from here whatever the caller's path (python -I, any cwd, a host with the cwd ahead; critic N1 on a57ac98b)
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_ingest_<area>.py run into these globals)
 _INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 
