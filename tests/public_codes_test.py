@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Our own tracking labels must not leak into what users read (TOOLS-1759): fails when a row code (LAUNCHER-1641), an ask or event id (A-330, E-404),
 a critic id ("critic d76e9601"), an old rule code (R19), a work-session name (chain32, compact-1) or our PC test runner's bare name (chainkit, "chain's") appears in
-  - the public docs: README.md, CHANGELOG.md, docs/**, rust/**/*.md and the rust contract files (rust/**/*.json: the schema and the launch-plan samples
+  - the public docs: README.md, CHANGELOG.md, docs/**, patches/**/*.md (the patch and arch-kit READMEs), rust/**/*.md and the rust contract files (rust/**/*.json: the schema and the launch-plan samples
     that launch_plan_contract_test --emit writes from the launcher's own output);
   - the launcher's printed text: every string literal in bin/*.py and planner/*.py except docstrings, plus the module docstrings that are printed
     (a file that uses __doc__ for --help or argparse);
@@ -27,8 +27,9 @@ PATTERNS = [
 ]
 # docs only: the bare word "chain" is our PC test runner's name there; the words that mean a real chain are allowed (an add chain, a sampler chain)
 CHAIN_OK = r"(?<!add )(?<!sampler )(?<!markov )(?<!call )(?<!build )(?<!supply )"
-DOC_PATTERNS = PATTERNS + [("test-runner name", re.compile(r"(?i)" + CHAIN_OK + r"\bchain(?:s|ed)?\b(?!-?of[- ]thought)(?![-/]\w)"))]
-DOC_GLOBS = ["README.md", "CHANGELOG.md", "docs/**", "rust/**/*.md", "rust/**/*.json"]
+DOC_PATTERNS = PATTERNS + [("test-runner name", re.compile(r"(?i)" + CHAIN_OK + r"\bchain(?:s|ed)?\b(?!-?of[- ]thought)(?![-/]\w)")),
+                           ("review word", re.compile(r"(?i)\bcritic(?:s|'s)?\b"))]     # our review step's name: say "review" in public text (DOCS-1877)
+DOC_GLOBS = ["README.md", "CHANGELOG.md", "docs/**", "rust/**/*.md", "rust/**/*.json", "patches/**/*.md"]     # patches/**: the patch and arch-kit READMEs (DOCS-1877)
 PY_GLOBS = ["bin/*.py", "planner/*.py"]
 C_GLOBS = ["src/*"]
 PRINTED_JSON = {"planner/never_list.json": ("title", "loss")}     # data files whose fields the launcher prints (the never-list notes and the auto-tune's "not tried" line); "source" (our row code) is not printed
@@ -273,6 +274,10 @@ def self_test():
         except ValueError:
             pass
     want(hits("the add chain after its last expert, a toolchain, the sampler chain") == [], "ordinary uses of the word chain are not")
+    rev = lambda s: [m.group() for kind, rx in DOC_PATTERNS if kind == "review word" for m in rx.finditer(s)]
+    want(rev("fixes from the critic, the critics' notes, a Critic file") == ["critic", "critics", "Critic"], "the word critic in docs is caught")
+    want(rev("a critical fix, criticism, review passed") == [], "critical and criticism are not the review word")
+    want(tracked(["patches/**/*.md"]) and all(f in tracked(DOC_GLOBS) for f in tracked(["patches/**/*.md"])), "the patch READMEs are public docs")
     py = 'def f():\n    """doc LAUNCHER-1"""\n    x = 1  # LAUNCHER-1641\n    say("line (ENGINE-1652)")\n    return f"a {x} TOOLS-1759 b"\n'
     got = [c for _, s in py_strings(py) for _, c in hits(s)]
     want(got == ["ENGINE-1652", "TOOLS-1759"], f"Python: printed strings are checked, comments and docstrings are not ({got})")
@@ -304,7 +309,7 @@ def main():
         print(f"public codes test: FAIL ({len(bad)} internal label(s) in public text, {len(fails)} self-test failure(s)); "
               "write the plain meaning instead, keep the code in a comment")
         return 1
-    print("public codes test: PASS (no row codes, ask ids, critic ids, rule codes or session names in public docs or printed strings)")
+    print("public codes test: PASS (no row codes, ask ids, critic ids, rule codes, session names or the review word in public docs or printed strings)")
     return 0
 
 

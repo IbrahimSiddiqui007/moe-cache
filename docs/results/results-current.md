@@ -1,6 +1,6 @@
 # Current results (v0.3.10.x)
 
-> **The only speed figures claimed for v0.3.10.x** are for Inkling 2 Mini on our test PC, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2 ([release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)). No figure against plain llama.cpp is claimed in this release. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md).
+> **The only speed figures claimed for v0.3.10.x** are for Inkling 2 Mini on our test PC, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2 ([release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)). No figure against plain llama.cpp is claimed in this release. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 
 The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it). The README image is `python3 tools/card_image.py --width 1100`.
 
@@ -90,9 +90,9 @@ python3 bin/moe_cache.py bench-report MODEL.gguf
 
 | Page | What is in it |
 |---|---|
-| [Windows desktop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) | every earlier measurement on our test PC, newest first |
-| [Current results of v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-current-v0.3.8.md) | the per-depth tables of v0.3.8 (llama.cpp b12064) |
-| [Benchmark card v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-v0.3.8.html) and [older card](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-older.html) | the earlier cards |
-| [Old Linux laptop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md) | the first measurements, on a Linux laptop with an 8 GB card |
+| [Windows desktop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md) | every earlier measurement on our test PC, newest first |
+| [Current results of v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-current-v0.3.8.md) | the per-depth tables of v0.3.8 (llama.cpp b12064) |
+| [Benchmark card v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/benchmark-card-v0.3.8.html) and [older card](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/benchmark-card-older.html) | the earlier cards |
+| [Old Linux laptop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md) | the first measurements, on a Linux laptop with an 8 GB card |
 
 Measure your own machine: the control page's **Share my numbers** button, or the `bench-report` command ([share-your-numbers](../guides/share-your-numbers.md)).

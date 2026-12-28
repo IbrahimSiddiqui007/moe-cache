@@ -139,7 +139,7 @@ check('rec["launcher_pid"] = os.getpid()' in src and "pf.sweep_dead(os.path.dirn
       "plan_file_stage writes launcher_pid and sweeps before its own write")
 check("moe_cache_stopevent.listen(win_stop)" in src and "moe_cache_stopevent.release(win_stop)" in src, "the launcher listens for the stop event and releases its handler when the run ends (Windows branch)")
 for name in ("moe_cache_ui.py", "moe_cache_on_demand.py"):
-    s = open(os.path.join(HERE, "bin", name), encoding="utf-8").read()
+    s = launcher_src.read_bin(name)      # CLEANUP-1709: a split module with its include files
     check("stopevent.request_stop(p.pid, timeout=45, proc=p)" in s, name + ": the Windows stop asks the launcher first, terminate stays the fallback")
 
 print("lau1765_stop_test: %s" % ("PASS" if not fails else "FAIL (%d)" % len(fails)))

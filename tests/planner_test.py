@@ -430,8 +430,12 @@ check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["
 _ls_help_saved = L.ls_help
 L.ls_help = lambda ls, run=None: "--spec-type draft-mtp --spec-draft-n-max N -c, --ctx-size N"
 try:
+    import moe_cache_approx as _ax_mtp
+    check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True) == [], "mtp_args: dense + --agent -> no MTP while its row is off (DECODE-1860 guard)")
+    _ax_mtp.token_mode("mtp")["status"] = "kept"      # the default-on path, kept tested for when the gate passes (this process only)
     check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True)[:2] == ["--spec-type", "draft-mtp"], "mtp_args: dense + --agent -> the --spec-type args (LAUNCHER-1641: the forecast stage decides after the fit)")
 finally:
+    _ax_mtp.token_mode("mtp")["status"] = "lost"
     L.ls_help = _ls_help_saved
 L.say = _say
 
