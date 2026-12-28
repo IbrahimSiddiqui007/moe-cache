@@ -31,7 +31,7 @@ def stage_problems(b):
     if "memcpy(out_dst + off, res + off, row);" not in b:
         p.append("the parts loop writes its rows into out directly again")
     if "memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1]" not in b:
-        p.append("the compact parts loop (NJAE_GPU_COMPACT) writes its rows into out directly again")
+        p.append("the compact parts loop (MOE_CACHE_GPU_COMPACT) writes its rows into out directly again")
     if len(re.findall(r"if \(out_stage\) \{[^\n]*\n\s*ggml_tensor staged = \*out;[^\n]*\n\s*staged\.data = out_dst;\s*if \(gpu_result_bad\(c, s, &staged, seg, gdev\)\) \{[^}]*\}\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
         p.append("the staged copy of out is not checked and then copied into out after the last part (both parts loops)")
     if "new (std::nothrow) uint8_t[ggml_nbytes(out)]" not in b or "if (!out_stage) {" not in b:

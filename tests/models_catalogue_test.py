@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The model catalogue (models.json): its shape and sources, the one fit rule (8/16/24 GB GPUs x 16/32/64 GB RAM x 32k/64k/256k context), pick and launch
-reading it, `njae models`, and that docs/reference/models.md is what tools/gen_models_md.py makes from it. No model, no llama-server, no network.
+reading it, `moe_cache.py models`, and that docs/reference/models.md is what tools/gen_models_md.py makes from it. No model, no llama-server, no network.
    python3 tests/models_catalogue_test.py"""
 import contextlib, io, json, os, re, subprocess, sys, tempfile
 
@@ -127,9 +127,9 @@ g = next(r for r in json.loads(run_models(["--json", "--all"], machine(16, 8)))[
 check(g["speed"] is None and "not measured on a PC like this one" in run_models(["--all"], machine(16, 8)), "models: 'not measured' where nothing was measured on a PC like this")
 check("fit" in json.loads(run_models(["--json", "--use", "chat", "--ctx", "32768"], spec))["models"][0] and json.loads(run_models(["--json", "--ctx", "32768"], spec))["ctx"] == 32768, "models --ctx / --use")
 r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "models", "--help"], capture_output=True, text=True, env=dict(os.environ))
-check(r.returncode == 0 and "--all" in r.stdout, "njae models is wired in (--help)")
+check(r.returncode == 0 and "--all" in r.stdout, "moe_cache.py models is wired in (--help)")
 r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "--help"], capture_output=True, text=True, env=dict(os.environ))
-check("njae models" in r.stdout + r.stderr, "moe_cache.py help lists models")
+check("moe_cache.py models" in r.stdout + r.stderr, "moe_cache.py help lists models")
 
 # ---- the doc and the tools ----
 check(gen.main(["--check"]) == 0, "docs/reference/models.md is what tools/gen_models_md.py makes from models.json")

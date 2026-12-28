@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ot_placement_gguf_test (ENGINE-1639 review finding 4): gguf_plan.cpu_override_bytes on a REAL GGUF, per tensor name as llama.cpp places them.
-Needs a local Inkling-2-Mini-UD-IQ4_XS.gguf (NJAE_TEST_INKLING or ~/models/inkling2/); skips (exit 0, says so) when it is not there.
+Needs a local Inkling-2-Mini-UD-IQ4_XS.gguf (MOE_CACHE_TEST_INKLING or ~/models/inkling2/); skips (exit 0, says so) when it is not there.
 Figures read from the laptop's file header 2026-12-24 (24 layers, 0.534 GiB of experts a layer for layers 0-19)."""
 import os, sys
 

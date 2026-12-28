@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return (n[-1] if n else None), (re.findall(r"MOE_CACHE_GPU_BLOCK_CAP_MIB=(\d+)", out) or (["off"] if off else []))
     (dn, dcap), (en, ecap) = ncm_cap(["--ctx", "8192"]), ncm_cap(["--exact", "--ctx", "8192"])
     check(dn is not None and dcap and int(dn) < int(en or 0), f"default at 8k: the cut frees a layer and caps the block, or switches it off under the headroom (--n-cpu-moe {dn}, cap {dcap})")
-    check(en is not None and not ecap, f"--exact at 8k: the full block room as before, no NJAE_GPU_BLOCK_CAP_MIB (--n-cpu-moe {en})")
+    check(en is not None and not ecap, f"--exact at 8k: the full block room as before, no MOE_CACHE_GPU_BLOCK_CAP_MIB (--n-cpu-moe {en})")
 
 print("exact-defaults checks: " + (f"{len(fails)} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

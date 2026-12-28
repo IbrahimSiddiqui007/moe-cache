@@ -69,8 +69,8 @@ class VK(lpt.FakeMachine):
     def nvidia_reports(self): return False
 
 
-EXL = "njae: the plugin's CPU executor is off for this model"
-GUARD_PREFIXES = ("njae: long-prompt GPU block off for this model", "njae: the plugin's CPU executor is off for this model", "njae: WARNING: your NJAE_")
+EXL = "moe-cache: the plugin's CPU executor is off for this model"
+GUARD_PREFIXES = ("moe-cache: long-prompt GPU block off for this model", "moe-cache: the plugin's CPU executor is off for this model", "moe-cache: WARNING: your MOE_CACHE_")
 
 
 def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"):
@@ -135,9 +135,9 @@ for M in (lpt.FakeMachine, VK):
     # E2: your MOE_CACHE_EXEC=1 / 2 is kept, with a WARNING; your 0 is kept, no warning
     for ev, warn in (("1", True), ("2", True), ("0", False), ("-1", False), ("00", False), ("off", False), ("on", True)):
         v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
-        wn = [l for l in g if "WARNING: your NJAE_EXEC" in l]
-        check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("njae: WARNING")][0],
-              f"{nm} E2 NJAE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
+        wn = [l for l in g if "WARNING: your MOE_CACHE_EXEC" in l]
+        check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("moe-cache: WARNING")][0],
+              f"{nm} E2 MOE_CACHE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
     os.environ.pop("MOE_CACHE_EXEC", None)
     # E4: --fast on a scaled model: no routing env, and its line does not claim a skip
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--fast"], M=M)
@@ -165,11 +165,11 @@ _ln = [n for n in run(LOOPNS, ["--ctx", "65536", "--no-floor"])[2] if "looped mo
 check(all("per-expert scales" not in n for n in _ln), f"L2: a looped model without scales: no scale wording [{_ln[:1]}]")
 os.environ["MOE_CACHE_EXEC"] = "0"      # W3: your MOE_CACHE_EXEC=0: the note says the executor is off, not that it leaves the scaled layers
 _ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
-check(len(_ln) == 1 and "its CPU executor is off: your NJAE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
-      f"W3: packed2 + NJAE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
+check(len(_ln) == 1 and "its CPU executor is off: your MOE_CACHE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"W3: packed2 + MOE_CACHE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
 os.environ["MOE_CACHE_EXEC"] = "1"
 _ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
-check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + NJAE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + MOE_CACHE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
 os.environ.pop("MOE_CACHE_EXEC", None)
 # F1 (critic e6b7fc42, ENGINE-1652 2.1): a build whose executor applies the scales (exec_scales=applied) runs the scaled layers: the note says so
 with open(LIB, "wb") as f:
@@ -224,8 +224,8 @@ check(dict(load).get("MOE_CACHE_EXEC") == "0" and len(said) == 1 and said[0].sta
 os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
 os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your NJAE_EXEC=1" in x for x in said),
-      f"plugin_load_env: a NJAE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
+check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your MOE_CACHE_EXEC=1" in x for x in said),
+      f"plugin_load_env: a MOE_CACHE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
 os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
 said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", PLAIN)

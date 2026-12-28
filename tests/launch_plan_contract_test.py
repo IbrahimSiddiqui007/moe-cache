@@ -79,7 +79,7 @@ def machine_facts(name, tmp):
             "planner_answer": mc.planner_answer("m", 8192), "llama_server_help": help_out,
             "cgroup_mem_limit": mc.cgroup_mem_limit(), "other_llama_servers": [], "win_llama_processes": mc.win_llama_processes(),
             "cpu_hybrid_sysfs": False,
-            "files": {"llama_server": "", "plugin_lib": "NJAE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"},
+            "files": {"llama_server": "", "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"},
         }
         return facts
     finally:
@@ -102,7 +102,7 @@ def field_identical(a, b):
 
 
 def env_names():
-    """C1b: every environment name the launcher and planner read (NJAE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
+    """C1b: every environment name the launcher and planner read (MOE_CACHE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
     (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
     import glob, re
     out = {}

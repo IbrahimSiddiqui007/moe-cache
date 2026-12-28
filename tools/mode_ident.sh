@@ -32,7 +32,7 @@ for arm in A B; do
   python3 "$HERE/tests/ident.py" "$TMP/$arm.json" $PORT $N
   kill -INT $SPID; wait $SPID 2>/dev/null || true
   [ -n "$OUT" ] && mkdir -p "$OUT" && cp "$TMP/$arm.log" "$TMP/$arm.json" "$OUT/"
-  echo "arm $arm (${ENVS:-no extra env}): $(grep -o 'njae: graphs=.*' "$TMP/$arm.log" | tail -1)"
+  echo "arm $arm (${ENVS:-no extra env}): $(grep -o 'moe-cache: graphs=.*' "$TMP/$arm.log" | tail -1)"
   if [ -n "$EFF" ] && ! grep -Eq "$EFF" "$TMP/$arm.log"; then echo "NO EFFECT: arm $arm's log has no line matching '$EFF': the check would prove nothing"; exit 2; fi
 done
 if cmp -s "$TMP/A.json" "$TMP/B.json"; then echo "IDENTICAL: B == A"; else echo "DIFFERENT: B != A"; exit 1; fi

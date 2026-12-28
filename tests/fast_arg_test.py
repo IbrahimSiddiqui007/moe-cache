@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-004: `njae-server --fast MODEL` must not read the model path as the value of --fast. No model, nothing started.
+"""LAUNCHER-004: `moe-cache-server --fast MODEL` must not read the model path as the value of --fast. No model, nothing started.
    python3 tests/fast_arg_test.py"""
 import os, sys
 

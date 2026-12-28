@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as t:
            and "-ub 2048 fits with the block" in rb8 and "Kept as asked" in rb8 and "using -ub" not in rb8)
     okw = okw and "does not fit on the GPU by this plan" not in runner8(["--ub=4096", "--fast=kv"])[1] and "does not fit on the GPU by this plan" not in runner8(["--ub=2048"])[1]
     print(("  ok   " if okw else "  FAIL ") + "over-full -ub warning: 8 GB card, f16 KV, -ub 4096 (428 MiB over without the block) is said and kept; q8_0 KV (the block cap's case) and -ub 2048 get none")
-    fake = ("njae: -ub 4096 leaves no room on the GPU for the long-prompt block (1107 MiB), so long prompts would be read on the CPU: using -ub 2048, the largest that fits\n"
+    fake = ("moe-cache: -ub 4096 leaves no room on the GPU for the long-prompt block (1107 MiB), so long prompts would be read on the CPU: using -ub 2048, the largest that fits\n"
             "llama-server -m x.gguf -ub 4096 -ctk q8_0 -ctv q8_0\n")
     oke = (any("changed its -ub" in p for p in sa.arm_problems("C", sa.ARMS["C"], 0, fake))
            and any("declared -ub 2048" in p for p in sa.arm_problems("A", sa.ARMS["A"], 0, "llama-server -m x.gguf -ub 1024\n")))
