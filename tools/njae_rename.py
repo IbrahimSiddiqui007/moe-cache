@@ -50,9 +50,13 @@ def excluded(path):
     return path in EXCLUDE_FILES or any(path.startswith(d) for d in EXCLUDE_DIRS)
 
 
-def rewrite_text(s):
+# in code a `$MOE_CACHE_X`, `${MOE_CACHE_X}` or `$env:MOE_CACHE_X` inside a string is a variable the script reads: never rewritten there
+ENV_CODE_RE = re.compile(r"(?<![A-Za-z0-9_$:{])" + ENV_RE.pattern.replace("(?<![A-Za-z0-9_])", "", 1))
+
+
+def rewrite_text(s, code=False):
     """the full rule set on prose (docs, message literals)."""
-    s = ENV_RE.sub("NJAE_", s)
+    s = (ENV_CODE_RE if code else ENV_RE).sub("NJAE_", s)
     s = CMD_RE.sub(r"njae-\1", s)
     s = PYCMD_RE.sub("njae ", s)
     return WORD_RE.sub("njae", s)
@@ -66,7 +70,7 @@ def rewrite_literal(body, raw=False):
         return PREFIX_RE.sub("(?:moe-cache|njae):", body) if "(?:moe-cache|njae):" not in body else body
     if not (re.search(r"\s", body) or "moe-cache:" in body):
         return body
-    return rewrite_text(body)
+    return rewrite_text(body, code=True)
 
 
 def py_transform(src):
