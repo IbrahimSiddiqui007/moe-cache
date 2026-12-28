@@ -15,7 +15,7 @@ Model listing (/v1/models, /props) is answered without starting the model, so ag
   moe_cache.py on-demand [MODEL ...] --install-autostart                         start it at login (systemd --user unit / Windows Startup folder)
   moe_cache.py on-demand --remove-autostart | --stop | --status
 """
-import argparse, hmac, ipaddress, http.client, json, os, re, shutil, signal, socket, subprocess, sys, threading, time
+import argparse, hmac, ipaddress, http.client, json, math, os, re, shutil, signal, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -29,7 +29,10 @@ def log(msg):
 def load_choice():
     try:
         c = json.load(open(CHOICE_FILE, encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as e:
+        log_once(f"{CHOICE_FILE} could not be read ({e.__class__.__name__}): ignored; the next save writes a new one")
         return None
     return migrate_choice(c)
 
@@ -44,40 +47,73 @@ def log_once(msg):
         log(msg)
 
 
-def _is_words(v):
-    return isinstance(v, list) and all(isinstance(w, str) for w in v)
+def _is_port(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535
 
 
-def _is_number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+def _is_minutes(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
 
 
-def _clean_fields(e, where, problems, keys_at_risk):
-    """A copy of the choice entry e with each field of the wrong type dropped (the entry needs a string "model": checked by the caller). args = a list of strings, env and seen =
-    objects, port, idle and idle_release = numbers; null means unset. Each drop adds a phrase to problems; a dropped args that mentions an API key is noted in keys_at_risk."""
+def _mentions_key(v):
+    return "--api" in str(v)
+
+
+def _clean_fields(e, where, problems, risk):
+    """A copy of the choice entry e with each field of the wrong type dropped (the entry needs a string "model": checked by the caller). args = a list of words: a number word is read
+    as its text, any other word that is not text is dropped alone (a value that is no list is dropped whole); env = an object of text; seen = an object of objects; port = a whole
+    number 1-65535; idle and idle_release = finite numbers of minutes >= 0; concurrent and peers = true or false. null means unset. Each change adds a phrase to problems;
+    when what was dropped mentions an API key, risk gets a mark."""
     out = dict(e)
-    for k, ok, what in (("args", _is_words, "a list of words"), ("env", lambda v: isinstance(v, dict), "an object"), ("seen", lambda v: isinstance(v, dict), "an object"),
-                        ("port", _is_number, "a number"), ("idle", _is_number, "a number"), ("idle_release", _is_number, "a number")):
-        if k in out and out[k] is not None and not ok(out[k]):
-            if k == "args" and "--api" in str(out[k]):
-                keys_at_risk.append(where)
-            problems.append(f"{where}'{k}' is not {what}")
+    for k in [k for k in ("args", "env", "seen", "port", "idle", "idle_release", "concurrent", "peers") if k in out]:
+        v = out[k]
+        if v is None:
             del out[k]
-        elif k in out and out[k] is None:
-            del out[k]
+        elif k == "args":
+            if not isinstance(v, list):
+                problems.append(f"{where}'args' is not a list of words")
+                risk.append(_mentions_key(v))
+                del out[k]
+                continue
+            words = []
+            for i, w in enumerate(v, 1):
+                if isinstance(w, str):
+                    words.append(w)
+                elif isinstance(w, (int, float)) and not isinstance(w, bool):
+                    problems.append(f"{where}word {i} of 'args' is a number: read as text")
+                    words.append(str(w))
+                else:
+                    problems.append(f"{where}word {i} of 'args' is not text: dropped")
+                    risk.append(_mentions_key(w))
+            out[k] = words
+        else:
+            ok, what = {"env": (lambda v: isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items()), "an object of text"),
+                        "seen": (lambda v: isinstance(v, dict) and all(isinstance(b, dict) for b in v.values()), "an object of objects"),
+                        "port": (_is_port, "a port number (1-65535)"), "idle": (_is_minutes, "a number of minutes (0 or more)"),
+                        "idle_release": (_is_minutes, "a number of minutes (0 or more)"),
+                        "concurrent": (lambda v: isinstance(v, bool), "true or false"), "peers": (lambda v: isinstance(v, bool), "true or false")}[k]
+            if not ok(v):
+                problems.append(f"{where}'{k}' is not {what}")
+                risk.append(_mentions_key(v))
+                del out[k]
     return out
 
 
 def clean_choice(c):
-    """The single validator of the saved choice file: what the listener and every command may use, or None. The file is hand-editable, so every field is checked: the choice and each
-    added model need a string "model"; args is a list of strings, env and seen are objects, port, idle and idle_release are numbers, extra is a list. Anything else is dropped (the
-    entry, or the one field), with ONE line saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start
-    ...). A dropped args that mentions an API key is never used or kept: the cleaned file is written at once."""
-    if not isinstance(c, dict):
-        log_once(f"{CHOICE_FILE} does not hold a choice (not a JSON object): ignored")
-        return None
-    if not isinstance(c.get("model"), str) or not c.get("model"):
-        log_once(f"{CHOICE_FILE} does not hold a choice (no model file name): ignored")
+    """The single validator of the saved choice file: what the listener and every command may use, or None. The file is hand-editable, so every field is checked (see
+    _clean_fields): the choice and each added model need a non-empty string "model", extra is a list. Anything else is dropped (the entry, the field or the word), with ONE line
+    saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start ...). When what was dropped mentions an API
+    key, the key is never used, and the cleaned file is written at once (the line says whether that worked)."""
+    if not isinstance(c, dict) or not isinstance(c.get("model"), str) or not c.get("model"):
+        why = "not a JSON object" if not isinstance(c, dict) else "no model file name"
+        line = f"{CHOICE_FILE} does not hold a choice ({why}): ignored"
+        if _mentions_key(c):
+            try:
+                save_choice({k: v for k, v in c.items() if k not in ("args", "extra")} if isinstance(c, dict) else {})
+                line += "; a possible API key in it is not used and was removed from the file"
+            except OSError:
+                line += "; a possible API key in it is not used, but the file could not be rewritten: the key stays in it"
+        log_once(line)
         return None
     problems, risk = [], []
     out = _clean_fields(c, "", problems, risk)
@@ -85,22 +121,25 @@ def clean_choice(c):
         raw = out["extra"]
         if raw is not None and not isinstance(raw, list):
             problems.append("'extra' is not a list")
+            risk.append(_mentions_key(raw))
             raw = []
         good = []
         for n, e in enumerate(raw or [], 1):
             if not isinstance(e, dict) or not isinstance(e.get("model"), str) or not e.get("model"):
                 problems.append(f"entry {n} of 'extra' is not an added model")
+                risk.append(_mentions_key(e))
                 continue
             good.append(_clean_fields(e, f"entry {n} of 'extra': ", problems, risk))
         out["extra"] = good
     if problems:
-        log_once(f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
-                 + (" (an API key in a dropped 'args' is not used; the file is rewritten now)" if risk else ""))
-        if risk:
+        line = f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
+        if any(risk):
             try:
                 save_choice(out)
+                line += " (an API key in what was dropped is not used; the file is rewritten now)"
             except OSError:
-                pass
+                line += " (an API key in what was dropped is not used, but the file could not be rewritten: the key stays in it)"
+        log_once(line)
     return out
 
 

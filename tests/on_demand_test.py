@@ -575,46 +575,93 @@ for _what, _text in (("a list at the top", "[1, 2]"), ("a string at the top", '"
 _P = "holds options on-demand cannot use: ignored, and left out of the file when it is next saved: "
 _M, _O = choice["model"], other["model"]
 _base = {"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15}
-_RISK = " (an API key in a dropped 'args' is not used; the file is rewritten now)"
+_RISK = " (an API key in what was dropped is not used; the file is rewritten now)"
+_W = "'args' is not a list of words"
 _shapes = [
-    ("a number in args", dict(_base, args=["--ram", 8]), "'args' is not a list of words"),
-    ("args as a string", dict(_base, args="--ram 8"), "'args' is not a list of words"),
-    ("args as a string holding a key", dict(_base, args="--api-key K-zz --ram 8"), "'args' is not a list of words" + _RISK),
-    ("env as a number", dict(_base, env=5), "'env' is not an object"),
-    ("port as a string", dict(_base, port="x"), "'port' is not a number"),
-    ("idle as a bool", dict(_base, idle=True), "'idle' is not a number"),
-    ("seen as a list", dict(_base, seen=[1]), "'seen' is not an object"),
-    ("extra as a string", dict(_base, extra="abc"), "'extra' is not a list"),
-    ("extra as a number", dict(_base, extra=5), "'extra' is not a list"),
-    ("an empty entry", dict(_base, extra=[{}]), "entry 1 of 'extra' is not an added model"),
-    ("an entry with a number as model", dict(_base, extra=[{"model": 5}]), "entry 1 of 'extra' is not an added model"),
-    ("two junk entries", dict(_base, extra=["junk", 7]), "entry 1 of 'extra' is not an added model; entry 2 of 'extra' is not an added model"),
-    ("an entry with args as a number", dict(_base, extra=[{"model": _O, "args": 5}]), "entry 1 of 'extra': 'args' is not a list of words"),
-    ("an entry with args as a string", dict(_base, extra=[{"model": _O, "args": "--ram 9"}]), "entry 1 of 'extra': 'args' is not a list of words"),
-    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "entry 1 of 'extra': 'args' is not a list of words"),
-    ("args and port both bad", dict(_base, args=5, port=[]), "'args' is not a list of words; 'port' is not a number"),
+    # (name, file, the exact phrase(s) after the prefix, what the cleaned default choice must hold or None)
+    ("a number among the args is read as text", dict(_base, args=["--ram", 8, "--ctx", "65536"]), "word 2 of 'args' is a number: read as text", {"args": ["--ram", "8", "--ctx", "65536"]}),
+    ("a bool and a list among the args are dropped alone", dict(_base, args=["--ram", True, "8", ["x"]]), "word 2 of 'args' is not text: dropped; word 4 of 'args' is not text: dropped", {"args": ["--ram", "8"]}),
+    ("args as a string", dict(_base, args="--ram 8"), _W, {"args": None}),
+    ("args as a string holding a key", dict(_base, args="--api-key K-zz --ram 8"), _W + _RISK, {"args": None}),
+    ("a list word holding a key is dropped, the file rewritten", dict(_base, args=["--ram", ["--api-key", "K-zz"]]), "word 2 of 'args' is not text: dropped" + _RISK, {"args": ["--ram"]}),
+    ("env as a number", dict(_base, env=5), "'env' is not an object of text", {"env": None}),
+    ("env with a number value", dict(_base, env={"LLAMA_SERVER": 5}), "'env' is not an object of text", {"env": None}),
+    ("port as a string", dict(_base, port="x"), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port as a float", dict(_base, port=8123.0), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port too big", dict(_base, port=70000), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port NaN", dict(_base, port=float("nan")), "'port' is not a port number (1-65535)", {"port": None}),
+    ("idle negative", dict(_base, idle=-1), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("idle NaN", dict(_base, idle=float("nan")), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("idle_release infinite", dict(_base, idle_release=float("inf")), "'idle_release' is not a number of minutes (0 or more)", {"idle_release": None}),
+    ("idle as a bool", dict(_base, idle=True), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("seen as a list", dict(_base, seen=[1]), "'seen' is not an object of objects", {"seen": None}),
+    ("seen with a list value", dict(_base, seen={"/v1/models": [1]}), "'seen' is not an object of objects", {"seen": None}),
+    ("seen with a number value", dict(_base, seen={"/props": 5}), "'seen' is not an object of objects", {"seen": None}),
+    ("concurrent as text", dict(_base, concurrent="no"), "'concurrent' is not true or false", {"concurrent": None}),
+    ("peers as a number", dict(_base, peers=1), "'peers' is not true or false", {"peers": None}),
+    ("extra as a string", dict(_base, extra="abc"), "'extra' is not a list", {"extra": []}),
+    ("extra as a number", dict(_base, extra=5), "'extra' is not a list", {"extra": []}),
+    ("an empty entry", dict(_base, extra=[{}]), "entry 1 of 'extra' is not an added model", {"extra": []}),
+    ("an entry with a number as model", dict(_base, extra=[{"model": 5}]), "entry 1 of 'extra' is not an added model", {"extra": []}),
+    ("two junk entries", dict(_base, extra=["junk", 7]), "entry 1 of 'extra' is not an added model; entry 2 of 'extra' is not an added model", {"extra": []}),
+    ("a junk entry holding a key is dropped, the file rewritten", dict(_base, extra=[{"args": ["--api-key", "K-zz"]}]), "entry 1 of 'extra' is not an added model" + _RISK, {"extra": []}),
+    ("an entry with args as a number", dict(_base, extra=[{"model": _O, "args": 5}]), "entry 1 of 'extra': " + _W, {}),
+    ("an entry with args as a string", dict(_base, extra=[{"model": _O, "args": "--ram 9"}]), "entry 1 of 'extra': " + _W, {}),
+    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "entry 1 of 'extra': word 2 of 'args' is a number: read as text", {}),
+    ("args and port both bad", dict(_base, args=5, port=[]), _W + "; 'port' is not a port number (1-65535)", {"args": None, "port": None}),
 ]
-for _name, _file, _want in _shapes:
+for _name, _file, _want, _holds in _shapes:
     od._LOGGED_ONCE.clear()
     open(od.CHOICE_FILE, "w").write(json.dumps(_file))
     _buf = io.StringIO()
     _err = ""
+    _raw_after_load = None
     try:
         with contextlib.redirect_stdout(_buf):
             _c = od.load_choice()
+            _raw_after_load = open(od.CHOICE_FILE).read()      # before anything else can rewrite the file (G2)
             od.status(_c)
             _p = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])
             od.load_choice()                                  # a second load: no second line
             _n_lines = _buf.getvalue().count(_P)
             od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command
-    except Exception as e:
+    except BaseException as e:
         _err = repr(e)
     check(f"E1-E3/E7: {_name}: nothing raises, the listener's pool builds, the recovery command works", not _err and _c is not None and len(_p.bs) == 1 + len(_c.get("extra") or []), _err or _buf.getvalue())
     check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _P + _want) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
+    check(f"G5/G6: {_name}: the valid options are kept, the bad one is out", _c is not None and all(_c.get(k) == v for k, v in _holds.items()), (_c, _holds))
     if "K-zz" in str(_file):
-        check("E5: a key inside a junk args string is neither kept in the file nor used", "K-zz" not in open(od.CHOICE_FILE).read() and od.custom_key() != "K-zz")
+        check(f"E5/G2/G7: {_name}: the key is not in the file straight after the load, and not used", _raw_after_load is not None and "K-zz" not in _raw_after_load and od.custom_key() != "K-zz", _raw_after_load)
+# G3: the rewrite fails: the line says so (no false "rewritten now"), the key stays in the file, nothing raises
+od._LOGGED_ONCE.clear()
+open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, args="--api-key K-zz --ram 8")))
+_real_sc = od.save_choice
+def _no_choice_write2(c):
+    raise OSError("read-only")
+od.save_choice = _no_choice_write2
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+finally:
+    od.save_choice = _real_sc
+check("G3: when the rewrite fails the line says the file could not be rewritten and the key stays in it (not 'rewritten now')",
+      "could not be rewritten: the key stays in it" in _buf.getvalue() and "rewritten now" not in _buf.getvalue() and "K-zz" in open(od.CHOICE_FILE).read() and "K-zz" not in _buf.getvalue(), _buf.getvalue())
+# G9: a file that cannot be parsed: one line, no traceback
+for _name, _text in (("invalid JSON", "{not json"), ("nested too deep", "[" * 200000)):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+    except BaseException as e:
+        _err = repr(e)
+    check(f"G9: {_name}: no traceback, no choice, one line", not _err and _c is None and "could not be read" in _buf.getvalue(), _err or _buf.getvalue())
 for _name, _text, _want in (("a top level without a model", json.dumps({"args": []}), "does not hold a choice (no model file name): ignored"),
                             ("a top level with a number as model", json.dumps({"model": 5}), "does not hold a choice (no model file name): ignored"),
+                            ("a top level without a model holding a key", json.dumps({"args": ["--api-key", "K-zz"], "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
                             ("a list at the top", "[1]", "does not hold a choice (not a JSON object): ignored")):
     od._LOGGED_ONCE.clear()
     open(od.CHOICE_FILE, "w").write(_text)
@@ -623,20 +670,19 @@ for _name, _text, _want in (("a top level without a model", json.dumps({"args": 
     try:
         with contextlib.redirect_stdout(_buf):
             _c = od.load_choice()
+            _raw_top = open(od.CHOICE_FILE).read()
             od.on_demand(["--status"])
             od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command replaces the file
-    except SystemExit as e:
-        _err = ""         # "no model chosen yet" style exits are plain messages, not tracebacks
-    except Exception as e:
+    except BaseException as e:
         _err = repr(e)
     check(f"E3/E8: {_name}: no choice, one exact line, no traceback, the recovery command works", not _err and _c is None and (od.CHOICE_FILE + " " + _want) in _buf.getvalue()
-          and od.load_choice()["model"] == _M, _err or _buf.getvalue())
-od.save_choice({"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15, "extra": None, "seen": None})
+          and od.load_choice()["model"] == _M and "K-zz" not in _raw_top, _err or _buf.getvalue())
+open(od.CHOICE_FILE, "w").write(json.dumps({"model": _M, "args": None, "env": {}, "port": 8123, "idle": 15, "extra": None, "seen": None, "concurrent": None}))
 od._LOGGED_ONCE.clear()
 _buf = io.StringIO()
 with contextlib.redirect_stdout(_buf):
     od.load_choice()
-check("E8: null extra, seen and args are no junk: no line", _buf.getvalue() == "", _buf.getvalue())
+check("E8/G8: null extra, seen, args and concurrent are no junk: no line", _buf.getvalue() == "", _buf.getvalue())
 _a = ["--", "--api-key", "K", "--"]
 od.take_choice_key(_a)
 check("C8: no run of bare -- is left when the key was all that followed", _a == [], _a)
