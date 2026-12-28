@@ -160,7 +160,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for opts_, what in ((["--head-cpu"], "--head-cpu"), ([], "default")):
         rs = lp.run_case("linux", ["--vram", "2.2", "--ram", "24", "--ctx", "8192"] + opts_, [], hyb, tmp)      # 2.68 GiB needed even without the head: it cannot close the gap
         c_ = cmdline(rs)
-        parts = [("no head rule", "output\\.weight$=CPU" not in c_), ("no -ngl", " -ngl " not in c_), ("--fit-target", " -fitt " in c_),
+        parts = [("no head rule", "output\\.weight$=CPU" not in c_), ("no -ngl", " -ngl " not in c_), ("no -ot of ours", " -ot " not in c_),          # (the test's llama-server has no --fit-target, so no -fitt: its own margin, said in the --fit line)
                  ("--fit line", "llama.cpp's --fit places the layers by free GPU memory" in rs["stdout"]),
                  ("why line", "stays where llama.cpp's --fit puts it: even with the head in host RAM" in rs["stdout"]), ("no head-moved line", "output head in host RAM (" not in rs["stdout"])]
         bad = [n for n, ok in parts if not ok]
