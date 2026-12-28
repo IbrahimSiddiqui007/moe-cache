@@ -545,9 +545,25 @@ for _c in sorted(gguf_plan._COMPUTE_MIB):      # audit 2026-10-29 L1: -ub 2048 a
           f"compute buffer guess at {_c}: 2048 >= 1024 >= 512 ({[gguf_plan.compute_buffer_guess_mib(_c, u) for u in (2048, 1024, 512)]})")
 check(gguf_plan.compute_buffer_guess_mib(262144, 2048) >= 3979 and gguf_plan.compute_buffer_mib(262144, 2048) == 3979,
       "compute buffer: 2048 at 256k is a candidate with its measured size (picked since 2026-11-03: prompts +26 %)")
-check(gguf_plan.compute_buffer_mib(65536, 2048) == 1960 and gguf_plan.compute_buffer_mib(32768, 2048) == 990 and gguf_plan.compute_buffer_mib(65536, 1024) == 920,
-      "compute buffer table: 64k -ub 2048 = 1960 MiB since LAUNCHER-1920 A2 (Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k, -ub 2048, f16 KV on our test PC, +10 %; was 1750);"
-      " the 32k row and the other 64k entries unchanged")
+check(gguf_plan.compute_buffer_mib(65536, 2048) == 1750 and gguf_plan.compute_buffer_mib(32768, 2048) == 990 and gguf_plan.compute_buffer_mib(65536, 1024) == 920,
+      "compute buffer table: 64k -ub 2048 stays 1750 MiB in the table (LAUNCHER-1920 A2 raises it only for shapes outside SCALABLE_SHAPES); the 32k row and the other 64k entries unchanged")
+# LAUNCHER-1920 A2: Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k -ub 2048 (table 1750): a shape outside SCALABLE_SHAPES gets that cell raised to 1960 when nothing is
+# recorded, said in the plan row; the two 35B shapes keep 1750 (on the PC stock llama.cpp ran --n-cpu-moe 3 for Qwen3.6-35B-A3B at 64k, which 1750 reproduces).
+_ms_a2 = gguf_plan.model_shape
+try:
+    gguf_plan.model_shape = lambda p: ("qwen3next", 48, 2048, 512, 10)      # a Flash-Next-like shape, not in SCALABLE_SHAPES
+    _a2 = gguf_plan.tune(model, 65536, free=16 * GIB, want_cache=False, ub=2048)
+    _a2row = next(r for r in _a2["inputs"] if r["setting"] == "gpu_compute_mib")
+    check(gguf_plan.table_raise_mib(65536, 2048, model) == 1960 and gguf_plan.table_raise_mib(49152, 2048, model) == 1960
+          and gguf_plan.table_raise_mib(32768, 2048, model) is None and gguf_plan.table_raise_mib(65536, 1024, model) is None
+          and abs(_a2["compute_mib"] - 1960) < 0.01 and "raised to 1960 MiB at this context for this model's shape" in _a2row["why"],
+          f"A2: a shape outside SCALABLE_SHAPES (Flash-Next-like) gets the 64k -ub 2048 cell raised to 1960 when nothing is recorded, said in the plan row ({_a2['compute_mib']:.0f})")
+    gguf_plan.model_shape = lambda p: gguf_plan.QWEN35B_SHAPE
+    _a2q = gguf_plan.tune(model, 65536, free=16 * GIB, want_cache=False, ub=2048)
+    check(gguf_plan.table_raise_mib(65536, 2048, model) is None and abs(_a2q["compute_mib"] - 1750) < 0.01,
+          f"A2: the Qwen3.6-35B-A3B shape keeps the table's 1750 at 64k -ub 2048 on the table path ({_a2q['compute_mib']:.0f})")
+finally:
+    gguf_plan.model_shape = _ms_a2
 # LAUNCHER-1920 A1: glm5-next (GLM-5.3-Flash) with no record of its own takes the Flash-Next table figure x1.30 (one load of GLM-5.3-Flash measured 1164 MiB at 16k
 # -ub 2048 f16 where the table gives 990), said in the plan row; its own recorded load is used as it is, and another architecture keeps the table figure unchanged.
 _ms1920 = gguf_plan.model_shape
@@ -556,7 +572,7 @@ try:
     _glm = gguf_plan.tune(model, 16384, free=16 * GIB, want_cache=False)
     _row = next(r for r in _glm["inputs"] if r["setting"] == "gpu_compute_mib")
     check(_glm["ub"] == 2048 and abs(_glm["compute_mib"] - 1287) < 0.01 and _row["source"] == "constant"
-          and "x1.30 for this architecture (one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" in _row["why"],
+          and "x1.30 for this architecture (forecast: one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" in _row["why"],
           f"glm5-next, nothing recorded: the table's 990 MiB x1.30 = 1287 at -ub {_glm['ub']} ({_glm['compute_mib']:.0f} reserved), said in the plan row")
     _glmr = gguf_plan.tune(model, 16384, free=16 * GIB, want_cache=False, measured={"buffers": {2048: {"compute_mib": 500}}})
     check(_glmr["compute_mib"] == 500, f"glm5-next with its own recorded load at -ub 2048: the measured 500 MiB as it is, no factor ({_glmr['compute_mib']})")

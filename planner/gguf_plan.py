@@ -1469,9 +1469,10 @@ def gpu_cache_cap_mib(path, max_tensor_bytes, margin=0.97):
 # Chunk 2048 at long context, 2026-11-02, PC, GPU_SUM on, Flash-Next Q2_0: 34k 607 tok/s at 39 CPU layers and 567-582 at 40, against 394-411 at -ub 1024 with 37; decode 27.4 against 28.5.
 # 65536 (measured at ctx 40960 and 65536): 39 CPU layers; at 64k 455-458 tok/s, decode 26.1-26.8, against 41 layers 454 / 22.3 and -ub 1024 415 / 25.6. 131072 keeps 3150 (41 CPU layers): 128k 415-438. A fuller card has
 # blocks wait far longer, so these rows are room to leave, not only the buffer's size. Earlier "1024 is faster on long prompts" predates HOST_OUT and GPU_SUM.
-# 64k -ub 2048 = 1960 since 2026-12-28 (LAUNCHER-1920 A2): Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k, -ub 2048, f16 KV on our test PC (the stored loads, above the
-# old 1750); 1779 + 10 % = 1957, rounded up to 1960.
-_COMPUTE_MIB = {32768: {512: 770, 1024: 770, 2048: 990}, 65536: {512: 690, 1024: 920, 2048: 1960}, 131072: {512: 960, 1024: 1700, 2048: 3150},
+# 64k -ub 2048 stays 1750 here; for a model whose shape is not in SCALABLE_SHAPES the plan raises it to 1960 (_TABLE_RAISE_MIB, LAUNCHER-1920 A2): Qwen3.8-Flash-Next
+# IQ3_XXS measured 1779 MiB at 64k, -ub 2048, f16 KV on our test PC (1779 + 10 % = 1957, rounded up to 1960). The two 35B shapes keep 1750: on the PC stock llama.cpp ran
+# --n-cpu-moe 3 for Qwen3.6-35B-A3B at 64k, which 1750 reproduces (tests/nearly_fits_test.py); their own measured figures are far lower.
+_COMPUTE_MIB = {32768: {512: 770, 1024: 770, 2048: 990}, 65536: {512: 690, 1024: 920, 2048: 1750}, 131072: {512: 960, 1024: 1700, 2048: 3150},
                 # 256k (N29, PC llama-server 620d2225c, same with f16 or q8_0 KV): 512 1403, 1024 2983, 2048 3979 MiB. 2048 picked since 2026-11-03: PC, Flash-Next Q2_0,
                 # 222k-token prompt, official b11966 server, A B B A: 334.8 / 333.2 tok/s at 46 CPU layers against 263.4 / 265.8 at -ub 1024 with 45 (+26 %)
                 262144: {512: 1403, 1024: 2983, 2048: 3979}}
@@ -1489,6 +1490,15 @@ _PROMPT_GAIN = {512: 1.0, 1024: 1.26, 2048: 1.58}      # measured prefill speed-
 # 46 layers) measured 1164 MiB at ctx 16384, -ub 2048, f16 KV on our test PC (RX 9070 XT, 2026-11-25) where the table gives 990 (1164 / 990 = 1.18, +10 % margin =
 # 1.30; its other load, 647 MiB at 64k -ub 512, is under the table's 690, so x1.30 errs high there too). No other architecture's figure changes.
 _ARCH_TABLE_FACTOR = {"glm5-next": 1.30}
+_TABLE_RAISE_MIB = {65536: {2048: 1960}}       # LAUNCHER-1920 A2: table cells raised for a shape outside SCALABLE_SHAPES (comment above _COMPUTE_MIB)
+
+
+def table_raise_mib(ctx, ub, path):
+    """LAUNCHER-1920 A2: the raised figure of the table cell compute_buffer_mib(ctx, ub) reads, for a model whose shape is not in SCALABLE_SHAPES (an unreadable
+    header counts as not scalable: errs high); None when that cell is not raised or the shape is a scalable 35B one."""
+    key = next((k for k in sorted(_COMPUTE_MIB) if ctx <= k), None)
+    r = _TABLE_RAISE_MIB.get(key, {}).get(ub)
+    return r if r is not None and model_shape(path) not in SCALABLE_SHAPES else None
 
 
 def arch_table_factor(path):
@@ -2593,6 +2603,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if own:
             return own[0]
         if table is not None:
+            raised = table_raise_mib(ctx, u, path)      # LAUNCHER-1920 A2: Flash-Next-like shapes only
+            if raised is not None:
+                table = max(table, raised)
             table *= arch_table_factor(path)      # LAUNCHER-1920 A1: glm5-next's measured load sat above the table: x1.30 where the table is all this model has
         return table
     # long prompts run their expert block on the GPU and upload one whole layer of experts for it: the micro-batch, the cache and static layers must
@@ -2769,7 +2782,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
         _af = arch_table_factor(path)          # LAUNCHER-1920 A1: the factor is said in the row, with the load that measured above the table
+        _ra = table_raise_mib(ctx, ub, path)          # LAUNCHER-1920 A2
         note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: {COMPUTE_TABLE_LABEL}"
+             + (f" raised to {_ra} MiB at this context for this model's shape (forecast: Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k -ub 2048 on our test PC, "
+                "above the table's 1750)" if _ra is not None else "")
              + (f" x{_af:.2f} for this architecture (forecast: one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" if _af != 1.0 else "")
              + ("" if model_shape(path) in SCALABLE_SHAPES else " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)") + "; "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
