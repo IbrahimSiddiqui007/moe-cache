@@ -324,7 +324,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Known limits:** the pick times one core with the data in L2; it cannot see a lower all-core clock under 512-bit load (some Intel CPUs). On the test PC the IQ4_XS, Q4_K and Q6_K times of the three kernels are within run-to-run noise of each other, so for those the pick chooses between equal kernels (same bits either way). Bit-exactness was checked on one CPU (Ryzen 9 7950X, Linux gcc build); the Windows clang build compiles in CI and its bit check runs at every start.
 
-## 0131-vk-block-device-local (PLUGIN-1869; used only by the plugin; GGML_VK_DISABLE_DEVICE_LOCAL_BUFT turns it off)
+## 0131-vk-block-device-local (used only by the plugin; GGML_VK_DISABLE_DEVICE_LOCAL_BUFT turns it off)
 
 **What:** on Windows with ReBAR, every Vulkan device buffer is DEVICE_LOCAL|HOST_VISIBLE, and under VRAM pressure WDDM moved the plugin's long-prompt block buffer into shared system memory. On our test PC (RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M, 32k prompt, diagnostic, one run per arm) the block's element-wise ops then ran 7.9x slower, with ~1 GB of llama-server's memory in shared memory and the fit check passed. With host-visible VRAM off for the whole process (GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1) the block ran at normal speed.
 
