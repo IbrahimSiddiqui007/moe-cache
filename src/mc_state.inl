@@ -951,8 +951,31 @@ struct state_exit_t {
     }
 };
 
+#ifdef __linux__
+// ENGINE-1863: registered BEFORE the exit guard below, so at exit (handlers run last-registered first) the guard's teardown and patch 0101's
+// hand-over line (registered at the first counted graph, later) run first; then this one flushes and leaves with _exit, which skips what was
+// registered before the plugin state and the libraries' destructors (the NVIDIA driver's teardown, where the ENGINE-1852 race is).
+void fast_exit_handler(int status, void *) {
+    fflush(nullptr);
+    _exit(status);
+}
+
+bool fast_exit_register() {
+    const bool nvidia = access("/proc/driver/nvidia/version", R_OK) == 0;
+    if (!mcexit::fast_exit_wanted(getenv("MOE_CACHE_FAST_EXIT"), nvidia)) { return false; }
+    if (on_exit(fast_exit_handler, nullptr) != 0) { return false; }
+    fputs("moe-cache: fast exit on (an NVIDIA driver race can abort the process at exit: it leaves with _exit after the plugin's own teardown; "
+          "MOE_CACHE_FAST_EXIT=0 turns it off)\n", stderr);
+    return true;
+}
+#endif
+
 state_t & S() {
     static state_t * s = new state_t;
+#ifdef __linux__
+    static const bool fast_exit = fast_exit_register();      // ENGINE-1863: before the guard (see fast_exit_handler)
+    (void) fast_exit;
+#endif
     static state_exit_t guard{ s };
     static const bool pinned = plat::pin_module((const void *) &S);        // PLUGIN-1416: no unload by FreeLibrary (Windows); the exit path is the only teardown
     (void) pinned;

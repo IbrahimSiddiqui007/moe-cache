@@ -20,6 +20,16 @@ int main() {
     CHECK(strstr(mcexit::leave_line(false, 0, true), "during a computation") != nullptr);                  // the lock held
     CHECK(strstr(mcexit::leave_line(true, 1, false), "during a computation") != nullptr);
     CHECK(strstr(mcexit::leave_line(false, 0, false), "during a computation") != nullptr);
+    // ENGINE-1863: fast exit only with the NVIDIA proprietary driver, and MOE_CACHE_FAST_EXIT=0 (or no / false) turns it off
+    CHECK(mcexit::fast_exit_wanted(nullptr, true));
+    CHECK(mcexit::fast_exit_wanted("1", true));
+    CHECK(mcexit::fast_exit_wanted("", true));
+    CHECK(!mcexit::fast_exit_wanted(nullptr, false));
+    CHECK(!mcexit::fast_exit_wanted("1", false));
+    CHECK(!mcexit::fast_exit_wanted("0", true));
+    CHECK(!mcexit::fast_exit_wanted("no", true));
+    CHECK(!mcexit::fast_exit_wanted("false", true));
+    CHECK(!mcexit::fast_exit_wanted("N", true));
     if (fails) return 1;
     printf("exit_test: ok\n");
     return 0;

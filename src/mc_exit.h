@@ -22,4 +22,13 @@ inline const char * leave_line(bool lock_free, int graph_active, bool on_own_thr
     return "moe-cache: exit during a computation: threads left to the system, usage profile saved without waiting\n";
 }
 
+// ENGINE-1863 (ENGINE-1852: NVIDIA driver 620.85.02's shader-compiler thread reads memory the libc exit path has freed: llama-server aborts at
+// exit about 6 runs in 8 on that laptop, stock too): on Linux with the NVIDIA proprietary driver the plugin leaves the process with _exit(status)
+// once every exit handler registered after the plugin state (the state's own teardown and summary, patch 0101's hand-over line) has run.
+// fast_exit_wanted: the off switch (MOE_CACHE_FAST_EXIT=0, any value starting with 0 / n / N / f / F) and the driver check, given as plain inputs.
+inline bool fast_exit_wanted(const char * env_value, bool nvidia_proprietary) {
+    if (env_value && (env_value[0] == '0' || env_value[0] == 'n' || env_value[0] == 'N' || env_value[0] == 'f' || env_value[0] == 'F')) { return false; }
+    return nvidia_proprietary;
+}
+
 }   // namespace mcexit
