@@ -10,6 +10,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(R, "planner"), os.path.join(R, "bin"), os.path.join(R, "tests")]
 import gguf_plan
 import moe_cache as mc
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 import sparsefile                       # the big fake GGUF stays sparse on Windows too
 bad = 0
 MiB = 1 << 20

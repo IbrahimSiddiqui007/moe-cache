@@ -19,6 +19,11 @@ check(p["gpu_cache_gib"] == 2.34 and p["moe_cache_gib"] is None and p["np"] == "
 plug = REAL.replace("env GGML_OP_OFFLOAD_MIN_BATCH=512", "env GGML_BACKEND_PATH=/path/to/plugin.so GGML_OP_OFFLOAD_MIN_BATCH=512").replace("-fa on", "-fa on -np 1")
 q = pc.parse_plan(plug)
 check(q["engine"] == "plugin" and q["load_method"] == "path" and q["np"] == "1", "plugin text (GGML_BACKEND_PATH in the command line) -> engine plugin, method path, -np 1")
+# ENGINE-1863 round 3 (critic de6b9feb F1): path mode with the exit library on LD_PRELOAD (an NVIDIA machine) is still path; preload stays preload
+qx = pc.parse_plan(plug.replace("env GGML_BACKEND_PATH=", "env LD_PRELOAD=/k/build/libmoe-cache-exit.so GGML_BACKEND_PATH="))
+check(qx["engine"] == "plugin" and qx["load_method"] == "path", "path mode with the exit library on LD_PRELOAD -> method path, not preload")
+qp = pc.parse_plan(plug.replace("env GGML_BACKEND_PATH=/path/to/plugin.so", "env LD_PRELOAD=/k/build/libggml-moe-cache.so:/k/build/libmoe-cache-exit.so MOE_CACHE_PRELOAD=1"))
+check(qp["engine"] == "plugin" and qp["load_method"] == "preload", "preload mode (plugin and exit library on LD_PRELOAD) -> method preload")
 probs, notes = pc.compare(p, q, set())
 check(any(x.startswith("engine:") for x in probs) and any(x.startswith("np:") for x in probs), "engine path and -np differences are FAILs when not declared")
 probs, notes = pc.compare(p, q, {"engine", "np"})

@@ -27,6 +27,7 @@ for rel in ("bin/moe_cache.py", "bin/moe_cache_connect.py", "bin/moe_cache_subcm
 import ast  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as _mc  # noqa: E402
+_mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 for rel in ("bin/moe_cache_subcmds.py", "bin/moe_cache_connect.py", "bin/moe_cache_draft.py"):
     tree = ast.parse(launcher_src.read_bin(os.path.basename(rel)))
     for n in ast.walk(tree):
