@@ -105,6 +105,32 @@ def saved_launcher_args(args):
     return out
 
 
+def take_choice_key(args):
+    """Remove the --api-key words from a choice's args (in place) and return the key: the launcher's own words (before a `--`) by the launcher's rule (N1), the words after `--` by
+    llama-server's (the next word is always the key); llama-server's, which comes last, wins (F1)."""
+    stop = args.index("--") if "--" in args else len(args)
+    head, tail = args[:stop], args[stop:]
+    k_head = mc.take_api_key_from_args(head, launcher_words=True)
+    k_tail = mc.take_api_key_from_args(tail)
+    args[:] = head + tail
+    return k_tail or k_head
+
+
+def masked_args(args):
+    """args as --status prints them: shortened flags written out, every --api-key value hidden (a choice saved before the key moved to its own file can still hold one)."""
+    out, i = [], 0
+    args = saved_launcher_args(args)
+    while i < len(args):
+        t = args[i]
+        if t == "--api-key" and i + 1 < len(args):
+            out += [t, "(hidden)"]
+            i += 2
+            continue
+        out.append("--api-key=(hidden)" if t.startswith("--api-key=") else t)
+        i += 1
+    return out
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
@@ -181,7 +207,7 @@ def on_demand(argv):
         if not os.path.isfile(model):
             raise SystemExit(f"model file not found: {a.model}")
         args = rest + extra
-        ukey = mc.take_api_key_from_args(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
+        ukey = take_choice_key(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
         env = {k: os.environ[k] for k in ("LLAMA_SERVER", "MOE_CACHE_LIB") if os.environ.get(k)}   # autostart has no shell environment
         # check the options now (the launcher's plan, --plan-json, reads the model's header and refuses what it would refuse at start) rather than on the first agent request
         r = subprocess.run(LAUNCHER + [model, "--agent", "--plan-json", "--port", "1"] + args, capture_output=True, text=True,

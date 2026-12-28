@@ -28,9 +28,25 @@ def log(msg):
 
 def load_choice():
     try:
-        return json.load(open(CHOICE_FILE, encoding="utf-8"))
+        c = json.load(open(CHOICE_FILE, encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return migrate_choice(c)
+
+
+def migrate_choice(c):
+    """F4: a default choice saved before the key moved to its own file (or with a shortened --api KEY) holds the key in on-demand.json in plain text: move it to the 0600 key
+    file, written out of the choice, once. (An added model's own key stays where it is: only the default model has a key file.)"""
+    try:
+        args = saved_launcher_args(c.get("args") or [])      # shortened flags written out first: --api KEY is a key
+        key = take_choice_key(args)
+        if key:
+            save_custom_key(key)
+            c = dict(c, args=args)
+            save_choice(c)
+    except (OSError, AttributeError, TypeError):
+        pass
+    return c
 
 
 def private_dir():
@@ -199,14 +215,14 @@ class Backend:
         self.release, self.released = release_min * 60, False      # N3: earlier idle stage, the cache's RAM goes back but the server stays
         self.args = saved_launcher_args(choice.get("args", []))      # N2: a choice saved before shortened flags were expanded (--api KEY, --por N) is read as the launcher reads it
         self.share_args, self.llama_args = [], []        # set by Pool.go_concurrent (MM1)
-        self.key = mc.take_api_key_from_args(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
+        self.key = take_choice_key(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
         self.lock = threading.Lock()             # held while starting / stopping
         self.count = threading.Lock()
         self.p, self.port, self.state, self.active, self.last, self.t0 = None, None, "idle", 0, _clock(), 0.0
         self.profile = None
         self.stop_asked = False                  # SERVER-836: set by stop() when it ended a model load
-        self.alias = model_alias(choice["model"], choice.get("args", []))
-        self.ctx = model_ctx(choice.get("args", []))
+        self.alias = model_alias(choice["model"], self.args)      # F3: the expanded args (an old --ct 32768 is --ctx)
+        self.ctx = model_ctx(self.args)
         self.seen = choice.get("seen") or {}     # the real /v1/models and /props answers, kept from the last start
 
     def cmd(self, port):

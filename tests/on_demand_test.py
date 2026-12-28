@@ -458,8 +458,8 @@ dump = json.load(open(DUMP))
 check("N1: --api-key followed by --mtp keeps both on the launcher's argv (the key is not '--mtp'; the dry run refuses it)",
       "--api-key" in dump["argv"] and "--mtp" in dump["argv"] and dump["key"] != "--mtp", dump)
 check("N1: take_api_key_from_args leaves '--api-key --por' alone and still takes a real key after it",
-      (lambda a: mc.take_api_key_from_args(a) is None and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9"])
-      and (lambda a: mc.take_api_key_from_args(a) == "k9" and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9", "--api-key", "k9"]))
+      (lambda a: mc.take_api_key_from_args(a, launcher_words=True) is None and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9"])
+      and (lambda a: mc.take_api_key_from_args(a, launcher_words=True) == "k9" and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9", "--api-key", "k9"]))
 # TOOLS-1900 N2: a choice saved before shortened flags were expanded is read as the launcher reads it when the backend loads it
 _old = dict(od.load_choice(), args=["--ram", "8", "--api", "old-key-1", "--por", "9000", "--llama", "x", "--", "--thr", "4"])
 _bk = od.Backend(_old)
@@ -467,6 +467,35 @@ _cmd = _bk.cmd(1234)
 check("N2: Backend of a choice with short flags: the key is taken from --api, no --por/--api reaches the command, the listener's --port stays the only one, flags after -- stay as typed",
       _bk.key == "old-key-1" and "old-key-1" not in " ".join(_cmd) and "--por" not in _cmd and "--api" not in _cmd and "9000" not in _cmd
       and _cmd.count("--port") == 1 and _cmd[_cmd.index("--port") + 1] == "1234" and "--llama-server" in _cmd and _cmd[-2:] == ["--thr", "4"], _cmd)
+# TOOLS-1900 F1: after `--` the words belong to the model server's own parser, which always takes the next word as the key, so `-- --api-key --x` still takes (and removes) the key
+_a = ["--ram", "8", "--", "--api-key", "--x", "-c", "512"]
+check("F1: `-- --api-key --x` takes --x as the key and removes both words, a launcher-side `--api-key --x` is left alone",
+      od.take_choice_key(_a) == "--x" and _a == ["--ram", "8", "--", "-c", "512"]
+      and (lambda b: od.take_choice_key(b) is None and b == ["--api-key", "--x", "--ram", "8"])(["--api-key", "--x", "--ram", "8"])
+      and (lambda b: od.take_choice_key(b) == "z" and b == ["--api-key", "--mtp", "--"])(["--api-key", "--mtp", "--", "--api-key", "z"]))
+od.on_demand([choice["model"], "--ram", "8", "--status", "--", "--api-key", "--x"])
+dump = json.load(open(DUMP)); saved = open(od.CHOICE_FILE).read()
+check("F1: through on_demand(): the key after -- is not on the launcher's argv or in on-demand.json", "--x" not in " ".join(dump["argv"]) and "--x" not in saved and dump["key"] == "--x", (dump, saved))
+# TOOLS-1900 F2/F3/F4: a choice saved before the fix (--api KEY, --ct) is masked in --status, read right by Backend, and its key moved to the key file when loaded
+import contextlib, io
+_old_choice = {"model": choice["model"], "args": ["--ram", "8", "--api", "old-key-9", "--ct", "32768"], "env": {}, "port": 8123, "idle": 15}
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.status(_old_choice)       # as an older file is handed over
+check("F2: --status never prints a saved key and writes shortened flags out", "old-key-9" not in _buf.getvalue() and "--api-key (hidden)" in _buf.getvalue() and "--ctx 32768" in _buf.getvalue(), _buf.getvalue())
+od.save_choice(_old_choice)
+_loaded = od.load_choice()
+check("F4: loading an old choice moves its key out of on-demand.json into the 0600 key file", "old-key-9" not in open(od.CHOICE_FILE).read() and "old-key-9" not in " ".join(_loaded["args"]) and od.custom_key() == "old-key-9", open(od.CHOICE_FILE).read())
+_bk = od.Backend({"model": choice["model"], "args": ["--ram", "8", "--ct", "32768"], "env": {}})
+check("F3: Backend of a choice with a shortened --ct reads the context as --ctx", _bk.ctx == 32768, _bk.ctx)
+# TOOLS-1900 F9: the launcher's real parser refuses `--api-key --mtp` (a known option is no value)
+_refused = False
+try:
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc.server_parser().parse_known_args(["m.gguf", "--api-key", "--mtp"])
+except SystemExit:
+    _refused = True
+check("F9: the launcher's argparse refuses `--api-key --mtp`, so what N1 leaves in the args is refused at the dry run", _refused)
 od.on_demand([choice["model"], "--ram", "8", "--status", "--forget-key"])
 check("api-key: --forget-key drops it; the launcher's own key applies again", not os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == KEY)
 
