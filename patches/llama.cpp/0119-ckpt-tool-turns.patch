@@ -8,11 +8,11 @@ tokens past the last checkpoint, so a fresh history gets at most one extra parti
 prints one line at start. LLAMA_CKPT_TOOL_TURNS=0 turns it off (the launcher's --exact sets it).
 
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 6864693..26813ef 100644
+index 1e85f84..bd29747 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1,6 +1,8 @@
- #include "server-context.h"
+@@ -2,6 +2,8 @@
+ #include "server-reuse-why.h"
  #include <atomic>
  #include <thread>
 +#include <cstdlib>
@@ -20,7 +20,7 @@ index 6864693..26813ef 100644
  #include "base64.hpp"
  #include "server-chat.h"
  #include "server-common.h"
-@@ -1104,6 +1106,36 @@ static bool add_mtmd_chunk(const server_slot & slot, const mtmd_input_chunk * ch
+@@ -1114,6 +1116,36 @@ static bool add_mtmd_chunk(const server_slot & slot, const mtmd_input_chunk * ch
  // server_context_impl (private implementation)
  //
  
@@ -57,7 +57,7 @@ index 6864693..26813ef 100644
  struct server_context_impl {
      friend struct server_context;
  
-@@ -1821,6 +1853,9 @@ private:
+@@ -1831,6 +1863,9 @@ private:
          if (params_base.n_ctx_checkpoints > 0) {
              SRV_TRC("context checkpoints enabled, max = %d, min spacing = %d\n",
                      params_base.n_ctx_checkpoints, params_base.checkpoint_min_step);
@@ -67,7 +67,7 @@ index 6864693..26813ef 100644
          } else {
              SRV_TRC("%s", "context checkpoints disabled\n");
          }
-@@ -4991,13 +5026,24 @@ private:
+@@ -5049,13 +5084,24 @@ private:
                          slot.prompt.tokens.push_back(cur_tok);
  
                          // break at the last user message, or at user messages at least min step past the last checkpoint
@@ -93,7 +93,7 @@ index 6864693..26813ef 100644
                          }
  
                          // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
-@@ -5029,7 +5075,7 @@ private:
+@@ -5087,7 +5133,7 @@ private:
  
                      const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
  
