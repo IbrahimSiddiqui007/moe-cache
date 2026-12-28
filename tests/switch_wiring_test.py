@@ -40,7 +40,7 @@ def check_switches(srcs, doc):
             line = srcs[f][srcs[f].rfind("\n", 0, i) + 1: srcs[f].find("\n", i)]
             if "env_on(" not in line and "{ \"%s\"" % name not in line:          # the table row in mc_exec.inl lists the name with its default (false)
                 p.append(f"{name} in {f} is not read through mcenv::env_on: {line.strip()[:100]}")
-        if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name, doc):
+        if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name.replace("MOE_CACHE_", "NJAE_"), doc):      # the doc names it NJAE_X (RELEASE-1853); the code still reads MOE_CACHE_X
             p.append(f"{name}: docs/reference/configuration.md does not list it as off by default")
     return p
 

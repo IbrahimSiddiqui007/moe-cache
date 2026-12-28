@@ -481,8 +481,8 @@ def win_break_as_ctrl_c(sig=None):
 
 
 def main():
-    njae_env.apply_aliases()      # RELEASE-1853: a variable set after import (a test, a wrapper) is mapped too
     restore_sigint()
+    njae_env.apply_aliases()      # RELEASE-1853: a variable set after import (a test, a wrapper) is mapped too
     win_break_as_ctrl_c()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes

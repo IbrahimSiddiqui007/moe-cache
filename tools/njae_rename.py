@@ -79,6 +79,17 @@ def rewrite_literal(body, raw=False, shell=False):
     return rewrite_text(body, code=True, env=not (shell and re.search(r"[$][(]|\benv\b|\bexport\b|\bunset\b|[`]", body)))
 
 
+GETENV_RE = re.compile(r"(?<![A-Za-z0-9_:])(?:std::)?getenv\(")
+
+
+def follow_getenv(body, nb, corpus):
+    """a test that quotes a line of src/ with getenv( : src/ now says njae_getenv( (RELEASE-1853 compat header), so the quote follows."""
+    if corpus is None or "getenv(" not in body:
+        return nb
+    alt = GETENV_RE.sub("njae_getenv(", body)
+    return alt if alt != body and alt in corpus and body not in corpus else nb
+
+
 def keep_for_source(body, nb, corpus):
     """a TEST literal that quotes source text (a comment, a docstring, a line of code) which the tool leaves must keep the old words: old text is in the source, the new one is not."""
     return corpus is not None and nb != body and len(body) >= 10 and body in corpus and nb not in corpus
@@ -135,7 +146,10 @@ def py_transform(src, corpus=None):
             q = m.group(2)
             body = t.string[len(m.group(0)):len(t.string) - len(q)]
             nb = rewrite_literal(body, raw="r" in pre)
-            if t.start in docs_at and "r" not in pre:
+            nbg = follow_getenv(body, nb, corpus)
+            if nbg != nb:
+                nb = nbg
+            elif t.start in docs_at and "r" not in pre:
                 nb = ENV_RE.sub("NJAE_", body)
             elif keep_for_source(body, nb, corpus):
                 nb = body
@@ -150,6 +164,7 @@ def py_transform(src, corpus=None):
             a, b = off(t.start), off(t.end)
             body = src[a:b]
             nb = rewrite_literal(body, raw=bool(fstack and fstack[-1]))
+            nb = follow_getenv(body, nb, corpus)
             if keep_for_source(body, nb, corpus):
                 nb = body
             if nb != body:
