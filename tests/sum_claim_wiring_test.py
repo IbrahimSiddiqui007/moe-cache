@@ -21,6 +21,26 @@ check("const bool sum_offered = mcsum::offered(gpu_sum_on(), tmpl_off, last + 1 
 check(re.search(r"void gpu_failed_cleanup\([^)]*\) \{\s*s\.sum_unclaim\.store\(true", comp) is not None, "a failed GPU block stops the claim")
 gg = comp[comp.index("bool gpu_segment_guarded("):comp.index("bool gpu_segment_guarded(") + 900]
 check("if (!ok) {" in gg and "s.sum_unclaim.store(true" in gg[gg.index("if (!ok) {"):], "every block that returns false (allocation failure, rejected output, cancel) stops the claim, not only a throw")
+# ENGINE-1923: a split block whose out shares memory with an input writes its parts into a copy of out (mcsplit::stage_out_needed), in both parts loops,
+# and copies it into out only after the last part. Each check must also fail on a copy of the source with its line removed.
+def stage_problems(b):
+    p = []
+    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{\s*out_stage\.resize\(ggml_nbytes\(out\)\);\s*out_dst = ", b):
+        p.append("the split block no longer asks mcsplit::stage_out_needed whether out shares memory with what its parts read")
+    if "memcpy(out_dst + off, res + off, row);" not in b:
+        p.append("the parts loop writes its rows into out directly again")
+    if "memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1]" not in b:
+        p.append("the compact parts loop (MOE_CACHE_GPU_COMPACT) writes its rows into out directly again")
+    if len(re.findall(r"if \(out_dst != \(char \*\) out->data\) \{\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
+        p.append("the staged copy of out is not copied into out after the last part (both parts loops)")
+    return p
+sp = stage_problems(be)
+check(not sp, "ENGINE-1923: split parts write into a copy of out when it shares memory with an input" + ("" if not sp else ": " + "; ".join(sp)))
+for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (false && mcsplit::stage_out_needed("),
+                    ("rows straight into out", "memcpy(out_dst + off, res + off, row);", "memcpy((char *) out->data + off, res + off, row);"),
+                    ("compact rows straight into out", "memcpy(out_dst + (size_t) rows[(size_t) r].second", "memcpy((char *) out->data + (size_t) rows[(size_t) r].second"),
+                    ("no final copy", "memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part", "(void) 0;        // ENGINE-1923: after the last part")):
+    check(a in be and bool(stage_problems(be.replace(a, b2, 1))), f"ENGINE-1923: the check notices: {name}")
 t = tempfile.mkdtemp(); exe = os.path.join(t, "sc")
 r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "sum_claim_test.cpp"), "-o", exe], capture_output=True, text=True)
 check(r.returncode == 0, "sum_claim_test.cpp builds" + ((": " + r.stderr[:200]) if r.returncode else ""))

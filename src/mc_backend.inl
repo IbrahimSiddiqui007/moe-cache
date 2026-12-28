@@ -1196,6 +1196,32 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // idea P01 (MOE_CACHE_GPU_COMPACT=1, default off): a split block computes, for each part, only the (token, slot) rows whose expert is in that part
     // (a graph of 1 x R rows, built per part) instead of the whole n_ids x n_tok shape with the other rows thrown away. Each row is the same
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
+    // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
+    std::vector<uint8_t> out_stage;
+    char * out_dst = (char *) out->data;
+    if (n_chunk > 1) {
+        std::vector<std::pair<uintptr_t, size_t>> reads;
+        for (ggml_tensor * n : seg) {
+            for (int k = 0; k < GGML_MAX_SRC; k++) {
+                const ggml_tensor * src = n->src[k];
+                if (src && !inside.count(src) && src->data) {
+                    reads.emplace_back((uintptr_t) src->data, ggml_nbytes(src));
+                }
+            }
+        }
+        if (pack_ids && pack_ids->data) {
+            reads.emplace_back((uintptr_t) pack_ids->data, ggml_nbytes(pack_ids));
+        }
+        if (mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), reads)) {
+            out_stage.resize(ggml_nbytes(out));
+            out_dst = (char *) out_stage.data();
+            static std::atomic<int> said_stage{0};
+            if (said_stage++ == 0) {
+                fprintf(stderr, "moe-cache: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
+                                "copied into the output after the last part (ENGINE-1923; shown once)\n");
+            }
+        }
+    }
     static const bool compact_env = mcenv::env_on("MOE_CACHE_GPU_COMPACT");
     if (compact_env && n_chunk > 1 && pack_ids && pack_weights.size() > 0) {
         const int64_t n_ids = pack_ids->ne[0], n_tok = pack_ids->ne[1];
@@ -1361,11 +1387,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 hostbuf.resize(row * (size_t) R);
                 ggml_backend_tensor_get(pout, hostbuf.data(), 0, hostbuf.size());
                 for (int64_t r = 0; r < R; r++) {
-                    memcpy((char *) out->data + (size_t) rows[(size_t) r].second * out->nb[1] + (size_t) rows[(size_t) r].first * out->nb[2], hostbuf.data() + (size_t) r * row, row);
+                    memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1] + (size_t) rows[(size_t) r].first * out->nb[2], hostbuf.data() + (size_t) r * row, row);
                 }
                 ctx_free(c, pctx);
             }
             ctx_free(c, ctx);
+            if (out_dst != (char *) out->data) {
+                memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: every part has read its inputs
+            }
             if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
                 return false;
             }
@@ -2088,7 +2117,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     const size_t v = (size_t) pack_map[(size_t) *(const int32_t *) ((const char *) pack_ids->data + i0 * pack_ids->nb[0] + i1 * pack_ids->nb[1])];
                     if (v >= lo && v < hi) {
                         const size_t off = (size_t) i0 * out->nb[1] + (size_t) i1 * out->nb[2];
-                        memcpy((char *) out->data + off, res + off, row);
+                        memcpy(out_dst + off, res + off, row);         // ENGINE-1923: a copy of out when out shares memory with an input
                     }
                 }
             }
@@ -2097,6 +2126,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         up_ns += std::chrono::duration<double, std::nano>(t_c0 - t_up0).count();
         comp_ns += std::chrono::duration<double, std::nano>(t_g0 - t_c0).count();
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
+    }
+    if (out_dst != (char *) out->data) {
+        memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part, when no part reads its inputs any more
     }
     // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
     if (gpu_result_bad(c, s, out, seg, gdev)) {
