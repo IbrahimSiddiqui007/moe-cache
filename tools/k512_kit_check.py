@@ -111,6 +111,7 @@ def check(folder, expect):
         print("k512 kit check: FAIL: no ggml-cpu-*.dll / libggml-cpu-*.so in %s" % folder)
         return 2
     bad = 0
+    unknown = []
     n_vnni = 0
     for variant, fn in sorted(seen.items()):
         try:
@@ -126,7 +127,7 @@ def check(folder, expect):
         else:
             # rule 8, no silent skip: a variant upstream added (or renamed) may be an AVX-512 VNNI one that should carry the kernels; list it above
             print("k512 kit check: FAIL %s is a CPU variant this check does not know (export %s: %s): add it to VNNI_VARIANTS or OTHER_VARIANTS" % (fn, SYMBOL, "yes" if has else "no"))
-            bad += 1
+            unknown.append(fn)
             continue
         ok = has == want
         bad += not ok
@@ -134,8 +135,11 @@ def check(folder, expect):
     if expect == "patched" and n_vnni == 0:
         print("k512 kit check: FAIL: no AVX-512 VNNI CPU variant (%s) in %s: the build cannot carry patch 0118's kernels" % (", ".join(sorted(VNNI_VARIANTS)), folder))
         bad += 1
+    if unknown:      # its own summary (critic f4210065 N1): an unknown variant is a gap in this check's lists, not proof the kernels are missing
+        print("k512 kit check: FAIL (%d): CPU variant(s) this check does not know: %s; add each to VNNI_VARIANTS or OTHER_VARIANTS" % (len(unknown), ", ".join(unknown)))
     if bad:
         print("k512 kit check: FAIL (%d): %s" % (bad, "the CPU libraries lack patch 0118's AVX-512 kernels (an official build, or 0118 not applied)" if expect == "patched" else "an unpatched build exports the 0118 symbol"))
+    if bad or unknown:
         return 1
     print("k512 kit check: PASS (%d CPU libraries, expect %s)" % (len(seen), expect))
     return 0

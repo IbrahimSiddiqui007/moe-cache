@@ -120,7 +120,14 @@ class K512KitCheck(unittest.TestCase):
     def test_unknown_variant_fails_loudly(self):
         # rule 8: a variant the lists do not name fails, with or without the symbol (it may be a new AVX-512 VNNI one)
         self.kit(set(VNNI) | {"zen6"}, variants=WIN_VARIANTS + ["zen6"])
-        self.assertEqual(self.run_check(), 1)
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_check(), 1)
+        out = buf.getvalue()
+        # its own summary (critic f4210065 N1): the only failure is the unknown variant, so no "lack patch 0118" line
+        self.assertIn("CPU variant(s) this check does not know: ggml-cpu-zen6.dll", out)
+        self.assertNotIn("lack patch 0118", out)
         self.tearDown(); self.setUp()
         self.kit(set(VNNI), variants=WIN_VARIANTS + ["zen6"])
         self.assertEqual(self.run_check(), 1)
