@@ -58,7 +58,7 @@ A PASS prints **"PASS, with warnings"** when it is weaker than it looks. The exi
 - no per-layer probe compared at all: the verdict rests on the logits alone;
 - the GGUF is not all F32 (the header lists its tensor types).
 
-Otherwise the report gives **FAIL** with each reason, the first probe over tolerance, the last probe that still matched, and a hint of what usually breaks there. The report goes to the terminal and to `<work>/report.txt` and `report.json` (default `<hf>/.arch_kit/`). Exit code 0 = PASS, 1 = FAIL, 2 = setup error.
+Otherwise the report gives **FAIL** with each reason, the first probe over tolerance, the last probe that still matched, and a hint of what usually breaks there. The report goes to the terminal and to `<work>/report.txt` and `report.json` (default `<user cache>/arch_kit/<hash of --hf>/`, never inside the model folder; the dump tool is compiled fresh into a private temp folder on every run and deleted after). Exit code 0 = PASS, 1 = FAIL, 2 = setup error.
 
 ### Probes
 

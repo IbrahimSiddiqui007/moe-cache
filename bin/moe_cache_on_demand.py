@@ -42,6 +42,51 @@ exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_proxy.py"), "mcmod_on_dema
 exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_serve.py"), "mcmod_on_demand_serve"), globals())
 
 
+def _llama_server_flag(x):
+    """The launcher's parser reads a shortened flag (--llama, --llama-s) as --llama-server; every option starting --ll is that one, so a prefix of at least --ll counts (L1)."""
+    name = x.split("=", 1)[0]
+    return len(name) >= 4 and "--llama-server".startswith(name) and name.startswith("--ll")
+
+
+def last_llama_server_arg(args):
+    """The value of the last --llama-server (either spelling, or a shortened flag the launcher accepts) in args, or None: the launcher uses the last one."""
+    v = None
+    for i, x in enumerate(args):
+        if x == "--":
+            break
+        if _llama_server_flag(x):
+            if "=" in x:
+                v = x.split("=", 1)[1]
+            elif i + 1 < len(args):
+                v = args[i + 1]
+    return v
+
+
+def absolute_llama_server(args, found):
+    """args with the LAST --llama-server (either spelling, shortened flags too) given as the absolute path of the program found, so what is saved works from any folder; earlier ones are left as typed (the launcher ignores them)."""
+    out = list(args)
+    stop = out.index("--") if "--" in out else len(out)
+    for i in range(stop - 1, -1, -1):
+        if _llama_server_flag(out[i]):
+            if "=" in out[i]:
+                out[i] = out[i].split("=", 1)[0] + "=" + os.path.abspath(found)
+                break
+            if i + 1 < len(out):
+                out[i + 1] = os.path.abspath(found)
+                break
+    return out
+
+
+def expand_launcher_flags(args):
+    """args with each shortened launcher flag (--api, --por, --plan-j, --llama) written out in full, as the launcher's own parser (argparse) reads it; a flag it would refuse as ambiguous is left as typed (the dry run refuses it)."""
+    options = mc.server_parser()._option_string_actions
+    out = []
+    for t in args:
+        name, eq, val = t.partition("=")
+        out.append(mc._resolve_opt(name, options) + eq + val if t.startswith("--") else t)
+    return out
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
@@ -70,6 +115,7 @@ def on_demand(argv):
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], argv[i:]
     a, rest = ap.parse_known_args(model_first(argv))
+    rest = expand_launcher_flags(rest)       # F2: the launcher's parser reads --api as --api-key and --por as --port; so do the checks below
     srv = None
     if a.remove_autostart:
         return remove_autostart()
@@ -126,14 +172,15 @@ def on_demand(argv):
             raise SystemExit("the launcher refused these options:\n" + on_demand_usage_hint((r.stderr or r.stdout).strip()[-1500:]))
         # the dry run does not start llama-server: check it exists now, not at the first agent request (a 503 then; audit 2026-10-29 A1), and
         # keep its full path, since autostart has no shell PATH
-        ls = (next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--llama-server"), None)
-              or next((x.split("=", 1)[1] for x in args if x.startswith("--llama-server=")), None) or env.get("LLAMA_SERVER") or mc.default_llama_server())
+        ls = last_llama_server_arg(args) or env.get("LLAMA_SERVER") or mc.default_llama_server()      # the LAST --llama-server wins, as in the launcher
         found = ls if os.path.isfile(ls) else mc.shutil.which(ls)
         if not found:
             raise SystemExit(f"llama-server not found: {ls} (looked: {mc.ls_looked()}). Pass --llama-server PATH (after the model)" +
                              (r' or set it once: setx LLAMA_SERVER "C:\path\to\llama-server.exe" and open a new window' if mc.WINDOWS else " or set LLAMA_SERVER"))
-        if "--llama-server" not in " ".join(args):
+        if last_llama_server_arg(args) is None:
             env["LLAMA_SERVER"] = os.path.abspath(found)
+        else:
+            args = absolute_llama_server(args, found)       # the login autostart has another working folder: a relative path typed here would not be found there
         if a.add:
             alias = model_alias(model, args)
             if alias == model_alias(c["model"], c.get("args", [])):

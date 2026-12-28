@@ -42,6 +42,7 @@ def learn(argv):
     prompts = [l.strip() for l in open(a.prompts, encoding="utf-8") if l.strip()]
     before = os.path.getmtime(out) if os.path.isfile(out) else None
     import tempfile
+    _mc.refuse_cwd_backends(a.llama_server)        # before the log file is made: a refusal leaves nothing behind
     logf = tempfile.NamedTemporaryFile(prefix="moe-cache-learn.", suffix=".log", delete=False)
     _mc.say(f"learning from {len(prompts)} prompts, {a.tokens} tokens each; profile -> {out}")
     load, _ = _mc.plugin_load_env(a.llama_server, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
@@ -50,6 +51,7 @@ def learn(argv):
            "--port", str(a.port), "--seed", "42"]
     cmd += _mc.amd_windows_checkpoint_args(_mc.pick_gpu(_mc.list_devices(a.llama_server)) if _mc.WINDOWS else None, a.model, cmd)
     kw = {"preexec_fn": _mc._own_group_child} if sys.platform.startswith("linux") else {}      # SERVER-1465: own session; a SIGTERM / closed terminal must not leave llama-server behind
+    _mc.refuse_cwd_backends(cmd[0])
     p = _mc.subprocess.Popen(cmd, env=env, stdout=logf, stderr=_mc.subprocess.STDOUT, **kw)
     if _mc.WINDOWS:
         try:
@@ -550,6 +552,7 @@ def run_check(lsp, model, load, port=None):
     kw = {"env": env, "stdout": _mc.subprocess.DEVNULL, "stderr": _mc.subprocess.PIPE}
     if sys.platform.startswith("linux"):
         kw["preexec_fn"] = _mc._own_group_child          # SERVER-1465
+    _mc.refuse_cwd_backends(cmd[0])
     p = _mc.subprocess.Popen(cmd, **kw)
     if _mc.WINDOWS:
         try:
@@ -611,6 +614,7 @@ def run_plain_child(cmd, env):
     """Run a command to the end like subprocess.call, but tied to the launcher (LAUNCHER-1234 row 15): the child gets SIGTERM when the launcher dies (also on SIGKILL, Linux), is tied
     to a kill-on-close job object on Windows, and a SIGTERM / SIGINT / SIGHUP sent to the launcher is passed on, so a killed `diffusion` run leaves no llama-diffusion-cli behind. Returns the exit code."""
     kw = {"preexec_fn": _mc._own_group_child} if sys.platform.startswith("linux") else {}       # SERVER-1465: the forward below is its only signal
+    _mc.refuse_cwd_backends(cmd[0])
     p = _mc.subprocess.Popen(cmd, env=env, **kw)
     if _mc.WINDOWS:
         try:

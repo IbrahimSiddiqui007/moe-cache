@@ -25,9 +25,14 @@
 
 `moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
-import importlib, math, os, re, signal, sys, time
+import os, sys
 if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `import moe_cache` in the helper modules would load a SECOND copy with its own quiet state and said-once set
     sys.modules.setdefault("moe_cache", sys.modules["__main__"])
+    # Codex review cfc5c2fa #3 (critic F4): before any other import, no empty, relative or working-folder entry on our own search path (a PYTHONPATH of ":x" or "." would import from a model folder we are started in)
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _cwd = os.path.normcase(os.path.realpath(os.getcwd()))
+    sys.path[:] = [_here] + [_e for _e in sys.path if _e and os.path.isabs(_e) and _e != _here and os.path.normcase(os.path.realpath(_e)) != _cwd]
+import importlib, math, re, signal, time
 
 
 import _thread  # noqa: E402  (built in; the HTTP opener lock)
@@ -87,7 +92,7 @@ def preload_lazy():
     _draft_mod()
     _http_opener(True)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
+sys.path[:] = [os.path.dirname(os.path.abspath(__file__))] + [_e for _e in sys.path if _e != os.path.dirname(os.path.abspath(__file__))]   # tests load this file by path; own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
 _INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a launcher started through a file symlink finds its includes (critic F1 on 015ca60f)
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)

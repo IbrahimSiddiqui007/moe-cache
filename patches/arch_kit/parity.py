@@ -18,17 +18,29 @@ Needs: numpy (always); torch + transformers (+ safetensors) for steps 1-2; a C++
 """
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
 import os
-import subprocess
 import sys
-import time
-from typing import NoReturn
+
+
+def trusted_pythonpath(entries, cwd=None) -> list[str]:
+    """Search-path entries safe to use or hand to a child: nonempty, absolute, not the working directory (an empty entry or a relative one
+    imports from the current folder, which can be an untrusted checkpoint folder: Codex review cfc5c2fa #3)."""
+    here = os.path.normcase(os.path.realpath(cwd if cwd is not None else os.getcwd()))
+    return [e for e in entries if e and os.path.isabs(e) and os.path.normcase(os.path.realpath(e)) != here]
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:] = [HERE] + [e for e in trusted_pythonpath(sys.path) if e != HERE]      # first, before any other import (Codex review cfc5c2fa #3, critic F4)
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from typing import NoReturn  # noqa: E402
+
 import arch_kit_report as rep  # noqa: E402
 
 DEFAULT_PROBE_MAP = {
@@ -74,7 +86,7 @@ def converter_sources(src: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- step 1: convert
-def convert(args, work: str) -> str:
+def convert(args, work: str, scratch: str) -> str:
     if args.gguf:
         return args.gguf
     hf_files = [os.path.join(args.hf, f) for f in os.listdir(args.hf)
@@ -92,8 +104,14 @@ def convert(args, work: str) -> str:
         cmd.append(args.llama_src)
     cmd += [args.hf, "--outtype", "f32", "--outfile", out + ".tmp"]
     print("parity: convert:", " ".join(cmd))
-    env = dict(os.environ, PYTHONPATH=os.path.join(args.llama_src, "gguf-py") + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(trusted_pythonpath([os.path.join(args.llama_src, "gguf-py")] + os.environ.get("PYTHONPATH", "").split(os.pathsep)))
+    try:
+        if os.path.lexists(out + ".tmp"):
+            os.unlink(out + ".tmp")        # a leftover (or a planted link) is removed, never written through
+    except OSError as e:
+        die(f"{out}.tmp is in the way and cannot be removed ({e})")
+    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace", cwd=scratch)
     if r.returncode != 0:
         sys.stderr.write(r.stdout[-4000:] + r.stderr[-4000:])
         die("conversion failed")
@@ -215,43 +233,52 @@ def run_reference(args, ids: list[int], probe_map: dict) -> tuple[dict, int, dic
 
 
 # ---------------------------------------------------------------- step 3: llama.cpp dump
-def build_dump(args, work: str) -> str:
+def build_dump(args, scratch: str) -> str:
+    """Compile the kit's own source into the invocation's private scratch folder and return that output. Nothing already on disk is ever
+    run (a checkpoint folder can hold a file of the same name with a fresh timestamp: Codex review cfc5c2fa #1)."""
     src = os.path.join(HERE, "dump", "arch_kit_dump.cpp")
-    exe = os.path.join(work, "arch_kit_dump")
+    exe = os.path.join(scratch, "arch_kit_dump")
     bindir = os.path.join(args.llama_build, "bin")
     libs = [os.path.join(bindir, f) for f in os.listdir(bindir) if f.startswith("libllama.so")] if os.path.isdir(bindir) else []
     if not libs:
         die(f"{bindir}: no libllama.so (build llama.cpp with -DBUILD_SHARED_LIBS=ON, the default)")
-    newest = max(os.path.getmtime(p) for p in [src] + libs)
-    if os.path.exists(exe) and os.path.getmtime(exe) >= newest:
-        return exe
     L = args.llama_src
     cmd = [os.environ.get("CXX", "c++"), "-std=c++17", "-O2", src, "-o", exe,
            f"-I{L}/include", f"-I{L}/ggml/include", f"-I{L}/common", f"-I{L}/vendor",
            f"-L{bindir}", f"-Wl,-rpath,{bindir}", "-lllama-common", "-lllama", "-lggml", "-lggml-base"]
     print("parity: build dump:", " ".join(cmd))
-    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", cwd=scratch)
     if r.returncode != 0:
         sys.stderr.write(r.stderr[-6000:])
         die("building arch_kit_dump failed")
     return exe
 
 
-def run_dump(args, exe: str, gguf: str, ids: list[int], work: str) -> tuple[dict, dict, list[str]]:
-    d = os.path.join(work, "dump")
-    os.makedirs(d, exist_ok=True)
-    for f in os.listdir(d):
-        os.remove(os.path.join(d, f))
-    tok = os.path.join(work, "tokens.txt")
-    with open(tok, "w", encoding="utf-8") as f:
+def write_file(path: str, text: str) -> None:
+    """Write a user-visible file without following a link at its name: a new file next to it, then a rename (which replaces a link, not its target)."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    with open(tmp, "x", encoding="utf-8") as f:      # "x" = O_EXCL: never opens an existing path or a link
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def run_dump(args, exe: str, gguf: str, ids: list[int], work: str, scratch: str) -> tuple[dict, dict, list[str]]:
+    """Run the dump tool with every file it makes inside the private scratch folder, which is created fresh for this call and deleted by the
+    caller as a whole (Codex review cfc5c2fa #2). Only the log is copied to the user's work folder."""
+    d = os.path.join(scratch, "dump")
+    os.mkdir(d)
+    tok = os.path.join(scratch, "tokens.txt")
+    with open(tok, "x", encoding="utf-8") as f:
         f.write(" ".join(map(str, ids)) + "\n")
     env = {k: v for k, v in os.environ.items() if not (k.startswith("LLAMA_") or k.startswith("GGML_"))}
     cleared = sorted(k for k in os.environ if k not in env)
     cmd = [exe, "--model", gguf, "--tokens", tok, "--out", d, "--threads", str(args.threads), "--device", args.device]
-    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
+    # started in the build's own bin folder, never the caller's: a GGML_BACKEND_DL build loads libggml-* from the current folder too (critic F1)
+    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace", cwd=os.path.join(args.llama_build, "bin"))
     log = r.stderr
-    with open(os.path.join(work, "dump.log"), "w", encoding="utf-8") as f:
-        f.write(log)
+    write_file(os.path.join(work, "dump.log"), log)
     if r.returncode != 0:
         sys.stderr.write(log[-6000:])
         die("arch_kit_dump failed (log: %s)" % os.path.join(work, "dump.log"))
@@ -290,6 +317,12 @@ def gguf_types(args, gguf: str) -> dict[str, int]:
         sys.path.pop(0)
 
 
+def default_work(hf: str) -> str:
+    """Reports and the cached GGUF go to the user's cache, keyed by the model folder: never into the (untrusted) model folder itself."""
+    base = os.path.abspath(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"))      # absolute: the converter runs from another folder (critic F3)
+    return os.path.join(base, "arch_kit", hashlib.sha256(os.path.abspath(hf).encode()).hexdigest()[:12])
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hf", required=True, help="Hugging Face model folder (config.json + *.safetensors)")
@@ -309,14 +342,18 @@ def main(argv=None) -> int:
                     help="a PASS with max KLD over this is printed 'PASS, with warnings' (correct graphs gave 2e-12 to 7e-11)")
     ap.add_argument("--layer-tol", type=float, default=1e-4)
     ap.add_argument("--min-logit-std", type=float, default=0.5)
-    ap.add_argument("--work", help="work folder (default: <hf>/.arch_kit)")
+    ap.add_argument("--work", help="folder for the reports and the cached GGUF (default: <user cache>/arch_kit/<hash of --hf>, never inside the model folder); "
+                    "the compiled dump tool and its scratch files are always made in a fresh private temp folder and deleted at the end")
     ap.add_argument("--all-probes", action="store_true", help="print the whole probe table here too (report.txt always has it)")
     args = ap.parse_args(argv)
 
     for p in (args.hf, args.llama_src, args.llama_build):
         if not os.path.isdir(p):
             die(f"{p}: not a folder")
-    work = os.path.abspath(args.work or os.path.join(args.hf, ".arch_kit"))
+    for k in ("hf", "llama_src", "llama_build", "gguf", "probe_map"):      # resolved once, before any child runs from another folder
+        if getattr(args, k):
+            setattr(args, k, os.path.abspath(getattr(args, k)))
+    work = os.path.abspath(args.work) if args.work else default_work(args.hf)
     os.makedirs(work, exist_ok=True)
     probe_map = DEFAULT_PROBE_MAP
     if args.probe_map:
@@ -327,10 +364,18 @@ def main(argv=None) -> int:
     tcfg = cfg.get("text_config", cfg)
     ids = parse_ids(args, int(tcfg["vocab_size"]))
 
+    scratch = tempfile.mkdtemp(prefix="arch_kit_")      # private (mode 0700), fresh, outside the model folder; removed whole at the end
+    try:
+        return _run(args, work, scratch, probe_map, tcfg, ids)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)       # rmtree unlinks a link, never follows it
+
+
+def _run(args, work, scratch, probe_map, tcfg, ids) -> int:
     t0 = time.time()
-    gguf = convert(args, work)
-    exe = build_dump(args, work)
-    test, idx, exact_lines = run_dump(args, exe, gguf, ids, work)
+    gguf = convert(args, work, scratch)
+    exe = build_dump(args, scratch)
+    test, idx, exact_lines = run_dump(args, exe, gguf, ids, work, scratch)
     ref, n_layer, info = run_reference(args, ids, probe_map)
     v = rep.judge(ref, test, n_layer, kld_tol=args.kld_tol, layer_tol=args.layer_tol, min_logit_std=args.min_logit_std,
                   kld_warn=args.kld_warn)
@@ -359,10 +404,8 @@ def main(argv=None) -> int:
         header.append("  NOTE: --device all is reported, not the gate (the gate is CPU F32)")
     print(rep.format_report(v, header=header, all_probes=args.all_probes))
     print(f"  ({time.time() - t0:.1f} s; report and JSON in {work})")
-    with open(os.path.join(work, "report.txt"), "w", encoding="utf-8") as f:
-        f.write(rep.format_report(v, header=header, all_probes=True) + "\n")
-    with open(os.path.join(work, "report.json"), "w", encoding="utf-8") as f:
-        json.dump(rep.verdict_json(v) | {"info": info, "ids": ids, "gguf": gguf}, f, indent=1, default=str)
+    write_file(os.path.join(work, "report.txt"), rep.format_report(v, header=header, all_probes=True) + "\n")
+    write_file(os.path.join(work, "report.json"), json.dumps(rep.verdict_json(v) | {"info": info, "ids": ids, "gguf": gguf}, indent=1, default=str))
     return 0 if v.passed else 1
 
 

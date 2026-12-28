@@ -1156,14 +1156,21 @@ def gpu_total_free_bytes():
 # counters "GPU Process Memory" Dedicated Usage and Shared Usage of the process: Shared growing while Dedicated sits at the card's size means the driver
 # moved memory to system RAM (the over-commit that ggml's own free-memory reading cannot see). Linux: the AMD card's VRAM and GTT use (device-wide, sysfs)
 # or, for NVIDIA, nvidia-smi's use by the process. Log only.
-def parse_gpu_process_counters(text, pid=None):
+def luid_key_text(luid):
+    """(high, low) -> '0x0000000a_0x0000d1a5', the form _luid reads from a counter path; None for None."""
+    return f"0x{int(luid[0]) & 0xFFFFFFFF:08x}_0x{int(luid[1]) & 0xFFFFFFFF:08x}" if luid else None
+
+
+def parse_gpu_process_counters(text, pid=None, luid=None):
     """(dedicated MiB, shared MiB) from lines of 'counter path|value;...' (Get-Counter output flattened by the launcher); instances of other processes are
-    skipped when pid is given; (None, None) when no counter matched."""
+    skipped when pid is given, and instances of other adapters when luid ((high, low), planner/vram_watch.py resolve_luid) is given (ENGINE-1876, review item 11);
+    (None, None) when no counter matched."""
     ded = sha = None
+    lk = luid_key_text(luid)
     for item in text.replace("\n", ";").split(";"):
         path, _, val = item.rpartition("|")
         path = path.lower()
-        if "gpu process memory" not in path or (pid is not None and f"pid_{pid}_" not in path):
+        if "gpu process memory" not in path or (pid is not None and f"pid_{pid}_" not in path) or (lk and _luid(path) != lk):
             continue
         try:
             v = float(val) / 1048576
@@ -1283,18 +1290,21 @@ def _counters_text_ps(pid=None, timeout=8):
 
 
 def _luid(path):
-    m = re.search(r"luid_(0x[0-9a-f]+_0x[0-9a-f]+)", path)
-    return m.group(1) if m else None
+    """The LUID of a counter instance name, always as '0x%08x_0x%08x' (luid_key_text's form: 'luid_0x0_0x1' and 'luid_0x00000000_0x00000001' are one adapter)."""
+    m = re.search(r"luid_0x([0-9a-f]+)_0x([0-9a-f]+)", path.lower())
+    return luid_key_text((int(m.group(1), 16), int(m.group(2), 16))) if m else None
 
 
-def others_dedicated_mib(text, exclude_pid=None):
+def others_dedicated_mib(text, exclude_pid=None, luid=None):
     """MiB of dedicated GPU memory the OTHER programs hold on the card; None when no counter matched.
     2026-11-12 (PC, RX 9070 XT; real capture in tests/data/gpu_counters_pc_20261112_*.csv): the sum of '\\GPU Process Memory(*)\\Dedicated Usage' over the card's own instances was 3.89 GiB while the
     card's '\\GPU Adapter Memory' Dedicated Usage read 1.92 GiB (gputaskman 1.93). It is NOT a cross-adapter or multi-phys double count (the other luids held ~0): the per-process figures
     themselves add up ~2 GiB above what the adapter holds (cause not established). So:
       - with adapter counters in the text: only the card's instances (the adapter with the most dedicated use, as bin/moe_cache_record.py picks it), and never more than that adapter's own
         figure minus our own share (exclude_pid);
-      - without them (older text, a failed second counter): the plain sum over all adapters, as before (the safe side)."""
+      - without them (older text, a failed second counter): the plain sum over all adapters, as before (the safe side).
+    luid ((high, low), planner/vram_watch.py resolve_luid; ENGINE-1876, review item 11): the card llama-server is placed on, instead of the busiest adapter, and with or
+    without adapter counters only its instances count (an instance name without a LUID still counts, as before)."""
     proc, adapters = [], {}
     for item in text.replace("\n", ";").split(";"):
         path, _, val = item.rpartition("|")
@@ -1309,7 +1319,7 @@ def others_dedicated_mib(text, exclude_pid=None):
                 adapters[lu] = max(adapters.get(lu, 0.0), v)
         elif "gpu process memory" in path and path.endswith("dedicated usage"):
             proc.append((path, v))
-    target = max(adapters, key=adapters.get) if adapters else None
+    target = luid_key_text(luid) if luid else (max(adapters, key=adapters.get) if adapters else None)
     tot, own = None, 0.0
     for path, v in proc:
         mine = exclude_pid is not None and f"pid_{exclude_pid}_" in path
@@ -1319,7 +1329,7 @@ def others_dedicated_mib(text, exclude_pid=None):
             own += v
             continue
         tot = (tot or 0.0) + v
-    if tot is not None and target:
+    if tot is not None and target in adapters:
         tot = min(tot, max(adapters[target] - own, 0.0))
     return tot
 
@@ -2785,8 +2795,20 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
             floor_slack = slack_mib
+    # LAUNCHER-1892: the room the long-prompt block keeps at ANY count of CPU expert layers (index = --n-cpu-moe, value = MiB left after the GPU expert layers), and the size
+    # under which a block is switched off (the plugin's headroom: a block there never runs on the GPU). The launcher reads it for a
+    # --n-cpu-moe you pinned: before, the floor's block-off and the block cap followed only the planner's own count, and a pin put the block back on silently.
+    pin_room = {}
+    if plugin and not want_cache and block > 0 and n_cpu_moe != 999:          # also the full-room plan (cut_block False): the launcher gates --exact, MOE_CACHE_GPU_CHUNKS=0 and a plugin without the cap
+        lay_b = fit_lay.get("expert_bytes_by_layer") or {}
+        nl = fit_lay["n_layers"]
+        tot = room + block
+        pin_room = {"block_room_by_cpu_layers": [int((tot - sum(lay_b.get(i, fit_lay["expert_bytes_per_layer"]) for i in range(n, nl))) // MiB) for n in range(nl + 1)],
+                    "block_mib": int(block // MiB),
+                    "block_off_under_mib": BLOCK_HEADROOM_MIN_MIB}     # critic bcfaa275 F2: a pin's block goes off only where it cannot run (the headroom); the floor's split share
+                                                                          # (FLOOR_BLOCK_PAYS_SHARE, a forecast) stays the floor's own rule: above the headroom a pin's block is capped, not switched off
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
-    return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,

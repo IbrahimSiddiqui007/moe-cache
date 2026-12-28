@@ -319,6 +319,14 @@ class Machine:
 
     def gpu_process_text(self): return win_gpu_process_text()       # LAUNCHER-1133
 
+    def dxgi_adapters(self):
+        """ENGINE-1876 (review item 11): the DXGI adapter list (name, LUID, dedicated bytes, software), so the room stage can tell which adapter the card is; [] on failure."""
+        try:
+            import moe_cache_hw
+            return moe_cache_hw.dxgi_adapters() or []
+        except Exception:
+            return []
+
     def free_vram_bytes(self):
         planner_path()
         from gguf_plan import free_vram_bytes
@@ -457,8 +465,8 @@ class LaunchPlan:
                 **({"floor": self.floor} if getattr(self, "floor", None) else {})}
 
 
-def parse_server(argv):
-    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+def server_parser():
+    """The launcher's argument parser (parse_server uses it; on-demand reads its option names to resolve shortened flags the way argparse does)."""
     ap = argparse.ArgumentParser(prog="moe_cache.py server", description="run llama-server with the expert-cache plugin",
                                  epilog=SERVER_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `moe_cache.py pick --apply` chose)")
@@ -483,6 +491,10 @@ def parse_server(argv):
     ap.add_argument("--cpu-only", action="store_true", help="run on the CPU only: --device none and -ngl 0 (also chosen by itself when llama-server lists no GPU)")
     ap.add_argument("--auto-fit", action="store_true")      # MM6: a dense model gets no -ngl 99, so llama.cpp's --fit places the layers; since the dense route (LAUNCHER-732) this is the default for dense models
     ap.add_argument("--cpu-gpu-split", nargs="?", const="auto", default=None, metavar="auto|FRACTION")   # DECODE-917 (patch 0091): the GPU also computes part of the rows of the RAM-held FFN weights (opt-in, CUDA or Vulkan)
+    # ENGINE-1873 P9a: the L3 engine paths, opt-in and not measured (each stays off until its PC A B B A passes, owner E-499). Hidden from the usage text
+    # (argparse.SUPPRESS) so the plan goldens stay byte-identical; docs/reference/configuration.md lists them. --exact refuses them (l3_engine_env).
+    for _f, _d in (("--l3-hot", "l3_hot"), ("--l3-nta", "l3_nta"), ("--l3-pf", "l3_pf"), ("--l3-cat", "l3_cat"), ("--large-pages", "large_pages"), ("--ccd-wa", "ccd_wa")):
+        ap.add_argument(_f, dest=_d, action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--head-cpu", action="store_true")       # LAUNCHER-1067 (opt-in): a dense model that does not fit keeps its output head in host RAM first (MOE_CACHE_HEAD_CPU=1)
     ap.add_argument("--no-head-cpu", action="store_true")    # LAUNCHER-1067: wins over --head-cpu and MOE_CACHE_HEAD_CPU
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
@@ -514,6 +526,12 @@ def parse_server(argv):
     ap.add_argument("--print-systemd", action="store_true")  # SERVER-005: print docs/reference/moe-cache-server.service filled with this command line and the memory limits, and exit
     ap.add_argument("--plan-file", metavar="PATH", help=argparse.SUPPRESS)           # write the plan file (every setting, its source and reason) there; a real start writes it to <cache>/plans/port-PORT.json
     ap.add_argument("--plan-json", action="store_true")      # print the launch plan as JSON (argv, environment, reasons, warnings) and exit; nothing is started
+    return ap
+
+
+def parse_server(argv):
+    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+    ap = server_parser()
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
