@@ -7,8 +7,8 @@ docs/guides/share-your-numbers.md is the recipe."""
 import argparse, contextlib, datetime, io, json, os, platform, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/; ahead of the cwd (LAUNCHER-1906; was append)
 sys.path.insert(0, HERE)
-sys.path.append(os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/
 import moe_cache_cwdguard as _cwdguard  # noqa: E402
 import moe_cache as mc  # noqa: E402
 mc.preload_lazy()      # this command's threads call mc.http(): the HTTP openers (SSL context) are built here, in the main thread, never first in a thread at exit (critic eb637984)
