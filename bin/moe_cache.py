@@ -94,6 +94,7 @@ def preload_lazy():
 
 sys.path[:] = [os.path.dirname(os.path.abspath(__file__))] + [_e for _e in sys.path if _e != os.path.dirname(os.path.abspath(__file__))]   # tests load this file by path; own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
+from moe_cache_syspath import path_first  # noqa: E402  (LAUNCHER-1906: a folder of ours FIRST on sys.path, no duplicate; used by the includes and _mc.path_first)
 _INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a launcher started through a file symlink finds its includes (critic F1 on 015ca60f)
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)

@@ -252,7 +252,7 @@ KEY_FILE = os.path.join(CACHE_DIR, "api.key")
 def model_identity(model, ctx=None, ctk=None, ctv=None):
     """The key of a saved prompt state (warm sessions, --project slots): bin/moe_cache_model.py slot_id, the one place that says what a model is (XA-1). The string is
     the same as before that module existed, so states saved earlier are still found. "" when the file cannot be read."""
-    sys.path.insert(0, os.path.join(HERE, "bin"))
+    path_first(os.path.join(HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_model import slot_id
     return slot_id(model, ctx, ctk, ctv)
 
@@ -269,7 +269,7 @@ def write_server_id(slotdir, model, ctx, cmd):
 
 def model_profile(model, name, dry=False):
     """The usage profile file of this model (bin/moe_cache_model.py profile_path): the old <file>.usage unless the profile there was learned on another file."""
-    sys.path.insert(0, os.path.join(HERE, "bin"))
+    path_first(os.path.join(HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_model import profile_path
     return profile_path(model, name, CACHE_DIR, dry=dry, say=say)
 

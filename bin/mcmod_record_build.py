@@ -292,7 +292,7 @@ HEAD_ONLY = "not computed (head 16 MiB hash only; bench-record --hash-model hash
 def _file_quant(model):
     """The quant of a GGUF: its general.file_type name, else the type holding most of the expert bytes (Q2_0 files carry no file_type name). None if unreadable."""
     try:
-        sys.path.insert(0, HERE)
+        path_first(HERE)      # LAUNCHER-1906
         import moe_cache_model as mm
         m = mm.identity(model)
         return m.file_quant or m.expert_quant or None
@@ -306,7 +306,7 @@ _GGUF_ERR = [""]
 def _gguf_layers(model):
     """Block count (n_layer) from the GGUF header of `model`, or None where the file is not here / not readable (the PC that ran the server has it)."""
     try:
-        sys.path.insert(0, HERE)
+        path_first(HERE)      # LAUNCHER-1906
         import moe_cache_model as mm
         _GGUF_ERR[0] = ""
         return mm.identity(model).n_layers or None
