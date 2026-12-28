@@ -227,7 +227,7 @@ def llama_patch_codes(ls):
             line3 = f.readline().rstrip("\r\n")
     except Exception:
         return None
-    m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches (?:all off|off except (?:\d{4},)*\d{4} \(on by default\))", line)
+    m = re.fullmatch(r"llama\.cpp b\d+ \+ (?:moe-cache|njae) patches ((?:\d{4},)*\d{4}) built in, switches (?:all off|off except (?:\d{4},)*\d{4} \(on by default\))", line)
     if not m:
         return None
     codes = m.group(1).split(",")

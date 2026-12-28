@@ -37,7 +37,7 @@ CMD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache-(server|check|learn|project|di
 PYCMD_RE = re.compile(r"(?<![\w/\\.~@-])moe_cache\.py (?=(?:launch|server|pick|models|doctor|check|update|bench-report|bench-record|learn|project|connect|on-demand|diffusion|ingest|pack|key|room|ui|--version|--help)\b)")
 PREFIX_RE = re.compile(r"(?<![\w/\\.~@-])moe-cache:")
 # whole strings that are data written to a user's disk or read from old files: never rewritten
-KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\(|v?\d)")
+KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|installed: moe-cache|picked moe-cache|moe-cache patches")
 
 
 def git(root, *args, check=True):
@@ -73,6 +73,9 @@ def rewrite_literal(body, raw=False, shell=False):
         return PREFIX_RE.sub("(?:moe-cache|njae):", body) if "(?:moe-cache|njae):" not in body else body
     if not (re.search(r"\s", body) or "moe-cache:" in body):
         return body
+    # a command line a launcher prints or a test feeds a parser (export K=V, set -x K, env K=V, $env:K) names the real variables: they stay
+    if re.match(r"\s*(?:export |set -x |env [A-Z_]+=|\$env:)", body):
+        return body
     # a code sample (a test fixture that imitates src/: getenv("MOE_CACHE_X"), environ[...]) names the real, internal variables: they stay
     if re.search(r"getenv\s*[(]|\benv_(?:on|flag)\s*[(]|environ\b|sys[.]argv|(?:^|\\n)import \w+|\bprint\(", body):
         return body      # a program or source text written into a string (a fake kit, a lint sample): what it prints is what the real one prints
@@ -96,6 +99,9 @@ def keep_for_source(body, nb, corpus):
     return corpus is not None and nb != body and len(body) >= 10 and body in corpus and nb not in corpus
 
 
+MSGVARS = ("why", "note", "notes", "said", "msg", "err")      # names a test gives to a printed message: a name looked up in one is the NJAE_ spelling
+
+
 def doc_checks(src):
     """tests: the (row, col) of every string constant that is looked up IN the text of a doc file (a name in backticks `in cfg`): the doc now says NJAE_X, so the name there is renamed even when it is a bare word."""
     import ast
@@ -115,7 +121,7 @@ def doc_checks(src):
     for n in ast.walk(tree):
         if isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant) and isinstance(n.left.value, str) and any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
             seg = ast.get_source_segment(src, n.comparators[0]) or ""
-            if (isinstance(n.comparators[0], ast.Name) and n.comparators[0].id in docvars) or (re.search(r"docs|README\.md|configuration", seg) and "CHANGELOG" not in seg):
+            if (isinstance(n.comparators[0], ast.Name) and (n.comparators[0].id in docvars or n.comparators[0].id in MSGVARS)) or (re.search(r"docs|README\.md|configuration", seg) and "CHANGELOG" not in seg):
                 out.add((n.left.lineno, n.left.col_offset))
     return out
 
