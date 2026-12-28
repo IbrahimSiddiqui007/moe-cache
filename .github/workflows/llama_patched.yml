@@ -62,6 +62,10 @@ jobs:
         if: matrix.variant == 'patched'
         shell: bash
         run: ARCH_KIT_LLAMA_SRC=llama.cpp python -I tests/arch_kit_test.py
+      - name: The current-folder guard's backend list against the pinned tree (TOOLS-1875; model-free; a pin move that adds a backend fails here)
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: CWD_GUARD_PIN_ONLY=1 LLAMA_SRC=llama.cpp python -I tests/cwd_guard_test.py
       - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
         shell: bash
         run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"
@@ -219,6 +223,11 @@ jobs:
         with:
           name: llama-plain-win-vulkan-x64
           path: pkg/llama-plain-win-x64
+      - name: "Patch 0118's AVX-512 kernels are in the patched package's AVX-512 VNNI CPU DLLs, and in no plain one (ENGINE-1879)"
+        shell: bash
+        run: |
+          python tools/k512_kit_check.py pkg/llama-patched-win-x64
+          python tools/k512_kit_check.py --expect none pkg/llama-plain-win-x64
       - name: Cache restore (granite; a miss downloads below, with retries)
         id: granite
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
@@ -394,6 +403,14 @@ jobs:
           set -e
           ./test-cpu-gpu-split 2>&1 | tee ../../../split_test.log | tail -5
           grep -q "test-cpu-gpu-split: PASS" ../../../split_test.log
+      - name: "AVX-512 K kernels (patch 0118): a CPU variant without them says so once, however many worker threads arrive at once (ENGINE-1876, review item 7)"
+        if: matrix.variant == 'patched'
+        run: |
+          set -e
+          lib=llama.cpp/build/bin/libggml-cpu-haswell.so
+          test -f "$lib" || { echo "FAIL: no $lib (the test needs a variant without the AVX-512 kernels; a skip proves nothing)"; ls llama.cpp/build/bin/; exit 1; }
+          cc -O1 -Wall -pthread tests/k512_note_once.c -o k512_note_once -ldl
+          for i in $(seq 20); do ./k512_note_once "$lib"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-linux-x64
@@ -412,6 +429,9 @@ jobs:
           tar -C pkg -czf llama-${{ matrix.variant }}-linux-x64.tar.gz .
           sha256sum llama-${{ matrix.variant }}-linux-x64.tar.gz | tee llama-${{ matrix.variant }}-linux-x64.tar.gz.sha256
           ls -l pkg | head -40
+      - name: "Patch 0118's AVX-512 kernels: in the patched build's AVX-512 VNNI CPU libraries, in no plain one (ENGINE-1879)"
+        run: |
+          if [ '${{ matrix.variant }}' = patched ]; then python3 tools/k512_kit_check.py pkg; else python3 tools/k512_kit_check.py --expect none pkg; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-linux-x64-tgz

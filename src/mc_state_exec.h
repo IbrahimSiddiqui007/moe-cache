@@ -21,7 +21,9 @@ struct state_exec_t {
     int    exec_maxcol = EXEC_MAXCOL;                   // MOE_CACHE_EXEC_MAXCOL=N (1-8): largest batch (tokens) the executor takes
     int    exec_ecores = 0;                             // extra workers on efficiency cores
     int    exec_readers = 4;
-    bool   exec_ccd = false;                            // MOE_CACHE_CCD_SPLIT=1 (DECODE-923, default off): each L3 group (CCD) gets its own share of the expert work, threads pinned inside it
+    int    exec_ccd = mcccd::SPLIT_PINNED;              // MOE_CACHE_CCD_SPLIT (mcccd::split_mode): each L3 group (CCD) gets its own share of the expert work, threads pinned inside it;
+                                                        // ENGINE-1767 default: each expert matrix stays on one group (pinned); =split the DECODE-923 load split; =0 off
+    bool   exec_l3hot = false;                          // ENGINE-1873 P3b MOE_CACHE_L3_HOT=1 (default off, rule 6: unmeasured): an L3-pinned hot set of experts per CCD
     std::unique_ptr<exec_pool_t> pool;
     std::vector<std::thread> readers;
     std::mutex rq_mu;
@@ -33,4 +35,7 @@ struct state_exec_t {
     uint64_t stepaside_graphs = 0, stepaside_waits = 0;   // executor graphs handed back to llama.cpp with everything resident / of them, graphs that had to wait for a load
     // per weight type: wall time of the expert products (includes waiting for experts still loading), ops, expert bytes touched
     std::atomic<uint64_t> exec_type_ns[64] = {}, exec_type_ops[64] = {}, exec_type_bytes[64] = {};
+    // ENGINE-1873 P6a (MOE_CACHE_STATS only, review F15/F29): expert bytes the executor read from the plugin's own cache vs the model file mapping,
+    // and of them the L3 hot set's (MOE_CACHE_L3_HOT); counted on the caller thread after each op
+    std::atomic<uint64_t> exec_bytes_resident{0}, exec_bytes_mapped{0}, exec_bytes_hot{0};
 };

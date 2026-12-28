@@ -7,7 +7,7 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012 on our test laptop).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub, --cache-ram and CPU pinning, and one start line names them; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and drafting (MTP where the model has the head; prompt n-gram for any dense, non-recurrent model, measured only on Qwen3-4B wholly on the GPU); the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and drafting (prompt n-gram for any dense, non-recurrent model, measured only on Qwen3-4B wholly on the GPU); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
@@ -85,10 +85,10 @@ SERVER_HELP = """\
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
-           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release; one contended laptop run with experts on the CPU took 18 % longer, not a speed figure). ON BY DEFAULT
-           for a MoE model with the head inside its file (owner 2026-12-21: drafting is on for users, off only in our own speed tests, which pass --no-mtp --no-ngram); off for a dense model
-           (measured slower), a separate head file, --stock and --exact, and when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory,
-           restarts once without it. One line says why it is on or off
+           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release; one contended laptop run with experts on the CPU took 18 % longer, not a speed figure). OFF BY DEFAULT
+           since 2026-12-28 (a wrong-output guard: in a check, answers with MTP on differed and one got stuck where MTP off answered; held until that is fixed); --mtp turns it on for a
+           model with the head inside its file (a separate head file next to it is used too); --stock and --exact keep it off,
+           and it goes off when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory, restarts once without it. One line says why it is on or off
 --ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
            so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. ON BY DEFAULT for any dense, non-recurrent model (measured only on Qwen3-4B wholly on the GPU; the start line says what is not measured); --no-ngram, MOE_CACHE_NGRAM=0 and --exact turn it off;
            drafting in your own --spec-type / -md / --draft* arguments wins
@@ -319,6 +319,14 @@ class Machine:
 
     def gpu_process_text(self): return win_gpu_process_text()       # LAUNCHER-1133
 
+    def dxgi_adapters(self):
+        """ENGINE-1876 (review item 11): the DXGI adapter list (name, LUID, dedicated bytes, software), so the room stage can tell which adapter the card is; [] on failure."""
+        try:
+            import moe_cache_hw
+            return moe_cache_hw.dxgi_adapters() or []
+        except Exception:
+            return []
+
     def free_vram_bytes(self):
         planner_path()
         from gguf_plan import free_vram_bytes
@@ -457,8 +465,8 @@ class LaunchPlan:
                 **({"floor": self.floor} if getattr(self, "floor", None) else {})}
 
 
-def parse_server(argv):
-    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+def server_parser():
+    """The launcher's argument parser (parse_server uses it; on-demand reads its option names to resolve shortened flags the way argparse does)."""
     ap = argparse.ArgumentParser(prog="moe_cache.py server", description="run llama-server with the expert-cache plugin",
                                  epilog=SERVER_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `moe_cache.py pick --apply` chose)")
@@ -483,6 +491,10 @@ def parse_server(argv):
     ap.add_argument("--cpu-only", action="store_true", help="run on the CPU only: --device none and -ngl 0 (also chosen by itself when llama-server lists no GPU)")
     ap.add_argument("--auto-fit", action="store_true")      # MM6: a dense model gets no -ngl 99, so llama.cpp's --fit places the layers; since the dense route (LAUNCHER-732) this is the default for dense models
     ap.add_argument("--cpu-gpu-split", nargs="?", const="auto", default=None, metavar="auto|FRACTION")   # DECODE-917 (patch 0091): the GPU also computes part of the rows of the RAM-held FFN weights (opt-in, CUDA or Vulkan)
+    # ENGINE-1873 P9a: the L3 engine paths, opt-in and not measured (each stays off until its PC A B B A passes, owner E-499). Hidden from the usage text
+    # (argparse.SUPPRESS) so the plan goldens stay byte-identical; docs/reference/configuration.md lists them. --exact refuses them (l3_engine_env).
+    for _f, _d in (("--l3-hot", "l3_hot"), ("--l3-nta", "l3_nta"), ("--l3-pf", "l3_pf"), ("--l3-cat", "l3_cat"), ("--large-pages", "large_pages"), ("--ccd-wa", "ccd_wa")):
+        ap.add_argument(_f, dest=_d, action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--head-cpu", action="store_true")       # LAUNCHER-1067 (opt-in): a dense model that does not fit keeps its output head in host RAM first (MOE_CACHE_HEAD_CPU=1)
     ap.add_argument("--no-head-cpu", action="store_true")    # LAUNCHER-1067: wins over --head-cpu and MOE_CACHE_HEAD_CPU
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
@@ -514,6 +526,12 @@ def parse_server(argv):
     ap.add_argument("--print-systemd", action="store_true")  # SERVER-005: print docs/reference/moe-cache-server.service filled with this command line and the memory limits, and exit
     ap.add_argument("--plan-file", metavar="PATH", help=argparse.SUPPRESS)           # write the plan file (every setting, its source and reason) there; a real start writes it to <cache>/plans/port-PORT.json
     ap.add_argument("--plan-json", action="store_true")      # print the launch plan as JSON (argv, environment, reasons, warnings) and exit; nothing is started
+    return ap
+
+
+def parse_server(argv):
+    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+    ap = server_parser()
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
@@ -859,10 +877,11 @@ def server(argv):
         final = approx_canary(plan)
         if final and final != a.approx:
             argv_full = list(full_argv)
-            i = next((k for k, t in enumerate(argv_full) if t == "--approx" or t.startswith("--approx=")), None)
+            import moe_cache_preset as mp_
+            i = mp_.approx_index(argv_full)        # Codex cfc5c2fa #10: the launcher's own --approx, never a word forwarded after "--"
             if i is None and getattr(a, "preset", None) == "max":      # LAUNCHER-1770: --preset max has no --approx to step down; the stepped-down tier replaces the preset
-                import moe_cache_approx as ax_, moe_cache_preset as mp_
-                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = len(argv_full) - 1
+                import moe_cache_approx as ax_
+                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = mp_.approx_index(argv_full)   # its --approx=TIER sits before any "--"
             if i is not None:
                 argv_full[i:i + (1 if "=" in argv_full[i] else 2)] = [f"--approx={final}"]
                 a2, extra2, argv2 = parse_server(argv_full)

@@ -960,6 +960,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
         }
         if (pack_used.empty()) {
+            // ENGINE-1616 (issue 4): say once that a GPU block uploaded whole expert tensors, so a garbage report shows which upload ran (the packed path says so below)
+            static std::atomic<int> said_whole{0};
+            if (pack_ids && said_whole++ == 0) {
+                fprintf(stderr, "moe-cache: long-prompt block for %lld tokens: uploading whole expert tensors (shown once)\n", (long long) pack_ids->ne[1]);
+            }
             pack_ids = nullptr;
         } else {
             static std::atomic<int> said{0};

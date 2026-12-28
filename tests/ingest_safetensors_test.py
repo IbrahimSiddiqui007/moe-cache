@@ -8,6 +8,12 @@ import contextlib, io, json, os, shutil, struct, subprocess, sys, tempfile, hash
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_ingest as ing  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher and the split modules as one text each; CLEANUP-1709)
+# LAUNCHER-1858: the files below are made a moment before they are hashed, so by the real clock none would be remembered (racy). The other checks run
+# on a clock 10 s ahead (every file looks settled); the racy checks set the real clock back
+REAL_NOW = ing.now_ns_fn
+ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 
 fails = []
 def check(ok, what):
@@ -170,7 +176,7 @@ check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=Non
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
 check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "Q3_K_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
-check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
+check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in launcher_src.read_module_src("moe_cache_ingest").split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
 check(ing.pick_quant(125e9)[0] == "Q3_K_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is Q3_K_S, and the line says why")
 check(ing.pick_quant(500e9)[0] == "Q2_K" and "WARNING" in ing.pick_quant(500e9)[1] and "poor answers" in ing.pick_quant(500e9)[1] and "--imatrix build" in ing.pick_quant(500e9)[1], "quant: the 2-bit tier says plainly that a file made without a matrix may give poor answers and points to a matrix")
@@ -349,19 +355,75 @@ os.environ["MOE_CACHE_INGEST_QUANT"] = "Q4_K_M"
 check(ing.rewrite_argv([m5], convert=False)[0] == a_[0], "check/doctor find an ingested folder without converting")
 del os.environ["MOE_CACHE_INGEST_QUANT"]
 
-# the input hash memo does not trust size + time alone (kills 'memo without inode and change time')
+# the input hash memo does not trust size + time alone (kills 'memo without inode and change time'); deterministic: a fake clock, no sleep (LAUNCHER-1858)
 f = os.path.join(m1, "tokenizer.json")
 open(f, "w").write("{" + " " * 30 + "}")
-h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
 st = os.stat(f)
+settled = max(st.st_mtime_ns, st.st_ctime_ns) + 10 * 10**9
+ing.now_ns_fn = lambda: settled                 # hashed 10 s after its last change: remembered
+h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
 with open(f, "r+b") as fh:                      # in place: same inode, same size
     fh.write(b"{" + b"x" * 30 + b"}")
 os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+st2 = os.stat(f)
 h2 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
-check(os.stat(f).st_ino == st.st_ino and os.stat(f).st_size == st.st_size and h1 != h2, "a file overwritten in place with the same size and time is hashed again")
+same_stat = [st2.st_size, st2.st_mtime_ns, st2.st_ino, st2.st_ctime_ns] == [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+check(st2.st_ino == st.st_ino and st2.st_size == st.st_size and (same_stat or h1 != h2),
+      "a file overwritten in place with the same size and time is hashed again (when the change time moved)" + (" [this run: same change time, see the racy checks]" if same_stat else ""))
+# racy: a file hashed within RACY_NS of its last change is not remembered, so an in-place rewrite inside one timestamp tick is still seen (the CI flake)
+# a file the memo has never seen: tokenizer.json was remembered as settled by the fake clock above, and on a runner whose timestamps are coarse (the ggml-0.29 leg of identity.yml)
+# the rewrite below lands in the same tick, so size, mtime, inode and change time all match the remembered entry and it is trusted: the test, not the rule, was wrong
+g = os.path.join(m1, "racy_probe.json")
+open(g, "w").write("{" + " " * 30 + "}")
+sg = os.stat(g)
+ing.now_ns_fn = lambda: max(sg.st_mtime_ns, sg.st_ctime_ns) + 10**6     # 1 ms after the change: inside one tick
+r1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0][os.path.basename(g)]
+memo = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+check(memo.get(os.path.abspath(g), [0])[:4] == [None] * 4 and not ing.memo_trusted(sg, memo[os.path.abspath(g)], windows=False), "racy: a file hashed 1 ms after its last change is listed but never trusted")
+with open(g, "r+b") as fh:
+    fh.write(b"{" + b"y" * 30 + b"}")
+os.utime(g, ns=(sg.st_atime_ns, sg.st_mtime_ns))
+r2 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0][os.path.basename(g)]
+check(r1 != r2, "racy: an in-place rewrite with the time put back, 1 ms after the first hash, is hashed again (deterministic, no sleep)")
+class _St: pass
+_s = _St(); _s.st_mtime_ns, _s.st_ctime_ns = 5 * 10**9, 7 * 10**9
+check(ing.racy(_s, 7 * 10**9 + ing.RACY_NS - 1) and not ing.racy(_s, 7 * 10**9 + ing.RACY_NS) and ing.racy(_s, 6 * 10**9), "racy(): the later of mtime and change time counts; a time in the future is racy")
+_k = ing.hash_inputs(m1, os.path.join(cache, "models"))
+ing.now_ns_fn = lambda: max(os.stat(g).st_mtime_ns, os.stat(g).st_ctime_ns) + 10**6
+_mo = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(_mo is not None and _mo[1] == _k[1], "racy: a small file not remembered still lets a memo-only lookup (check / doctor) find the made GGUF: it is hashed again, cheaply")
+# critic c776d763 F1: a big file (over WIN_MEMO_MIN) changed just before the ingest: its hash takes seconds, so it is judged settled at the end of the hash
+bg = os.path.join(m1, "model-big.safetensors"); open(bg, "wb").write(b"\0" * (ing.WIN_MEMO_MIN + 1))
+sb = os.stat(bg)
+if os.path.basename(bg) in ing.input_files(m1):
+    ing.now_ns_fn = lambda: max(sb.st_mtime_ns, sb.st_ctime_ns) + 5 * 10**9      # the clock at the end of a 5 s hash
+    _kb = ing.hash_inputs(m1, os.path.join(cache, "models"))
+    _mb = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+    check(_mb is not None and _mb[1] == _kb[1], "F1: a big file changed just before its hash, settled by the end of the hash: a memo-only lookup finds the key (no 'not ingested yet')")
+else:
+    check(False, "F1: the big test file is not an input file (input_files): the check did not run")
+os.remove(bg)
+# the real clock, end to end: a file made now is listed but not trusted, and a memo-only lookup still finds the key (small file hashed again)
+ing.now_ns_fn = REAL_NOW
+rc_ = os.path.join(m1, "tokenizer.json"); open(rc_, "w").write("{\"real\": 1}")
+_kr = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(_mm[os.path.abspath(rc_)][:4] == [None] * 4 and _mr is not None and _mr[1] == _kr[1], "real clock: a file written just now is listed, not trusted, and still found by a memo-only lookup")
+# critic 039e397b: the real clock with a 70 MiB file written just now (hashes in well under RACY_NS): listed racy, and a memo-only lookup still finds it
+bg2 = os.path.join(m1, "model-mid.safetensors"); open(bg2, "wb").write(b"\1" * (70 << 20))
+_kr2 = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm2 = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr2 = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(os.path.basename(bg2) in ing.input_files(m1) and _mm2[os.path.abspath(bg2)][0] is None and _mr2 is not None and _mr2[1] == _kr2[1],
+      "real clock: a 70 MiB file written just now is listed racy and a memo-only lookup still finds the key (hashed again, cheap)")
+os.remove(bg2)
+ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 class FS:  # a fake stat
     st_size, st_mtime_ns, st_ino, st_ctime_ns = 100, 5, 7, 9
 check(ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=False) and not ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=True), "Windows: a small file's remembered hash is not trusted")
+check(not ing.memo_trusted(FS, [100, 5, 8, 9, "h"], windows=False) and not ing.memo_trusted(FS, [100, 5, 7, 10, "h"], windows=False),
+      "a remembered hash is not trusted when the inode or the change time differs (size and mtime alone are not enough)")
 
 # gguf-py is part of the converter's identity (a fix in it changes the output)
 gp = os.path.join(tmp, "gp"); os.makedirs(os.path.join(gp, "gguf-py", "gguf"))
@@ -506,8 +568,6 @@ ing.llama_dirs, shutil.which = real_dirs, real_which
 os.environ.update(saved)
 
 # K: the hook runs before the UI branch; L: the native path names the converter
-sys.path.insert(0, os.path.join(HERE, "tests"))
-import launcher_src  # noqa: E402  (the launcher as one text)
 src_ = launcher_src.read_launcher_src()
 check(src_.index("moe_cache_ingest.rewrite_argv") < src_.index('["server"] and "--ui" in sys.argv'), "server --ui DIR: the ingest hook runs before the UI branch")
 empty_conv = os.path.join(tmp, "empty_convert.py")
@@ -915,9 +975,66 @@ cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
 check("gets `--nextn`" not in row and "kept at q4_k" in row, "Q2: the CHANGELOG says what is done for NextN layers")
 check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
-src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
+src_ = launcher_src.read_module_src("moe_cache_ingest")
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")
 
+# Codex review cfc5c2fa #5: the matrix the quantizer is given is part of the cache key, hidden or upper case; replacing it alone is a cache miss
+for label, mname in (("hidden", ".imatrix.dat"), ("upper-case .IMATRIX", "MATRIX.IMATRIX")):
+    d_ = os.path.join(tmp, "imx_" + label.split()[0]); make_model(d_)
+    mp_ = os.path.join(d_, mname)
+    open(mp_, "wb").write(b"matrix-A")
+    check(ing.find_imatrix(d_) == mp_ and mname in ing.input_files(d_), f"#5: a {label} importance matrix is selected and listed among the hashed inputs")
+    pa = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    n0 = len(calls())
+    pa2 = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pa2 == pa and len(calls()) == n0, f"#5: {label} matrix unchanged: the second run is a cache hit")
+    open(mp_, "wb").write(b"matrix-B!")
+    os.utime(mp_, (1, 1))
+    pb_ = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pb_ != pa and calls()[n0:] == ["convert", "quantize", "IQ3_XXS", "imatrix"], f"#5: replacing only the {label} matrix (same quant settings) makes a new file ({calls()[n0:]})")
+
+# critic F2: llama-quantize / llama-imatrix / the converter never start in the caller's folder (a GGML_BACKEND_DL build loads libggml-* from the current folder)
+seen_cwd = []
+real_run = ing.run
+def spy_run(cmd, env=None, tail=False, cwd=None):
+    seen_cwd.append((os.path.basename(cmd[0]) if not cmd[0].endswith(("python", "python3")) else os.path.basename(cmd[1]), cwd, [a for a in cmd if not os.path.isabs(a) and os.path.exists(a)]))
+    return real_run(cmd, env, tail, cwd)
+ing.run = spy_run
+d_ = os.path.join(tmp, "imx_cwd"); make_model(d_)
+old_cwd = os.getcwd()
+os.chdir(d_)
+try:
+    ing.ingest(".", quant="Q4_K_M", cache_dir=os.path.relpath(cache, d_))
+finally:
+    os.chdir(old_cwd)
+    ing.run = real_run
+check([n for n, _, _ in seen_cwd] == ["convert_hf_to_gguf.py", "llama-quantize"] and all(c and os.path.realpath(c) == os.path.realpath(tmp) for _, c, _ in seen_cwd)
+      and all(not rel for _, _, rel in seen_cwd), f"F2: converter and quantizer start in their own folder with absolute paths, though the caller sat in the model folder with relative arguments ({seen_cwd})")
+
+# critic N2: a relative interpreter (--ingest-python .venv/bin/python) and a relative MOE_CACHE_CONVERT still work, though the converter starts in its own folder
+rel_dir = os.path.join(tmp, "relwork"); os.makedirs(os.path.join(rel_dir, "venv"))
+os.symlink(sys.executable, os.path.join(rel_dir, "venv", "python"))
+make_model(os.path.join(rel_dir, "mdl"))
+old_cwd = os.getcwd()
+os.chdir(rel_dir)
+old_conv = os.environ["MOE_CACHE_CONVERT"]
+try:
+    os.environ["MOE_CACHE_CONVERT"] = os.path.relpath(conv, rel_dir)
+    pr_ = ing.ingest("mdl", quant="Q4_K_M", cache_dir=cache, python="venv/python")
+finally:
+    os.chdir(old_cwd)
+    os.environ["MOE_CACHE_CONVERT"] = old_conv
+check(pr_ and os.path.isfile(pr_), "N2: a relative --ingest-python and a relative MOE_CACHE_CONVERT work (made absolute before the converter starts in its own folder)")
+
+# Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
+os.environ.pop("PYTHONPATH", None)
+cwd_ = os.getcwd()
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"] == os.path.join(gp, "gguf-py") and "" not in env_["PYTHONPATH"].split(os.pathsep), "#3: with no inherited PYTHONPATH there is no empty (cwd) entry")
+os.environ["PYTHONPATH"] = os.pathsep.join(["", ".", "rel/dir", cwd_, os.path.join(tmp, "ok")])
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"].split(os.pathsep) == [os.path.join(gp, "gguf-py"), os.path.join(tmp, "ok")], f"#3: empty, relative and cwd entries are dropped ({env_['PYTHONPATH']})")
+os.environ.pop("PYTHONPATH", None)
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

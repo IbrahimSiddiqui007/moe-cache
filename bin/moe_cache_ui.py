@@ -10,6 +10,7 @@ and shows live speed, cache hit rate, expert reads, RAM and VRAM, llama-server's
 Live numbers: the plugin's stats snapshot (MOE_CACHE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
 its timing lines. The plugin and llama.cpp are not changed.
 """
+import moe_cache_cwdguard as _cwdguard
 import argparse, atexit, collections, csv, ctypes, glob, http.client, json, math, secrets, os, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -389,7 +390,7 @@ def server_has_mtp(ls):
     asked once per llama-server."""
     if ls not in _MTP_SERVER:
         try:
-            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([ls, "--help"], capture_output=True, text=True, timeout=30).stdout
+            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([_cwdguard.probe_prog(ls), "--help"], capture_output=True, text=True, timeout=30, cwd=_cwdguard.tool_dir(ls)).stdout
         except Exception:
             _MTP_SERVER[ls] = False
     return _MTP_SERVER[ls]
@@ -1706,6 +1707,11 @@ class Runner:
         self.snap = (now, s)
         self.mon.add_snapshot(now, s)
         c = {"resident": s.get("resident_bytes"), "budget": s.get("budget")}
+        if isinstance(s.get("l3"), dict):       # ENGINE-1873 P9b: the L3 hot set (opt-in); bytes_* only with MOE_CACHE_STATS
+            l3 = s["l3"]
+            rb = (l3.get("bytes_resident") or 0) + (l3.get("bytes_mapped") or 0)
+            c["l3"] = {"hot": bool(l3.get("hot")), "experts": l3.get("hot_experts"), "hot_bytes": l3.get("hot_bytes"), "budget": l3.get("budget"),
+                       "share": (l3.get("bytes_hot") or 0) / rb if rb else None, "nta": bool(l3.get("nta")), "cat": bool(l3.get("cat"))}
         h, m = s.get("hits", 0), s.get("misses", 0)
         c["hit_rate_total"] = h / (h + m) if h + m else None
         if prev:
@@ -2459,7 +2465,7 @@ class Store:
         if bad:
             raise ValueError(f"'{r}' is not used: {bad}")
         try:
-            o = subprocess.run([r, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            o = subprocess.run([_cwdguard.probe_prog(r), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=_cwdguard.tool_dir(r))
             text = (o.stdout + o.stderr).strip()
         except (OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"'{r}' could not be run: {e}")

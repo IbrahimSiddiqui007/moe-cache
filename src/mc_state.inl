@@ -815,9 +815,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_EXEC_READERS")) {
             exec_readers = std::max(1, std::min(16, atoi(v)));
         }
-        if (const char * v = getenv("MOE_CACHE_CCD_SPLIT")) {       // DECODE-923: default off until a PC A/B shows the gain
-            exec_ccd = mcenv::flag_value(v, false);
-        }
+        exec_l3hot = mcenv::env_flag("MOE_CACHE_L3_HOT", false);          // ENGINE-1873 P3b: default off until a PC A B B A passes (owner E-497/E-499)
+        static std::atomic<bool> lp_said{false};      // ENGINE-1873 P6b: once per process
+        if (const std::string lp = plat::large_pages_line(); !lp.empty() && !lp_said.exchange(true)) { fprintf(stderr, "%s\n", lp.c_str()); }
+        exec_ccd = mcccd::split_mode(getenv("MOE_CACHE_CCD_SPLIT"), exec_ccd);   // ENGINE-1767: default pinned (microbench pinned/shared 1.07-1.08 on the 7950X, forecast)
         if (const char * v = getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
             defer_evict = mcenv::flag_value(v, false);
         }

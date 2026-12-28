@@ -144,6 +144,7 @@ jobs:
             echo "$out" | grep -Fq "$(tools/kit_patch_line.sh b13565 "$NUMS")" || { echo "FAIL: check did not print the patched-build line"; exit 1; }
             grep -Fq "patches ($NUMS)" "$r/llama/README-moe-cache.txt" || { echo "FAIL: the bundled README does not name the patches"; exit 1; }
             test -f "$r/llama/LICENSE-shaderc.txt" || { echo "FAIL: llama.cpp links Shaderc statically into the Vulkan backend but the tarball has no llama/LICENSE-shaderc.txt"; exit 1; }
+            python3 tools/k512_kit_check.py "$r/llama"   # ENGINE-1879: patch 0118's kernels in the AVX-512 VNNI CPU libraries
           elif [ -f "$r/llama/PATCHES-moe-cache.txt" ]; then echo "FAIL: an official-build tarball carries a patch note"; exit 1; fi
           if echo "$out" | grep -Eq '\[FAIL\] +(llama-server|ggml version|shared ggml)'; then echo "FAIL: check rejects the bundled llama.cpp"; exit 1; fi
           for t2 in dist/moe-cache-v*-linux-x86_64.tar.gz; do
@@ -273,6 +274,10 @@ jobs:
             unzip -p "dist/moe-cache-v$V-windows-x64.zip" "moe-cache-v$V-windows-x64/llama/PATCHES-moe-cache.txt" | tr -d '\r' | grep -Fx "$(tools/kit_patch_line.sh b13565)" || { echo "FAIL: the kit's llama has no patched-build note"; exit 1; }
             unzip -l "dist/moe-cache-v$V-windows-x64.zip" | grep -E 'llama/(llama-server\.exe|ggml-vulkan\.dll|llama-perplexity\.exe)$' | wc -l | grep -qx 3 || { echo "FAIL: llama-server.exe / ggml-vulkan.dll / llama-perplexity.exe missing from the kit"; exit 1; }
           fi
+          # ENGINE-1879: our build's AVX-512 VNNI CPU DLLs carry patch 0118's kernels; the official fallback (manual run, llama_build = official) has none
+          kd=$(mktemp -d); unzip -q "dist/moe-cache-v$V-windows-x64.zip" "moe-cache-v$V-windows-x64/llama/*" -d "$kd"
+          if [ "${{ needs.llama-patched.result }}" = success ]; then python3 tools/k512_kit_check.py "$kd/moe-cache-v$V-windows-x64/llama"; else python3 tools/k512_kit_check.py --expect none "$kd/moe-cache-v$V-windows-x64/llama"; fi
+          rm -rf "$kd"
           # the kit's own Python (python.org's embeddable package, tools/win_python_pin.txt): its files are in the zip, and the zip size is printed
           unzip -l "dist/moe-cache-v$V-windows-x64.zip" | grep -E "moe-cache-v$V-windows-x64/python/(python\.exe|pythonw\.exe|VERSION|LICENSE\.txt|python3[0-9]+\._pth)$" | wc -l | grep -qx 5 || { echo "FAIL: the kit's python\\ is incomplete (python.exe, pythonw.exe, VERSION, LICENSE.txt, ._pth)"; exit 1; }
           echo "Windows kit: $(du -h "dist/moe-cache-v$V-windows-x64.zip" | cut -f1) ($(unzip -l "dist/moe-cache-v$V-windows-x64.zip" | grep -c "/python/") files in python\\)"
