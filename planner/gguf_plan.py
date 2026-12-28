@@ -1486,6 +1486,9 @@ def gpu_cache_cap_mib(path, max_tensor_bytes, margin=0.97):
 # Chunk 2048 at long context, 2026-11-02, PC, GPU_SUM on, Flash-Next Q2_0: 34k 607 tok/s at 39 CPU layers and 567-582 at 40, against 394-411 at -ub 1024 with 37; decode 27.4 against 28.5.
 # 65536 (measured at ctx 40960 and 65536): 39 CPU layers; at 64k 455-458 tok/s, decode 26.1-26.8, against 41 layers 454 / 22.3 and -ub 1024 415 / 25.6. 131072 keeps 3150 (41 CPU layers): 128k 415-438. A fuller card has
 # blocks wait far longer, so these rows are room to leave, not only the buffer's size. Earlier "1024 is faster on long prompts" predates HOST_OUT and GPU_SUM.
+# 64k -ub 2048 stays 1750 here; for a model whose shape is not in SCALABLE_SHAPES the plan raises it to 1960 (_TABLE_RAISE_MIB, LAUNCHER-1920 A2): Qwen3.8-Flash-Next
+# IQ3_XXS measured 1779 MiB at 64k, -ub 2048, f16 KV on our test PC (1779 + 10 % = 1957, rounded up to 1960). The two 35B shapes keep 1750: on the PC stock llama.cpp ran
+# --n-cpu-moe 3 for Qwen3.6-35B-A3B at 64k, which 1750 reproduces (tests/nearly_fits_test.py); their own measured figures are far lower.
 _COMPUTE_MIB = {32768: {512: 770, 1024: 770, 2048: 990}, 65536: {512: 690, 1024: 920, 2048: 1750}, 131072: {512: 960, 1024: 1700, 2048: 3150},
                 # 256k (N29, PC llama-server 620d2225c, same with f16 or q8_0 KV): 512 1403, 1024 2983, 2048 3979 MiB. 2048 picked since 2026-11-03: PC, Flash-Next Q2_0,
                 # 222k-token prompt, official b11966 server, A B B A: 334.8 / 333.2 tok/s at 46 CPU layers against 263.4 / 265.8 at -ub 1024 with 45 (+26 %)
@@ -1499,6 +1502,27 @@ _COMPUTE_MIB_NOT_PICKED = {131072: {2048: 3150},
                            # -ub 4096 at 64k, IQ3_XXS, f16 KV, PC night chain 2026-11-07 (item 15): 4,660 MiB (2,021 MiB at -ub 2048 on the same file); used only by the long-prompt mode
                            65536: {4096: 4660}}
 _PROMPT_GAIN = {512: 1.0, 1024: 1.26, 2048: 1.58}      # measured prefill speed-up of a bigger micro-batch (6k-token prompt)
+# LAUNCHER-1920 A1 (2026-12-28): an architecture whose own measured load sat ABOVE the Flash-Next table gets the table figure scaled by this factor, but only for a
+# model with no record of its own (its own recorded load, another -ub scaled from it and the shape tables are never touched by it): GLM-5.3-Flash (arch glm5-next,
+# 46 layers) measured 1164 MiB at ctx 16384, -ub 2048, f16 KV on our test PC (RX 9070 XT, 2026-11-25) where the table gives 990 (1164 / 990 = 1.18, +10 % margin =
+# 1.30; its other load, 647 MiB at 64k -ub 512, is under the table's 690, so x1.30 errs high there too). No other architecture's figure changes.
+_ARCH_TABLE_FACTOR = {"glm5-next": 1.30}
+_TABLE_RAISE_MIB = {65536: {2048: 1960}}       # LAUNCHER-1920 A2: table cells raised for a shape outside SCALABLE_SHAPES (comment above _COMPUTE_MIB)
+
+
+def table_raise_mib(ctx, ub, path):
+    """LAUNCHER-1920 A2: the raised figure of the table cell compute_buffer_mib(ctx, ub) reads, for a model whose shape is not in SCALABLE_SHAPES (an unreadable
+    header counts as not scalable: errs high); None when that cell is not raised or the shape is a scalable 35B one."""
+    key = next((k for k in sorted(_COMPUTE_MIB) if ctx <= k), None)
+    r = _TABLE_RAISE_MIB.get(key, {}).get(ub)
+    return r if r is not None and model_shape(path) not in SCALABLE_SHAPES else None
+
+
+def arch_table_factor(path):
+    """LAUNCHER-1920 A1: the Flash-Next table figure is scaled by this factor for the file's architecture (arch_table_factor(path) is applied only where the plan falls
+    back to that table); 1.0 for every architecture but glm5-next and for a header that cannot be read."""
+    sh = model_shape(path)
+    return float(_ARCH_TABLE_FACTOR.get(sh[0], 1.0)) if sh else 1.0
 
 
 def compute_buffer_mib(ctx, ub):
@@ -2283,8 +2307,12 @@ COMPUTE_TABLE_LABEL = ("a table measured on another model (Qwen3.8-Flash-Next), 
 # LAUNCHER-1485: a Qwen4-35B-A3B row, +10 % (SCALE_MARGIN) on the recorded plugin loads at -ub 2048 (SOURCE: the LAPTOP's plugin loads, not the PC's; the Qwen3.6 row above uses PC figures with +25 %; the margins differ because the sources do): 812 / 1420 / 2541 MiB at 32k / 64k / 128k (tests/compute_shape_test.py MEASURED;
 # 64k at -ub 4096 was 2776 on the PC, 2026-12-12 n1212m, one run = forecast). Without a row the first start after an update planned with Flash-Next's 4660 MiB at 64k -ub 4096
 # (2776 measured), reserved about 1.9 GiB too much and started with --n-cpu-moe 37 where the second start (a stored load) took 32: 12 % slower prompts, 9 % slower decode.
-_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020), (262144, 1645)),
-                       QWEN4_35B_SHAPE: ((32768, 893), (65536, 1562), (131072, 2795))}
+# 8k points (LAUNCHER-1920 C, loads stored by 2026-12-28, all at -ub 2048, f16 KV): before them any context under 32k took the 32k figure (first point), far too high on a
+# first start (the laptop smoke: 893 planned at 8k where the real load took 395). Qwen3.6-35B-A3B UD-IQ3_XXS, our test PC: 336 MiB at 8k (338 at 4k), +25 % as the rest of this
+# row = 420, rounded up to 425. Qwen4-35B-A3B at 8k: 602 MiB (UD-Q4_K_M, our test PC), 427 (UD-IQ3_XXS) and 395 (a Qwen4-35B IQ2_S finetune), both our test laptop; +10 % as the
+# rest of this row on the largest (602) = 662, rounded up to 665. Contexts between 8k and 32k interpolate (shape_compute_mib).
+_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((8192, 425), (32768, 625), (65536, 845), (131072, 1020), (262144, 1645)),
+                       QWEN4_35B_SHAPE: ((8192, 665), (32768, 893), (65536, 1562), (131072, 2795))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
 # critic 83083b15 N3: scaling DOWN needs more: a fixed part of the buffer does not shrink with -ub. Our PC's store (RX 9070 XT, Qwen3.6-35B-A3B, 64k, f16, 12-26):
@@ -2589,7 +2617,14 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return loop_base_mib(ctx, u)            # a looped model at the rule's -ub 128..512: the part besides the bias (loop_base_mib; the Flash-Next table was 13x too high)
         table = compute_buffer_guess_mib(ctx, u) if guess else compute_buffer_mib(ctx, u)       # also says whether u is a candidate at this context
         own = shape_buffer(u) if table is not None else None
-        return own[0] if own else table
+        if own:
+            return own[0]
+        if table is not None:
+            raised = table_raise_mib(ctx, u, path)      # LAUNCHER-1920 A2: Flash-Next-like shapes only
+            if raised is not None:
+                table = max(table, raised)
+            table *= arch_table_factor(path)      # LAUNCHER-1920 A1: glm5-next's measured load sat above the table: x1.30 where the table is all this model has
+        return table
     # long prompts run their expert block on the GPU and upload one whole layer of experts for it: the micro-batch, the cache and static layers must
     # all leave that room (measured on Flash-Next: without it the block failed to allocate and prompt processing fell back to the CPU, 18-24 tok/s instead
     # of 50-60). The block needs 923 MiB for a 704 MiB layer at -ub 1024 (weights plus the batch's intermediate results), so 1.35x plus headroom
@@ -2763,7 +2798,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: {COMPUTE_TABLE_LABEL}" + ("" if model_shape(path) in SCALABLE_SHAPES else " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)") + "; "
+        _af = arch_table_factor(path)          # LAUNCHER-1920 A1: the factor is said in the row, with the load that measured above the table
+        _ra = table_raise_mib(ctx, ub, path)          # LAUNCHER-1920 A2
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: {COMPUTE_TABLE_LABEL}"
+             + (f" raised to {_ra} MiB at this context for this model's shape (forecast: Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k -ub 2048 on our test PC, "
+                "above the table's 1750)" if _ra is not None else "")
+             + (f" x{_af:.2f} for this architecture (forecast: one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" if _af != 1.0 else "")
+             + ("" if model_shape(path) in SCALABLE_SHAPES else " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)") + "; "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",
@@ -2814,7 +2855,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     block_cost_layers = 0
     if plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999:
         block_cost_layers = max(gpu_layers_that_fit(fit_lay, room + block) - (fit_lay["n_layers"] - int(n_cpu_moe)), 0)
-    floor_slack, floor_block_off = 0, False
+    comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)     # LAUNCHER-1920 B: computed up here (was at the return): the floor's trim below reads it
+    floor_slack, floor_block_off, floor_block_forecast = 0, False, False
     floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
     if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
         no_blk_room = room + block
@@ -2831,12 +2873,26 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
             pays_mib = int(floor_block_pays_share() * block // MiB)           # LAUNCHER-1728: a block split into many parts costs more than it gives
             if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
-                floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
-                block_cap = 0
-                why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
-                           + (f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" if slack_mib < BLOCK_HEADROOM_MIN_MIB else
-                              f"the {slack_mib} MiB left is under {pays_mib} MiB ({floor_block_pays_share():.0%} of the block's {int(block // MiB)} MiB room), where the block would be split "
-                              f"into many parts and run slower than without it (one PC run, forecast), so the long-prompt GPU block is off"))
+                if comp_measured or model_shape(path) not in SCALABLE_SHAPES:
+                    # critic eda63ce8 F1: the table errs high only where our records show it (the Qwen3.6 / Qwen4 35B shapes); elsewhere (glm5-next sat ABOVE it) the
+                    # slack may be real, and on Windows AMD / Intel a block into memory that is not there spills rather than fails: the old block-off stays
+                    floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
+                    block_cap = 0
+                    why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
+                               + (f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" if slack_mib < BLOCK_HEADROOM_MIN_MIB else
+                                  f"the {slack_mib} MiB left is under {pays_mib} MiB ({floor_block_pays_share():.0%} of the block's {int(block // MiB)} MiB room), where the block would be split "
+                                  f"into many parts and run slower than without it (one PC run, forecast), so the long-prompt GPU block is off"))
+                else:
+                    # LAUNCHER-1920 B (rule 8, the first start): the compute buffer here is our table's forecast, not a row measured on this machine, and it errs high
+                    # (the laptop smoke of PLUGIN-1869: the table gave 990 MiB at 8k where the real load took 395), so the slack this plan leaves for the block is
+                    # understated: the block is not switched off for lack of room. It stays on, capped at its planned room; the plugin checks the free GPU memory before
+                    # each block and runs it on the CPU when there is not enough (src/mc_backend.inl, the PLUGIN-1454 catch). Only for the shapes whose table errs high in
+                    # our records (SCALABLE_SHAPES; critic eda63ce8 F1). A forecast: not measured on a first start (PC check booked on LAUNCHER-1920).
+                    block_cap = max(64, int(block // MiB))
+                    floor_block_forecast = True          # the launcher prints it at start (bin/mcinc_stages3.py floor_block_off_stage): a change to what the user gets is said
+                    why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, "
+                               f"not measured on this machine (for this model's shape it errs high in our records), so the long-prompt GPU block stays on, capped at {block_cap} MiB: "
+                               f"the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough (a forecast, not measured)")
             else:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
@@ -2853,8 +2909,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     "block_mib": int(block // MiB),
                     "block_off_under_mib": BLOCK_HEADROOM_MIN_MIB}     # critic bcfaa275 F2: a pin's block goes off only where it cannot run (the headroom); the floor's split share
                                                                           # (FLOOR_BLOCK_PAYS_SHARE, a forecast) stays the floor's own rule: above the headroom a pin's block is capped, not switched off
-    comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
-    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off, "floor_block_forecast": floor_block_forecast} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,

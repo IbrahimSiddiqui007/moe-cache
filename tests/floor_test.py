@@ -315,12 +315,34 @@ def main():
         check(set(nm) == {f"{m}/old_plugin_{c}" for m in ("linux", "win") for c in ("8k", "64k")},
               f"the NOT MET plans are the old plugin builds (no block cap), and the sweep sees them ({nm})")
         import gguf_plan
+        # LAUNCHER-1920 B: the floor turns the long-prompt block off only where this machine measured its compute buffer (no measured gpu_compute_mib row: the block
+        # stays on, capped; the tune-level cases after the pinned block below). The launcher-level cases here exercise the block-off path, so the launcher's tune calls
+        # (it reaches gguf_plan.tune, as the lost_cap wrapper below does) get a measured row carrying the table's own figures: every plan number stays as it was, only
+        # the row's source becomes "measured".
+        real_tune_1920 = gguf_plan.tune
+        def measured_row():
+            def tune_measured(path, ctx=8192, **kw):
+                m = dict(kw.pop("measured", None) or {})
+                bufs = {}
+                for u in (512, 1024, 2048, 4096):
+                    v = gguf_plan.compute_buffer_guess_mib(ctx, u)
+                    if v is not None:
+                        bufs[u] = {"compute_mib": v}
+                m["buffers"] = bufs
+                return real_tune_1920(path, ctx=ctx, **dict(kw, measured=m))
+            gguf_plan.tune = tune_measured
+        def with_measured_row(run):
+            measured_row()
+            try:
+                return run()
+            finally:
+                gguf_plan.tune = real_tune_1920
         # critic b29399c1 R2: your MOE_CACHE_GPU_MIN_TOKENS stands under the headroom, with the cap and a WARNING (synthetic header, 8 GB Linux card, --ram 12, 4k)
         # these exercise the floor's trim path (a gap above the block's own layers): run with LAUNCHER-1728 fix 1 off, which keeps the trim for any gap
         def user_min(tmp=tmp):
             os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
             os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
-        r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=user_min)
+        r = with_measured_row(lambda: lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=user_min))
         p2 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         env2 = dict((k, v) for k, v in (p2 or {}).get("env") or [])
         warned = any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t for t, _ in (p2 or {}).get("notes") or [])
@@ -332,7 +354,7 @@ def main():
                 os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
                 for k, v in e:
                     os.environ[k] = v
-            r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=setenv)
+            r = with_measured_row(lambda: lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=setenv))
             p3 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
             e3 = dict((k, v) for k, v in (p3 or {}).get("env") or [])
             warn = [t for t, _ in (p3 or {}).get("notes") or [] if "WARNING: your MOE_CACHE_GPU_MIN_TOKENS" in t]
@@ -364,7 +386,7 @@ def main():
         offs = [r for r in rows if r[3] == "ok"]
         def keeps_off():                  # B1 is the trim path too (fix 1 off; run_case clears MOE_CACHE_* before the call and restores after)
             os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
-        r = lpt.run_case("win", ["--ram", "12"], [], model, tmp, flag="--plan-json", call=keeps_off)
+        r = with_measured_row(lambda: lpt.run_case("win", ["--ram", "12"], [], model, tmp, flag="--plan-json", call=keeps_off))
         p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         env = dict((k, v) for k, v in (p or {}).get("env") or [])
         check(p is not None and (p.get("floor") or {}).get("block_off") and env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in env
@@ -414,6 +436,35 @@ def main():
             pp, ee, nn = pinned(999)
             check(pp is not None and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in ee and not any("long-prompt GPU block off:" in t or "long-prompt GPU block capped" in t for t in nn),
                   f"LAUNCHER-1892: every expert layer on the CPU (--n-cpu-moe 999) leaves the block its full room: no cap, no block line")
+        # LAUNCHER-1920 B (rule 8, the first start), at the planner itself: with no measured gpu_compute_mib row the floor's re-plan keeps the long-prompt GPU block ON,
+        # capped at its planned room (the table's buffer errs high, so the slack it leaves is understated; the plugin checks the free GPU memory before each block and runs
+        # it on the CPU when there is not enough); with a measured row the old rule holds (the block is off under the headroom / the pays share). tune() the way the launcher
+        # calls it on the synthetic header (plugin, no cache, the block-room cut at 8k): 8 GiB free plans 12 GPU layers, the floor's 14 leave 61 MiB of slack.
+        fl = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26)
+        _blk = next(r for r in fl["inputs"] if r["setting"] == "long_prompt_block_mib")
+        check(fl["ub"] == 2048 and fl["n_cpu_moe"] == 26 and not fl["floor_block_off"] and fl["floor_block_mib"] == 61
+              and fl["block_cap_mib"] == _blk["value"],
+              f"fresh machine (no recorded load): the floor keeps llama.cpp's 26 CPU expert layers (14 GPU), the block stays ON, capped at its planned room "
+              f"(cap {fl['block_cap_mib']} = the block's {_blk['value']} MiB room, slack {fl['floor_block_mib']} MiB, block off {fl['floor_block_off']})")
+        check(any(w.startswith("never-slower floor: kept 14 GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, not measured on this machine "
+                              "(for this model's shape it errs high in our records), "
+                              f"so the long-prompt GPU block stays on, capped at {fl['block_cap_mib']} MiB: the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough")
+                  for w in fl["why"]),
+              "fresh machine: one why line says the compute buffer is the table's, not measured on this machine, and the block stays on capped")
+        fm = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26, measured={"buffers": {2048: {"compute_mib": 990}}})
+        check(fm["n_cpu_moe"] == 26 and fm["floor_block_off"] and fm["block_cap_mib"] == 0 and fm["floor_block_mib"] == 61
+              and any(f"the {fm['floor_block_mib']} MiB left is under the plugin's {gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" in w for w in fm["why"]),
+              f"the same inputs with a measured gpu_compute_mib row: the old behaviour, the block off ({fm['n_cpu_moe']} CPU layers, block off {fm['floor_block_off']}, "
+              f"cap {fm['block_cap_mib']}, slack {fm['floor_block_mib']} MiB)")
+        # critic eda63ce8 F1: B only where the table errs high in our records (SCALABLE_SHAPES); a model of another shape keeps the old block-off on a first start too
+        _ms = gguf_plan.model_shape
+        gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)
+        try:
+            fo = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26)
+        finally:
+            gguf_plan.model_shape = _ms
+        check(fo["floor_block_off"] and fo["block_cap_mib"] == 0 and not fo.get("floor_block_forecast"),
+              f"fresh machine, a shape whose table is not known to err high: the old rule, the block off (block off {fo['floor_block_off']}, cap {fo['block_cap_mib']})")
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): the plugin keeps the block's layers; its off flag and your MOE_CACHE_GPU_MIN_TOKENS=0 give the old rule (critic plan review F7)
         def fix1(env):
             def c(e=env):

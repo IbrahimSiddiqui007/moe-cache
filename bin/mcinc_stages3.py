@@ -311,6 +311,10 @@ def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra
     (planner/gguf_plan.py BLOCK_HEADROOM_MIN_MIB, src/mc_headroom.h mchead::MIN): such a block never runs on the GPU, so it is switched off (MOE_CACHE_GPU_MIN_TOKENS=0)
     and the floor line says so (a.floor_block_off). Never over a MOE_CACHE_GPU_MIN_TOKENS of yours, and only for the --n-cpu-moe the planner chose. Returns env."""
     a.floor_block_off = False
+    if not stock and (tuned or {}).get("floor_block_forecast") and planner_layers_run(ncmoe, tuned, extra, user_extra):
+        # LAUNCHER-1920 (rules 6 and 8): with no compute buffer measured on this machine the floor keeps the block on, capped, where a measured figure would switch it off
+        say(f"moe-cache: long-prompt GPU block capped at {tuned.get('block_cap_mib')} MiB (compute buffer from our table, not yet measured here; "
+            "the plugin checks free GPU memory per block)")
     if stock or not (tuned or {}).get("floor_block_off") or not planner_layers_run(ncmoe, tuned, extra, user_extra):
         return env
     if any(k == "MOE_CACHE_GPU_MIN_TOKENS" and v == "0" for k, v in env) or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
