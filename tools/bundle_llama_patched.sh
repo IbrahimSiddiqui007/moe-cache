@@ -64,10 +64,10 @@ NL='\n'; [ "$P" = win ] && NL='\r\n'
 [ -f "$S/PATCHES-applied.txt" ] && printf '%s%b%s%b%b%b' "$LINE" "$NL" "patch content $CONTENT" "$NL" "${N0108:+patch 0108 content $N0108$NL}" "${HODIG:+patch handover content $HODIG$NL}" > "$D/llama/PATCHES-moe-cache.txt" || printf '%s%b' "$LINE" "$NL" > "$D/llama/PATCHES-moe-cache.txt"
 {
   printf 'llama.cpp %s with moe-cache patches (%s), built from the official source by GitHub Actions (.github/workflows/llama_patched.yml).%b' "$TAG" "$NUMS" "$NL"
-  printf 'The patches are in patches/llama.cpp/ of the moe-cache repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"
+  printf 'The patches are in patches/llama.cpp/ of the njae repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"
   if [ "$SHADERC" = yes ]; then printf 'The Vulkan backend has Shaderc, glslang and SPIRV-Tools linked in statically (runtime shader generation in llama.cpp): their licences (Apache-2.0 and others) are in LICENSE-shaderc.txt.%b' "$NL"; fi
   printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). One error-path fix (0093) has no switch: it only acts when a Vulkan allocation fails. With no switch set the server answers as the official build.%b' "$NL"
-  printf 'To use the official build instead, download it from https://github.com/ggml-org/llama.cpp/releases/tag/%s and point LLAMA_SERVER at its llama-server. moe-cache finds this one here otherwise.%b' "$TAG" "$NL"
+  printf 'To use the official build instead, download it from https://github.com/ggml-org/llama.cpp/releases/tag/%s and point LLAMA_SERVER at its llama-server. njae finds this one here otherwise.%b' "$TAG" "$NL"
   if [ "$P" = linux ]; then printf 'The Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n'; fi
 } > "$D/llama/README-moe-cache.txt"
 echo "bundled patched llama.cpp ($LINE) in $D/llama"

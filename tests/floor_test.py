@@ -136,12 +136,12 @@ def golden_sweep(model, tmp, no_floor):
                 continue
             checked += 1
             bad, mine, theirs = floor_violations(p, s, opts, extra)
-            said = [t for t, _ in p["notes"] if t.startswith("moe-cache: floor: NOT MET") and "could not be taken:" in t]
+            said = [t for t, _ in p["notes"] if t.startswith("njae: floor: NOT MET") and "could not be taken:" in t]
             if bad and said and not no_floor and not any("block" in b for b in bad):
                 golden_sweep.not_met.append(f"{mname}/{cname}")           # below the twin, and the plan says so with the reason (NOT MET is a case, not a pass)
             elif bad:
                 viol[f"{mname}/{cname}"] = bad
-            if not no_floor and not any(t.startswith("moe-cache: floor:") for t, _ in p["notes"]):
+            if not no_floor and not any(t.startswith("njae: floor:") for t, _ in p["notes"]):
                 missing.append(f"{mname}/{cname}")
             rows.append((f"{mname}/{cname}", mine, theirs, "; ".join(bad) or "ok"))
     return checked, viol, missing, rows
@@ -380,7 +380,7 @@ def main():
         check(lpt.mc.BLOCK_HEADROOM_MIN_MIB_LAUNCHER == HEADROOM_MIN, "the launcher's copy of the block headroom is mchead::MIN too")
         for v, want in (("", gguf_plan.FLOOR_BLOCK_PAYS_SHARE), ("0", 0.0), ("0.25", 0.25), ("7", 1.0), ("-1", 0.0), ("nan", gguf_plan.FLOOR_BLOCK_PAYS_SHARE), ("x", gguf_plan.FLOOR_BLOCK_PAYS_SHARE)):
             os.environ["MOE_CACHE_FLOOR_BLOCK_SHARE"] = v
-            check(gguf_plan.floor_block_pays_share() == want, f"LAUNCHER-1728: MOE_CACHE_FLOOR_BLOCK_SHARE={v!r} gives {want} ({gguf_plan.floor_block_pays_share()})")
+            check(gguf_plan.floor_block_pays_share() == want, f"LAUNCHER-1728: NJAE_FLOOR_BLOCK_SHARE={v!r} gives {want} ({gguf_plan.floor_block_pays_share()})")
         os.environ.pop("MOE_CACHE_FLOOR_BLOCK_SHARE", None)
         check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
         offs = [r for r in rows if r[3] == "ok"]
@@ -408,7 +408,7 @@ def main():
             for n, what in ((int(n_floor), "pinned to the floor's own count"), (max(int(n_floor) - 2, 0), "pinned to 2 CPU layers fewer")):
                 pp, ee, nn = pinned(n)
                 check(pp is not None and num(pp["argv"], "--n-cpu-moe") == n and ee.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
-                      and any(t.startswith("moe-cache: long-prompt GPU block off:") and f"your --n-cpu-moe {n}" in t for t in nn),
+                      and any(t.startswith("njae: long-prompt GPU block off:") and f"your --n-cpu-moe {n}" in t for t in nn),
                       f"LAUNCHER-1892: {what} (--n-cpu-moe {n}): your count stands, the block is off and one line says why (MIN_TOKENS {ee.get('MOE_CACHE_GPU_MIN_TOKENS')!r})")
             pp, ee, nn = pinned(int(n_floor), (("MOE_CACHE_GPU_MIN_TOKENS", "32"),))
             check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in ee
@@ -421,7 +421,7 @@ def main():
                     m_ = re.search(r"long-prompt GPU block off: .*? (\d+) MiB is left", t)
                     if m_:
                         off_rooms.append(int(m_.group(1)))
-                line = next((t for t in nn if t.startswith("moe-cache: long-prompt GPU block capped at ")), None)
+                line = next((t for t in nn if t.startswith("njae: long-prompt GPU block capped at ")), None)
                 if line:
                     caps.append(int(ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or 0))
                     capped = capped or (n, ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB"), ee.get("MOE_CACHE_GPU_MIN_TOKENS"), line)
@@ -431,7 +431,7 @@ def main():
                   f"LAUNCHER-1892: a pin with room between the off size and the block's full room caps the block there, with one line (--n-cpu-moe {capped and capped[0]}, cap {capped and capped[1]})")
             pp, ee, nn = pinned(0)
             check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
-                  and "moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on" in nn,
+                  and "njae: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on" in nn,
                   "LAUNCHER-1892 (main 12-28): --n-cpu-moe 0: the block is off with a plain line (no CPU expert layers), not a warning")
             pp, ee, nn = pinned(999)
             check(pp is not None and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in ee and not any("long-prompt GPU block off:" in t or "long-prompt GPU block capped" in t for t in nn),
@@ -479,7 +479,7 @@ def main():
         check(n1 is not None and ns64 is not None and ns64 < n1 <= ns64 + (bl1 or 0) and any("the long-prompt block's room" in t for t, _ in notes1),
               f"fix 1: linux 8 GB, 64k: the plugin keeps {n1} CPU layers, stock {ns64}, the block's {bl1} layers, and the floor line says so")
         n2, bl2, _ = fix1((("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
-        check(n2 is not None and n2 <= ns64 and not bl2, f"fix 1 off (MOE_CACHE_FLOOR_KEEPS_BLOCK=0): the old rule, {n2} CPU layers <= stock {ns64}")
+        check(n2 is not None and n2 <= ns64 and not bl2, f"fix 1 off (NJAE_FLOOR_KEEPS_BLOCK=0): the old rule, {n2} CPU layers <= stock {ns64}")
         n3, bl3, _ = fix1((("MOE_CACHE_GPU_MIN_TOKENS", "0"),))
         check(n3 is not None and n3 <= ns64 and not bl3, f"F7: your MOE_CACHE_GPU_MIN_TOKENS=0 (block off): the old rule, {n3} CPU layers <= stock {ns64}")
         check(not missing, "every checked plan prints its floor line" + (f" (missing: {', '.join(missing)})" if missing else ""))
@@ -491,7 +491,7 @@ def main():
         p, _ = plan_json("linux", ["--ram", "12", "--exact"], [], model, tmp)
         check(p is not None and not any("floor" in t for t, _ in p["notes"]), "--exact: no floor line, plan unchanged by the floor")
         p, _ = plan_json("linux", ["--ram", "12", "--no-floor"], [], model, tmp)
-        check(p is not None and any(t.startswith("moe-cache: floor: off (--no-floor)") for t, _ in p["notes"]), "--no-floor: the plan says the floor is off")
+        check(p is not None and any(t.startswith("njae: floor: off (--no-floor)") for t, _ in p["notes"]), "--no-floor: the plan says the floor is off")
         # no default falls back to stock as the answer: the plugin keeps running where the floor took llama.cpp's placement
         p, _ = plan_json("linux", ["--ram", "12"], [], model, tmp)
         check(p is not None and p["engine"] == "plugin" and (p.get("floor") or {}).get("adopted"), "a plan below the floor takes llama.cpp's placement and keeps the plugin (engine plugin)")
@@ -537,12 +537,12 @@ def main():
         # the 1a path: the floor pinned -ub to llama.cpp's ("took llama.cpp's own -ub"), and the pinned plan kept the block's room, block on (no MIN_TOKENS=0)
         check(None not in (n_a, n_s1) and room_a > 0 and n_s1 < n_a <= n_s1 + room_a and ub_a == ub_s1 and f"took llama.cpp's own -ub {ub_s1}" in fl_a
               and env_a.get("MOE_CACHE_GPU_MIN_TOKENS") != "0"
-              and "took llama.cpp's own placement" not in fl_a and "the long-prompt block's room" in fl_a and "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan" in fl_a,
+              and "took llama.cpp's own placement" not in fl_a and "the long-prompt block's room" in fl_a and "NJAE_FLOOR_KEEPS_BLOCK=0 holds the plan" in fl_a,
               f"fix 1a: 16 GB PC, Qwen3.6 twin, 64k, --ram 24: the pinned plan keeps the block's room ({n_a} CPU layers, -ub {ub_a}; llama.cpp {n_s1} / -ub {ub_s1}; "
               f"room {room_a}; --no-floor {n_o1} / -ub {ub_o1}; MOE_CACHE_GPU_MIN_TOKENS {env_a.get('MOE_CACHE_GPU_MIN_TOKENS')})")
         n_k, ub_k, env_k, fl_k, _ = plan1a([], (("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
-        check(n_k == n_s1 and ub_k == ub_s1 and "the long-prompt block's room is not kept (MOE_CACHE_FLOOR_KEEPS_BLOCK=0)" in fl_k and "block's room (" not in fl_k,
-              f"fix 1a off (MOE_CACHE_FLOOR_KEEPS_BLOCK=0): llama.cpp's placement again ({n_k} CPU layers, -ub {ub_k}; llama.cpp {n_s1})")
+        check(n_k == n_s1 and ub_k == ub_s1 and "the long-prompt block's room is not kept (NJAE_FLOOR_KEEPS_BLOCK=0)" in fl_k and "block's room (" not in fl_k,
+              f"fix 1a off (NJAE_FLOOR_KEEPS_BLOCK=0): llama.cpp's placement again ({n_k} CPU layers, -ub {ub_k}; llama.cpp {n_s1})")
         # LAUNCHER-1861 (a), rule 8 (the owner's PC, RX 9070 XT 16 GB, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, two of four starts): the pin's -ub cap can be lost on the way to the -ub
         # decision (there both re-plans came back at -ub 4096 above the twin's 2048 and the launcher ran the NOT MET plan: about 1 GB spilled into shared GPU memory, the prompt
         # time doubled). The wrapper below loses it the same way: it drops floor_ub_max from every tune call (the launcher reaches tune as gguf_plan.tune, imported inside the
@@ -573,7 +573,7 @@ def main():
         fl61 = (p61 or {}).get("floor") or {}
         ub61 = num([str(x) for x in (p61 or {}).get("argv") or []], "-ub", "--ubatch-size") or 512
         ub_s61 = (fl61.get("stock") or [None, None, None])[1]
-        line61 = next((t for t, _ in (p61 or {}).get("notes") or [] if t.startswith("moe-cache: floor:")), "")
+        line61 = next((t for t, _ in (p61 or {}).get("notes") or [] if t.startswith("njae: floor:")), "")
         # the floor's fixed -ub is never the user's: no "you set the micro-batch yourself" line in the notes (long_prompt_stage reads a.ub), and the plan json's decided-setting
         # rows (LaunchPlan.to_dict's "settings", the plan file's rows; the planner's input rows land there too) hold no ub row with source "user" (the plan file's ub row read
         # a.ub as a digit before the fix and said "your --ub / -ub")
@@ -612,7 +612,7 @@ def main():
         lpt.mc._LS_BUILD.clear()
         p61c = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         ub61c = num([str(x) for x in (p61c or {}).get("argv") or []], "-ub", "--ubatch-size") or 512
-        line61c = next((t for t, _ in (p61c or {}).get("notes") or [] if t.startswith("moe-cache: floor:")), "")
+        line61c = next((t for t, _ in (p61c or {}).get("notes") or [] if t.startswith("njae: floor:")), "")
         check(p61c is not None and ub61c == 4096 and "planned again at -ub" not in line61c,
               f"1861 (c): your own --ub 4096 with the cap lost: it stays 4096 (final -ub {ub61c}), the guard never touched it")
         if VERBOSE:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """S10-1: replay saved decode routing traces under RAM-cache replacement policies, hit rate per cache size.
 usage: policy_replay.py TRACE [--sizes 10,20,30,50] [--policies lru,lfu,2q,pin50,crf4] [--json]
-TRACE: MOE_CACHE_TRACE_IDS .bin (int16 layer, int16 n, n x int16 expert) or a routing .jsonl ({"phase","req","layer","experts"}; decode rows only).
+TRACE: NJAE_TRACE_IDS .bin (int16 layer, int16 n, n x int16 expert) or a routing .jsonl ({"phase","req","layer","experts"}; decode rows only).
 Cache unit = one (layer, expert) pair (all the same size, as in tools/trace_replay.py); size = percent of layers x experts per layer.
 Each layer's picks are one op: its experts are visited in ascending id (as the plugin does) and none of them may be evicted while the op runs
 (the plugin's in_use protection). Hit rate = share of expert picks found resident, counted on the second half after the first half was replayed

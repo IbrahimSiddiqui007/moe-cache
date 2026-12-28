@@ -4,7 +4,7 @@
   tools/prefill_ab.py MODEL --llama-server PATH --out DIR [--ctx 8192] [--prompts 130,2000] [--order ABBA] [--repeat 2] [--env-ours K=V] [--ours-extra FLAGS]
   order letters: A stock (--stock), B our default, C our default + --env-ours / --ours-extra (the idea)
 
-Each arm is one server start through `moe_cache.py server` (stock: --stock; ours: the default) with --no-mtp --no-ngram. Before each start the model's
+Each arm is one server start through `njae server` (stock: --stock; ours: the default) with --no-mtp --no-ngram. Before each start the model's
 pages are dropped from the file cache (posix_fadvise, the same as bench-report's cold start), unless --warm. Each prompt is sent --repeat times
 (cache_prompt false, n_predict 8, greedy): repeat 1 is the first touch, later repeats show the steady speed. Per request the record keeps prompt_n,
 prompt_ms (= the server's time to the first token), prompt tok/s, and the answer text; the server log is saved beside it. One JSON per run.
@@ -81,7 +81,7 @@ def run_arm(a, arm, idx):
                 res["requests"].append({"rep": rep, "target_tokens": n, "status": st, "prompt_n": tm.get("prompt_n"), "prompt_ms": tm.get("prompt_ms"),
                                         "prompt_tps": tm.get("prompt_per_second"), "wall_s": round(wall, 2), "text": j.get("content", "")})
                 print(f"  {arm} rep {rep} {n}: prompt_n {tm.get('prompt_n')} ttft {(tm.get('prompt_ms') or 0) / 1000:.2f} s  {tm.get('prompt_per_second') or 0:.1f} tok/s", flush=True)
-        res["plan_lines"] = [l for l in lines if l.startswith("moe-cache:") and any(k in l for k in ("micro-batch", "experts of", "layers of experts", "context", "KV", "engine"))][:20]
+        res["plan_lines"] = [l for l in lines if l.startswith("njae:") and any(k in l for k in ("micro-batch", "experts of", "layers of experts", "context", "KV", "engine"))][:20]
         res["server_cmd"] = next((l for l in lines if "llama-server" in l and " -m " in l), "")
         res["plugin_lines"] = [l for l in lines if "long-prompt" in l or "CPU instead" in l][:40]
         return res
