@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AGENTS-865: `njae launch claude|opencode|codex` starts the agent with the API key ONLY in the child's environment: no config file is written
+"""AGENTS-865: `moe-cache launch claude|opencode|codex` starts the agent with the API key ONLY in the child's environment: no config file is written
 anywhere (temp HOME, temp cwd are scanned for the key afterwards), the key is not on the agent's command line, the agent's own config stays untouched.
 Fake agents on PATH record their environment and arguments; no model, no server (server_info / server_models are replaced); standard library only.
    python3 tests/launch_agent_test.py"""

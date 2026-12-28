@@ -18,7 +18,7 @@ def check(ok, what):
 tmpd = tempfile.mkdtemp()
 Q = os.path.join(tmpd, "qwen-like.gguf")
 lp.make_synthetic_model(Q)
-LINE = "njae: --exact: your GGML_VK_MMVQ_IQ=1 is set to 0"
+LINE = "moe-cache: --exact: your GGML_VK_MMVQ_IQ=1 is set to 0"
 
 
 def run(user, exact):

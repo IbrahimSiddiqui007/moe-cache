@@ -20,7 +20,7 @@ if [ -z "$MOE_CACHE_RELEASE_EXPORT" ]; then
   echo "note: SHA256SUMS detects corruption only. Releases built by the GitHub workflow also carry a build attestation (see docs/reference/security.md)."
   exit 0
 fi
-[[ "${MOE_CACHE_BUILD_COMMIT:-}" =~ ^[0-9a-f]{9}(-dirty)?$ ]] || { echo "FAIL: NJAE_BUILD_COMMIT not set by the outer run (got '${MOE_CACHE_BUILD_COMMIT:-}')"; exit 1; }
+[[ "${MOE_CACHE_BUILD_COMMIT:-}" =~ ^[0-9a-f]{9}(-dirty)?$ ]] || { echo "FAIL: MOE_CACHE_BUILD_COMMIT not set by the outer run (got '${MOE_CACHE_BUILD_COMMIT:-}')"; exit 1; }
 [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]] || { echo "FAIL: SOURCE_DATE_EPOCH not set by the outer run (got '${SOURCE_DATE_EPOCH:-}')"; exit 1; }
 # two builds: ggml 0.25.1 (backend API 2, llama.cpp 7fe450e19; the file name without suffix) and ggml 0.26.0 (API 3; suffix -ggml0.26; bundles llama.cpp b12207, see below)
 rm -f dist/SHA256SUMS

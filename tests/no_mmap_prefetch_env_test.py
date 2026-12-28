@@ -113,7 +113,7 @@ def get_ts(args, stock=False):
         e = mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", stock, "off", M(False))[3]
     return [v for k, v in e if k == "MOE_CACHE_TOKEN_SLICE"]
 os.environ.pop("MOE_CACHE_TOKEN_SLICE", None)
-check(get_ts(["--exact"]) == ["0"], "--exact: NJAE_TOKEN_SLICE=0 passed")
+check(get_ts(["--exact"]) == ["0"], "--exact: MOE_CACHE_TOKEN_SLICE=0 passed")
 check(get_ts([]) == [], "default: token slices left to the plugin (on)")
 check(get_ts(["--exact"], stock=True) == [], "--exact, stock engine (no plugin): nothing passed")
 os.environ["MOE_CACHE_TOKEN_SLICE"] = "1"
@@ -167,12 +167,12 @@ def get_ccd(args, win, stock=False, ls="llama-server"):
     OUT[0] = buf.getvalue()
     return [v for k, v in e if k == "MOE_CACHE_CCD_SPLIT"]
 os.environ.pop("MOE_CACHE_CCD_SPLIT", None)
-check(get_ccd([], True, ls=PL) == [] and "CCD split" not in OUT[0], "CCD: default: NJAE_CCD_SPLIT not passed (the plugin's own default), no launcher line")
-check(get_ccd(["--exact"], True, ls=PL) == ["0"] and "the expert executor's CCD split off (NJAE_CCD_SPLIT=0" in OUT[0], "CCD: --exact: NJAE_CCD_SPLIT=0 and the plan line")
+check(get_ccd([], True, ls=PL) == [] and "CCD split" not in OUT[0], "CCD: default: MOE_CACHE_CCD_SPLIT not passed (the plugin's own default), no launcher line")
+check(get_ccd(["--exact"], True, ls=PL) == ["0"] and "the expert executor's CCD split off (MOE_CACHE_CCD_SPLIT=0" in OUT[0], "CCD: --exact: MOE_CACHE_CCD_SPLIT=0 and the plan line")
 check(get_ccd(["--exact"], False, ls=PL) == ["0"], "CCD: --exact on Linux too")
 check(get_ccd(["--exact"], False, ls=PL, stock=True) == ["0"] and "CCD split" not in OUT[0], "CCD: --exact, stock engine: 0 passed (harmless, no plugin), no line about an executor that does not run")
 os.environ["MOE_CACHE_CCD_SPLIT"] = "pinned"
-check(get_ccd(["--exact"], True, ls=PL) == [] and "your NJAE_CCD_SPLIT='pinned' is kept" in OUT[0], "CCD: --exact, user set pinned: nothing added and the line says the user's value is kept")
+check(get_ccd(["--exact"], True, ls=PL) == [] and "your MOE_CACHE_CCD_SPLIT='pinned' is kept" in OUT[0], "CCD: --exact, user set pinned: nothing added and the line says the user's value is kept")
 check(get_ccd([], True, ls=PL) == [] and "CCD split" not in OUT[0], "CCD: no --exact, user set it: nothing added, no launcher line")
 os.environ.pop("MOE_CACHE_CCD_SPLIT", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

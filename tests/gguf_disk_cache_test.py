@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CLEANUP-1736 P0 (agy 151ac2e5 follow-up): the persistent GGUF tensor-table cache (planner/gguf_plan.py read_tensors).
 A stale entry (the file changed size or time) is never used; a damaged entry or file is refused and the GGUF read again; an older entry of the
-same file is dropped on save; NJAE_GGUF_CACHE=0 (its own off switch) and NJAE_LOAD_RECORD=0 write nothing; a read-only cache folder
+same file is dropped on save; MOE_CACHE_GGUF_CACHE=0 (its own off switch) and MOE_CACHE_LOAD_RECORD=0 write nothing; a read-only cache folder
 does not break the read."""
 import json, os, shutil, stat, struct, sys, tempfile
 
@@ -153,7 +153,7 @@ try:
     check(gguf_plan._gguf_cache_file() == os.path.join(own, "gguf_tensors_v1.json"), "under the launcher: the GGUF table cache is in the launcher's cache folder")
     check(gguf_plan.fit_disk_file() == os.path.join(own, gguf_plan.FIT_DISK_NAME), "under the launcher: the fit cache is in the launcher's cache folder")
     os.environ["MOE_CACHE_GGUF_CACHE"] = "0"
-    check(gguf_plan._gguf_cache_file() is None, "NJAE_GGUF_CACHE=0 still turns it off under the launcher")
+    check(gguf_plan._gguf_cache_file() is None, "MOE_CACHE_GGUF_CACHE=0 still turns it off under the launcher")
     os.environ.pop("MOE_CACHE_GGUF_CACHE")
     other = types.ModuleType("moe_cache"); other.CACHE_DIR = own          # a module of that name without own_cache_base is not the launcher
     sys.modules["moe_cache"] = other

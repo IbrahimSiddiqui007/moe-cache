@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
     nf0 = next((ln for ln in out.splitlines() if "nearly fits the GPU" in ln), "")
     n0 = re.search(r"--n-cpu-moe (\d+)", next((ln for ln in out.splitlines() if "llama-server -m" in ln), ""))
     check("keeps every GPU layer plain llama.cpp keeps" in nf0 and n0 is not None and n0.group(1) == "3",
-          f"NJAE_FLOOR_KEEPS_BLOCK=0: llama.cpp's placement (--n-cpu-moe {n0.group(1) if n0 else None}) and the old nearly-fits line")
+          f"MOE_CACHE_FLOOR_KEEPS_BLOCK=0: llama.cpp's placement (--n-cpu-moe {n0.group(1) if n0 else None}) and the old nearly-fits line")
     p = plan("linux", ["--vram", "14"])
     check(p["ub"] == "2048" and p["ctk"] is None and p["plugin"] and floor_room(p)[1] is not None and floor_room(p)[1] <= 7 and at_floor(p),
           f"--vram 14 (the brief's laptop check): llama.cpp's placement (7 or fewer) plus at most the block's room, plugin, --n-cpu-moe {p['ncmoe']}, floor {floor_room(p)}, -ub {p['ub']}, KV {p['ctk'] or 'f16'}")

@@ -87,9 +87,9 @@ check(not mc.is_descendant(300, 100, po), "Windows: a 'child' created BEFORE the
 
 # critic 12-23 FIX-1/2 (N4, N5): skip list and the launcher's own servers
 os.environ["MOE_CACHE_SHARE_RAM_SKIP"] = "12, 34"
-check(mc.share_ram_skip() == {12, 34}, "NJAE_SHARE_RAM_SKIP: the pids to leave out")
+check(mc.share_ram_skip() == {12, 34}, "MOE_CACHE_SHARE_RAM_SKIP: the pids to leave out")
 os.environ.pop("MOE_CACHE_SHARE_RAM_SKIP")
-check(mc.share_ram_skip() == set(), "no NJAE_SHARE_RAM_SKIP: nothing left out")
+check(mc.share_ram_skip() == set(), "no MOE_CACHE_SHARE_RAM_SKIP: nothing left out")
 real_win, real_wlp, real_ps, real_run = mc.WINDOWS, mc.win_llama_processes, mc.win_ps_llama_processes, mc.subprocess.run
 try:
     mc.WINDOWS = True

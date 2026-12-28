@@ -111,12 +111,12 @@ try {
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
     $env:FAKE_GH_VERIFY = '1'; $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'; $env:PATH = "$fakeGh;$origProcPath"
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'FAILED' -and $r.Out -match 'nothing overrides it' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'NJAE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED'
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'FAILED' -and $r.Out -match 'nothing overrides it' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-YesUnverified')
     Check ($r.Code -ne 0 -and $r.Out -match 'nothing overrides it' -and -not (Test-Path $kit)) '-YesUnverified does NOT override a failed verification either'
     $env:FAKE_GH_MSG = 'dial tcp: lookup api.github.com: no such host'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -eq 0 -and $r.Out -match 'WARNING' -and $r.Out -match 'could not reach GitHub' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'a verify that could not run (GitHub unreachable) + NJAE_ALLOW_UNVERIFIED=1: installs, with a warning'
+    Check ($r.Code -eq 0 -and $r.Out -match 'WARNING' -and $r.Out -match 'could not reach GitHub' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'a verify that could not run (GitHub unreachable) + MOE_CACHE_ALLOW_UNVERIFIED=1: installs, with a warning'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
     Remove-Item Env:\MOE_CACHE_ALLOW_UNVERIFIED
@@ -143,7 +143,7 @@ try {
     cmd /c mklink /J "$junc" (Split-Path $py.Source) | Out-Null
     $savedPath = $env:PATH; $env:PATH = "$junc;$env:SystemRoot\System32"
     try { $o = (& cmd /c "`"$shim`" launch --x" 2>&1 | Out-String).Trim() } finally { $env:PATH = $savedPath }
-    Check ($o -eq 'args: launch --x') "the njae command finds Python through a folder with an Arabic name ($o)"
+    Check ($o -eq 'args: launch --x') "the moe-cache command finds Python through a folder with an Arabic name ($o)"
     cmd /c rmdir "$junc" | Out-Null
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
@@ -159,7 +159,7 @@ try {
     Check ($r.Out -match 'folder added to your user PATH by this installer') '...and it says it added it'
     Check ($r.Out -match 'undo:' -and $r.Out -match '-Uninstall') '...it says how to undo'
     $o = (& $shim launch --x 2>&1 | Out-String).Trim()
-    Check ($o -eq 'args: launch --x') "the njae command runs the kit's moe_cache.py with its arguments ($o)"
+    Check ($o -eq 'args: launch --x') "the moe-cache command runs the kit's moe_cache.py with its arguments ($o)"
 
     $r = Run-Installer $good1 '9.9.1' @()
     Check ($r.Code -eq 0 -and $r.Out -match 'already installed' -and (Count-Entry $bin) -eq 1) 'second run: idempotent, no second PATH entry'
@@ -199,14 +199,14 @@ try {
         try { $r = Run-Installer $good3 '9.9.3' @() } finally { Remove-Item Env:\MOE_CACHE_INSTALL_FAIL_AT -ErrorAction SilentlyContinue }
         Check ($r.Code -ne 0 -and $r.Out -match "injected at $fp" -and (Snapshot) -eq $before) "update fails at '$fp': the 9.9.2 install is exactly as before (no kit.part / kit.old, same command, record and PATH)"
         $o = (& $shim --version 2>&1 | Out-String).Trim()
-        Check ($o -eq 'njae 9.9.2') '...and the command still runs 9.9.2'
+        Check ($o -eq 'moe-cache 9.9.2') '...and the command still runs 9.9.2'
     }
     # a locked file in the old kit. Windows decides: a folder holding an open file may refuse the rename (then nothing has changed) or may be
     # renamed anyway (then the new kit is in place whole and the old one waits as kit.old until it can be deleted). Never a half state.
     $lock = [IO.File]::Open((Join-Path $kit 'bin\moe_cache.py'), 'Open', 'Read', 'None')
     try { $r = Run-Installer $good3 '9.9.3' @() } finally { $lock.Dispose() }
     $o = (& $shim --version 2>&1 | Out-String).Trim()
-    $whole = ($r.Code -ne 0 -and (Snapshot) -eq $before -and $o -eq 'njae 9.9.2') -or ($r.Code -eq 0 -and $o -eq 'njae 9.9.3' -and (Test-Path (Join-Path $kit '.moe-cache-complete')) -and -not (Test-Path (Join-Path $root 'kit.part')))
+    $whole = ($r.Code -ne 0 -and (Snapshot) -eq $before -and $o -eq 'moe-cache 9.9.2') -or ($r.Code -eq 0 -and $o -eq 'moe-cache 9.9.3' -and (Test-Path (Join-Path $kit '.moe-cache-complete')) -and -not (Test-Path (Join-Path $root 'kit.part')))
     if (-not $whole) { $script:lastOut += "`n--- code $($r.Code); version '$o'; before/after differ: " + ((Snapshot) -ne $before) + "`n--- before: $before`n--- after:  $(Snapshot)" }
     Check $whole 'a locked file in the old kit: the update either fails with the old install untouched or completes whole (never half)'
     $r = Run-Installer (Join-Path $T 'good2') '9.9.2' @('-Force')       # back to a clean 9.9.2 (the lock is released; a leftover kit.old is removed now)

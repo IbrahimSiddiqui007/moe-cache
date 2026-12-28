@@ -39,7 +39,7 @@ body = src[i:src.index("\ndef ", i + 10)]
 check('else "llama.cpp\'s --fit") if dense and not cpu_only and "-ngl" not in cmd\n' in body, "command_stage sets DENSE_PLACEMENT_WATCH for a dense plan without -ngl only")
 check('else "this plan (-ngl 999, the output head in host RAM; --fit off)" if head_ngl else False)' in body, "LAUNCHER-1916: the head plan's own -ngl 999 keeps the read-back, worded as this plan's")
 check("your -ot turned --fit off" in body, "LAUNCHER-1916: with your own -ot the watch names llama.cpp's default placement, not --fit (llama.cpp refuses to fit beside a tensor override)")
-check(mc.dense_placement_line(LINES, "llama.cpp's default placement (your -ot turned --fit off)").startswith("njae: llama.cpp's default placement (your -ot turned --fit off) placed"),
+check(mc.dense_placement_line(LINES, "llama.cpp's default placement (your -ot turned --fit off)").startswith("moe-cache: llama.cpp's default placement (your -ot turned --fit off) placed"),
       "LAUNCHER-1916: dense_placement_line says whose placement it was")
 
 # run_child_once with a fake llama-server: the verbosity reaches the child, the hidden lines stay off the terminal, the placement line and the offload warning are said

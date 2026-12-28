@@ -157,7 +157,7 @@ check("leaves the card's memory out" in wc, "item 14.5: CUDA build: says the car
 moe_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -fa on --min-p 0 -ub 2048 -b 2048 --cache-ram 0 --chat-template-file C:/t/m.jinja --jinja"
 stk_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 33 -c 8192 -fa on -ub 512 -b 2048 --cache-ram 2048"
 check(mb.cache_ram_pin(moe_l, []) == ["--", "--cache-ram", "0"] and mb.cache_ram_pin(moe_l, ["--cache-ram", "5"]) == [] and mb.cache_ram_pin(stk_l.replace(" --cache-ram 2048", ""), []) == [],
-      "item 14.8: the njae plan's --cache-ram goes to both arms; the user's own wins; none in the plan: nothing")
+      "item 14.8: the moe-cache plan's --cache-ram goes to both arms; the user's own wins; none in the plan: nothing")
 
 # main 12-23 (identity 51172314336 on f5495b66): the pin goes through the launcher's REAL parser, as the plan probe and every arm send it (no model is opened)
 import types as _ty
@@ -185,7 +185,7 @@ except SystemExit:
     _old_ok = False
 check(not _old_ok, "the old pin (--cache-ram as a launcher flag) is refused by the launcher's parser: the check above can fail")
 note = mb.arm_differences(moe_l, stk_l)
-check(len(note) == 1 and "-ub: stock 512, njae 2048" in note[0] and "--min-p: stock default, njae 0" in note[0] and "--cache-ram: stock 2048, njae 0" in note[0]
+check(len(note) == 1 and "-ub: stock 512, moe-cache 2048" in note[0] and "--min-p: stock default, moe-cache 0" in note[0] and "--cache-ram: stock 2048, moe-cache 0" in note[0]
       and "--n-cpu-moe" not in note[0], f"item 14.9: -ub, --min-p and --cache-ram differences are declared, the engine split is not ({note[0][:90]})")
 check(mb.arm_differences(moe_l, moe_l) == [], "item 14.9: equal arms: no note")
 

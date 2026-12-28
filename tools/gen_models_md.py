@@ -30,7 +30,7 @@ def needs(m):
     f = m["fit"]
     if f.get("stock_only"):
         return "must fit in the server's RAM (stock llama.cpp)" + (f"; llama.cpp b{f['min_build']}+" if f.get("min_build") else "")
-    bits = ["stock if it fits, else njae"]
+    bits = ["stock if it fits, else moe-cache"]
     if f.get("min_cap_gb"):
         bits.append(f"server memory {f['min_cap_gb']} GB+")
     if f.get("min_vram_gib"):

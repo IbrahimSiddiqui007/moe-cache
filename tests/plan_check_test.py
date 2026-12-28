@@ -38,7 +38,7 @@ import json
 PRE = json.load(open(os.path.join(HERE, "tests", "plan_check_plugin_preload.json"))); PATH = json.load(open(os.path.join(HERE, "tests", "plan_check_plugin_path.json")))
 jp, jh = pc.parse_json_plan(PRE), pc.parse_json_plan(PATH)
 check((jp["engine"], jp["load_method"], jh["load_method"], jp["ub"], jp["n_cpu_moe"], jp["load_mode"], jp["fa"], jp["cpu_mask"]) == ("plugin", "preload", "path", "2048", "38", "mmap", "on", "0x555"), "plugin plan from --plan-json: engine plugin, preload vs path, -ub 2048, --n-cpu-moe 38, -fa on, -C 0x555")
-check("MOE_CACHE_EXEC_ECORES=4" in jp["env"] and "PROFILE" not in jp["env"] and "GGUF" not in jp["env"] and jp["moe_cache_gib"] is None, "speed env is listed (NJAE_EXEC_ECORES), path env (PROFILE, GGUF) is not")
+check("MOE_CACHE_EXEC_ECORES=4" in jp["env"] and "PROFILE" not in jp["env"] and "GGUF" not in jp["env"] and jp["moe_cache_gib"] is None, "speed env is listed (MOE_CACHE_EXEC_ECORES), path env (PROFILE, GGUF) is not")
 check(any(x.startswith("load_method:") for x in pc.compare(jp, jh, set())[0]) and pc.compare(jp, jh, {"load_method"})[0] == [], "preload vs path is a FAIL unless declared")
 def with_args(d, extra, env=()):
     d = json.loads(json.dumps(d)); d["argv"] += extra; d["env"] += [list(e) for e in env]; return d
@@ -53,10 +53,10 @@ check(any(x.startswith("fa:") for x in pc.compare({"fa": "on"}, {"fa": "off"}, s
 
 # fix-batch-1 2026-11-24: plugin off is the declared plan key `plugin` (MOE_CACHE_DISABLE=1 in the arm's env), not a loose env word
 off = pc.parse_json_plan(PRE, [("MOE_CACHE_DISABLE", "1")])
-check(jp["plugin"] == "on" and off["plugin"] == "off" and off["env"] == jp["env"], "NJAE_DISABLE=1 -> plugin off, and it is not also an env difference")
+check(jp["plugin"] == "on" and off["plugin"] == "off" and off["env"] == jp["env"], "MOE_CACHE_DISABLE=1 -> plugin off, and it is not also an env difference")
 check([x.split(":")[0] for x in pc.compare(jp, off, set())[0]] == ["plugin"], "plugin on vs off is a FAIL when not declared")
 check(pc.compare(jp, off, {"plugin"})[0] == [] and any(x.startswith("plugin:") for x in pc.compare(jp, off, {"plugin"})[1]), "declared with --allow plugin: a note")
-check(pc.parse_json_plan(PRE, [("MOE_CACHE_DISABLE", "0")])["plugin"] == "on", "NJAE_DISABLE=0 is plugin on")
+check(pc.parse_json_plan(PRE, [("MOE_CACHE_DISABLE", "0")])["plugin"] == "on", "MOE_CACHE_DISABLE=0 is plugin on")
 
 tmp = tempfile.mkdtemp()
 FAKE = ('import sys, os, json\na = sys.argv[1:]\nsep = a.index("--") if "--" in a else len(a)\nhere = os.path.dirname(__file__)\n'
