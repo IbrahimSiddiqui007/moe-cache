@@ -42,6 +42,38 @@ _lf = open(os.path.join(HERE, "..", "bin", "mcinc_loopfloor.py"), encoding="utf-
 check('"adopted": old_nearly_adopted(plan)[0]' in _lf and "floor_line(v3, old_nearly_adopted(plan)[1]" in _lf and '"adopted": "plain llama-server"' not in _lf
       and '"plan on plain llama-server (the nearly-fits rule)"' not in _lf,
       "the old-nearly branch records and prints the engine through old_nearly_adopted (no hardcoded plain llama-server left)")
+# main 12-28 (critic d695ef90 F1): drive the real _floor_plan old-nearly branch: a real dry run (the 35B header twin, Windows, --vram 15, 64k) whose re-plan is made
+# to miss llama.cpp's placement (floor_fixed_ub_guard stubbed: our CPU layers above the pin), with the nearly-fits rule's plan stubbed to the plugin plan the floor made
+import tempfile
+sys.path.insert(0, HERE)
+import launch_plan_test as lp
+from twin35b import make_twin
+_got = {}
+_real_guard, _real_switch = lp.mc.floor_fixed_ub_guard, lp.mc._loop_switch_plan
+def _guard(pin, plan, v2, re_notes, *rest):
+    plan, v2, re_notes = _real_guard(pin, plan, v2, re_notes, *rest)
+    _got["plan"] = plan
+    if "ncmoe" in pin:
+        v2 = dict(v2, ok=False, ours=(pin["ncmoe"] + 3,) + tuple(v2["ours"][1:]), bad=list(v2["bad"]) + ["forced by the test"])
+    return plan, v2, re_notes
+def _switch(*a, **k):
+    if "plan" not in _got or getattr(a[0], "floor_old_nearly", False) is not True:
+        return _real_switch(*a, **k)
+    _got["old_nearly"] = True
+    return _got["plan"]
+lp.mc.floor_fixed_ub_guard, lp.mc._loop_switch_plan = _guard, _switch
+try:
+    with tempfile.TemporaryDirectory() as _tmp:
+        _m = os.path.join(_tmp, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf"); make_twin(_m)
+        _r = lp.run_case("win", ["--ctx", "65536", "--vram", "15"], [], _m, _tmp)
+finally:
+    lp.mc.floor_fixed_ub_guard, lp.mc._loop_switch_plan = _real_guard, _real_switch
+_out = _r["stdout"] + _r["stderr"]
+_fl = next((l for l in _out.splitlines() if "moe-cache: floor:" in l and "took " in l), "")
+_rec = getattr(_got.get("plan"), "floor", None) or {}
+check(_got.get("old_nearly") and getattr(_got.get("plan"), "engine", None) == "plugin" and _rec.get("adopted") == "the plugin's own plan"
+      and "took the plugin's own plan instead" in _fl and "plain llama-server" not in _fl and "keeps running" not in _fl,
+      f"the real old-nearly branch with a plugin plan: the record says {_rec.get('adopted')!r} and the line says the plugin's own plan ({_fl[:160]})")
 _pl = mc.floor_line(V, mc.old_nearly_adopted(type("P", (), {"engine": "plugin"})())[1], "plugin")
 check("keeps running" not in _pl, "critic d695ef90 N1: the plugin's own plan line does not add the redundant '(the plugin keeps running)'")
 print("\nengine_pick_test:", "FAIL" if fails else "PASS", f"({len(fails)} failed)")
