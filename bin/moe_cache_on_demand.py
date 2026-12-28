@@ -105,14 +105,14 @@ def saved_launcher_args(args):
     return out
 
 
-def take_choice_key(args):
-    """Remove the --api-key words from a choice's args (in place) and return the key: the launcher's own words (before a `--`) by the launcher's rule (N1), the words after `--` by
-    llama-server's (the next word is always the key); llama-server's, which comes last, wins (F1)."""
+def take_choice_key(args, flag="--api-key"):
+    """Remove the --api-key words (or another secret's: TOOLS-1901 --hf-token) from a choice's args (in place) and return the key: the launcher's own words (before a `--`) by the
+    launcher's rule (N1), the words after `--` by llama-server's (the next word is always the key); llama-server's, which comes last, wins (F1)."""
     stop = args.index("--") if "--" in args else len(args)
     head, tail = args[:stop], args[stop:]
-    k_head = mc.take_api_key_from_args(head, launcher_words=True)
+    k_head = mc.take_secret_flag_from_args(head, flag, launcher_words=True)
     n = len(tail)
-    k_tail = mc.take_api_key_from_args(tail)
+    k_tail = mc.take_secret_flag_from_args(tail, flag)
     if tail and all(t == "--" for t in tail) and len(tail) < n:
         tail = []                                   # the key was all that followed the `--`
     args[:] = head + tail
@@ -120,17 +120,17 @@ def take_choice_key(args):
 
 
 def masked_args(args):
-    """args as --status prints them: shortened flags written out, every --api-key value hidden (a choice saved before the key moved to its own file can still hold one)."""
+    """args as --status prints them: shortened flags written out, every --api-key and --hf-token value hidden (a choice saved before the secrets moved to their own files can still hold one)."""
     out, i = [], 0
     args = saved_launcher_args(args)
     stop = args.index("--") if "--" in args else len(args)
     while i < len(args):
         t = args[i]
-        if t == "--api-key" and i + 1 < len(args) and not (i < stop and args[i + 1].startswith("--")):      # a launcher-side next option is no key (N1 of 41143620)
+        if t in SECRET_FLAGS and i + 1 < len(args) and not (i < stop and args[i + 1].startswith("--")):      # a launcher-side next option is no key (N1 of 41143620)
             out += [t, "(hidden)"]
             i += 2
             continue
-        out.append("--api-key=(hidden)" if t.startswith("--api-key=") else t)
+        out.append(next((f + "=(hidden)" for f in SECRET_FLAGS if t.startswith(f + "=")), t))
         i += 1
     return out
 
@@ -223,12 +223,13 @@ def on_demand(argv):
             raise SystemExit(f"model file not found: {a.model}")
         args = rest + extra
         ukey = take_choice_key(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
+        utoken = take_choice_key(args, "--hf-token")       # TOOLS-1901: the Hugging Face token the same way (file, and HF_TOKEN in the environment)
         if ukey and a.add:
             raise SystemExit("--api-key cannot be given with --add: every model uses the default model's key. Give the key with the default model, not with an added one")
         env = {k: os.environ[k] for k in ("LLAMA_SERVER", "MOE_CACHE_LIB") if os.environ.get(k)}   # autostart has no shell environment
         # check the options now (the launcher's plan, --plan-json, reads the model's header and refuses what it would refuse at start) rather than on the first agent request
         r = subprocess.run(LAUNCHER + [model, "--agent", "--plan-json", "--port", "1"] + args, capture_output=True, text=True,
-                           env=dict(os.environ, **dict(env, **({"LLAMA_API_KEY": ukey} if ukey else {}))), timeout=600)
+                           env=dict(os.environ, **dict(env, **({"LLAMA_API_KEY": ukey} if ukey else {}), **({"HF_TOKEN": utoken} if utoken else {}))), timeout=600)
         if r.returncode:
             raise SystemExit("the launcher refused these options:\n" + on_demand_usage_hint((r.stderr or r.stdout).strip()[-1500:]))
         # the dry run does not start llama-server: check it exists now, not at the first agent request (a 503 then; audit 2026-10-29 A1), and
@@ -242,12 +243,14 @@ def on_demand(argv):
             env["LLAMA_SERVER"] = os.path.abspath(found)
         else:
             args = absolute_llama_server(args, found)       # the login autostart has another working folder: a relative path typed here would not be found there
+        if utoken:
+            save_hf_token(utoken)            # one token per user: it belongs to the listener, not to one model
         if a.add:
             alias = model_alias(model, args)
             if alias == model_alias(c["model"], c.get("args", [])):
                 raise SystemExit(f"{alias} is already the default model (give the second one another file or -- --alias NAME)")
             c["extra"] = [e for e in c.get("extra") or [] if model_alias(e["model"], e.get("args", [])) != alias] + [{"model": model, "args": args, "env": env}]
-            c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v})
+            c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v is not None})
             if a.idle_release is not None:
                 c["idle_release"] = a.idle_release
             save_choice(c)
@@ -259,11 +262,12 @@ def on_demand(argv):
             if ukey:
                 save_custom_key(ukey)
             elif a.forget_key:
-                try:
-                    os.unlink(CUSTOM_KEY_FILE)       # SERVER-624: only when asked; a new start without --api-key keeps the earlier custom key
-                except OSError:
-                    pass
-            c = {"model": model, "args": args, "env": env, "port": a.port or old.get("port", 8080), "idle": a.idle or old.get("idle", 15),
+                for _f in (CUSTOM_KEY_FILE, HF_TOKEN_FILE):
+                    try:
+                        os.unlink(_f)       # SERVER-624: only when asked; a new start without --api-key keeps the earlier custom key (and the Hugging Face token)
+                    except OSError:
+                        pass
+            c = {"model": model, "args": args, "env": env, "port": a.port or old.get("port", 8080), "idle": old.get("idle", 15) if a.idle is None else a.idle,
                  "idle_release": old.get("idle_release", 5) if a.idle_release is None else a.idle_release}
             save_choice(c)
             say(f"on-demand: remembered {os.path.basename(model)} with {' '.join(args) or 'the default options'} ({CHOICE_FILE})"
@@ -277,8 +281,8 @@ def on_demand(argv):
         from moe_cache_pick import pick_missing
         raise SystemExit("no model chosen yet: moe_cache.py on-demand MODEL.gguf [launcher options] (" +
                          (pick_missing() or "or let moe_cache.py pick choose one") + ")")
-    elif a.port or a.idle or a.idle_release is not None:
-        c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v})
+    elif a.port or a.idle is not None or a.idle_release is not None:
+        c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v is not None})
         if a.idle_release is not None:
             c["idle_release"] = a.idle_release
         save_choice(c)
