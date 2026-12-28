@@ -1,0 +1,403 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 4fd594be0..2a914d4a3 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -4724,6 +4724,10 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+     return ret;
+ }
+ 
++int32_t llama_context::moe_cache_holds(int32_t il, int32_t e) const {
++    return moe_cache ? moe_cache->holds(il, e) : -1;
++}
++
+ llama_test_moe_cache_borrow_info llama_context::moe_cache_borrow_info(ggml_backend_dev_t dev) const {
+     return moe_cache ? moe_cache->borrow_info(dev) : llama_test_moe_cache_borrow_info{};
+ }
+@@ -5764,6 +5768,10 @@ llama_test_moe_cache_borrow_info llama_test_get_moe_cache_borrow_info(const stru
+     return ctx->moe_cache_borrow_info(dev);
+ }
+ 
++int32_t llama_test_moe_cache_holds(const struct llama_context * ctx, int32_t il, int32_t e) {
++    return ctx->moe_cache_holds(il, e);
++}
++
+ size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_backend_dev_t dev) {
+     return ctx->moe_cache_borrow_size(dev);
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3a6bb23ae..669e1c0a6 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -218,6 +218,7 @@ struct llama_context {
+     llama_memory_breakdown memory_breakdown() const;
+ 
+     llama_test_moe_cache_borrow_info moe_cache_borrow_info(ggml_backend_dev_t dev) const;
++    int32_t moe_cache_holds(int32_t il, int32_t e) const; // moe-cache 0120, tests only
+ 
+     size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
+ 
+diff --git a/src/llama-ext.h b/src/llama-ext.h
+index 112d06134..432b91508 100644
+--- a/src/llama-ext.h
++++ b/src/llama-ext.h
+@@ -169,6 +169,9 @@ struct llama_test_moe_cache_borrow_info {
+ 
+ LLAMA_API llama_test_moe_cache_borrow_info llama_test_get_moe_cache_borrow_info(const struct llama_context * ctx, ggml_backend_dev_t dev);
+ 
++// moe-cache 0120: 1 if the MoE cache holds expert e of layer il, 0 if not, -1 if the layer is not cached (tests only)
++LLAMA_API int32_t llama_test_moe_cache_holds(const struct llama_context * ctx, int32_t il, int32_t e);
++
+ LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
+ 
+ // the backend buffers that a state write of this memory would touch - empty caches report none
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index de3ce1519..0a28784da 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1212,6 +1212,58 @@ struct llama_moe_cache::impl {
+ 
+     bool warmup_done = false; // set once, so re-reserves do not refill the cache
+ 
++    // moe-cache 0120 (CACHE-1836 U3): expert use counts that warmup fills the cache from, most used first, instead of front to back
++    // LLAMA_MOE_CACHE_WARM_PROFILE=<file>: "XUSE", int32 layers, int32 experts, float counts[layers*experts] (layer = the blk.N of the
++    // tensor names), an optional uint64 trailer is ignored; a file that does not load or does not fit the model is logged and not used
++    struct warm_profile {
++        int32_t n_layers = 0;
++        int32_t n_expert = 0;
++        std::vector<float> counts;
++        float at(int32_t il, int32_t e) const { return counts[(size_t) il*n_expert + e]; }
++    };
++    warm_profile profile;
++
++    static bool load_warm_profile(const char * path, warm_profile & p) {
++        FILE * f = fopen(path, "rb");
++        if (f == nullptr) {
++            return false;
++        }
++        char magic[4];
++        int32_t nl = 0;
++        int32_t ne = 0;
++        bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "XUSE", 4) == 0 && fread(&nl, 4, 1, f) == 1 && fread(&ne, 4, 1, f) == 1 &&
++            nl > 0 && ne > 0 && nl <= 4096 && ne <= 65536;
++        if (ok) { // the file must hold the whole table before it is allocated (an optional 8-byte model fingerprint may follow; it is not checked here)
++            const long here = ftell(f);
++            ok = here >= 0 && fseek(f, 0, SEEK_END) == 0 && ftell(f) >= here + (long) ((size_t) nl*ne*sizeof(float)) && fseek(f, here, SEEK_SET) == 0;
++        }
++        if (ok) {
++            p.counts.resize((size_t) nl*ne);
++            ok = fread(p.counts.data(), sizeof(float), p.counts.size(), f) == p.counts.size();
++        }
++        fclose(f);
++        if (!ok) {
++            p = {};
++            return false;
++        }
++        for (float & v : p.counts) {
++            if (!std::isfinite(v) || v < 0.0f) {
++                v = 0.0f;
++            }
++        }
++        p.n_layers = nl;
++        p.n_expert = ne;
++        return true;
++    }
++
++    // the profile covers group g: same expert count, every layer within it
++    bool profile_fits(const group & g) const {
++        if (profile.counts.empty() || g.ref.empty() || (int64_t) profile.n_expert != g.ref[0]->ne[2]) {
++            return false;
++        }
++        return std::all_of(g.layers.begin(), g.layers.end(), [&](int32_t il) { return il < profile.n_layers; });
++    }
++
+     uint32_t borrow_n_tokens = 0; // the graphs of ubatches up to this size keep the banks
+     // the banks of the graph being built: build_borrow sets it at the start of each graph, read it only until that graph is reset
+     const borrow_input * borrow_build = nullptr;
+@@ -2927,6 +2979,9 @@ struct llama_moe_cache::impl {
+     // host-side only, with the upload paths of copy(), recording the LRU directly
+     size_t warmup_group(int32_t ig) {
+         group & g = groups[ig];
++        if (profile_fits(g)) {
++            return warmup_group_profile(ig);
++        }
+         const int32_t id = g.id;
+         ggml_backend_t backend = devices[id].backend;
+         const int32_t n_expert = g.ref[0]->ne[2];
+@@ -2979,11 +3034,113 @@ struct llama_moe_cache::impl {
+         return group_bytes;
+     }
+ 
++    // moe-cache 0120: the n_slots most used (layer, expert) pairs of the group's layers by the profile, ties front to back
++    // the LRU gets them least used first, so the most used are the most recently used
++    size_t warmup_group_profile(int32_t ig) {
++        group & g = groups[ig];
++        const int32_t id = g.id;
++        ggml_backend_t backend = devices[id].backend;
++        const int32_t n_expert = g.ref[0]->ne[2];
++
++        struct pick { float count; int32_t il; int32_t e; };
++        std::vector<pick> picks;
++        picks.reserve(g.layers.size()*n_expert);
++        for (int32_t il : g.layers) {
++            for (int32_t e = 0; e < n_expert; ++e) {
++                picks.push_back({ profile.at(il, e), il, e });
++            }
++        }
++        std::stable_sort(picks.begin(), picks.end(), [](const pick & a, const pick & b) { return a.count > b.count; });
++        if ((int64_t) picks.size() > g.n_slots) {
++            picks.resize(g.n_slots);
++        }
++
++        // slots in the order of the picks; the uploads of one layer go together
++        std::vector<int32_t> slot_of(picks.size());
++        for (size_t i = 0; i < picks.size(); ++i) {
++            slot_of[i] = (int32_t) i;
++        }
++        size_t group_bytes = 0;
++        for (int32_t il : g.layers) {
++            layer & l = layers[il];
++            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++                const ggml_tensor * w    = l.experts[ip];
++                ggml_tensor       * bank = g.banks[ip];
++                const size_t expert_size = w->nb[2];
++                const bool use_reader = reader && !pins.has(w);
++                for (size_t i = 0; i < picks.size(); ++i) {
++                    if (picks[i].il != il) {
++                        continue;
++                    }
++                    const size_t dst = (size_t) slot_of[i]*expert_size;
++                    const size_t src = (size_t) picks[i].e*expert_size;
++                    if (!g.host) {
++                        read_upload(w, src, bank, dst, expert_size);
++                    } else if (use_reader) {
++                        uploads.push_back({ bank, dst, (const uint8_t *) w->data + src, expert_size });
++                    } else {
++                        ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + src, dst, expert_size);
++                    }
++                    group_bytes += expert_size;
++                    for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
++                        if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
++                            const int64_t rows = g.scale_rows[ip][k];
++                            const size_t scale_size = rows*sizeof(float);
++                            ggml_backend_tensor_set_async(backend, scale_bank, l.scales[ip][k].data() + (size_t) picks[i].e*rows, (size_t) slot_of[i]*scale_size, scale_size);
++                            group_bytes += scale_size;
++                        }
++                    }
++                }
++                if (!uploads.empty()) {
++                    reader->upload(backend, uploads);
++                    uploads.clear();
++                }
++            }
++        }
++        // one use per expert: crf = 1, class 0, without advancing the clocks (as the front-to-back warmup)
++        for (size_t j = picks.size(); j-- > 0;) {
++            const int32_t s   = slot_of[j];
++            const int32_t key = g.lru.make_key(picks[j].il, picks[j].e);
++            g.lru.use(picks[j].il, key);
++            g.lru.key_of[s] = key;
++            g.lru.slot_map[picks[j].il][picks[j].e] = s;
++            g.lru.move(s, g.lru.class_of(key));
++            g.lru.n_filled++;
++        }
++        ggml_backend_synchronize(backend);
++        g.dev.host_newer = true;
++        float hot = 0.0f;
++        float all = 0.0f;
++        for (const pick & p : picks) {
++            hot += p.count;
++        }
++        for (int32_t il : g.layers) {
++            for (int32_t e = 0; e < n_expert; ++e) {
++                all += profile.at(il, e);
++            }
++        }
++        LLAMA_LOG_INFO("%s: group %d %s: filled from the profile, %zu experts holding %.1f %% of the profile's uses of its %zu layers\n", __func__, ig,
++                ggml_backend_buft_name(devices[id].buft), picks.size(), all > 0.0f ? 100.0*hot/all : 0.0, g.layers.size());
++        return group_bytes;
++    }
++
+     void warmup() {
+         if (warmup_done) {
+             return;
+         }
+         warmup_done = true;
++        if (const char * path = getenv("LLAMA_MOE_CACHE_WARM_PROFILE"); path != nullptr && *path != '\0') {
++            if (!load_warm_profile(path, profile)) {
++                LLAMA_LOG_WARN("%s: LLAMA_MOE_CACHE_WARM_PROFILE=%s: not a usage profile (XUSE), filling front to back\n", __func__, path);
++            } else {
++                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_WARM_PROFILE=%s: %d layers x %d experts (moe-cache 0120)\n", __func__, path, profile.n_layers, profile.n_expert);
++                for (size_t ig = 0; ig < groups.size(); ++ig) {
++                    if (groups[ig].n_slots > 0 && !profile_fits(groups[ig])) {
++                        LLAMA_LOG_WARN("%s: group %zu: the profile does not fit its layers or expert count, filled front to back\n", __func__, ig);
++                    }
++                }
++            }
++        }
+         const char * env_warmup = getenv("LLAMA_MOE_CACHE_WARMUP");
+         if (env_warmup != nullptr && *env_warmup != '\0' && atoi(env_warmup) == 0) {
+             LLAMA_LOG_INFO("%s: disabled by LLAMA_MOE_CACHE_WARMUP=0\n", __func__);
+@@ -3361,6 +3518,19 @@ void llama_moe_cache::build_borrow(const llm_graph_context & g, bool decoder) co
+     pimpl->build_borrow(g, decoder);
+ }
+ 
++int32_t llama_moe_cache::holds(int32_t il, int32_t e) const {
++    if (il < 0 || il >= (int32_t) pimpl->layers.size() || pimpl->layers[il].ig < 0) {
++        return -1;
++    }
++    const auto & g = pimpl->groups[pimpl->layers[il].ig];
++    if (e < 0 || (int64_t) e >= g.ref[0]->ne[2]) {
++        return -1;
++    }
++    const int32_t pil = pimpl->layers[il].phys_il >= 0 ? pimpl->layers[il].phys_il : il; // looped layers share the physical layer's map
++    const int32_t * slots = g.lru.slot_map[pil];
++    return slots != nullptr && slots[e] != g.lru.empty ? 1 : 0;
++}
++
+ llama_test_moe_cache_borrow_info llama_moe_cache::borrow_info(ggml_backend_dev_t dev) const {
+     llama_test_moe_cache_borrow_info res = {};
+     res.n_tokens = pimpl->borrow_n_tokens;
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 744245dd9..6f52a67d2 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -133,6 +133,8 @@ public:
+     void build_borrow(const llm_graph_context & g, bool decoder) const;
+ 
+     llama_test_moe_cache_borrow_info borrow_info(ggml_backend_dev_t dev) const;
++    // moe-cache 0120 (tests): 1 if expert e of layer il is cached, 0 if not, -1 if the layer is not cached
++    int32_t holds(int32_t il, int32_t e) const;
+ 
+ private:
+     struct impl;
+diff --git a/tests/test-moe-cache-ops.cpp b/tests/test-moe-cache-ops.cpp
+index 74d3d14ff..15c06eea6 100644
+--- a/tests/test-moe-cache-ops.cpp
++++ b/tests/test-moe-cache-ops.cpp
+@@ -1109,6 +1109,118 @@ static bool copies_host_experts(ggml_backend_dev_t dev) {
+     return ggml_backend_dev_offload_op(dev, &probe);
+ }
+ 
++// moe-cache 0120 (CACHE-1836 U3): LLAMA_MOE_CACHE_WARM_PROFILE fills the cache with the profile's most used experts, not front to back
++static test_result test_warm_profile(ggml_backend_dev_t dev, std::string & err) {
++    gguf_context_ptr meta = borrow_model_meta();
++    ggml_backend_dev_t devs[] = { dev, nullptr };
++    const llama_model_tensor_buft_override overrides[] = { llm_ffn_exps_cpu_override(), { nullptr, nullptr } };
++    llama_model_params mp = llama_model_default_params();
++    mp.devices               = devs;
++    mp.load_mtp              = true; // the model has an MTP layer (as the borrow test)
++    mp.tensor_buft_overrides = overrides;
++    llama_model_ptr model(llama_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
++    if (!model) {
++        err = "failed to create model";
++        return TEST_FAIL;
++    }
++    // two experts that a front-to-back fill of a small cache never reaches: the last ones of the last two MoE layers
++    const int32_t n_layer = 6;
++    const int32_t n_exp   = 64;
++    const int32_t hot[2][2] = { { 4, 63 }, { 3, 50 } };
++    std::vector<float> counts((size_t) n_layer*n_exp, 0.0f);
++    counts[(size_t) hot[0][0]*n_exp + hot[0][1]] = 100.0f;
++    counts[(size_t) hot[1][0]*n_exp + hot[1][1]] = 50.0f;
++    const std::string path = "test-moe-cache-warm-profile.usage";
++    {
++        FILE * f = fopen(path.c_str(), "wb");
++        if (!f) {
++            err = "cannot write " + path;
++            return TEST_FAIL;
++        }
++        const int32_t h[2] = { n_layer, n_exp };
++        fwrite("XUSE", 1, 4, f);
++        fwrite(h, sizeof(int32_t), 2, f);
++        fwrite(counts.data(), sizeof(float), counts.size(), f);
++        fclose(f);
++    }
++    llama_context_params cp = llama_context_default_params();
++    cp.n_threads       = 4;
++    cp.n_threads_batch = 4;
++    cp.n_ctx           = 256;
++    cp.n_ubatch        = 4; // no borrowing: every group is filled by warmup
++    cp.moe_cache_size  = 2048*1024;
++    auto make = [&](bool with_profile) {
++#ifdef _WIN32
++        _putenv_s("LLAMA_MOE_CACHE_WARM_PROFILE", with_profile ? path.c_str() : "");
++#else
++        if (with_profile) {
++            setenv("LLAMA_MOE_CACHE_WARM_PROFILE", path.c_str(), 1);
++        } else {
++            unsetenv("LLAMA_MOE_CACHE_WARM_PROFILE");
++        }
++#endif
++        return llama_context_ptr(llama_init_from_model(model.get(), cp));
++    };
++    llama_context_ptr plain = make(false);
++    llama_context_ptr warm  = make(true);
++    make(false).reset(); // leave the variable unset
++    std::remove(path.c_str());
++    if (!plain || !warm) {
++        err = "failed to create context";
++        return TEST_FAIL;
++    }
++    if (llama_test_moe_cache_holds(plain.get(), hot[0][0], hot[0][1]) < 0) {
++        return TEST_NOT_SUPPORTED; // that layer is not cached on this device
++    }
++    for (const auto & h : hot) {
++        if (llama_test_moe_cache_holds(plain.get(), h[0], h[1]) < 0) {
++            return TEST_NOT_SUPPORTED; // that layer is not cached on this device
++        }
++        if (llama_test_moe_cache_holds(plain.get(), h[0], h[1]) != 0) {
++            err = "the front-to-back fill already holds layer " + std::to_string(h[0]) + " expert " + std::to_string(h[1]) + ": the test proves nothing";
++            return TEST_FAIL;
++        }
++        if (llama_test_moe_cache_holds(warm.get(), h[0], h[1]) != 1) {
++            err = "the profile fill does not hold layer " + std::to_string(h[0]) + " expert " + std::to_string(h[1]);
++            return TEST_FAIL;
++        }
++    }
++    // and it computes the same as the front-to-back cache
++    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
++    for (llama_context * cur : { plain.get(), warm.get() }) {
++        common_batch batch(cur);
++        for (int i = 0; i < 3; ++i) {
++            batch.add(i + 5, i, 0, true);
++        }
++        if (llama_process(cur, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
++            err = "failed to decode";
++            return TEST_FAIL;
++        }
++    }
++    double error = 0.0;
++    double norm  = 0.0;
++    for (int i = 0; i < 3; ++i) {
++        const float * a = llama_get_logits_ith(plain.get(), i);
++        const float * b = llama_get_logits_ith(warm.get(), i);
++        for (int j = 0; j < n_vocab; ++j) {
++            error += (a[j] - b[j])*(a[j] - b[j]);
++            norm  += a[j]*a[j];
++        }
++    }
++    // misses may run on the CPU (cpu_share), so the two caches round differently: the bar of the borrow test
++    if (!(error/norm <= 1e-4)) {
++        err = "logits differ from the front-to-back cache: NMSE " + std::to_string(error/norm);
++        return TEST_FAIL;
++    }
++    return TEST_OK;
++}
++
++static test_case warm_profile_case() {
++    return { "warm_profile", [](ggml_backend_t, ggml_backend_dev_t dev, std::string & err) {
++        return test_warm_profile(dev, err);
++    } };
++}
++
+ static test_case borrow_case() {
+     return { "borrow", [](ggml_backend_t, ggml_backend_dev_t dev, std::string & err) {
+         return test_borrow(dev, err);
+@@ -1221,6 +1333,7 @@ int main(void) {
+         if ((type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
+                 copies_host_experts(dev)) { // moe-cache 0116: also with a buffer size limit (Vulkan)
+             tests.push_back(borrow_case());
++            tests.push_back(warm_profile_case());
+         }
+ 
+         printf("%s (%s)\n", ggml_backend_dev_name(dev), ggml_backend_dev_description(dev));
