@@ -55,12 +55,81 @@ static void dlclose(void * h) { FreeLibrary((HMODULE) h); }
 #include <fstream>
 #ifdef _WIN32
 #include <process.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #define getpid _getpid
+#define kv_open(p) _open((p), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE)
+#define kv_write _write
+#define kv_close _close
 #else
 #include <unistd.h>
+#include <fcntl.h>
+#include <cstdlib>
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#define kv_open(p) open((p), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+#define kv_write write
+#define kv_close close
 #endif
 #include <string>
 #include <vector>
+
+// Codex review cfc5c2fa #4: the library copies live in a private folder created atomically (mkdtemp; on Windows create_directory, which fails on an
+// existing name), each copy is created exclusively (O_EXCL: never an existing path, never a link) and checked to the last byte and the close before
+// it is loaded. Anything wrong stops the run; the folder is removed on every way out.
+struct PrivateDir {
+    std::string path;
+    PrivateDir() = default;
+    PrivateDir(const PrivateDir &) = delete;
+    PrivateDir & operator=(const PrivateDir &) = delete;
+    ~PrivateDir() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
+    bool make() {
+        std::error_code ec;
+        std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        if (ec) return false;
+#ifdef _WIN32
+        for (int i = 0; i < 100; i++) {
+            std::filesystem::path p = base / ("kv_k512_" + std::to_string((long long) getpid()) + "_" + std::to_string((long long) GetTickCount64()) + "_" + std::to_string(i));
+            if (std::filesystem::create_directory(p, ec) && !ec) { path = p.string(); return true; }
+        }
+        return false;
+#else
+        std::string tpl = (base / "kv_k512_XXXXXX").string();
+        std::vector<char> b(tpl.begin(), tpl.end());
+        b.push_back('\0');
+        if (!mkdtemp(b.data())) return false;
+        path = b.data();
+        return true;
+#endif
+    }
+};
+
+static bool copy_exclusive(const std::string & from, const std::string & to) {
+    std::ifstream in(from, std::ios::binary);
+    if (!in) return false;
+    int fd = kv_open(to.c_str());
+    if (fd < 0) return false;
+    bool ok = true;
+    uint64_t total = 0;
+    std::vector<char> buf(1 << 20);
+    while (ok && in) {
+        in.read(buf.data(), (std::streamsize) buf.size());
+        std::streamsize n = in.gcount();
+        for (std::streamsize off = 0; ok && off < n; ) {
+            auto w = kv_write(fd, buf.data() + off, (unsigned) (n - off));
+            if (w <= 0) ok = false; else off += w;
+        }
+        total += (uint64_t) n;
+    }
+    if (in.bad()) ok = false;
+    if (kv_close(fd) != 0) ok = false;
+    std::error_code ec;
+    if (ok && std::filesystem::file_size(from, ec) != total) ok = false;
+    if (ok && (ec || std::filesystem::file_size(to, ec) != total || ec)) ok = false;
+    return ok;
+}
 
 #define TGT __attribute__((target("avx2,fma,f16c,avxvnni")))
 using dot_fn = void (*)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
@@ -193,14 +262,28 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
     }
     static const char * const MODES[3] = { "0", "ymm", "zmm" };
     static const char * const KN[3] = { "avx2", "ymm", "zmm" };
-    void * h[3] = {};
     std::string copies[3];
+    PrivateDir tmpdir;
+    if (!tmpdir.make()) { printf("k512: cannot create a private temporary folder: NO\n"); return 1; }
+    // declared after tmpdir, so it runs first on every way out: the loaded copies are closed (Windows cannot delete a loaded DLL) and the switch is unset again
+    struct Loaded {
+        void * h[3] = {};
+        ~Loaded() {
+            for (void * x : h) if (x) dlclose(x);
+#ifdef _WIN32
+            _putenv_s("GGML_K_AVX512", "");
+#else
+            unsetenv("GGML_K_AVX512");
+#endif
+        }
+    } loaded;
+    void ** h = loaded.h;
     const traits_cpu * (*tr[3])(int) = {};
     int (*st[3])(int) = {};
     const std::string ext = cpu_path.substr(cpu_path.rfind('.'));
     for (int m = 0; m < 3; m++) {
-        copies[m] = (std::filesystem::temp_directory_path() / ("kv_k512_" + std::string(KN[m]) + "_" + std::to_string((long long) getpid()) + ext)).string();
-        { std::ifstream in(cpu_path, std::ios::binary); std::ofstream out(copies[m], std::ios::binary); out << in.rdbuf(); }
+        copies[m] = (std::filesystem::path(tmpdir.path) / ("kv_k512_" + std::string(KN[m]) + ext)).string();
+        if (!copy_exclusive(cpu_path, copies[m])) { printf("k512: cannot make a complete private copy of %s: NO\n", cpu_path.c_str()); return 1; }
 #ifdef _WIN32
         _putenv_s("GGML_K_AVX512", MODES[m]);
 #else
@@ -323,7 +406,7 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
 #else
     unsetenv("GGML_K_AVX512");
 #endif
-    for (int m = 0; m < 3; m++) { dlclose(h[m]); std::error_code ec; std::filesystem::remove(copies[m], ec); }
+    // the copies are closed and the private folder removed when this function returns (Loaded, then tmpdir)
     return bad_total;
 }
 

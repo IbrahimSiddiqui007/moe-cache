@@ -113,6 +113,13 @@ inline const server_args::cpu_params_t & role_params(const server_args & a, int 
 }
 
 
+// ENGINE-1873 (Codex review cfc5c2fa #8): the CPUs llama.cpp's -C / -Cr (decode) or -Cb / -Crb (batch) name for the pool of n_threads threads
+inline std::vector<int> cpus_from_llama(const std::string & mask, const std::string & range, int max_cpus);
+inline std::vector<int> role_cpus(const server_args & a, int n_threads, int max_cpus) {
+    const server_args::cpu_params_t & cp = role_params(a, n_threads);
+    return cpus_from_llama(cp.mask, cp.range, max_cpus);
+}
+
 // an integer, all of it ("1x" is not one); false leaves out alone (llama.cpp's std::stoi would stop the server on such a value)
 inline bool parse_int(const char * txt, int & out) {
     if (!txt || !*txt) {

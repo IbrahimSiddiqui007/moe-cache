@@ -137,6 +137,36 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     return env
 
 
+CACHE_POLICY_CLASSES = "8"      # CACHE-1874 P2 base check (replay): 8 classes >= 4 on every trace (Flash-Next 64k at the PC RAM size 97.14 vs LRU 96.66 %)
+
+
+def cache_policy_stage(a, env, stock):
+    """CACHE-1874 (opt-in, not a default until its paired PC A/B passes, rule 6): --cache-policy classlru makes the plugin's RAM expert cache keep experts
+    that are used often as well as recently (MOE_CACHE_POLICY=classlru, MOE_CACHE_CLASSES=8: a decayed use count, half-life 128 tokens, in 8 classes; the
+    victim is the oldest of each class by age / 2^class). Residency only: which expert stays in RAM, never what is computed. --cache-policy lru (the
+    default) leaves the plain least-recently-used rule. Your own MOE_CACHE_POLICY / MOE_CACHE_CLASSES win. Not with --stock (no plugin) or --exact
+    (everything off, R19). Prints one line when asked for. Appends to env; returns the policy the plugin runs."""
+    want = getattr(a, "cache_policy", None)
+    if want in (None, "lru"):
+        return "lru"
+    if stock or a.exact:
+        say(f"moe-cache: --cache-policy {want} ignored: {'--stock or a model that runs stock (no plugin RAM cache)' if stock else '--exact'}")
+        return "lru"
+    if os.environ.get("MOE_CACHE_POLICY"):
+        mine = os.environ["MOE_CACHE_POLICY"]
+        say(f"moe-cache: --cache-policy {want}: your MOE_CACHE_POLICY={mine} kept" if mine == want else
+            f"moe-cache: --cache-policy {want} ignored: your MOE_CACHE_POLICY={mine} wins")
+        return os.environ["MOE_CACHE_POLICY"]
+    classes = os.environ.get("MOE_CACHE_CLASSES") or CACHE_POLICY_CLASSES
+    env[:] = [(k, v) for k, v in env if k not in ("MOE_CACHE_POLICY", "MOE_CACHE_CLASSES")]
+    env.append(("MOE_CACHE_POLICY", "classlru"))
+    env.append(("MOE_CACHE_CLASSES", classes))
+    say(f"moe-cache: RAM expert cache: classlru, {classes} classes ({'your MOE_CACHE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'}; "
+        "opt-in, residency only (which expert stays in RAM, not what is computed; the bit-identity check is pending); the hit-rate gain is a replay forecast, "
+        "decode not measured; --cache-policy lru is the default)")
+    return "classlru"
+
+
 def leave_room_stage(a, env, extra, pinargs, machine):
     """ENGINE-029, stage "--leave-room": lower priority for llama-server and, unless threads are pinned or given, two physical cores left free. Returns the arguments for llama-server (a new list when -t was added)."""
     if a.leave_room:
@@ -179,46 +209,6 @@ def dense_k_ran(a, ot, extra, real_room=None):
     elif not getattr(a, "no_ffn_ram", False) and not any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
         rr_["dense_k"] = 0
     return rr_.get("dense_k")
-
-
-def head_cpu_part(a, r):
-    """LAUNCHER-1067 / LAUNCHER-1889: the -ot rule for the output head when the dense plan r (dense_ffn_split or dense_gpu_fit) moved it to host RAM, with its start line; None otherwise.
-    On by default: a plan with nothing to do says why only when you asked for it yourself (--head-cpu, MOE_CACHE_HEAD_CPU=1; R22: never a silent ignore of your flag)."""
-    if not head_cpu_on(a):
-        return None
-    if not r or not r.get("head_cpu"):
-        h = (r or {}).get("head") or {}
-        why = (r.get("head_skip_why") if r and r.get("head_skip_why") else
-               "the model and its KV cache fit the GPU" if r and (r.get("fits_all") or r.get("fits")) else
-               "the model has no output head tensor" if r and not h.get("bytes") else "no dense GPU plan was made")
-        if head_cpu_asked(a) or (r and r.get("head_skip_why")):
-            say(f"moe-cache: {'--head-cpu' if head_cpu_asked(a) else 'output head'}: the output head stays where llama.cpp puts it ({why})")
-        return None
-    h = r["head"]
-    planner_path()
-    from gguf_plan import head_cpu_rule
-    say(f"moe-cache: output head in host RAM ({'--head-cpu' if head_cpu_asked(a) else 'on by default for a dense model that does not fit the GPU'}): {h['tensor']}"
-        f"{', tied to the input embedding' if h['tied'] else ''}, {h['bytes'] / 2**20:.0f} MiB, memory-mapped from the GGUF, before any layer or FFN weight leaves the GPU: "
-        "decode reads it from RAM every token, a prompt only for its logits rows (-ot; --no-head-cpu or MOE_CACHE_HEAD_CPU=0 turns it off)")
-    return head_cpu_rule(h["tensor"])
-
-
-def planned_kv(a, extra, kv_q8):
-    """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
-    (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
-    k, v = kv_given(extra)
-    if k is not None or v is not None:
-        return k, v
-    t = getattr(a, "dense_kv_types", None)
-    if t:
-        return tuple(t)
-    return ("q8_0", "q8_0") if kv_q8 else (None, None)
-
-
-def dense_ram_side_warn(a, machine, ctx, gib):
-    """LAUNCHER-1889 (rule 8): the RAM check of a dense plan that sends weights to RAM by rule (FFN weights, the output head): gib = what this plan keeps in RAM besides the input embedding."""
-    if gib and gib > 0:
-        dense_weights_ram_warn(gib, machine, ctx, ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False))
 
 
 def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes=0):
@@ -882,6 +872,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
     if sys.platform.startswith("linux"):
         kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
+        refuse_cwd_backends(cmd[0])
         p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)
     except OSError as e:

@@ -2,6 +2,9 @@
 _LOAD_RECORDER = [None]         # planner map fix 1: a function cmd -> planner/load_record.Recorder (or None) for the launch running now; set by run_launch_plan
 
 
+from moe_cache_cwdguard import cwd_backend_libs, refuse_cwd_backends, tool_dir, probe_prog  # noqa: E402  (bin/: the current-folder guard for llama.cpp children, critic N1)
+
+
 def user_set_log_verbosity(cmd, env):
     """The user chose llama-server's log level (flag after -- or LLAMA_ARG_LOG_VERBOSITY): the launcher then neither raises it nor hides lines."""
     return any(x in ("-lv", "--verbosity", "--log-verbosity", "-v", "--verbose", "--log-verbose") or x.startswith(("--verbosity=", "--log-verbosity="))
@@ -129,7 +132,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
     only = _gap_stock(rec) and (getattr(rec, "ctx", None) or {}).get("free_before_raw") is None       # the watch is the only overhead reading for this load
     tail = "; the next start plans with what was learned before (no change in what is learned, only in what is said)"
     try:
-        sys.path.insert(0, os.path.join(HERE, "planner"))
+        path_first(os.path.join(HERE, "planner"))      # LAUNCHER-1906
         import real_room as rr
     except Exception as e:
         if only:
@@ -172,7 +175,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
         try:
             (watch or rr.watch_room)(pid, dev, cache_dir, lambda m: say(m, err=True), alive, lambda: seen.get("ready"),
                                      room_mib=real_room.get("room_mib"), others_mib=real_room.get("others_mib"), on_reading=first_reading,
-                                     **({"pinned": lambda: pinned_now(seen)} if watch is None else {}))
+                                     **({"pinned": lambda: pinned_now(seen), "luid": real_room.get("luid")} if watch is None else {}))
         except Exception as e:
             if only and not done:
                 say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
@@ -486,8 +489,9 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                     return True
                 def others_now():
                     import gguf_plan as gp
-                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid)
+                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid, luid=REAL_ROOM.get("luid"))      # ENGINE-1876 (review item 11): this card only
                 vw.start(p.pid, sayw, alive, ready_v, pinned, thread=thread, room_mib=REAL_ROOM.get("room_mib"), total_mib=REAL_ROOM.get("total_mib"), ncmoe=arg_after(cmds, "--n-cpu-moe", "-ncmoe"),
+                         luid=REAL_ROOM.get("luid"),
                          others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock,
                          demand=({"room": REAL_ROOM, "cache_dir": CACHE_DIR} if REAL_ROOM.get("device") else None))     # LAUNCHER-1839 part 1: the run-side demand record (kind b); no device (learning off): none
             else:
@@ -585,6 +589,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 rec.ctx["free_before_raw"] = rec.ctx["read_free_mib"]()      # LAUNCHER-1690 critic O4: the free figure read just before the server starts
             except Exception:
                 pass
+        refuse_cwd_backends(cmd[0])
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:

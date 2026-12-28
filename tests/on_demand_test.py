@@ -278,6 +278,7 @@ check("no request is counted as running", b.active == 0, b.active)
 # N3: the earlier idle stage asks the plugin (in llama-server, the launcher's child) to give its cache's RAM back, once, and the server stays
 import moe_cache_ui as ui
 asked = []
+_real_child_pid = ui.child_pid      # LAUNCHER-1861 (b): the stops below read the child pid to wait for it; the fake 4242 is restored before them, so no stop waits on a pid this test does not own
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
 b.idle, b.release, b.released, b.last = 60, 0.5, False, od._clock()      # the code under test's own clock
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
@@ -289,6 +290,7 @@ check("idle release: the plugin is asked once, the server keeps running", asked 
 check("idle release: logged", any("RAM goes back to the system" in x for x in lines), lines[-1:])
 c, r = req("POST", "/v1/chat/completions", chat); body = r.read().decode(); c.close()
 check("idle release: the next request is answered by the same server, and the stage is armed again", r.status == 200 and not b.released, (r.status, b.released))
+ui.child_pid = _real_child_pid      # LAUNCHER-1861 (b): see the note above
 b.release = 0
 b.stop("test end")
 srv.shutdown(); srv.server_close()
@@ -381,6 +383,36 @@ except SystemExit as e:
     rm = str(e)
 check("--remove of the default is refused (replace it instead)", rm and "replaced, not removed" in rm, rm)
 check("the added model keeps the full llama-server path (autostart has no shell PATH)", all(e["env"].get("LLAMA_SERVER") == sys.executable for e in od.load_choice()["extra"]), od.load_choice()["extra"])
+# TOOLS-1875 I1/Q1/Q2: a relative --llama-server is saved absolute, the LAST of two flags wins (as in the launcher), earlier ones stay as typed
+_rel_ls = os.path.join(TMP, "fake-ls-rel")
+open(_rel_ls, "w").close(); os.chmod(_rel_ls, 0o755)
+_old_cwd = os.getcwd()
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-server", "no-such-first", "--llama-server", "fake-ls-rel"])
+finally:
+    os.chdir(_old_cwd)
+_e = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+check("on-demand saves a relative --llama-server as the absolute path, using the last of two flags (the first one need not exist)",
+      _e["args"] == ["--ram", "9", "--llama-server", "no-such-first", "--llama-server", os.path.join(TMP, "fake-ls-rel")], _e["args"])
+# TOOLS-1875 L1: the launcher's parser reads --llama / --llama-s as --llama-server, so on-demand must resolve it the same way (it checked the default server and saved the relative path)
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama", "fake-ls-rel"])
+    _e2 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-s=fake-ls-rel"])
+    _e3 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    _l1_miss = ""
+    try:
+        od.on_demand([other["model"], "--ram", "9", "--add", "--ll", "no-such-abbrev"])
+    except SystemExit as e:
+        _l1_miss = str(e)
+finally:
+    os.chdir(_old_cwd)
+check("on-demand resolves a shortened --llama flag: saved as the absolute path (the check runs on that program, not the default)",
+      _e2["args"] == ["--ram", "9", "--llama-server", os.path.join(TMP, "fake-ls-rel")]
+      and _e3["args"] == ["--ram", "9", "--llama-server=" + os.path.join(TMP, "fake-ls-rel")], (_e2, _e3))
+check("a shortened --llama naming a missing program is refused as llama-server not found", "llama-server not found: no-such-abbrev" in _l1_miss, _l1_miss)
 check("--remove forgets an added model", od.on_demand(["--remove", "Other-Coder"]) == 0 and od.load_choice()["extra"] == [], od.load_choice())
 # AUD-029: a user --api-key is not written to on-demand.json (0600, folder 0700), not put on the launcher's argv, and still the listener's key
 DUMP = os.path.join(TMP, "plan_dump.json")
@@ -404,6 +436,24 @@ od.on_demand([choice["model"], "--ram", "8", "--status"])
 check("api-key: a new default without a key keeps the custom key (SERVER-624)", os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == SECRET)
 od.on_demand([choice["model"], "--port", "8099", "--status"])          # a port or idle change, as the control page does
 check("api-key: a port change keeps the custom key", od.Backend(od.load_choice()).key == SECRET)
+# TOOLS-1875 F2: the launcher's parser reads --api as --api-key and --por as --port, so on-demand must too (key in on-demand.json / argv; backend port clash)
+SECRET2, K1, K2 = "sekrit-abbrev-777", "first-key-111", "second-key-222"
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api", SECRET2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: a shortened --api KEY is kept out of on-demand.json and the launcher's argv, and is the listener's key",
+      SECRET2 not in saved and "--api" not in saved and SECRET2 not in " ".join(dump["argv"]) and dump["key"] == SECRET2 and od.Backend(od.load_choice()).key == SECRET2, (saved, dump))
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api-key", K1, "--api-key=" + K2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: with two --api-key flags none is saved or on the argv, and the last one is the key (as in the launcher)",
+      K1 not in saved and K2 not in saved and "--api-key" not in saved and K1 not in " ".join(dump["argv"]) and K2 not in " ".join(dump["argv"])
+      and dump["key"] == K2 and od.Backend(od.load_choice()).key == K2, (saved, dump))
+for _short, _full in (("--por", "--port"), ("--plan-j", "--plan-json"), ("--dry", "--dry-run"), ("--op", "--open"), ("--agen", "--agent")):
+    _own = ""
+    try:
+        od.on_demand([choice["model"], "--ram", "8", "--status", _short, "9000"])
+    except SystemExit as e:
+        _own = str(e)
+    check(f"F2: {_short} (= {_full}) is refused as an option on-demand sets itself", f"on-demand sets {_full} itself" in _own, _own)
 od.on_demand([choice["model"], "--ram", "8", "--status", "--forget-key"])
 check("api-key: --forget-key drops it; the launcher's own key applies again", not os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == KEY)
 
@@ -619,6 +669,54 @@ finally:
     try: os.unlink(od.PID_FILE)
     except OSError: pass
 check("SERVER-836: running_pid() does not trust a PID file whose number is another program (or gone)", (stale is None and live == kid.pid and gone is None) if os.path.isdir("/proc") else live == kid.pid, (stale, live, gone))      # no /proc (Windows): the command line cannot be read, the PID file and the health answer stand as before
+
+# LAUNCHER-1861 (b): a stop waits for the stopped llama-server child (the job object kills it asynchronously when the launcher is terminated), so a start that
+# follows within seconds plans against a card that is really free; no child pid to read: the stop log line as today
+sl = []
+bs = od.Backend(dict(choice), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=lambda m: sl.append(m))
+_real_wpg, _real_rs = mc.wait_pid_gone, mc.ROOM_SETTLE_S
+mc.ROOM_SETTLE_S = 20
+
+
+def _alive_for(n):          # alive for the first n polls, gone after
+    c = [0]
+    def go(pid):
+        c[0] += 1
+        return c[0] <= n
+    return go
+
+
+def _stop_case(child, alive):
+    """Start the fake server, stop it with the faked child pid and alive polls (a fake clock, no real sleep); -> (the stop's log lines, wait_pid_gone calls, the fake clock).
+    The stop runs with WINDOWS faked True: _settle_child waits only on Windows, and these cases must run on Linux CI too. The fake covers only the stop: the
+    start before it (bs.ensure -> _life) still sees the real platform, which alone passes Popen's Windows-only creationflags."""
+    bs.ensure("settle case")
+    del sl[:]
+    clk = [0.0]
+    called = [0]
+    ui.child_pid = lambda pid: child
+    mc.wait_pid_gone = lambda pid, lim, **k: (called.__setitem__(0, called[0] + 1) or
+                                              _real_wpg(pid, lim, alive=alive, clock=lambda: clk[0], sleep=lambda s: clk.__setitem__(0, clk[0] + s)))
+    real_windows = od.WINDOWS
+    od.WINDOWS = True
+    try:
+        bs._stop_locked("settle case")
+    finally:
+        od.WINDOWS = real_windows
+    return list(sl), called[0], clk[0]
+
+
+l1, w1, t1 = _stop_case(4242, _alive_for(6))
+check("LAUNCHER-1861 (b): the stop waits for the llama-server child and the log line says the wait",
+      w1 == 1 and t1 == 1.5 and any(m.startswith("stopped (settle case)") and "; waited 1.5 s for llama-server (pid 4242) to end" in m for m in l1), l1)
+l2, w2, t2 = _stop_case(None, lambda pid: True)
+check("LAUNCHER-1861 (b): no child pid to read: no wait, the stop log line exactly as today",
+      w2 == 0 and t2 == 0.0 and l2 and l2[-1].startswith("stopped (settle case)") and "; waited" not in l2[-1] and not any("still running" in m for m in l2), l2)
+l3, w3, t3 = _stop_case(4242, lambda pid: True)
+check("LAUNCHER-1861 (b): a child that never ends: one line says the next start may plan with less GPU memory",
+      w3 == 1 and any(f"llama-server (pid 4242) was still running {mc.ROOM_SETTLE_S:g} s after the stop; the next start may plan with less GPU memory" in m for m in l3)
+      and any(m.startswith("stopped (settle case)") and "; waited" not in m for m in l3), l3)
+mc.wait_pid_gone, ui.child_pid, mc.ROOM_SETTLE_S = _real_wpg, _real_child_pid, _real_rs
 
 # the PID file is written atomically and private: same `PID PORT START` content as before, 0600 from the first byte, no leftover temp file
 od.write_pid_file(8099)

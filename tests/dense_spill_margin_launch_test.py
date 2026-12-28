@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         r = lp.run_case("win_t", ["--ctx", str(ctx)] + list(opts), list(extra), model, tmp)
         return r["stderr"] + r["stdout"], r["calls"], r
     import gguf_plan
-    gguf_plan.others_dedicated_mib = lambda text: 1300            # the GPU probe: what the desktop and other programs hold of the card (Windows counters)
+    gguf_plan.others_dedicated_mib = lambda text, **k: 1300            # the GPU probe: what the desktop and other programs hold of the card (Windows counters)
     lp.HELP_TEXT = lp.HELP_TEXT + "\n-fitt,   --fit-target MiB[,MiB,...]  target margin per device for --fit (default: 1024)\n"      # the llama-server help the fake kit prints (a probe of the binary)
     def applied(fm, env=None, **kw):
         o, c, r = go(fm, env if env is not None else {"MOE_CACHE_DENSE_SPILL_MARGIN": "1"}, **kw)

@@ -522,6 +522,47 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
     return d
 
 
+# ENGINE-1873 P9a: launcher flag -> plugin variable for the L3 engine paths (all opt-in, not measured; the plugin prints whether each one is used and why not)
+L3_FLAGS = (("l3_hot", "--l3-hot", "MOE_CACHE_L3_HOT", "the L3 hot set: the most-used experts stay on one L3 cache group each"),
+            ("l3_nta", "--l3-nta", "MOE_CACHE_L3_NTA", "cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x86 only; needs --l3-hot)"),
+            ("l3_pf", "--l3-pf", "MOE_CACHE_L3_PF", "cold rows prefetched 4 ahead, hot rows not (x86; needs --l3-hot)"),
+            ("l3_cat", "--l3-cat", "MOE_CACHE_L3_CAT", "an L3 way split through Linux resctrl (needs root)"),
+            ("large_pages", "--large-pages", "MOE_CACHE_LARGE_PAGES", "large pages for the expert cache (Linux transparent huge pages)"),
+            ("ccd_wa", "--ccd-wa", "MOE_CACHE_CCD_WA", "the weight / attention CCD split: the expert executor on the L3 groups outside llama.cpp's -C / -Cr mask"))
+
+
+def l3_engine_env(a, env, environ=None, stock=False):
+    """ENGINE-1873 P9a. Each flag sets its plugin variable to 1, with one start line. --exact refuses the flags (placement only, but not measured, and --exact
+    is the plain path); a value you set yourself is kept and said (LAUNCHER-1872 pattern). --l3-nta without --l3-hot is refused (the plugin uses it only
+    inside the hot set). Appends to env; returns the variables set."""
+    environ = os.environ if environ is None else environ
+    exact = getattr(a, "exact", False)
+    hot = bool(getattr(a, "l3_hot", False)) or (environ.get("MOE_CACHE_L3_HOT") or "").strip() not in ("", "0")
+    out = []
+    for dest, flag, var, what in L3_FLAGS:
+        user = environ.get(var)
+        if getattr(a, dest, False):
+            if stock:       # critic 011df4a1 F5: said, not dropped silently
+                say(f"moe-cache: {flag} not used: the stock engine runs without the plugin ({what})")
+                continue
+            if exact:
+                say(f"moe-cache: --exact: {flag} not used ({what}; opt-in and not measured, --exact keeps the plain path)")
+                continue
+            if dest in ("l3_nta", "l3_pf") and not hot:
+                say(f"moe-cache: {flag} not used: it needs --l3-hot (it changes how the rows of experts outside the hot set are prefetched)", err=True)
+                continue
+            if user is not None and user.strip() != "1":
+                say(f"moe-cache: {flag}: your {var}={user!r} is kept (the flag would set 1)")
+                continue
+            if user is None:
+                env.append((var, "1"))
+                out.append(var)
+            say(f"moe-cache: {flag}: {var}=1 ({what}; opt-in, not measured; the plugin prints whether it is used)")
+        elif exact and not stock and user is not None and user.strip() not in ("", "0"):
+            say(f"moe-cache: --exact: your {var}={user!r} is kept ({what}; opt-in, not measured); the plugin prints whether it is used")
+    return out
+
+
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     """ENGINE-029, stage "plugin environment": how the plugin is loaded (preload or backend path), the cache and memory settings of the plugin in environment form (RAM, cap, peers) and the memory cap the plan prints. --gpu-cache falls back to static layers when the plugin can only be loaded as a file. Returns (load settings, load method, gpu cache setting, environment, memory cap or None)."""
     load, method = ([], "none (stock)") if stock else plugin_load_env(ls, lib, a.load_method, model, stock, machine=machine, say_line=False)
@@ -627,6 +668,19 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         else:
             say("moe-cache: idle slots: a conversation too big for --cache-ram stays in the KV cache while another request runs, and is cleared only when the cells are needed "
                 "(patch 0111, default on; LLAMA_IDLE_KEEP_UNCACHED=0 or --exact clears it as llama.cpp does)")
+    # SERVER-1743 (patch 0119, on in the kit's llama.cpp): context checkpoints also at tool turns, so an agent history sent in one request (a resumed session, a new
+    # server) is not read again from the start after an edit back. Rule 6: one start line, its own off switch (LLAMA_CKPT_TOOL_TURNS=0), and --exact sets it to 0
+    # unless you set it yourself. Only where the server carries patch 0119; an official llama.cpp ignores the variable.
+    if _pm and "0119" in _pm.group(1).split(","):
+        _ct_user = os.environ.get("LLAMA_CKPT_TOOL_TURNS")
+        if _ct_user is not None:
+            say(f"moe-cache: checkpoints at tool turns: your LLAMA_CKPT_TOOL_TURNS={_ct_user!r} is kept (0 = llama.cpp's own: checkpoints only where a user message starts)")
+        elif getattr(a, "exact", False):
+            env.append(("LLAMA_CKPT_TOOL_TURNS", "0"))
+            say("moe-cache: --exact: checkpoints as in llama.cpp (LLAMA_CKPT_TOOL_TURNS=0): only where a user message starts")
+        else:
+            say("moe-cache: checkpoints at tool turns: an agent conversation sent in one request (a resumed session, a new server) keeps checkpoints between its tool "
+                "results, so an edit back is not read again from the start (patch 0119, default on; LLAMA_CKPT_TOOL_TURNS=0 or --exact turns it off)")
     # LAUNCHER-1396 (owner 2026-12-06, "Preload in background"): patch 0097 leaves the model file cold, so the plugin's warm start read about 12.6 GiB from disk inside turn 1
     # (35B at 128k, Windows: prompt -12 %). The plugin now asks the system to read exactly the warm start's file ranges in the background while llama.cpp loads
     # (MOE_CACHE_PREFETCH_EXPERTS; default on Windows, off on Linux, where llama.cpp keeps its own read-ahead; needs a plugin newer than v0.3.9.2, an older one ignores it).
@@ -655,6 +709,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         if cap:
             env.append(("MOE_CACHE_PEER_CAP_GIB", f"{cap / 2**30:.2f}"))
         say(f"moe-cache: --peers is a PROTOTYPE: this server shares {(cap or 0) / 2**30:.1f} GiB with every moe-cache server that names {peers_dir}; not run with two real servers yet (docs/reference/platforms.md)")
+    l3_engine_env(a, env, stock=stock)
     if cap:
         say(f"moe-cache: memory cap {cap / 2**30:.1f} GiB ({cap / 1e9:.1f} GB) for the whole server (" + ("--max-ram" if a.max_ram else "MOE_CACHE_MAX_RAM_GB" if os.environ.get("MOE_CACHE_MAX_RAM_GB")
             else "RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size), passed to the plugin" if limit_env[0] is not None
@@ -803,6 +858,63 @@ def learned_ffn_ram(a, model, cmd=None, extra=()):
         return 0, 0.0
 
 
+def user_min_tokens_warn(env, slack, where, who, under=None):
+    """Your MOE_CACHE_GPU_MIN_TOKENS keeps the long-prompt block on where the room left for it is too small: cap it to that room (unless your own cap stands) and say the risk.
+    where: what took the room ("after llama.cpp's GPU layers", "after your --n-cpu-moe N's GPU expert layers"); who: what would have switched it off. Returns env."""
+    user_cap = (os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or "").strip()
+    if user_cap or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+        capped = f"your MOE_CACHE_GPU_BLOCK_CAP_MIB={user_cap} stands" if user_cap else f"it is capped at {dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')} MiB"
+    else:
+        capped = f"it is capped at {max(64, slack)} MiB"
+        env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
+    under = under or f"the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom"
+    say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but {where} only "
+        f"{slack} MiB is left for it, under {under}: its blocks will mostly run on the CPU, and on cards whose free figure "
+        f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let {who} switch the block off", err=True)
+    return env
+
+
+def pinned_block_stage(a, env, tuned, stock, ncmoe_user, ncmoe, exact=False, extra=(), user_extra=()):
+    """LAUNCHER-1892 (rule 8, found by mtp-fit-1): with a --n-cpu-moe of yours the floor's block-off and the block cap (floor_block_off_stage, block_cap_stage) did not act,
+    so the long-prompt GPU block came back on, silently, where the room left after the GPU expert layers is under the plugin's headroom (a spill risk on Windows AMD / Intel).
+    The room now follows the --n-cpu-moe that runs, whoever chose it (the planner's block_room_by_cpu_layers): under block_off_under_mib (the plugin's headroom, critic bcfaa275 F2) the block is off
+    (MOE_CACHE_GPU_MIN_TOKENS=0), under the block's full room it is capped there (MOE_CACHE_GPU_BLOCK_CAP_MIB), each with one start line. Your --n-cpu-moe stands; a
+    MOE_CACHE_GPU_MIN_TOKENS or MOE_CACHE_GPU_BLOCK_CAP_MIB of yours wins (the first with the floor's warning). Not with stock, --exact, MOE_CACHE_GPU_CHUNKS=0, a GPU
+    expert cache or a plugin without the cap (no room list then). Returns env."""
+    t = tuned or {}
+    rooms = t.get("block_room_by_cpu_layers")
+    if stock or exact or ncmoe_user is None or not rooms or t.get("gpu_cache_mib") or gpu_chunks_off(env) or getattr(a, "plan_lib_nocap", False) or getattr(a, "hybrid", False):
+        return env
+    n = running_cpu_layers(ncmoe, extra, user_extra)
+    if n is None:
+        say(f"moe-cache: long-prompt GPU block: not sized against your placement (an -ot of yours moves expert layers); the plugin's own room check at load applies")
+        return env
+    n = min(max(int(n), 0), len(rooms) - 1)
+    room, full, off_under = int(rooms[n]), int(t.get("block_mib") or 0), int(t.get("block_off_under_mib") or 0)
+    if room >= full:
+        return env                                   # the block's full room is left: nothing to change
+    where = f"after the GPU expert layers of your --n-cpu-moe {n}"
+    if any(k == "MOE_CACHE_GPU_MIN_TOKENS" and v == "0" for k, v in env) or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
+        return env                                   # already off (your 0, --no-op-offload or the floor)
+    if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
+        return (user_min_tokens_warn(env, max(room, 0), where, "the launcher", f"the plugin's {off_under} MiB block headroom") if room < off_under else env)
+    if n == 0 and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
+        # main 12-28: no CPU expert layers, so the block has nothing to work on; costs nothing, said plainly
+        say("moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on")
+        return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if room < off_under:
+        left = f"{room} MiB is left for it" if room >= 0 else f"nothing is left for it (those layers alone are {-room} MiB over the planned room)"
+        say(f"moe-cache: long-prompt GPU block off: {where} {left}, under the plugin's {off_under} MiB block headroom (of its {full} MiB room); "
+            f"a block there would run mostly on the CPU or spill on cards whose free figure "
+            f"overstates the room (Windows AMD / Intel). Your --n-cpu-moe stands; MOE_CACHE_GPU_MIN_TOKENS=<n> keeps the block on")
+        return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+        return env
+    say(f"moe-cache: long-prompt GPU block capped at {room} MiB: {where} that much is left of its {full} MiB room, so a block splits instead of growing into the layers "
+        f"(MOE_CACHE_GPU_BLOCK_CAP_MIB). Your --n-cpu-moe stands")
+    return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(room))]
+
+
 def head_fit_rule(a, r, ctx, mm_bytes=0):
     """LAUNCHER-1916 (rule 8): the head rule on the --fit path, only when the plan r (dense_gpu_fit with the head moved) then puts EVERY layer on the GPU, margin included.
     llama.cpp's --fit refuses to run beside any tensor override, so a head rule there turns --fit off and llama.cpp loads every layer on the GPU: a plan that still does not fit
@@ -816,3 +928,43 @@ def head_fit_rule(a, r, ctx, mm_bytes=0):
             "(llama.cpp refuses to fit beside any tensor override); --fit places the layers")
         return None
     return head_cpu_part(a, r)
+
+
+def head_cpu_part(a, r):
+    """LAUNCHER-1067 / LAUNCHER-1889: the -ot rule for the output head when the dense plan r (dense_ffn_split or dense_gpu_fit) moved it to host RAM, with its start line; None otherwise.
+    On by default: a plan with nothing to do says why only when you asked for it yourself (--head-cpu, MOE_CACHE_HEAD_CPU=1; R22: never a silent ignore of your flag)."""
+    if not head_cpu_on(a):
+        return None
+    if not r or not r.get("head_cpu"):
+        h = (r or {}).get("head") or {}
+        why = (r.get("head_skip_why") if r and r.get("head_skip_why") else
+               "the model and its KV cache fit the GPU" if r and (r.get("fits_all") or r.get("fits")) else
+               "the model has no output head tensor" if r and not h.get("bytes") else "no dense GPU plan was made")
+        if head_cpu_asked(a) or (r and r.get("head_skip_why")):
+            say(f"moe-cache: {'--head-cpu' if head_cpu_asked(a) else 'output head'}: the output head stays where llama.cpp puts it ({why})")
+        return None
+    h = r["head"]
+    planner_path()
+    from gguf_plan import head_cpu_rule
+    say(f"moe-cache: output head in host RAM ({'--head-cpu' if head_cpu_asked(a) else 'on by default for a dense model that does not fit the GPU'}): {h['tensor']}"
+        f"{', tied to the input embedding' if h['tied'] else ''}, {h['bytes'] / 2**20:.0f} MiB, memory-mapped from the GGUF, before any layer or FFN weight leaves the GPU: "
+        "decode reads it from RAM every token, a prompt only for its logits rows (-ot; --no-head-cpu or MOE_CACHE_HEAD_CPU=0 turns it off)")
+    return head_cpu_rule(h["tensor"])
+
+
+def planned_kv(a, extra, kv_q8):
+    """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
+    (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
+    k, v = kv_given(extra)
+    if k is not None or v is not None:
+        return k, v
+    t = getattr(a, "dense_kv_types", None)
+    if t:
+        return tuple(t)
+    return ("q8_0", "q8_0") if kv_q8 else (None, None)
+
+
+def dense_ram_side_warn(a, machine, ctx, gib):
+    """LAUNCHER-1889 (rule 8): the RAM check of a dense plan that sends weights to RAM by rule (FFN weights, the output head): gib = what this plan keeps in RAM besides the input embedding."""
+    if gib and gib > 0:
+        dense_weights_ram_warn(gib, machine, ctx, ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False))

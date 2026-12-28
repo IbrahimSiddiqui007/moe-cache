@@ -547,6 +547,7 @@ def _launch_plan(a, extra, argv, machine):
     # (a micro-batch the user chose, with --ub N or llama-server's own -ub, goes into the same decision: the layers must still leave the long-prompt
     # block its room; before, a chosen -ub skipped the tuner and long prompts ran on the CPU, Flash-Next at 34k tokens 121-141 tok/s, RESULTS 61)
     prompt_offload_stage(a, env, stock, gcache)
+    cache_policy_stage(a, env, stock or method == "none (stock)")      # CACHE-1874: opt-in ClassLRU for the plugin's RAM expert cache
     a.plan_plugin = method != "none (stock)" and not a.prompt_offload       # the plugin's long-prompt GPU block is planned for only when the plugin runs it (LAUNCHER-1177; PROMPT-1362: not in the hybrid)
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     tuned, desk_kw, ub_asked, _mtp = mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, _mtp)
@@ -575,6 +576,7 @@ def _launch_plan(a, extra, argv, machine):
     env = scale_block_guard_stage(env, model, stock, a=a, lib=lib, ncmoe=ncmoe, extra=extra)
     env = block_cap_stage(env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra, user_extra)      # ENGINE-1652 S4: no block room to cap when the block is off
     env = floor_block_off_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe, extra, user_extra)                     # the guard has the block off already: not the floor's doing
+    env = pinned_block_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra, user_extra)  # LAUNCHER-1892: your --n-cpu-moe, the same room check
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
     # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds

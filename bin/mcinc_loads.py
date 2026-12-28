@@ -208,7 +208,7 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4, spec_gib_pe
         dev = REAL_ROOM.get("device")
         if not dev:
             return None
-        sys.path.insert(0, os.path.join(HERE, "planner"))
+        path_first(os.path.join(HERE, "planner"))      # LAUNCHER-1906
         from real_room import measure_load, measured_need_gib, enabled
         if not enabled():
             return None
@@ -269,16 +269,82 @@ def real_room_stage(a, g, machine, extra=None):
     demand_room), can lower it further, each with its own start line. The counters unreadable: the driver's figure as before, said in one line. Never raises."""
     try:
         planner_path()
-        from gguf_plan import others_dedicated_mib, real_room_mib, ROOM_RESERVE_MIB
+        from gguf_plan import others_dedicated_mib, pid_dedicated_mib, real_room_mib, ROOM_RESERVE_MIB
         from real_room import _age_text
         from real_room import room_ceiling_info, room_forget, enabled, NEAR_ROOM_MIB, OTHERS_MOVED_MIB, others_moved, const_label, demand_room
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         REAL_ROOM["gpu_dev"] = g[0]          # the device id llama-server is placed on (Vulkan1 ...): the demand check counts only its buffers, not an iGPU's
         REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
-        others = others_dedicated_mib(machine.gpu_process_text())
+        text = machine.gpu_process_text()
+        # ENGINE-1876 (review item 11): the card's adapter LUID, resolved once: the other programs' use here, the spill watch and the paging watch read only its counters
+        # (before, the others came from the busiest adapter and the server's own use was summed over all of them, against this one card's room)
+        from vram_watch import resolve_luid
+        try:
+            adapters = machine.dxgi_adapters() if hasattr(machine, "dxgi_adapters") else []
+        except Exception:
+            adapters = []
+        luid, luid_how, luid_amb = resolve_luid(g[1], total, adapters, text)
+        REAL_ROOM["luid"] = luid
+        if luid_amb:
+            say(f"moe-cache: GPU room: which Windows adapter is {g[1]} could not be told ({luid_how}): the GPU counters may mix several cards, so nothing is learned for it on this start")
+        others = others_dedicated_mib(text, luid=luid)
+        # LAUNCHER-1861 (b): a llama-server stopped seconds ago (a stop of this launcher, whose job object kills it asynchronously, or one someone else ended)
+        # can still be tearing down on Windows and still hold most of the card: the one read above counts it among the other programs and the plan puts every
+        # expert layer on the CPU (the owner's PC, RX 9070 XT 16 GB: about 11 GiB still held seconds after the stop, 2 GiB of room planned, prompts about 3x
+        # slower). While a llama-server that is not this launcher's own holds more than 256 MiB of this card, re-read the counters every second and plan with
+        # the last reading. The wait goes on only while the held memory FALLS: after 3 re-reads whose figure did not fall by at least 64 MiB (the oldest of the
+        # last 3 reads against the newest) the server counts as the other programs' use, as today -- a live second server (a user running two models), whether
+        # steady or still loading and growing its KV cache, would otherwise make every start wait the full limit. A plan that starts no server (--dry-run,
+        # --plan-json; the control page's describe and plan calls plan with --plan-json) skips the wait entirely: no start of ours is about to claim the card
+        # (the counters are still read once, as before). Linux, macOS, no counters, MOE_CACHE_ROOM_SETTLE_S=0, no other llama-server on the card or any error:
+        # exactly as before (no wait, no line).
+        settle_still = None       # (pids, held MiB) when the limit ran out with a server still holding the card; its line names the room the plan uses, so it is said where the room is settled below
+        first_others, first_text = others, text
+        try:
+            if others is not None and (machine.windows if hasattr(machine, "windows") else WINDOWS) and ROOM_SETTLE_S > 0 \
+                    and not (getattr(a, "dry_run", False) or getattr(a, "plan_json", False)):
+                try:
+                    out_pids = [q for q, _b in other_llama_servers()]
+                except Exception:
+                    out_pids = []
+                by_pid = pid_dedicated_mib(text, luid=luid)
+                wait_pids = sorted(q for q in out_pids if (by_pid.get(q) or 0.0) > 256.0)
+                live, pids = wait_pids, ", ".join(str(q) for q in wait_pids)
+                if wait_pids:
+                    t_settle, hist = time.monotonic(), []
+                    while True:
+                        if time.monotonic() - t_settle >= ROOM_SETTLE_S:
+                            settle_still = (", ".join(str(q) for q in live), sum((by_pid.get(q) or 0.0) for q in live))
+                            break
+                        time.sleep(1)
+                        _GPU_PROC[0] = 0.0       # the read is kept GPU_PROC_TTL_S s for the page's rapid re-plans: a settle re-read must see the card now, not that cache
+                        text = machine.gpu_process_text()
+                        try:
+                            out_pids = [q for q, _b in other_llama_servers()]
+                        except Exception:
+                            out_pids = []
+                        by_pid = pid_dedicated_mib(text, luid=luid)
+                        others = others_dedicated_mib(text, luid=luid)
+                        live = sorted(q for q in out_pids if (by_pid.get(q) or 0.0) > 256.0)
+                        hist = (hist + [others])[-3:]
+                        if not live:
+                            waited = time.monotonic() - t_settle
+                            if waited >= 1:
+                                say(f"moe-cache: GPU room: waited {waited:.0f} s for a stopping llama-server (pid {pids}) to free "
+                                    f"{max(0.0, first_others - (others if others is not None else 0.0)) / 1024:.1f} GiB of the card")
+                            break
+                        if len(hist) >= 3 and all(h is not None for h in hist) and hist[0] - hist[-1] < 64.0:
+                            # not falling by 64 MiB over the last 3 re-reads: a live server (steady or growing), not one giving the card back
+                            waited = time.monotonic() - t_settle
+                            if waited >= 1:
+                                say(f"moe-cache: GPU room: another llama-server (pid {pids}) holds {sum((by_pid.get(q) or 0.0) for q in live) / 1024:.1f} GiB of "
+                                    f"this card: planning with what is left")
+                            break
+        except Exception:
+            others, text, settle_still = first_others, first_text, None      # never raises: any error falls back to the first reading
         how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
-        learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
+        learn = enabled() and not luid_amb                 # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays); an adapter that cannot be told apart: neither
         if not learn:
             REAL_ROOM.pop("device")
         if learn:
@@ -350,10 +416,18 @@ def real_room_stage(a, g, machine, extra=None):
             except Exception:
                 why_demand, demand_txt = False, None
         if room is None or room >= (driver - 256 if why_ceil else driver):
+            if settle_still:
+                # LAUNCHER-1861 (b): the room never replaced the driver's figure on this path, so that is what the plan uses
+                say(f"moe-cache: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
+                    f"planning with {driver / 1024:.2f} GiB; stop it, or start again when it has ended")
             return
         a.room_gib = room / 1024
         a.room_driver_mib = driver; a.room_total_mib = total; a.room_gpu = g          # LAUNCHER-1395 default: llama-server's own free figure and the card's size of THIS start
         a.room_fresh = not (why_ceil or why_demand)          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned one
+        if settle_still:
+            # LAUNCHER-1861 (b): said here, where the room figure is settled, so the line names the room the plan really uses
+            say(f"moe-cache: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
+                f"planning with {a.room_gib:.2f} GiB; stop it, or start again when it has ended")
         if why_ceil:
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")

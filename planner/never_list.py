@@ -163,8 +163,7 @@ def gate_passed(gate):
     try:
         import sys
         b = os.path.join(os.path.dirname(HERE), "bin")
-        if b not in sys.path:
-            sys.path.insert(0, b)
+        sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
         import moe_cache_approx as ax
         return ax.default_on(gate)
     except Exception:

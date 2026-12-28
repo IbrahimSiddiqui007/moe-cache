@@ -252,7 +252,7 @@ KEY_FILE = os.path.join(CACHE_DIR, "api.key")
 def model_identity(model, ctx=None, ctk=None, ctv=None):
     """The key of a saved prompt state (warm sessions, --project slots): bin/moe_cache_model.py slot_id, the one place that says what a model is (XA-1). The string is
     the same as before that module existed, so states saved earlier are still found. "" when the file cannot be read."""
-    sys.path.insert(0, os.path.join(HERE, "bin"))
+    path_first(os.path.join(HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_model import slot_id
     return slot_id(model, ctx, ctk, ctv)
 
@@ -269,7 +269,7 @@ def write_server_id(slotdir, model, ctx, cmd):
 
 def model_profile(model, name, dry=False):
     """The usage profile file of this model (bin/moe_cache_model.py profile_path): the old <file>.usage unless the profile there was learned on another file."""
-    sys.path.insert(0, os.path.join(HERE, "bin"))
+    path_first(os.path.join(HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_model import profile_path
     return profile_path(model, name, CACHE_DIR, dry=dry, say=say)
 
@@ -408,6 +408,32 @@ def pid_alive(pid):
     return True
 
 
+# LAUNCHER-1861 (b): how long a start may wait for a llama-server that was just stopped to end and free its GPU memory (Windows tears it down asynchronously:
+# the job object kills it when the launcher process ends, so a stop that returns can leave the card held for seconds). MOE_CACHE_ROOM_SETTLE_S overrides it;
+# 0 turns the wait off; a bad value keeps 20.
+ROOM_SETTLE_S = 20
+try:
+    _room_settle = float(os.environ.get("MOE_CACHE_ROOM_SETTLE_S", "") or "")
+    if _room_settle >= 0:
+        ROOM_SETTLE_S = _room_settle
+except ValueError:
+    pass
+
+
+def wait_pid_gone(pid, limit_s, alive=None, clock=time.monotonic, sleep=time.sleep):
+    """LAUNCHER-1861 (b): wait for process `pid` to end, at most `limit_s` s (one 0.25 s sleep per poll): the seconds waited when it ended, None when it is
+    still alive at the limit, 0.0 for a falsy pid (no wait, nothing polled). alive defaults to pid_alive; alive / clock / sleep are the parts tests replace."""
+    if not pid:
+        return 0.0
+    alive = alive or pid_alive
+    t0 = clock()
+    while alive(pid):
+        if clock() - t0 >= limit_s:
+            return None
+        sleep(0.25)
+    return clock() - t0
+
+
 def pid_start(pid):
     """An opaque token for when process `pid` started ('' when it cannot be read): a record that names a pid also names this token, so a pid the system
     handed to another program later (pid reuse) is not taken for the process that wrote the record."""
@@ -535,16 +561,21 @@ def port_arg(s):
 
 
 def take_api_key_from_args(extra):
-    """Remove a user-given `--api-key KEY` from llama-server's arguments (it would show in the process list) and return KEY, else None."""
-    for i, x in enumerate(extra):
+    """Remove every user-given `--api-key KEY` / `--api-key=KEY` from llama-server's arguments (it would show in the process list) and return the LAST KEY (the launcher
+    uses the last one), else None. A shortened flag (--api) must be expanded by the caller first."""
+    key = None
+    i = 0
+    while i < len(extra):
+        x = extra[i]
         if x == "--api-key" and i + 1 < len(extra):
-            k = extra[i + 1]
+            key = extra[i + 1]
             del extra[i:i + 2]
-            return k
-        if x.startswith("--api-key="):
+        elif x.startswith("--api-key="):
+            key = x.split("=", 1)[1]
             del extra[i]
-            return x.split("=", 1)[1]
-    return None
+        else:
+            i += 1
+    return key
 
 
 def healthy(port, api_key=None):

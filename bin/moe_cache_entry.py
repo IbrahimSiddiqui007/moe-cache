@@ -9,8 +9,7 @@ import os
 import sys
 
 _BIN = os.path.dirname(os.path.abspath(__file__))
-if _BIN not in sys.path:
-    sys.path.insert(0, _BIN)
+sys.path[:] = [_BIN] + [_e for _e in sys.path if _e != _BIN]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
 
 import moe_cache  # noqa: E402
 
