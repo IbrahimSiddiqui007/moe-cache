@@ -109,7 +109,6 @@ archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on or
 *claude/tools1715-sanitize-passthrough	open	claude/tools1715-sanitize-passthrough: open work at the v0.3.10.6 tag (critic or tests pending)
 *claude/launcher-1710-brokenpipe	open	claude/launcher-1710-brokenpipe: open work at the v0.3.10.6 tag (critic or tests pending)
 *claude/cleanup-1697-p3a	open	claude/cleanup-1697-p3a: open work at the v0.3.10.6 tag (critic or tests pending)
-*claude/rel-0310*	open	release branches: their tags are on main; the version commits are not merged back into experimental
 floor-1646-pre-rebase	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
 floor-rebase-2	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
 floor-rebase-trial	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
