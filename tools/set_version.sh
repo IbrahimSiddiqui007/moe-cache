@@ -45,7 +45,7 @@ UNREL='^## \(Unreleased\|[0-9][0-9A-Za-z.-]* ([Uu]nreleased)\)'      # the headi
 grep -q "$UNREL" CHANGELOG.md                               || fail 'CHANGELOG.md has no "## Unreleased" (or "## X.Y.Z (unreleased)") heading to turn into the release heading'
 [ -f "docs/releases/RELEASE_NOTES_v$V.md" ]                           || fail "docs/releases/RELEASE_NOTES_v$V.md does not exist: write the release notes first (the release workflow publishes them)"
 grep -q "status-v$CB\(%20beta\)\{0,1\}-" README.md          || fail "README.md: no status badge for v$C"
-grep -q "MOE_CACHE_REF:-v$C}" install.sh                    || fail "install.sh: MOE_CACHE_REF default is not v$C"
+grep -q "MOE_CACHE_REF:-v$C}" install.sh                    || fail "install.sh: NJAE_REF default is not v$C"
 grep -q "plugin v$C (ggml backend API" src/mc_state.inl     || fail "src/mc_state.inl: the start-up banner does not say v$C"
 sed -i "s/$UNREL.*/## $V ($(date +%Y-%m-%d))/" CHANGELOG.md
 sed -i "s/status-v$(esc "$CB")\(%20beta\)\{0,1\}-/status-v$(esc "$B")\1-/; s/^## Known issues in v$Ce\b/## Known issues in v$Ve/" README.md

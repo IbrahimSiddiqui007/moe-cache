@@ -33,7 +33,7 @@ arm() { local name=$1; shift; env "$@" "$LS" "${COMMON[@]}" > "$TMP/$name.log" 2
 echo "1 stock server"; arm stock X=1
 fail=0
 for k in 1 $PARTS; do
-  echo "plugin, MOE_CACHE_GPU_CHUNKS=$k"; arm c$k "${MOE_CACHE_LOAD[@]}" MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF="$MODEL" MOE_CACHE_STATS=1 MOE_CACHE_GPU_CHUNKS=$k
+  echo "plugin, NJAE_GPU_CHUNKS=$k"; arm c$k "${MOE_CACHE_LOAD[@]}" MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF="$MODEL" MOE_CACHE_STATS=1 MOE_CACHE_GPU_CHUNKS=$k
   line=$(grep -o 'long-prompt blocks computed on the GPU [0-9]* (in parts [0-9]*' "$TMP/c$k.log" | tail -1)
   parts=$(echo "$line" | grep -o 'in parts [0-9]*' | grep -o '[0-9]*$'); blocks=$(echo "$line" | grep -o 'GPU [0-9]*' | grep -o '[0-9]*$')
   if [ -z "$blocks" ] || [ "$blocks" -eq 0 ]; then echo "FAIL: no long-prompt block ran on the GPU at CHUNKS=$k, so this proves nothing"; fail=1; continue; fi

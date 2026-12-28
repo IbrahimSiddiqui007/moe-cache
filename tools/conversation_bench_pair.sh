@@ -229,9 +229,9 @@ for kind in "${KINDS[@]}"; do
   if [ "$COOL" = 1 ] && [ -x "$HERE/tools/wait_cool.sh" ]; then G=$(bash "$HERE/tools/wait_cool.sh" 65 1800); log "run $n ($LAB): $G"; fi     # (a $(...) wait: the trap runs when it returns)
   BARGS=(run --url "http://127.0.0.1:$PORT" --arm "$LAB" --ctx "$CTX" --out "$OUT/$tag.json" --command-line "@$OUT/cmd-$tag.txt" --server-log "$OUT/server-$tag.log" --load-s "$LOADS")
   [ -n "$LPID" ] && BARGS+=(--monitor-pid "$LPID")
-  case " $ENVS " in *" MOE_CACHE_STATS_SIGNAL=1 "*)    # the plugin's counters are read with SIGUSR1: only when the plugin is loaded (a stock llama-server dies of that signal)
-    if grep -q "moe-cache: cache mode" "$OUT/server-$tag.log"; then [ -n "$LPID" ] && BARGS+=(--stats-pid "$LPID" --stats-log "$OUT/server-$tag.log")
-    else log "run $n ($LAB): MOE_CACHE_STATS_SIGNAL=1 given but the plugin is not loaded in this arm (stock engine): no hit-rate counters";fi;; esac
+  case " $ENVS " in *" NJAE_STATS_SIGNAL=1 "*)    # the plugin's counters are read with SIGUSR1: only when the plugin is loaded (a stock llama-server dies of that signal)
+    if grep -q "njae: cache mode" "$OUT/server-$tag.log"; then [ -n "$LPID" ] && BARGS+=(--stats-pid "$LPID" --stats-log "$OUT/server-$tag.log")
+    else log "run $n ($LAB): NJAE_STATS_SIGNAL=1 given but the plugin is not loaded in this arm (stock engine): no hit-rate counters";fi;; esac
   [ -n "$MX" ] && BARGS+=(--max-tokens "$MX"); [ -n "$MT" ] && BARGS+=(--max-turns "$MT"); [ "$LEG" = 1 ] && BARGS+=(--legacy)
   read -ra BAARR <<< "$BA"
   bg_wait python3 "$HERE/tools/conversation_bench.py" "${BARGS[@]}" "${BAARR[@]}" > "$OUT/$tag.txt" 2>&1
