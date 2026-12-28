@@ -104,4 +104,22 @@ open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + mo
 check(get_iq(["--exact"], True, ls=PL) == [] and "your GGML_IQ_AVX512='1' is kept" in OUT[0], "--exact, user set 1, server with 0108: nothing added and the plan line says the user's value is kept (R22)")
 check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "no --exact, user set 1: nothing added, no launcher line (llama.cpp prints its own)")
 os.environ.pop("GGML_IQ_AVX512", None)
+# SERVER-1743 (patch 0119): checkpoints at tool turns: a start line by default, --exact passes LLAMA_CKPT_TOOL_TURNS=0, the user's value wins, nothing without 0119
+def get_ct(args, win, ls=PL):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, ls, "lib.so", "m.gguf", "p", False, "off", M(win))[3]
+    OUT[0] = buf.getvalue()
+    return [v for k, v in e if k == "LLAMA_CKPT_TOOL_TURNS"]
+os.environ.pop("LLAMA_CKPT_TOOL_TURNS", None)
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b13565 + moe-cache patches 0004,0108,0111,0119 built in\n")
+check(get_ct([], True) == [] and "checkpoints at tool turns: an agent conversation" in OUT[0], "CT: default with 0119: nothing passed, the start line")
+check(get_ct([], False) == [] and "patch 0119, default on" in OUT[0], "CT: default on Linux too")
+check(get_ct(["--exact"], True) == ["0"] and "--exact: checkpoints as in llama.cpp" in OUT[0], "CT: --exact: LLAMA_CKPT_TOOL_TURNS=0 and its line")
+os.environ["LLAMA_CKPT_TOOL_TURNS"] = "1"
+check(get_ct(["--exact"], True) == [] and "your LLAMA_CKPT_TOOL_TURNS='1' is kept" in OUT[0], "CT: --exact, user set 1: kept, and the line says so")
+os.environ.pop("LLAMA_CKPT_TOOL_TURNS", None)
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b13565 + moe-cache patches 0004,0108,0111 built in\n")
+check(get_ct(["--exact"], True) == [] and "tool turns" not in OUT[0], "CT: server without 0119: nothing passed, no line")
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)
