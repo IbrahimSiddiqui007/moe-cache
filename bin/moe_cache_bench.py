@@ -7,8 +7,9 @@ docs/guides/share-your-numbers.md is the recipe."""
 import argparse, contextlib, datetime, io, json, os, platform, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/; ahead of the cwd (LAUNCHER-1906; was append)
 sys.path.insert(0, HERE)
-sys.path.append(os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/
+import moe_cache_cwdguard as _cwdguard  # noqa: E402
 import moe_cache as mc  # noqa: E402
 mc.preload_lazy()      # this command's threads call mc.http(): the HTTP openers (SSL context) are built here, in the main thread, never first in a thread at exit (critic eb637984)
 import moe_cache_probe as pr  # noqa: E402  (looping(): the one definition of a loop, shared with the start check and the long-prompt check)
@@ -378,8 +379,8 @@ def run_chat_arm(model, mode, a, port, workdir, key, plan_line):
 def server_info(ls):
     """(`llama-server --list-devices` text, its version line)."""
     try:
-        lst = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        ver = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        lst = subprocess.run([_cwdguard.probe_prog(ls), "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=_cwdguard.tool_dir(ls))
+        ver = subprocess.run([_cwdguard.probe_prog(ls), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=_cwdguard.tool_dir(ls))
         return lst.stdout + lst.stderr, next((l.strip() for l in (ver.stdout + ver.stderr).splitlines() if "version" in l), "unknown")
     except (OSError, subprocess.TimeoutExpired):
         return "", "unknown"

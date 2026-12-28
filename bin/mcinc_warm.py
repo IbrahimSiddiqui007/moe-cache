@@ -576,8 +576,10 @@ def server_models(url, api_key=None):
 def default_agent_url():
     """The agents' URL: the on-demand endpoint's port when one is set up (moe_cache.py on-demand), else the launcher's default 8080."""
     try:
-        port = int(json.load(open(os.path.join(CACHE_DIR, "on-demand.json"), encoding="utf-8")).get("port", 8080))
-    except (OSError, ValueError, TypeError, AttributeError):
+        port = json.load(open(os.path.join(CACHE_DIR, "on-demand.json"), encoding="utf-8")).get("port", 8080)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:       # the rule of the on-demand choice cleaner: a port it would drop is 8080 here too
+            port = 8080
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         port = 8080
     return f"http://127.0.0.1:{port}"
 

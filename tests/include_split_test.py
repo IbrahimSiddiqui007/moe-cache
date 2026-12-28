@@ -223,8 +223,7 @@ for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join
 # CLEANUP-1709: every launcher module in bin/ stays under MOD_CEILING lines. EXEMPT is for data, not code (main 12-27); PENDING lists the modules whose
 # split is still to land, each with its row: the list only shrinks, and a module over the ceiling that is in neither list fails.
 EXEMPT = {"moe_cache_ingest_calib": "a data file: one string constant (the imatrix calibration text), no statement to split at (main 12-27)"}
-PENDING = {"moe_cache_ui": "CLEANUP-1736 (codebase-cleanup-1)", "moe_cache_bench": "CLEANUP-1736 (codebase-cleanup-1)",
-           "moe_cache_ingest": "CLEANUP-1709 P2, after LAUNCHER-1858"}
+PENDING = {"moe_cache_ui": "CLEANUP-1736 (codebase-cleanup-1)", "moe_cache_bench": "CLEANUP-1736 (codebase-cleanup-1)"}
 for p in sorted(glob.glob(os.path.join(L.BIN, "*.py"))):
     stem = os.path.basename(p)[:-3]
     if stem == "moe_cache" or stem.startswith(("mcinc_", "mcmod_")):
@@ -237,6 +236,7 @@ for p in sorted(glob.glob(os.path.join(L.BIN, "*.py"))):
 for stem in list(EXEMPT) + list(PENDING):
     if not os.path.exists(os.path.join(L.BIN, stem + ".py")):
         bad.append(f"bin/{stem}.py is gone: take it off EXEMPT / PENDING")
+# CLEANUP-1709 (critic N1 on a57ac98b): the planted-codecache check for the split modules lives in tests/security_test.py section 7 (LAUNCHER-1906).
 if "--module-splice-equal" in sys.argv:
     k = sys.argv.index("--module-splice-equal")
     mod, oldp = sys.argv[k + 1], sys.argv[k + 2]

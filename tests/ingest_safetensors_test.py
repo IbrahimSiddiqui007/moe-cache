@@ -8,6 +8,8 @@ import contextlib, io, json, os, shutil, struct, subprocess, sys, tempfile, hash
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_ingest as ing  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher and the split modules as one text each; CLEANUP-1709)
 # LAUNCHER-1858: the files below are made a moment before they are hashed, so by the real clock none would be remembered (racy). The other checks run
 # on a clock 10 s ahead (every file looks settled); the racy checks set the real clock back
 REAL_NOW = ing.now_ns_fn
@@ -174,7 +176,7 @@ check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=Non
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
 check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "Q3_K_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
-check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
+check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in launcher_src.read_module_src("moe_cache_ingest").split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
 check(ing.pick_quant(125e9)[0] == "Q3_K_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is Q3_K_S, and the line says why")
 check(ing.pick_quant(500e9)[0] == "Q2_K" and "WARNING" in ing.pick_quant(500e9)[1] and "poor answers" in ing.pick_quant(500e9)[1] and "--imatrix build" in ing.pick_quant(500e9)[1], "quant: the 2-bit tier says plainly that a file made without a matrix may give poor answers and points to a matrix")
@@ -369,7 +371,9 @@ same_stat = [st2.st_size, st2.st_mtime_ns, st2.st_ino, st2.st_ctime_ns] == [st.s
 check(st2.st_ino == st.st_ino and st2.st_size == st.st_size and (same_stat or h1 != h2),
       "a file overwritten in place with the same size and time is hashed again (when the change time moved)" + (" [this run: same change time, see the racy checks]" if same_stat else ""))
 # racy: a file hashed within RACY_NS of its last change is not remembered, so an in-place rewrite inside one timestamp tick is still seen (the CI flake)
-g = os.path.join(m1, "tokenizer_config.json") if os.path.exists(os.path.join(m1, "tokenizer_config.json")) else f
+# a file the memo has never seen: tokenizer.json was remembered as settled by the fake clock above, and on a runner whose timestamps are coarse (the ggml-0.29 leg of identity.yml)
+# the rewrite below lands in the same tick, so size, mtime, inode and change time all match the remembered entry and it is trusted: the test, not the rule, was wrong
+g = os.path.join(m1, "racy_probe.json")
 open(g, "w").write("{" + " " * 30 + "}")
 sg = os.stat(g)
 ing.now_ns_fn = lambda: max(sg.st_mtime_ns, sg.st_ctime_ns) + 10**6     # 1 ms after the change: inside one tick
@@ -564,8 +568,6 @@ ing.llama_dirs, shutil.which = real_dirs, real_which
 os.environ.update(saved)
 
 # K: the hook runs before the UI branch; L: the native path names the converter
-sys.path.insert(0, os.path.join(HERE, "tests"))
-import launcher_src  # noqa: E402  (the launcher as one text)
 src_ = launcher_src.read_launcher_src()
 check(src_.index("moe_cache_ingest.rewrite_argv") < src_.index('["server"] and "--ui" in sys.argv'), "server --ui DIR: the ingest hook runs before the UI branch")
 empty_conv = os.path.join(tmp, "empty_convert.py")
@@ -973,9 +975,66 @@ cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
 check("gets `--nextn`" not in row and "kept at q4_k" in row, "Q2: the CHANGELOG says what is done for NextN layers")
 check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
-src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
+src_ = launcher_src.read_module_src("moe_cache_ingest")
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")
 
+# Codex review cfc5c2fa #5: the matrix the quantizer is given is part of the cache key, hidden or upper case; replacing it alone is a cache miss
+for label, mname in (("hidden", ".imatrix.dat"), ("upper-case .IMATRIX", "MATRIX.IMATRIX")):
+    d_ = os.path.join(tmp, "imx_" + label.split()[0]); make_model(d_)
+    mp_ = os.path.join(d_, mname)
+    open(mp_, "wb").write(b"matrix-A")
+    check(ing.find_imatrix(d_) == mp_ and mname in ing.input_files(d_), f"#5: a {label} importance matrix is selected and listed among the hashed inputs")
+    pa = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    n0 = len(calls())
+    pa2 = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pa2 == pa and len(calls()) == n0, f"#5: {label} matrix unchanged: the second run is a cache hit")
+    open(mp_, "wb").write(b"matrix-B!")
+    os.utime(mp_, (1, 1))
+    pb_ = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
+    check(pb_ != pa and calls()[n0:] == ["convert", "quantize", "IQ3_XXS", "imatrix"], f"#5: replacing only the {label} matrix (same quant settings) makes a new file ({calls()[n0:]})")
+
+# critic F2: llama-quantize / llama-imatrix / the converter never start in the caller's folder (a GGML_BACKEND_DL build loads libggml-* from the current folder)
+seen_cwd = []
+real_run = ing.run
+def spy_run(cmd, env=None, tail=False, cwd=None):
+    seen_cwd.append((os.path.basename(cmd[0]) if not cmd[0].endswith(("python", "python3")) else os.path.basename(cmd[1]), cwd, [a for a in cmd if not os.path.isabs(a) and os.path.exists(a)]))
+    return real_run(cmd, env, tail, cwd)
+ing.run = spy_run
+d_ = os.path.join(tmp, "imx_cwd"); make_model(d_)
+old_cwd = os.getcwd()
+os.chdir(d_)
+try:
+    ing.ingest(".", quant="Q4_K_M", cache_dir=os.path.relpath(cache, d_))
+finally:
+    os.chdir(old_cwd)
+    ing.run = real_run
+check([n for n, _, _ in seen_cwd] == ["convert_hf_to_gguf.py", "llama-quantize"] and all(c and os.path.realpath(c) == os.path.realpath(tmp) for _, c, _ in seen_cwd)
+      and all(not rel for _, _, rel in seen_cwd), f"F2: converter and quantizer start in their own folder with absolute paths, though the caller sat in the model folder with relative arguments ({seen_cwd})")
+
+# critic N2: a relative interpreter (--ingest-python .venv/bin/python) and a relative MOE_CACHE_CONVERT still work, though the converter starts in its own folder
+rel_dir = os.path.join(tmp, "relwork"); os.makedirs(os.path.join(rel_dir, "venv"))
+os.symlink(sys.executable, os.path.join(rel_dir, "venv", "python"))
+make_model(os.path.join(rel_dir, "mdl"))
+old_cwd = os.getcwd()
+os.chdir(rel_dir)
+old_conv = os.environ["MOE_CACHE_CONVERT"]
+try:
+    os.environ["MOE_CACHE_CONVERT"] = os.path.relpath(conv, rel_dir)
+    pr_ = ing.ingest("mdl", quant="Q4_K_M", cache_dir=cache, python="venv/python")
+finally:
+    os.chdir(old_cwd)
+    os.environ["MOE_CACHE_CONVERT"] = old_conv
+check(pr_ and os.path.isfile(pr_), "N2: a relative --ingest-python and a relative MOE_CACHE_CONVERT work (made absolute before the converter starts in its own folder)")
+
+# Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
+os.environ.pop("PYTHONPATH", None)
+cwd_ = os.getcwd()
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"] == os.path.join(gp, "gguf-py") and "" not in env_["PYTHONPATH"].split(os.pathsep), "#3: with no inherited PYTHONPATH there is no empty (cwd) entry")
+os.environ["PYTHONPATH"] = os.pathsep.join(["", ".", "rel/dir", cwd_, os.path.join(tmp, "ok")])
+env_ = ing.converter_env(os.path.join(gp, "convert_hf_to_gguf.py"))
+check(env_["PYTHONPATH"].split(os.pathsep) == [os.path.join(gp, "gguf-py"), os.path.join(tmp, "ok")], f"#3: empty, relative and cwd entries are dropped ({env_['PYTHONPATH']})")
+os.environ.pop("PYTHONPATH", None)
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

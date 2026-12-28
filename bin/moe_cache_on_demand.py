@@ -15,7 +15,7 @@ Model listing (/v1/models, /props) is answered without starting the model, so ag
   moe_cache.py on-demand [MODEL ...] --install-autostart                         start it at login (systemd --user unit / Windows Startup folder)
   moe_cache.py on-demand --remove-autostart | --stop | --status
 """
-import argparse, hmac, ipaddress, http.client, json, os, re, shutil, signal, socket, subprocess, sys, threading, time
+import argparse, hmac, ipaddress, http.client, json, math, os, re, shutil, signal, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -42,15 +42,119 @@ exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_proxy.py"), "mcmod_on_dema
 exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_serve.py"), "mcmod_on_demand_serve"), globals())
 
 
+def _llama_server_flag(x):
+    """The launcher's parser reads a shortened flag (--llama, --llama-s) as --llama-server; every option starting --ll is that one, so a prefix of at least --ll counts (L1)."""
+    name = x.split("=", 1)[0]
+    return len(name) >= 4 and "--llama-server".startswith(name) and name.startswith("--ll")
+
+
+def last_llama_server_arg(args):
+    """The value of the last --llama-server (either spelling, or a shortened flag the launcher accepts) in args, or None: the launcher uses the last one."""
+    v = None
+    for i, x in enumerate(args):
+        if x == "--":
+            break
+        if _llama_server_flag(x):
+            if "=" in x:
+                v = x.split("=", 1)[1]
+            elif i + 1 < len(args):
+                v = args[i + 1]
+    return v
+
+
+def absolute_llama_server(args, found):
+    """args with the LAST --llama-server (either spelling, shortened flags too) given as the absolute path of the program found, so what is saved works from any folder; earlier ones are left as typed (the launcher ignores them)."""
+    out = list(args)
+    stop = out.index("--") if "--" in out else len(out)
+    for i in range(stop - 1, -1, -1):
+        if _llama_server_flag(out[i]):
+            if "=" in out[i]:
+                out[i] = out[i].split("=", 1)[0] + "=" + os.path.abspath(found)
+                break
+            if i + 1 < len(out):
+                out[i + 1] = os.path.abspath(found)
+                break
+    return out
+
+
+def expand_launcher_flags(args):
+    """args (up to a `--`) with each shortened launcher flag (--api, --por, --plan-j, --llama) written out in full, as the launcher's own parser (argparse) reads it; a flag it would refuse as ambiguous is left as typed (the dry run refuses it)."""
+    options = mc.server_parser()._option_string_actions
+    out = []
+    for i, t in enumerate(args):
+        if t == "--":
+            return out + list(args[i:])         # what follows is llama-server's own: not the launcher's to read
+        name, eq, val = t.partition("=")
+        out.append(mc._resolve_opt(name, options) + eq + val if t.startswith("--") else t)
+    return out
+
+
+def saved_launcher_args(args):
+    """The options of a saved choice as the backend runs them: shortened flags written out (expand_launcher_flags) and the options the listener sets itself (OWN) dropped: a
+    choice saved before on-demand read shortened flags can hold `--por 9000`, which the launcher would read as --port and which beats the listener's own --port (N2)."""
+    out, i = [], 0
+    args = expand_launcher_flags(args)
+    stop = args.index("--") if "--" in args else len(args)
+    while i < len(args):
+        t = args[i]
+        if i < stop and t.split("=", 1)[0] in OWN:
+            i += 2 if t == "--port" and i + 1 < stop else 1      # --port takes a value; the others are switches
+            continue
+        out.append(t)
+        i += 1
+    return out
+
+
+def take_choice_key(args):
+    """Remove the --api-key words from a choice's args (in place) and return the key: the launcher's own words (before a `--`) by the launcher's rule (N1), the words after `--` by
+    llama-server's (the next word is always the key); llama-server's, which comes last, wins (F1)."""
+    stop = args.index("--") if "--" in args else len(args)
+    head, tail = args[:stop], args[stop:]
+    k_head = mc.take_api_key_from_args(head, launcher_words=True)
+    n = len(tail)
+    k_tail = mc.take_api_key_from_args(tail)
+    if tail and all(t == "--" for t in tail) and len(tail) < n:
+        tail = []                                   # the key was all that followed the `--`
+    args[:] = head + tail
+    return k_tail or k_head
+
+
+def masked_args(args):
+    """args as --status prints them: shortened flags written out, every --api-key value hidden (a choice saved before the key moved to its own file can still hold one)."""
+    out, i = [], 0
+    args = saved_launcher_args(args)
+    stop = args.index("--") if "--" in args else len(args)
+    while i < len(args):
+        t = args[i]
+        if t == "--api-key" and i + 1 < len(args) and not (i < stop and args[i + 1].startswith("--")):      # a launcher-side next option is no key (N1 of 41143620)
+            out += [t, "(hidden)"]
+            i += 2
+            continue
+        out.append("--api-key=(hidden)" if t.startswith("--api-key=") else t)
+        i += 1
+    return out
+
+
+def minutes_arg(s):
+    """argparse type for --idle and --idle-release: minutes >= 0; inf means never stop (as in every earlier version). What the saved-file validator keeps, so the command never saves a value that is dropped on the next load."""
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of minutes: {s!r}")
+    if v != v or v < 0:
+        raise argparse.ArgumentTypeError(f"minutes are 0 or more (inf = never): {s!r}")
+    return v
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
                                         "--agent is always on. The choice is kept in " + CHOICE_FILE,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="model to serve (remembered; leave out to use the remembered one)")
-    ap.add_argument("--port", type=int, help="the agents' port (default 8080; remembered)")
-    ap.add_argument("--idle", type=float, help="stop the model after this many minutes without a request (default 15; remembered)")
-    ap.add_argument("--idle-release", type=float, help="before that, give the expert cache's RAM back after this many minutes without a request "
+    ap.add_argument("--port", type=mc.port_arg, help="the agents' port (default 8080; remembered)")
+    ap.add_argument("--idle", type=minutes_arg, help="stop the model after this many minutes without a request (default 15; remembered)")
+    ap.add_argument("--idle-release", type=minutes_arg, help="before that, give the expert cache's RAM back after this many minutes without a request "
                                                       "(the server keeps running, the next request needs no restart; default 5, 0 = off; remembered)")
     ap.add_argument("--concurrent", action="store_true", help="PROTOTYPE: keep all added models running at once, each with a fixed share of the memory cap, "
                                                             "the VRAM and its own CPU cores (default off: one at a time; not speed-tested; remembered)")
@@ -70,6 +174,7 @@ def on_demand(argv):
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], argv[i:]
     a, rest = ap.parse_known_args(model_first(argv))
+    rest = expand_launcher_flags(rest)       # F2: the launcher's parser reads --api as --api-key and --por as --port; so do the checks below
     srv = None
     if a.remove_autostart:
         return remove_autostart()
@@ -117,7 +222,9 @@ def on_demand(argv):
         if not os.path.isfile(model):
             raise SystemExit(f"model file not found: {a.model}")
         args = rest + extra
-        ukey = mc.take_api_key_from_args(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
+        ukey = take_choice_key(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
+        if ukey and a.add:
+            raise SystemExit("--api-key cannot be given with --add: every model uses the default model's key. Give the key with the default model, not with an added one")
         env = {k: os.environ[k] for k in ("LLAMA_SERVER", "MOE_CACHE_LIB") if os.environ.get(k)}   # autostart has no shell environment
         # check the options now (the launcher's plan, --plan-json, reads the model's header and refuses what it would refuse at start) rather than on the first agent request
         r = subprocess.run(LAUNCHER + [model, "--agent", "--plan-json", "--port", "1"] + args, capture_output=True, text=True,
@@ -126,14 +233,15 @@ def on_demand(argv):
             raise SystemExit("the launcher refused these options:\n" + on_demand_usage_hint((r.stderr or r.stdout).strip()[-1500:]))
         # the dry run does not start llama-server: check it exists now, not at the first agent request (a 503 then; audit 2026-10-29 A1), and
         # keep its full path, since autostart has no shell PATH
-        ls = (next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--llama-server"), None)
-              or next((x.split("=", 1)[1] for x in args if x.startswith("--llama-server=")), None) or env.get("LLAMA_SERVER") or mc.default_llama_server())
+        ls = last_llama_server_arg(args) or env.get("LLAMA_SERVER") or mc.default_llama_server()      # the LAST --llama-server wins, as in the launcher
         found = ls if os.path.isfile(ls) else mc.shutil.which(ls)
         if not found:
             raise SystemExit(f"llama-server not found: {ls} (looked: {mc.ls_looked()}). Pass --llama-server PATH (after the model)" +
                              (r' or set it once: setx LLAMA_SERVER "C:\path\to\llama-server.exe" and open a new window' if mc.WINDOWS else " or set LLAMA_SERVER"))
-        if "--llama-server" not in " ".join(args):
+        if last_llama_server_arg(args) is None:
             env["LLAMA_SERVER"] = os.path.abspath(found)
+        else:
+            args = absolute_llama_server(args, found)       # the login autostart has another working folder: a relative path typed here would not be found there
         if a.add:
             alias = model_alias(model, args)
             if alias == model_alias(c["model"], c.get("args", [])):
@@ -198,7 +306,7 @@ def on_demand(argv):
     write_pid_file(port)
     d = b.bs[0]
     log(f"listening on http://127.0.0.1:{port}/v1 for {', '.join(x.alias for x in b.bs)} (context {d.ctx}); the model starts on the first request "
-        f"and stops after {d.idle / 60:g} idle min" + (("; all models at once (--concurrent, prototype)" if b.concurrent else "; one model at a time") + ", the request's model name picks it" if len(b.bs) > 1 else "")
+        f"and {idle_stops(d.idle)}" + (("; all models at once (--concurrent, prototype)" if b.concurrent else "; one model at a time") + ", the request's model name picks it" if len(b.bs) > 1 else "")
         + ". Connect agents: moe_cache.py connect hermes|opencode --write")
     def bye(sig, frame):
         raise KeyboardInterrupt

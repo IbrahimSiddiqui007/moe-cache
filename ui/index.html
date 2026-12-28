@@ -420,6 +420,7 @@ button.danger { border-color:var(--ink); }
           <div class="stat"><b id="s-pre">–</b><span>prefill tok/s</span></div>
           <div class="stat"><b id="s-hit">–</b><span>cache hit</span></div>
           <div class="stat"><b id="s-read">–</b><span>Expert MB/s</span></div>
+          <div class="stat" id="s-l3-box" hidden title="ENGINE-1873: opt-in, not measured"><b id="s-l3">–</b><span id="s-l3-l">L3 hot set</span></div>
           <div class="stat" title=""><b id="s-ram">–</b><span id="s-ram-l">RAM</span></div>
           <div class="stat"><b id="s-vram">–</b><span id="s-vram-l">VRAM</span></div>
         </div>
@@ -997,6 +998,11 @@ async function pollOnce() {
   $("s-pre").textContent = l.prefill_tps != null ? l.prefill_tps.toFixed(0) : "–";
   $("s-hit").textContent = c.hit_rate != null ? (c.hit_rate * 100).toFixed(1) + " %" : c.hit_rate_total != null ? (c.hit_rate_total * 100).toFixed(1) + " %" : "–";
   $("s-read").textContent = c.read_mbs != null ? c.read_mbs.toFixed(0) : "–";
+  $("s-l3-box").hidden = !(c.l3 && c.l3.hot);     // ENGINE-1873 P9b: share of expert bytes read from the L3 hot set (MOE_CACHE_STATS), else its size
+  if (c.l3 && c.l3.hot) {
+    $("s-l3").textContent = c.l3.share != null ? (c.l3.share * 100).toFixed(1) + " %" : c.l3.hot_bytes != null ? (c.l3.hot_bytes / 2 ** 20).toFixed(0) + " MiB" : "–";
+    $("s-l3-l").textContent = `L3 hot set · ${c.l3.experts ?? 0} experts` + (c.l3.share != null ? " · share of expert bytes" : "") + (c.l3.nta ? " · NTA" : "") + (c.l3.cat ? " · way split" : "");
+  }
   if (c.resident != null) { $("s-ram").textContent = `${(c.resident / 1e9).toFixed(1)}/${fmtGB(c.budget)}`; $("s-ram-l").textContent = "expert cache used / budget"; }
   else { $("s-ram").textContent = st.server_rss != null ? fmtGB(st.server_rss) : fmtGB(sy.ram_total - sy.ram_avail); $("s-ram-l").textContent = st.server_rss != null ? `llama-server RAM (${fmtGB(sy.ram_avail)} free)` : "RAM used (system)"; }
   $("s-vram").textContent = sy.vram_total ? `${((sy.vram_total - sy.vram_free) / 2 ** 30).toFixed(1)}/${fmtGiB(sy.vram_total)}` : "–";

@@ -13,8 +13,9 @@ A value that could not be read is written "not recorded" (NR), never guessed. be
 builder, so its report carries the same fields. The OS-specific readers are small probes (LinuxProbe, WindowsProbe) that tests drive with fake files
 and fake command output (tests/bench_record_test.py)."""
 import argparse, csv, datetime, decimal, glob, hashlib, io, json, os, platform, re, shutil, subprocess, sys, threading, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # loaded by path from any folder (critic N2 on 495f88be)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if sys.path[:1] != [os.path.dirname(os.path.abspath(__file__))] else None   # loaded by path from any folder (critic N2 on 495f88be); its own folder FIRST, even when a host has the cwd ahead (critic N1 on a57ac98b)
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_record_<area>.py run into these globals)
+from moe_cache_syspath import path_first  # noqa: E402  (LAUNCHER-1906: used by the includes)
 _INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a module reached through a file symlink finds its includes
 
 NR = "not recorded"

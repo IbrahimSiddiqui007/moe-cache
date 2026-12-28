@@ -179,7 +179,9 @@ try:
 except RuntimeError as e:
     _raised = str(e)
 check(_stopped == ["b"] and _raised and "could not stop" in _raised, f"Pool.stop: the second backend is stopped although the first failed, and the failure is still reported ({_stopped}, {_raised!r})")
-check(_od.STOP_WORST_S >= 65, f"Backend.stop waits at least a normal stop's worst case for the server lock ({_od.STOP_WORST_S} s)")
+# LAUNCHER-1861 (b): the worst case grew by the settle wait (_settle_child holds the lock while it waits for llama-server to end, Windows only there)
+_worst_stop = 60 + ((30 + mc.ROOM_SETTLE_S) if _od.WINDOWS else 0) + 5      # p.wait(60); on Windows also the usage-profile save and ROOM_SETTLE_S; a beat
+check(_od.STOP_WORST_S >= _worst_stop, f"Backend.stop waits at least a normal stop's worst case for the server lock, the settle wait included ({_od.STOP_WORST_S} s >= {_worst_stop} s)")
 
 # the page's chat locks: eviction never drops a lock that is held
 import moe_cache_ui as _ui  # noqa: E402

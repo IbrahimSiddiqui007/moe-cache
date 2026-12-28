@@ -278,6 +278,7 @@ check("no request is counted as running", b.active == 0, b.active)
 # N3: the earlier idle stage asks the plugin (in llama-server, the launcher's child) to give its cache's RAM back, once, and the server stays
 import moe_cache_ui as ui
 asked = []
+_real_child_pid = ui.child_pid      # LAUNCHER-1861 (b): the stops below read the child pid to wait for it; the fake 4242 is restored before them, so no stop waits on a pid this test does not own
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
 b.idle, b.release, b.released, b.last = 60, 0.5, False, od._clock()      # the code under test's own clock
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
@@ -289,6 +290,7 @@ check("idle release: the plugin is asked once, the server keeps running", asked 
 check("idle release: logged", any("RAM goes back to the system" in x for x in lines), lines[-1:])
 c, r = req("POST", "/v1/chat/completions", chat); body = r.read().decode(); c.close()
 check("idle release: the next request is answered by the same server, and the stage is armed again", r.status == 200 and not b.released, (r.status, b.released))
+ui.child_pid = _real_child_pid      # LAUNCHER-1861 (b): see the note above
 b.release = 0
 b.stop("test end")
 srv.shutdown(); srv.server_close()
@@ -381,6 +383,36 @@ except SystemExit as e:
     rm = str(e)
 check("--remove of the default is refused (replace it instead)", rm and "replaced, not removed" in rm, rm)
 check("the added model keeps the full llama-server path (autostart has no shell PATH)", all(e["env"].get("LLAMA_SERVER") == sys.executable for e in od.load_choice()["extra"]), od.load_choice()["extra"])
+# TOOLS-1875 I1/Q1/Q2: a relative --llama-server is saved absolute, the LAST of two flags wins (as in the launcher), earlier ones stay as typed
+_rel_ls = os.path.join(TMP, "fake-ls-rel")
+open(_rel_ls, "w").close(); os.chmod(_rel_ls, 0o755)
+_old_cwd = os.getcwd()
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-server", "no-such-first", "--llama-server", "fake-ls-rel"])
+finally:
+    os.chdir(_old_cwd)
+_e = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+check("on-demand saves a relative --llama-server as the absolute path, using the last of two flags (the first one need not exist)",
+      _e["args"] == ["--ram", "9", "--llama-server", "no-such-first", "--llama-server", os.path.join(TMP, "fake-ls-rel")], _e["args"])
+# TOOLS-1875 L1: the launcher's parser reads --llama / --llama-s as --llama-server, so on-demand must resolve it the same way (it checked the default server and saved the relative path)
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama", "fake-ls-rel"])
+    _e2 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-s=fake-ls-rel"])
+    _e3 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    _l1_miss = ""
+    try:
+        od.on_demand([other["model"], "--ram", "9", "--add", "--ll", "no-such-abbrev"])
+    except SystemExit as e:
+        _l1_miss = str(e)
+finally:
+    os.chdir(_old_cwd)
+check("on-demand resolves a shortened --llama flag: saved as the absolute path (the check runs on that program, not the default)",
+      _e2["args"] == ["--ram", "9", "--llama-server", os.path.join(TMP, "fake-ls-rel")]
+      and _e3["args"] == ["--ram", "9", "--llama-server=" + os.path.join(TMP, "fake-ls-rel")], (_e2, _e3))
+check("a shortened --llama naming a missing program is refused as llama-server not found", "llama-server not found: no-such-abbrev" in _l1_miss, _l1_miss)
 check("--remove forgets an added model", od.on_demand(["--remove", "Other-Coder"]) == 0 and od.load_choice()["extra"] == [], od.load_choice())
 # AUD-029: a user --api-key is not written to on-demand.json (0600, folder 0700), not put on the launcher's argv, and still the listener's key
 DUMP = os.path.join(TMP, "plan_dump.json")
@@ -404,6 +436,312 @@ od.on_demand([choice["model"], "--ram", "8", "--status"])
 check("api-key: a new default without a key keeps the custom key (SERVER-624)", os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == SECRET)
 od.on_demand([choice["model"], "--port", "8099", "--status"])          # a port or idle change, as the control page does
 check("api-key: a port change keeps the custom key", od.Backend(od.load_choice()).key == SECRET)
+# TOOLS-1875 F2: the launcher's parser reads --api as --api-key and --por as --port, so on-demand must too (key in on-demand.json / argv; backend port clash)
+SECRET2, K1, K2 = "sekrit-abbrev-777", "first-key-111", "second-key-222"
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api", SECRET2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: a shortened --api KEY is kept out of on-demand.json and the launcher's argv, and is the listener's key",
+      SECRET2 not in saved and "--api" not in saved and SECRET2 not in " ".join(dump["argv"]) and dump["key"] == SECRET2 and od.Backend(od.load_choice()).key == SECRET2, (saved, dump))
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api-key", K1, "--api-key=" + K2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: with two --api-key flags none is saved or on the argv, and the last one is the key (as in the launcher)",
+      K1 not in saved and K2 not in saved and "--api-key" not in saved and K1 not in " ".join(dump["argv"]) and K2 not in " ".join(dump["argv"])
+      and dump["key"] == K2 and od.Backend(od.load_choice()).key == K2, (saved, dump))
+for _short, _full in (("--por", "--port"), ("--plan-j", "--plan-json"), ("--dry", "--dry-run"), ("--op", "--open"), ("--agen", "--agent")):
+    _own = ""
+    try:
+        od.on_demand([choice["model"], "--ram", "8", "--status", _short, "9000"])
+    except SystemExit as e:
+        _own = str(e)
+    check(f"F2: {_short} (= {_full}) is refused as an option on-demand sets itself", f"on-demand sets {_full} itself" in _own, _own)
+# TOOLS-1900 N1: a word that starts with -- after --api-key is the next option, not the key: it stays on the launcher's argv, where the real launcher refuses it
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api-key", "--mtp"])
+dump = json.load(open(DUMP))
+check("N1: --api-key followed by --mtp keeps both on the launcher's argv (the key is not '--mtp'; the dry run refuses it)",
+      "--api-key" in dump["argv"] and "--mtp" in dump["argv"] and dump["key"] != "--mtp", dump)
+check("N1: take_api_key_from_args leaves '--api-key --por' alone and still takes a real key after it",
+      (lambda a: mc.take_api_key_from_args(a, launcher_words=True) is None and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9"])
+      and (lambda a: mc.take_api_key_from_args(a, launcher_words=True) == "k9" and a == ["--api-key", "--por", "9"])(["--api-key", "--por", "9", "--api-key", "k9"]))
+# TOOLS-1900 N2: a choice saved before shortened flags were expanded is read as the launcher reads it when the backend loads it
+_old = dict(od.load_choice(), args=["--ram", "8", "--api", "old-key-1", "--por", "9000", "--llama", "x", "--", "--thr", "4"])
+_bk = od.Backend(_old)
+_cmd = _bk.cmd(1234)
+check("N2: Backend of a choice with short flags: the key is taken from --api, no --por/--api reaches the command, the listener's --port stays the only one, flags after -- stay as typed",
+      _bk.key == "old-key-1" and "old-key-1" not in " ".join(_cmd) and "--por" not in _cmd and "--api" not in _cmd and "9000" not in _cmd
+      and _cmd.count("--port") == 1 and _cmd[_cmd.index("--port") + 1] == "1234" and "--llama-server" in _cmd and _cmd[-2:] == ["--thr", "4"], _cmd)
+# TOOLS-1900 F1: after `--` the words belong to the model server's own parser, which always takes the next word as the key, so `-- --api-key --x` still takes (and removes) the key
+_a = ["--ram", "8", "--", "--api-key", "--x", "-c", "512"]
+check("F1: `-- --api-key --x` takes --x as the key and removes both words, a launcher-side `--api-key --x` is left alone",
+      od.take_choice_key(_a) == "--x" and _a == ["--ram", "8", "--", "-c", "512"]
+      and (lambda b: od.take_choice_key(b) is None and b == ["--api-key", "--x", "--ram", "8"])(["--api-key", "--x", "--ram", "8"])
+      and (lambda b: od.take_choice_key(b) == "z" and b == ["--api-key", "--mtp"])(["--api-key", "--mtp", "--", "--api-key", "z"]))
+od.on_demand([choice["model"], "--ram", "8", "--status", "--", "--api-key", "--x"])
+dump = json.load(open(DUMP)); saved = open(od.CHOICE_FILE).read()
+check("F1: through on_demand(): the key after -- is not on the launcher's argv or in on-demand.json", "--x" not in " ".join(dump["argv"]) and "--x" not in saved and dump["key"] == "--x", (dump, saved))
+# TOOLS-1900 F2/F3/F4: a choice saved before the fix (--api KEY, --ct) is masked in --status, read right by Backend, and its key moved to the key file when loaded
+import contextlib, io
+_old_choice = {"model": choice["model"], "args": ["--ram", "8", "--api", "old-key-9", "--ct", "32768"], "env": {}, "port": 8123, "idle": 15}
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.status(_old_choice)       # as an older file is handed over
+check("F2: --status never prints a saved key and writes shortened flags out", "old-key-9" not in _buf.getvalue() and "--api-key (hidden)" in _buf.getvalue() and "--ctx 32768" in _buf.getvalue(), _buf.getvalue())
+od.save_choice(_old_choice)
+_loaded = od.load_choice()
+check("F4: loading an old choice moves its key out of on-demand.json into the 0600 key file", "old-key-9" not in open(od.CHOICE_FILE).read() and "old-key-9" not in " ".join(_loaded["args"]) and od.custom_key() == "old-key-9", open(od.CHOICE_FILE).read())
+_bk = od.Backend({"model": choice["model"], "args": ["--ram", "8", "--ct", "32768"], "env": {}})
+check("F3: Backend of a choice with a shortened --ct reads the context as --ctx", _bk.ctx == 32768, _bk.ctx)
+# TOOLS-1900 critic c147c111: N2 (--add with a key is refused), N1/N7 (an added model's key leaves the file), N3 (an existing different key file: one line and a warning, never silent),
+# N7 (a second load changes nothing), N9 (files that cannot be written: one line, the key stays)
+_refused_add = ""
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--api-key", "XK-add"])
+except SystemExit as e:
+    _refused_add = str(e)
+check("N2: --add with --api-key is refused with a plain message (the key used to be dropped silently)", "cannot be given with --add" in _refused_add and "XK-add" not in _refused_add, _refused_add)
+od.save_custom_key("K-existing")
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-new"], "env": {}, "port": 8123, "idle": 15,
+                "extra": [{"model": other["model"], "args": ["--ram", "9", "--api", "XK-dead"], "env": {}}]})
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _l = od.load_choice()
+_raw = open(od.CHOICE_FILE).read()
+check("N3: an existing different key file is replaced with a warning line, no key value printed",
+      od.custom_key() == "K-new" and "WARNING" in _buf.getvalue() and "K-new" not in _buf.getvalue() and "K-existing" not in _buf.getvalue(), _buf.getvalue())
+check("N1/N7: an added model's key is dropped from the file and the load says so; the other options are kept",
+      "XK-dead" not in _raw and "K-new" not in _raw and "removed the API key of an added model" in _buf.getvalue() and _l["extra"][0]["args"] == ["--ram", "9"], (_raw, _buf.getvalue()))
+_mt = os.stat(od.CHOICE_FILE).st_mtime_ns
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.load_choice()
+check("N7: a second load changes nothing and says nothing", _buf.getvalue() == "" and os.stat(od.CHOICE_FILE).st_mtime_ns == _mt, _buf.getvalue())
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-stuck"], "env": {}, "port": 8123, "idle": 15})
+_real_save = od.save_custom_key
+def _no_write(k):
+    raise OSError("read-only")
+od.save_custom_key = _no_write
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        _l = od.load_choice()
+finally:
+    od.save_custom_key = _real_save
+check("N9: when the key file cannot be written one line says so, the key stays in on-demand.json, and the load still works",
+      "could not rewrite" in _buf.getvalue() and "K-stuck" not in _buf.getvalue() and "K-stuck" in open(od.CHOICE_FILE).read() and _l["model"] == choice["model"], _buf.getvalue())
+# critic 27d098d5: C1/C9 (the key file was replaced, then the choice write failed: the warning comes at once, not at the end), C4 (a junk `extra` entry), C7 (the failure line once per process), C8
+od.save_custom_key("K-old")
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-new2"], "env": {}, "port": 8123, "idle": 15})
+_real_sc = od.save_choice
+def _no_choice_write(c):
+    raise OSError("disk full")
+od.save_choice = _no_choice_write
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        od.load_choice()
+        od.load_choice()
+finally:
+    od.save_choice = _real_sc
+check("C1/C9: key file replaced and the choice write failed: the WARNING is printed at once, no key value in any line", od.custom_key() == "K-new2" and "WARNING" in _buf.getvalue()
+      and "K-old" not in _buf.getvalue() and "K-new2" not in _buf.getvalue(), _buf.getvalue())
+check("C7: the failure line is printed once per process, not at every load", _buf.getvalue().count("could not rewrite") == 1, _buf.getvalue())
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-def"], "env": {}, "port": 8123, "idle": 15, "extra": ["junk"]})
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _l = od.load_choice()
+check("C4: a junk entry in extra is skipped with one line and the default model's key is still moved", "not an added model" in _buf.getvalue() and "K-def" not in open(od.CHOICE_FILE).read() and od.custom_key() == "K-def", (_buf.getvalue(), open(od.CHOICE_FILE).read()))
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--por", "9"], "env": {}, "port": 8123, "idle": 15,
+                "extra": [{"model": other["model"], "args": ["--api", "XK2"], "env": {}}]})
+with contextlib.redirect_stdout(io.StringIO()):
+    od.load_choice()
+check("C5: when the file is rewritten the default's shortened flags are written out too", json.load(open(od.CHOICE_FILE))["args"] == ["--ram", "8"], open(od.CHOICE_FILE).read())
+# critic 68c90cd7: D1/D2 (a hand-edited file with junk: the listener must start, not die after saying "ignored"; never a silent pass)
+for _what, _junk in (("a junk entry", {"extra": ["junk"]}), ("a string extra", {"extra": "abc"}), ("a number extra", {"extra": 5}), ("a null extra", {"extra": None})):
+    od._LOGGED_ONCE.clear()
+    od.save_choice(dict({"model": choice["model"], "args": ["--ram", "8", "--api", "K-junk"], "env": {}, "port": 8123, "idle": 15}, **_junk))
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+        _pool = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])          # as the listener builds it
+    check(f"D1/D2: {_what} in extra: ignored with a line (none for null), the listener's pool still builds with the default model, its key is moved",
+          len(_pool.bs) == 1 and (_what == "a null extra" or "ignored" in _buf.getvalue()) and "K-junk" not in open(od.CHOICE_FILE).read() and od.custom_key() == "K-junk", (_buf.getvalue(), open(od.CHOICE_FILE).read()))
+for _what, _text in (("a list at the top", "[1, 2]"), ("a string at the top", '"x"')):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+    check(f"D2: {_what} of on-demand.json is no choice: None with one line", _c is None and "does not hold a choice" in _buf.getvalue(), _buf.getvalue())
+# critic a142f8d0 E1-E8: clean_choice is the one validator of the whole file. A table of junk shapes: each goes through load_choice, --status, the Pool build as the listener makes it, and
+# the recovery command (the model again); none may raise, each prints its exact expected line (once)
+_P = "holds options on-demand cannot use: ignored, and left out of the file when it is next saved: "
+_M, _O = choice["model"], other["model"]
+_base = {"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15}
+_RISK = " (a possible API key in what was dropped is not used; the file is rewritten now)"
+_W = "'args' is not a list of words"
+_shapes = [
+    # (name, file, the exact phrase(s) after the prefix, what the cleaned default choice must hold or None)
+    ("a number among the args is read as text", dict(_base, args=["--ram", 8, "--ctx", "65536"]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ram", "8", "--ctx", "65536"]}),
+    ("a whole-number float among the args is read as '65536', not '65536.0' (H9)", dict(_base, args=["--ctx", 65536.0]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ctx", "65536"]}),
+    ("a dropped word right after a shortened --api drops it too (N2)", dict(_base, args=["--ram", "8", "--api", ["K-zz"]]),
+     "word 4 of 'args' is not text: dropped; the --api before it has no value: dropped" + _RISK, {"args": ["--ram", "8"]}),
+    ("a dropped word right after --api-key drops that --api-key too (H6)", dict(_base, args=["--ram", "8", "--api-key", ["K-zz"]]),
+     "word 4 of 'args' is not text: dropped; the --api-key before it has no value: dropped" + _RISK, {"args": ["--ram", "8"]}),
+    ("a huge int as idle (H1)", dict(_base, idle=int("1" + "0" * 400)), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("a bool and a list among the args are dropped alone", dict(_base, args=["--ram", True, "8", ["x"]]), "word 2 of 'args' is not text: dropped; word 4 of 'args' is not text: dropped", {"args": ["--ram", "8"]}),
+    ("args as a string", dict(_base, args="--ram 8"), _W, {"args": None}),
+    ("args as a string holding a key", dict(_base, args="--api-key K-zz --ram 8"), _W + _RISK, {"args": None}),
+    ("a list word holding a key is dropped, the file rewritten", dict(_base, args=["--ram", ["--api-key", "K-zz"]]), "word 2 of 'args' is not text: dropped" + _RISK, {"args": ["--ram"]}),
+    ("env as a number", dict(_base, env=5), "'env' is not an object of text", {"env": None}),
+    ("env with a number value", dict(_base, env={"LLAMA_SERVER": 5}), "'env' is not an object of text", {"env": None}),
+    ("port as a string", dict(_base, port="x"), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port as a float", dict(_base, port=8123.0), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port too big", dict(_base, port=70000), "'port' is not a port number (1-65535)", {"port": None}),
+    ("port NaN", dict(_base, port=float("nan")), "'port' is not a port number (1-65535)", {"port": None}),
+    ("idle negative", dict(_base, idle=-1), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("idle NaN", dict(_base, idle=float("nan")), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("idle as a bool", dict(_base, idle=True), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
+    ("seen as a list", dict(_base, seen=[1]), "'seen' is not an object of objects", {"seen": None}),
+    ("seen with a list value", dict(_base, seen={"/v1/models": [1]}), "'seen' is not an object of objects", {"seen": None}),
+    ("seen with a number value", dict(_base, seen={"/props": 5}), "'seen' is not an object of objects", {"seen": None}),
+    ("concurrent as text", dict(_base, concurrent="no"), "'concurrent' is not true or false", {"concurrent": None}),
+    ("peers as a number", dict(_base, peers=1), "'peers' is not true or false", {"peers": None}),
+    ("extra as a string", dict(_base, extra="abc"), "'extra' is not a list", {"extra": []}),
+    ("extra as a number", dict(_base, extra=5), "'extra' is not a list", {"extra": []}),
+    ("an empty entry", dict(_base, extra=[{}]), "entry 1 of 'extra' is not an added model", {"extra": []}),
+    ("an entry with a number as model", dict(_base, extra=[{"model": 5}]), "entry 1 of 'extra' is not an added model", {"extra": []}),
+    ("two junk entries", dict(_base, extra=["junk", 7]), "entry 1 of 'extra' is not an added model; entry 2 of 'extra' is not an added model", {"extra": []}),
+    ("a junk entry holding a key is dropped, the file rewritten", dict(_base, extra=[{"args": ["--api-key", "K-zz"]}]), "entry 1 of 'extra' is not an added model" + _RISK, {"extra": []}),
+    ("an entry with args as a number", dict(_base, extra=[{"model": _O, "args": 5}]), "entry 1 of 'extra': " + _W, {}),
+    ("an entry with args as a string", dict(_base, extra=[{"model": _O, "args": "--ram 9"}]), "entry 1 of 'extra': " + _W, {}),
+    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "=holds numbers among its options, read as text and written as text when the file is next saved: entry 1 of 'extra': word 2 of 'args'", {}),
+    ("args and port both bad", dict(_base, args=5, port=[]), _W + "; 'port' is not a port number (1-65535)", {"args": None, "port": None}),
+]
+for _name, _file, _want, _holds in _shapes:
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(json.dumps(_file))
+    _buf = io.StringIO()
+    _err = ""
+    _raw_after_load = None
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            _raw_after_load = open(od.CHOICE_FILE).read()      # before anything else can rewrite the file (G2)
+            od.status(_c)
+            _p = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])
+            od.load_choice()                                  # a second load: no second line
+            _n_lines = _buf.getvalue().count(od.CHOICE_FILE + " holds ")
+            od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command
+    except BaseException as e:
+        _err = repr(e)
+    check(f"E1-E3/E7: {_name}: nothing raises, the listener's pool builds, the recovery command works", not _err and _c is not None and len(_p.bs) == 1 + len(_c.get("extra") or []), _err or _buf.getvalue())
+    _full = _want[1:] if _want.startswith("=") else _P + _want
+    check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _full) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
+    check(f"G5/G6: {_name}: the valid options are kept, the bad one is out", _c is not None and all(_c.get(k) == v for k, v in _holds.items()), (_c, _holds))
+    if "K-zz" in str(_file):
+        check(f"E5/G2/G7: {_name}: the key is not in the file straight after the load, and not used", _raw_after_load is not None and "K-zz" not in _raw_after_load and od.custom_key() != "K-zz", _raw_after_load)
+# critic b848307f H2: the command saves only what the validator keeps (idle inf = never stop stays valid); H8: connect and the launcher read the port by the same rule
+for _args in (["--port", "70000"], ["--port", "-5"], ["--idle", "-1"], ["--idle", "nan"], ["--idle-release", "-2"], ["--idle", "soon"]):
+    _refused = False
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            od.on_demand([_M, "--ram", "8", "--status"] + _args)
+    except SystemExit:
+        _refused = True
+    check(f"H2: the command refuses {' '.join(_args)} (the validator would drop it)", _refused)
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.on_demand([_M, "--ram", "8", "--status", "--idle", "inf", "--idle-release", "inf", "--port", "8123"])
+    _c = od.load_choice()
+check("N3: --idle inf is shown as never stopping", "never stops when idle" in _buf.getvalue(), _buf.getvalue())
+check("H2: --idle inf (never stop) is saved and kept on the next load, with no line", _c["idle"] == float("inf") and _c["idle_release"] == float("inf") and _c["port"] == 8123 and od.CHOICE_FILE + " holds " not in _buf.getvalue(), (_c, _buf.getvalue()))
+for _port, _want_url in ((8123, "http://127.0.0.1:8123"), (70000, "http://127.0.0.1:8080"), (8123.5, "http://127.0.0.1:8080"), (float("inf"), "http://127.0.0.1:8080"), ("x", "http://127.0.0.1:8080")):
+    open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, port=_port)))
+    check(f"H8: default_agent_url reads port {_port!r} by the validator's rule", mc.default_agent_url() == _want_url, mc.default_agent_url())
+# critic c8c58615 F1/N5: a 307-digit int idle is stored as a float, so --status and the start line cannot overflow; -0 reads as 0
+for _idle, _want_txt in ((10 ** 307, "never stops when idle"),   # 1e307 min x 60 s overflows to inf seconds: the true line is "never"
+                          (-0.0, "stops after 0 min idle"), (15, "stops after 15 min idle")):
+    open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, idle=_idle)))
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            od.status(_c)
+            _bk = od.Backend(_c, idle_min=_c["idle"])
+            _txt = od.idle_stops(_bk.idle)
+    except BaseException as e:
+        _err = repr(e)
+    check(f"F1/N5: idle {str(_idle)[:12]}: stored as a float, --status and the start line do not raise, no -0", not _err and isinstance(_c["idle"], float) and _want_txt in _buf.getvalue() + _txt and "after -0" not in _buf.getvalue() + _txt, _err or (_buf.getvalue(), _txt))
+# G3: the rewrite fails: the line says so (no false "rewritten now"), the key stays in the file, nothing raises
+od._LOGGED_ONCE.clear()
+open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, args="--api-key K-zz --ram 8")))
+_real_sc = od.save_choice
+def _no_choice_write2(c):
+    raise OSError("read-only")
+od.save_choice = _no_choice_write2
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+finally:
+    od.save_choice = _real_sc
+check("G3: when the rewrite fails the line says the file could not be rewritten and the key stays in it (not 'rewritten now')",
+      "could not be rewritten: it stays in it" in _buf.getvalue() and "rewritten now" not in _buf.getvalue() and "K-zz" in open(od.CHOICE_FILE).read() and "K-zz" not in _buf.getvalue(), _buf.getvalue())
+# G9: a file that cannot be parsed: one line, no traceback
+for _name, _text in (("invalid JSON", "{not json"), ("nested too deep", "[" * 200000)):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+    except BaseException as e:
+        _err = repr(e)
+    check(f"G9: {_name}: no traceback, no choice, one line", not _err and _c is None and "could not be read" in _buf.getvalue(), _err or _buf.getvalue())
+for _name, _text, _want in (("a top level without a model", json.dumps({"args": []}), "does not hold a choice (no model file name): ignored"),
+                            ("a top level with a number as model", json.dumps({"model": 5}), "does not hold a choice (no model file name): ignored"),
+                            ("a top level without a model holding a key", json.dumps({"args": ["--api-key", "K-zz"], "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
+                            ("a top level without a model with a key in another field (H5)", json.dumps({"port": "x --api-key K-zz", "args": []}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
+                            ("a top level without a model with a key in a field name (K1)", json.dumps({"LLAMA_API_KEY": "sk-zz", "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
+                            ("a list at the top", "[1]", "does not hold a choice (not a JSON object): ignored")):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            _raw_top = open(od.CHOICE_FILE).read()
+            od.on_demand(["--status"])
+            od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command replaces the file
+    except BaseException as e:
+        _err = repr(e)
+    check(f"E3/E8: {_name}: no choice, one exact line, no traceback, the recovery command works", not _err and _c is None and (od.CHOICE_FILE + " " + _want) in _buf.getvalue()
+          and od.load_choice()["model"] == _M and "K-zz" not in _raw_top and "sk-zz" not in _raw_top, _err or _buf.getvalue())
+open(od.CHOICE_FILE, "w").write(json.dumps({"model": _M, "args": None, "env": {}, "port": 8123, "idle": 15, "extra": None, "seen": None, "concurrent": None}))
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.load_choice()
+check("E8/G8: null extra, seen, args and concurrent are no junk: no line", _buf.getvalue() == "", _buf.getvalue())
+_a = ["--", "--api-key", "K", "--"]
+od.take_choice_key(_a)
+check("C8: no run of bare -- is left when the key was all that followed", _a == [], _a)
+_a = ["--ram", "8", "--", "--api-key", "T1"]
+od.take_choice_key(_a)
+check("N12: the key was all that followed the --, so no bare -- is left", _a == ["--ram", "8"], _a)
+check("N13: --status hides no launcher-side next option as a key", od.masked_args(["--api-key", "--mtp"]) == ["--api-key", "--mtp"] and od.masked_args(["--api-key", "k", "--", "--api-key", "--x"]) == ["--api-key", "(hidden)", "--", "--api-key", "(hidden)"], od.masked_args(["--api-key", "--mtp"]))
+# TOOLS-1900 F9: the launcher's real parser refuses `--api-key --mtp` (a known option is no value)
+_refused = False
+try:
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc.server_parser().parse_known_args(["m.gguf", "--api-key", "--mtp"])
+except SystemExit:
+    _refused = True
+check("F9: the launcher's argparse refuses `--api-key --mtp`, so what N1 leaves in the args is refused at the dry run", _refused)
 od.on_demand([choice["model"], "--ram", "8", "--status", "--forget-key"])
 check("api-key: --forget-key drops it; the launcher's own key applies again", not os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == KEY)
 
@@ -619,6 +957,54 @@ finally:
     try: os.unlink(od.PID_FILE)
     except OSError: pass
 check("SERVER-836: running_pid() does not trust a PID file whose number is another program (or gone)", (stale is None and live == kid.pid and gone is None) if os.path.isdir("/proc") else live == kid.pid, (stale, live, gone))      # no /proc (Windows): the command line cannot be read, the PID file and the health answer stand as before
+
+# LAUNCHER-1861 (b): a stop waits for the stopped llama-server child (the job object kills it asynchronously when the launcher is terminated), so a start that
+# follows within seconds plans against a card that is really free; no child pid to read: the stop log line as today
+sl = []
+bs = od.Backend(dict(choice), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=lambda m: sl.append(m))
+_real_wpg, _real_rs = mc.wait_pid_gone, mc.ROOM_SETTLE_S
+mc.ROOM_SETTLE_S = 20
+
+
+def _alive_for(n):          # alive for the first n polls, gone after
+    c = [0]
+    def go(pid):
+        c[0] += 1
+        return c[0] <= n
+    return go
+
+
+def _stop_case(child, alive):
+    """Start the fake server, stop it with the faked child pid and alive polls (a fake clock, no real sleep); -> (the stop's log lines, wait_pid_gone calls, the fake clock).
+    The stop runs with WINDOWS faked True: _settle_child waits only on Windows, and these cases must run on Linux CI too. The fake covers only the stop: the
+    start before it (bs.ensure -> _life) still sees the real platform, which alone passes Popen's Windows-only creationflags."""
+    bs.ensure("settle case")
+    del sl[:]
+    clk = [0.0]
+    called = [0]
+    ui.child_pid = lambda pid: child
+    mc.wait_pid_gone = lambda pid, lim, **k: (called.__setitem__(0, called[0] + 1) or
+                                              _real_wpg(pid, lim, alive=alive, clock=lambda: clk[0], sleep=lambda s: clk.__setitem__(0, clk[0] + s)))
+    real_windows = od.WINDOWS
+    od.WINDOWS = True
+    try:
+        bs._stop_locked("settle case")
+    finally:
+        od.WINDOWS = real_windows
+    return list(sl), called[0], clk[0]
+
+
+l1, w1, t1 = _stop_case(4242, _alive_for(6))
+check("LAUNCHER-1861 (b): the stop waits for the llama-server child and the log line says the wait",
+      w1 == 1 and t1 == 1.5 and any(m.startswith("stopped (settle case)") and "; waited 1.5 s for llama-server (pid 4242) to end" in m for m in l1), l1)
+l2, w2, t2 = _stop_case(None, lambda pid: True)
+check("LAUNCHER-1861 (b): no child pid to read: no wait, the stop log line exactly as today",
+      w2 == 0 and t2 == 0.0 and l2 and l2[-1].startswith("stopped (settle case)") and "; waited" not in l2[-1] and not any("still running" in m for m in l2), l2)
+l3, w3, t3 = _stop_case(4242, lambda pid: True)
+check("LAUNCHER-1861 (b): a child that never ends: one line says the next start may plan with less GPU memory",
+      w3 == 1 and any(f"llama-server (pid 4242) was still running {mc.ROOM_SETTLE_S:g} s after the stop; the next start may plan with less GPU memory" in m for m in l3)
+      and any(m.startswith("stopped (settle case)") and "; waited" not in m for m in l3), l3)
+mc.wait_pid_gone, ui.child_pid, mc.ROOM_SETTLE_S = _real_wpg, _real_child_pid, _real_rs
 
 # the PID file is written atomically and private: same `PID PORT START` content as before, 0600 from the first byte, no leftover temp file
 od.write_pid_file(8099)

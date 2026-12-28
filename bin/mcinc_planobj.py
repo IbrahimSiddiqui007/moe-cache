@@ -57,6 +57,9 @@ SERVER_HELP = """\
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
 --no-deep-checkpoints  keep llama-server's own context-checkpoint spacing (at most one per 8192 tokens) instead of up to 32 checkpoints with
            --checkpoint-min-step 0, sized to half the RAM left beside the model ("context checkpoints:" line at start); the same as MOE_CACHE_DEEP_CKPT=0; --exact turns it off too
+--cache-policy lru|classlru  the plugin's RAM expert cache eviction rule (default lru: the least recently used goes). classlru keeps experts used often as well as
+           recently (8 classes; the same as MOE_CACHE_POLICY=classlru MOE_CACHE_CLASSES=8): residency only (bit-identity check pending); opt-in until a paired PC test
+           decides ("RAM expert cache:" line at start). Not with --stock or --exact
 --no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
            the old 1 GiB stays ("context checkpoints:" line at start); the same as MOE_CACHE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a
            memory safety margin (the checkpoints grow inside the same memory limit as the expert cache), not a speed feature
@@ -319,6 +322,14 @@ class Machine:
 
     def gpu_process_text(self): return win_gpu_process_text()       # LAUNCHER-1133
 
+    def dxgi_adapters(self):
+        """ENGINE-1876 (review item 11): the DXGI adapter list (name, LUID, dedicated bytes, software), so the room stage can tell which adapter the card is; [] on failure."""
+        try:
+            import moe_cache_hw
+            return moe_cache_hw.dxgi_adapters() or []
+        except Exception:
+            return []
+
     def free_vram_bytes(self):
         planner_path()
         from gguf_plan import free_vram_bytes
@@ -457,8 +468,8 @@ class LaunchPlan:
                 **({"floor": self.floor} if getattr(self, "floor", None) else {})}
 
 
-def parse_server(argv):
-    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+def server_parser():
+    """The launcher's argument parser (parse_server uses it; on-demand reads its option names to resolve shortened flags the way argparse does)."""
     ap = argparse.ArgumentParser(prog="moe_cache.py server", description="run llama-server with the expert-cache plugin",
                                  epilog=SERVER_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `moe_cache.py pick --apply` chose)")
@@ -483,6 +494,10 @@ def parse_server(argv):
     ap.add_argument("--cpu-only", action="store_true", help="run on the CPU only: --device none and -ngl 0 (also chosen by itself when llama-server lists no GPU)")
     ap.add_argument("--auto-fit", action="store_true")      # MM6: a dense model gets no -ngl 99, so llama.cpp's --fit places the layers; since the dense route (LAUNCHER-732) this is the default for dense models
     ap.add_argument("--cpu-gpu-split", nargs="?", const="auto", default=None, metavar="auto|FRACTION")   # DECODE-917 (patch 0091): the GPU also computes part of the rows of the RAM-held FFN weights (opt-in, CUDA or Vulkan)
+    # ENGINE-1873 P9a: the L3 engine paths, opt-in and not measured (each stays off until its PC A B B A passes, owner E-499). Hidden from the usage text
+    # (argparse.SUPPRESS) so the plan goldens stay byte-identical; docs/reference/configuration.md lists them. --exact refuses them (l3_engine_env).
+    for _f, _d in (("--l3-hot", "l3_hot"), ("--l3-nta", "l3_nta"), ("--l3-pf", "l3_pf"), ("--l3-cat", "l3_cat"), ("--large-pages", "large_pages"), ("--ccd-wa", "ccd_wa")):
+        ap.add_argument(_f, dest=_d, action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--head-cpu", action="store_true")       # LAUNCHER-1067 (opt-in): a dense model that does not fit keeps its output head in host RAM first (MOE_CACHE_HEAD_CPU=1)
     ap.add_argument("--no-head-cpu", action="store_true")    # LAUNCHER-1067: wins over --head-cpu and MOE_CACHE_HEAD_CPU
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
@@ -499,6 +514,7 @@ def parse_server(argv):
     ap.add_argument("--stock", action="store_true")
     ap.add_argument("--no-deep-checkpoints", dest="no_deep_ckpt", action="store_true")     # SERVER-1743: llama-server's own checkpoint spacing
     ap.add_argument("--no-ckpt-reserve", dest="no_ckpt_reserve", action="store_true")      # LAUNCHER-1650: agent mode keeps 1 GiB, not the checkpoints' size
+    ap.add_argument("--cache-policy", dest="cache_policy", choices=["lru", "classlru"], default=None)      # CACHE-1874: the plugin RAM cache's eviction rule (opt-in classlru)
     ap.add_argument("--no-floor", dest="no_floor", action="store_true")      # LAUNCHER-1646: do not hold the plan to plain llama.cpp's own plan
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
@@ -514,6 +530,12 @@ def parse_server(argv):
     ap.add_argument("--print-systemd", action="store_true")  # SERVER-005: print docs/reference/moe-cache-server.service filled with this command line and the memory limits, and exit
     ap.add_argument("--plan-file", metavar="PATH", help=argparse.SUPPRESS)           # write the plan file (every setting, its source and reason) there; a real start writes it to <cache>/plans/port-PORT.json
     ap.add_argument("--plan-json", action="store_true")      # print the launch plan as JSON (argv, environment, reasons, warnings) and exit; nothing is started
+    return ap
+
+
+def parse_server(argv):
+    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+    ap = server_parser()
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])

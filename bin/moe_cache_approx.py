@@ -298,6 +298,8 @@ def run_ppl(perplexity, model, text, base_file, test, env, args, timeout=3600):
     """One llama-perplexity run on the canary text: test=False writes the exact base logits, test=True compares with them. -> output text or None on failure."""
     cmd = [perplexity, "-m", model, "-f", text, "-c", str(CANARY_CTX), "--chunks", "2", "-b", "8", "-ub", "8", "-fa", "on", "--kl-divergence-base", base_file] + args + (["--kl-divergence"] if test else [])
     try:
+        from moe_cache_cwdguard import refuse_cwd_backends
+        refuse_cwd_backends(cmd[0])
         p = subprocess.run(cmd, env=dict(os.environ, **env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None

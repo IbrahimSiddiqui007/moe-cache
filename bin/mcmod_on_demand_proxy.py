@@ -10,7 +10,7 @@ NOT_FOUND_PROBES = ("/api/v1/models", "/api/tags", "/v1/props", "/version")
 CHOICE_FILE = os.path.join(mc.CACHE_DIR, "on-demand.json")
 LOG_FILE = os.path.join(mc.CACHE_DIR, "on-demand.log")       # the launcher's and llama-server's output
 PID_FILE = os.path.join(mc.CACHE_DIR, "on-demand.pid")
-STOP_WORST_S = 60 + (30 if WINDOWS else 0) + 5      # the longest a normal stop holds the server lock: p.wait(60), plus the 30 s usage-profile save on Windows, plus a beat
+STOP_WORST_S = 60 + ((30 + mc.ROOM_SETTLE_S) if WINDOWS else 0) + 5      # the longest a normal stop holds the server lock: p.wait(60), plus on Windows the 30 s usage-profile save and the ROOM_SETTLE_S wait for llama-server to end (LAUNCHER-1861 (b): _settle_child holds the lock while it waits, and it waits only on Windows), plus a beat
 LOAD_STOP_GRACE = 15         # SERVER-836: seconds a stop() during a model load waits after SIGTERM before it kills the launcher (not on macOS)
 CUSTOM_KEY_FILE = os.path.join(mc.CACHE_DIR, "on-demand.key")      # the --api-key given with the default model (mode 0600)
 LISTENER_LOG = os.path.join(mc.CACHE_DIR, "on-demand-listener.log")   # the listener's own lines when it has no console (Windows)
@@ -28,9 +28,176 @@ def log(msg):
 
 def load_choice():
     try:
-        return json.load(open(CHOICE_FILE, encoding="utf-8"))
-    except (OSError, ValueError):
+        c = json.load(open(CHOICE_FILE, encoding="utf-8"))
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError, RecursionError) as e:
+        log_once(f"{CHOICE_FILE} could not be read ({e.__class__.__name__}): ignored; the next save writes a new one")
+        return None
+    return migrate_choice(c)
+
+
+_LOGGED_ONCE = set()
+
+
+def log_once(msg):
+    """One line per process for a message that would repeat at every load (the listener loads the choice at every model start)."""
+    if msg not in _LOGGED_ONCE:
+        _LOGGED_ONCE.add(msg)
+        log(msg)
+
+
+def idle_stops(seconds):
+    """What the model does when idle, as a verb phrase: 'stops after 15 min idle', or 'never stops when idle' for the infinite idle time (--idle inf). -0 reads as 0."""
+    return "never stops when idle" if math.isinf(seconds) else f"stops after {seconds / 60 + 0.0:g} min idle"
+
+
+def _is_port(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535
+
+
+def _is_minutes(v):
+    """Minutes: a number >= 0; infinity means never stop (as in every earlier version). NaN, negatives, bools and an int too big for a float (it would overflow `idle / 60`) are not."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        f = float(v)
+    except OverflowError:
+        return False
+    return f == f and f >= 0
+
+
+def _mentions_key(v):
+    return "--api" in str(v) or "API_KEY" in str(v)
+
+
+def _clean_fields(e, where, problems, risk, converted):
+    """A copy of the choice entry e with each field of the wrong type dropped (the entry needs a string "model": checked by the caller). args = a list of words: a number word is read
+    as its text (a whole number without ".0"), any other word that is not text is dropped alone (and an --api-key left without its value with it), a value that is no list is dropped
+    whole; env = an object of text; seen = an object of objects; port = a whole number 1-65535; idle and idle_release = minutes (>= 0, infinity = never stop); concurrent and peers =
+    true or false. null means unset. Each drop adds a phrase to problems, each number read as text one to converted; when what was dropped mentions an API key, risk gets a mark."""
+    out = dict(e)
+    for k in [k for k in ("args", "env", "seen", "port", "idle", "idle_release", "concurrent", "peers") if k in out]:
+        v = out[k]
+        if v is None:
+            del out[k]
+        elif k == "args":
+            if not isinstance(v, list):
+                problems.append(f"{where}'args' is not a list of words")
+                risk.append(_mentions_key(v))
+                del out[k]
+                continue
+            words = []
+            for i, w in enumerate(v, 1):
+                if isinstance(w, str):
+                    words.append(w)
+                elif isinstance(w, (int, float)) and not isinstance(w, bool) and (isinstance(w, int) or math.isfinite(w)):
+                    converted.append(f"{where}word {i} of 'args'")
+                    words.append(str(int(w)) if isinstance(w, float) and w.is_integer() and abs(w) < 1e15 else str(w))
+                else:
+                    problems.append(f"{where}word {i} of 'args' is not text: dropped")
+                    risk.append(_mentions_key(w))
+                    if words and words[-1].startswith("--api") and "--api-key".startswith(words[-1]):
+                        problems.append(f"{where}the {words.pop()} before it has no value: dropped")
+                        risk.append(True)
+            out[k] = words
+        else:
+            ok, what = {"env": (lambda v: isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items()), "an object of text"),
+                        "seen": (lambda v: isinstance(v, dict) and all(isinstance(b, dict) for b in v.values()), "an object of objects"),
+                        "port": (_is_port, "a port number (1-65535)"), "idle": (_is_minutes, "a number of minutes (0 or more)"),
+                        "idle_release": (_is_minutes, "a number of minutes (0 or more)"),
+                        "concurrent": (lambda v: isinstance(v, bool), "true or false"), "peers": (lambda v: isinstance(v, bool), "true or false")}[k]
+            if not ok(v):
+                problems.append(f"{where}'{k}' is not {what}")
+                risk.append(_mentions_key(v))
+                del out[k]
+            elif k in ("idle", "idle_release"):
+                out[k] = float(v)               # never an int: nothing downstream (idle * 60, idle / 60) can overflow
+    return out
+
+
+def clean_choice(c):
+    """The single validator of the saved choice file: what the listener and every command may use, or None. The file is hand-editable, so every field is checked (see
+    _clean_fields): the choice and each added model need a non-empty string "model", extra is a list. Anything else is dropped (the entry, the field or the word), with ONE line
+    saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start ...). A number among the options is read
+    as text (the line says so). When what was dropped mentions an API key, the key is never used, and the cleaned file is written at once (the line says whether that worked)."""
+    if not isinstance(c, dict) or not isinstance(c.get("model"), str) or not c.get("model"):
+        why = "not a JSON object" if not isinstance(c, dict) else "no model file name"
+        line = f"{CHOICE_FILE} does not hold a choice ({why}): ignored"
+        if _mentions_key(c):
+            kept = {k: v for k, v in c.items() if k not in ("args", "extra") and not _mentions_key((k, v))} if isinstance(c, dict) else {}
+            try:
+                save_choice(kept)
+                line += "; a possible API key in it is not used and was removed from the file"
+            except (OSError, RecursionError, ValueError):
+                line += "; a possible API key in it is not used, but the file could not be rewritten: the key stays in it"
+        log_once(line)
+        return None
+    problems, risk, converted = [], [], []
+    out = _clean_fields(c, "", problems, risk, converted)
+    if "extra" in out:
+        raw = out["extra"]
+        if raw is not None and not isinstance(raw, list):
+            problems.append("'extra' is not a list")
+            risk.append(_mentions_key(raw))
+            raw = []
+        good = []
+        for n, e in enumerate(raw or [], 1):
+            if not isinstance(e, dict) or not isinstance(e.get("model"), str) or not e.get("model"):
+                problems.append(f"entry {n} of 'extra' is not an added model")
+                risk.append(_mentions_key(e))
+                continue
+            good.append(_clean_fields(e, f"entry {n} of 'extra': ", problems, risk, converted))
+        out["extra"] = good
+    if problems or converted:
+        line = ""
+        if problems:
+            line = f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
+        if converted:
+            line += ("; and " if line else f"{CHOICE_FILE} holds ") + "numbers among its options, read as text and written as text when the file is next saved: " + "; ".join(converted)
+        if any(risk):
+            try:
+                save_choice(out)
+                line += " (a possible API key in what was dropped is not used; the file is rewritten now)"
+            except (OSError, RecursionError, ValueError):
+                line += " (a possible API key in what was dropped is not used, but the file could not be rewritten: it stays in it)"
+        log_once(line)
+    return out
+
+
+def migrate_choice(c):
+    """F4: a default choice saved before the key moved to its own file (or with a shortened --api KEY) holds the key in on-demand.json in plain text: move it to the 0600 key
+    file and write the choice without it, once, saying so (never a key value in a line). A different key already in the key file is replaced, and the warning is printed straight
+    after the key file is written (before the choice is): the key in the choice is the one given last, the one the model server was started with. An added model's key is dead
+    data (every backend uses the default's key): it is dropped from the file. When the files cannot be written the key stays where it is, one line says so (once per process), and
+    the next load tries again."""
+    c = clean_choice(c)
+    if c is None:
+        return None
+    try:
+        args = saved_launcher_args(c.get("args") or [])      # shortened flags written out first: --api KEY is a key
+        key = take_choice_key(args)
+        extra, dead = [], False
+        for e in c.get("extra") or []:
+            eargs = saved_launcher_args(e.get("args") or [])
+            dead = bool(take_choice_key(eargs)) or dead
+            extra.append(dict(e, args=eargs))
+        if not key and not dead:
+            return c
+        if key:
+            old = custom_key()
+            save_custom_key(key)
+            if old and old != key:
+                log(f"WARNING: {CUSTOM_KEY_FILE} held a different API key; it is replaced by the key given last, the one the model server was started with")
+        c = dict(c, args=args, **({"extra": extra} if "extra" in c else {}))
+        save_choice(c)
+        if key:
+            log(f"moved the API key saved in {CHOICE_FILE} to {CUSTOM_KEY_FILE}")
+        if dead:
+            log(f"removed the API key of an added model from {CHOICE_FILE} (the default model's key is used for every model)")
+    except (OSError, RecursionError, ValueError) as e:
+        log_once(f"could not rewrite {CHOICE_FILE} or {CUSTOM_KEY_FILE} to take an API key out of the saved options ({e.__class__.__name__}); it stays there and the move is tried again at the next load")
+    return c
 
 
 def private_dir():
@@ -197,16 +364,16 @@ class Backend:
     def __init__(self, choice, launcher=None, idle_min=15.0, start_timeout=900, log=log, release_min=5.0):
         self.c, self.launcher, self.idle, self.start_timeout, self.log = choice, launcher or LAUNCHER, idle_min * 60, start_timeout, log
         self.release, self.released = release_min * 60, False      # N3: earlier idle stage, the cache's RAM goes back but the server stays
-        self.args = list(choice.get("args", []))
+        self.args = saved_launcher_args(choice.get("args", []))      # N2: a choice saved before shortened flags were expanded (--api KEY, --por N) is read as the launcher reads it
         self.share_args, self.llama_args = [], []        # set by Pool.go_concurrent (MM1)
-        self.key = mc.take_api_key_from_args(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
+        self.key = take_choice_key(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
         self.lock = threading.Lock()             # held while starting / stopping
         self.count = threading.Lock()
         self.p, self.port, self.state, self.active, self.last, self.t0 = None, None, "idle", 0, _clock(), 0.0
         self.profile = None
         self.stop_asked = False                  # SERVER-836: set by stop() when it ended a model load
-        self.alias = model_alias(choice["model"], choice.get("args", []))
-        self.ctx = model_ctx(choice.get("args", []))
+        self.alias = model_alias(choice["model"], self.args)      # F3: the expanded args (an old --ct 32768 is --ctx)
+        self.ctx = model_ctx(self.args)
         self.seen = choice.get("seen") or {}     # the real /v1/models and /props answers, kept from the last start
 
     def cmd(self, port):
@@ -243,7 +410,7 @@ class Backend:
         port = free_port()
         self.stop_asked = False
         self.state, self.t0, self.port, self.profile = "starting", _clock(), port, None
-        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; idle stop after {self.idle / 60:g} min)")
+        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; the model {idle_stops(self.idle)})")
         got, ready = {}, threading.Event()
         # Linux sends the parent-death signal when the THREAD that started the child ends: a thread that lives as long as the server starts it
         threading.Thread(target=self._life, args=(port, got, ready), daemon=True).start()
@@ -300,7 +467,7 @@ class Backend:
                         e["seen"] = seen
                         save_choice(c)
                         break
-            except OSError:
+            except (OSError, RecursionError, ValueError):
                 pass
 
     def _life(self, port, got, ready):
@@ -343,19 +510,37 @@ class Backend:
             self.state = "idle"
             self.log(f"the server ended by itself (exit code {rc}); the next request starts it again. Output: {LOG_FILE}")
 
+    def _settle_child(self, kid):
+        """LAUNCHER-1861 (b): after a stop, wait for the stopped llama-server child to end: the Windows job object kills it asynchronously when the launcher is
+        terminated, so the launcher process having ended says nothing about it, and a start that follows within seconds would otherwise count the GPU memory
+        it still holds among the other programs' and plan with far too little room. Windows only: on Linux and macOS pid_alive (os.kill(pid, 0)) answers true
+        for an unreaped zombie, so a non-reaping init (a container, WSL) would make every stop wait the full limit, and there llama-server dies with its
+        launcher (Linux PR_SET_PDEATHSIG) once the launcher has been waited for, so there is nothing left to wait for. -> the text for the stop log line
+        ('' without a wait); a child still alive at the limit gets its own line."""
+        if not kid or not WINDOWS or not (mc.ROOM_SETTLE_S > 0):
+            return ""
+        s = mc.wait_pid_gone(kid, mc.ROOM_SETTLE_S)
+        if s is None:
+            self.log(f"llama-server (pid {kid}) was still running {mc.ROOM_SETTLE_S:g} s after the stop; the next start may plan with less GPU memory")
+            return ""
+        return f"; waited {s:.1f} s for llama-server (pid {kid}) to end" if s > 0.5 else ""
+
     def _stop_locked(self, reason):
         p = self.p
         if p is None or p.poll() is not None:
             self.state = "idle"
             return
+        try:
+            from moe_cache_ui import child_pid       # LAUNCHER-1861 (b): read before the stop, while the launcher still runs (the child is found through its pid)
+            kid = child_pid(p.pid)
+        except Exception:
+            kid = None
         self.state = "stopping"
         if WINDOWS and stopevent.request_stop(p.pid, timeout=45, proc=p):
             pass                                 # LAUNCHER-1765: the launcher stopped itself (save request, server stop, its exit work)
         elif WINDOWS:
             # an older launcher (no stop event) or one that did not end in 45 s: ask for the usage profile, then TerminateProcess as before
             try:
-                from moe_cache_ui import child_pid
-                kid = child_pid(p.pid)
                 if kid and self.profile:
                     mc.win_request_save(kid, self.profile, timeout=30)
             except Exception:
@@ -367,8 +552,9 @@ class Backend:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             p.kill(); p.wait()
+        extra = self._settle_child(kid)          # LAUNCHER-1861 (b): before "idle", so a start that follows at once plans against a card that is really free
         self.state = "idle"
-        self.log(f"stopped ({reason}) after {(_clock() - self.t0) / 60:.1f} min; the memory is free until the next request")
+        self.log(f"stopped ({reason}) after {(_clock() - self.t0) / 60:.1f} min; the memory is free until the next request" + extra)
 
     def stop(self, reason):
         if not self.lock.acquire(timeout=5):
@@ -376,6 +562,11 @@ class Backend:
             p = self.p
             if self.state == "starting" and p is not None and p.poll() is None:      # only a load: a stop already in progress (graceful, may save the usage profile) is left to finish
                 self.stop_asked = True
+                try:
+                    from moe_cache_ui import child_pid       # LAUNCHER-1861 (b): as in _stop_locked, read before the stop, while the launcher still runs
+                    kid = child_pid(p.pid)
+                except Exception:
+                    kid = None
                 try:
                     # SIGTERM first (the launcher passes it on to llama-server, as in the normal stop); SIGKILL only if it is still there after the grace, and never on macOS:
                     # there is no parent-death signal there, so a killed launcher would leave llama-server running (Linux has PR_SET_PDEATHSIG, Windows the job object)
@@ -387,7 +578,7 @@ class Backend:
                             p.kill()
                 except OSError:
                     pass
-                self.log(f"stopped while the model was loading ({reason})")
+                self.log(f"stopped while the model was loading ({reason})" + self._settle_child(kid))
                 return
             # a hung holder must not block the handler thread forever: raise, so the HTTP caller answers 503 and the swap can start again. The wait is the
             # worst case of a normal stop (STOP_WORST_S), so a stop that is merely slow is waited for, not reported as hung
@@ -419,7 +610,7 @@ class Backend:
         pid = ui.child_pid(self.p.pid) if self.running() else None
         if pid and ui.ask_idle_release(pid):
             self.log(f"{self.release / 60:g} min without a request: the expert cache's RAM goes back to the system; the server keeps running "
-                     f"(it stops after {self.idle / 60:g} min)")
+                     f"(the model {idle_stops(self.idle)})")
 
     def models(self):
         return self.seen.get("/v1/models") or {"object": "list", "data": [{"id": self.alias, "object": "model", "created": 0, "owned_by": "moe-cache"}]}

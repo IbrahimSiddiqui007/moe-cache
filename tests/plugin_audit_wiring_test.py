@@ -150,7 +150,9 @@ chk("std::call_once(once," in eg and "fastk3::kind_words(fastk3::kCoreEff)" in e
 sw = pool[pool.index("ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;"):pool.index("if (t.ncol == 1) {")]
 chk("if (t_core_kind == 2 && dotf && dotf == g_iq3_eff.from) {" in sw and "g_iq3_eff.get(dotf, mdotf);" in sw, "ENGINE-1773: an efficiency-core worker swaps only the plugin's IQ3_XXS kernel for its own pick")
 st = pool[pool.index("void start(const std::vector<int> & cpus, int n_workers) {"):pool.index("static const int spin_limit")]
-chk("pinned = sched_setaffinity(0, sizeof(set), &set) == 0;" in st and "pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;" in st
+_ccd = rd("src/mc_ccd.h")      # ENGINE-1873: the pin moved to mcccd::pin_this_thread (Windows CPUs past 64 too)
+_pin = _ccd[_ccd.index("inline bool pin_this_thread(int cpu) {"):]
+chk("const bool pinned = mcccd::pin_this_thread(cpu);" in st and "sched_setaffinity(0, sizeof(set), &set) == 0" in _ccd and "SetThreadGroupAffinity(GetCurrentThread()" in _pin
     and st.index("SwitchToThread();") < st.index("t_core_kind = (int) fastk3::core_kind_now();") and "if (pinned) {\n                    t_core_kind" in st,
     "ENGINE-1773 F2: a worker reads its core type only after its pin succeeded (Windows: after a yield, so it is on that CPU)")
 chk('static_assert(fastk3::kCoreEff == 2' in ex, "ENGINE-1773: the pool's literal 2 is fastk3::kCoreEff")
