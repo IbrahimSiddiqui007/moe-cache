@@ -2770,7 +2770,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     else:
         _af = arch_table_factor(path)          # LAUNCHER-1920 A1: the factor is said in the row, with the load that measured above the table
         note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: {COMPUTE_TABLE_LABEL}"
-             + (f" x{_af:.2f} for this architecture (one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" if _af != 1.0 else "")
+             + (f" x{_af:.2f} for this architecture (forecast: one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" if _af != 1.0 else "")
              + ("" if model_shape(path) in SCALABLE_SHAPES else " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)") + "; "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
@@ -2840,7 +2840,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
             pays_mib = int(floor_block_pays_share() * block // MiB)           # LAUNCHER-1728: a block split into many parts costs more than it gives
             if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
-                if comp_measured:
+                if comp_measured or model_shape(path) not in SCALABLE_SHAPES:
+                    # critic eda63ce8 F1: the table errs high only where our records show it (the Qwen3.6 / Qwen4 35B shapes); elsewhere (glm5-next sat ABOVE it) the
+                    # slack may be real, and on Windows AMD / Intel a block into memory that is not there spills rather than fails: the old block-off stays
                     floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
                     block_cap = 0
                     why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
@@ -2851,12 +2853,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     # LAUNCHER-1920 B (rule 8, the first start): the compute buffer here is our table's forecast, not a row measured on this machine, and it errs high
                     # (the laptop smoke of PLUGIN-1869: the table gave 990 MiB at 8k where the real load took 395), so the slack this plan leaves for the block is
                     # understated: the block is not switched off for lack of room. It stays on, capped at its planned room; the plugin checks the free GPU memory before
-                    # each block and runs it on the CPU when there is not enough (src/mc_backend.inl, the PLUGIN-1454 catch).
+                    # each block and runs it on the CPU when there is not enough (src/mc_backend.inl, the PLUGIN-1454 catch). Only for the shapes whose table errs high in
+                    # our records (SCALABLE_SHAPES; critic eda63ce8 F1). A forecast: not measured on a first start (PC check booked on LAUNCHER-1920).
                     block_cap = max(64, int(block // MiB))
                     floor_block_forecast = True          # the launcher prints it at start (bin/mcinc_stages3.py floor_block_off_stage): a change to what the user gets is said
                     why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, "
-                               f"not measured on this machine, so the long-prompt GPU block stays on, capped at {block_cap} MiB: the plugin checks the free GPU memory "
-                               f"before each block and runs it on the CPU when there is not enough")
+                               f"not measured on this machine (for this model's shape it errs high in our records), so the long-prompt GPU block stays on, capped at {block_cap} MiB: "
+                               f"the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough (a forecast, not measured)")
             else:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")

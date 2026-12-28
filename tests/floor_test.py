@@ -446,7 +446,8 @@ def main():
               and fl["block_cap_mib"] == _blk["value"],
               f"fresh machine (no recorded load): the floor keeps llama.cpp's 26 CPU expert layers (14 GPU), the block stays ON, capped at its planned room "
               f"(cap {fl['block_cap_mib']} = the block's {_blk['value']} MiB room, slack {fl['floor_block_mib']} MiB, block off {fl['floor_block_off']})")
-        check(any(w.startswith("never-slower floor: kept 14 GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, not measured on this machine, "
+        check(any(w.startswith("never-slower floor: kept 14 GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, not measured on this machine "
+                              "(for this model's shape it errs high in our records), "
                               f"so the long-prompt GPU block stays on, capped at {fl['block_cap_mib']} MiB: the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough")
                   for w in fl["why"]),
               "fresh machine: one why line says the compute buffer is the table's, not measured on this machine, and the block stays on capped")
@@ -455,6 +456,15 @@ def main():
               and any(f"the {fm['floor_block_mib']} MiB left is under the plugin's {gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" in w for w in fm["why"]),
               f"the same inputs with a measured gpu_compute_mib row: the old behaviour, the block off ({fm['n_cpu_moe']} CPU layers, block off {fm['floor_block_off']}, "
               f"cap {fm['block_cap_mib']}, slack {fm['floor_block_mib']} MiB)")
+        # critic eda63ce8 F1: B only where the table errs high in our records (SCALABLE_SHAPES); a model of another shape keeps the old block-off on a first start too
+        _ms = gguf_plan.model_shape
+        gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)
+        try:
+            fo = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26)
+        finally:
+            gguf_plan.model_shape = _ms
+        check(fo["floor_block_off"] and fo["block_cap_mib"] == 0 and not fo.get("floor_block_forecast"),
+              f"fresh machine, a shape whose table is not known to err high: the old rule, the block off (block off {fo['floor_block_off']}, cap {fo['block_cap_mib']})")
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): the plugin keeps the block's layers; its off flag and your MOE_CACHE_GPU_MIN_TOKENS=0 give the old rule (critic plan review F7)
         def fix1(env):
             def c(e=env):
