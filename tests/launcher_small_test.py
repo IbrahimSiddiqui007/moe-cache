@@ -9,6 +9,7 @@ TMP = tempfile.mkdtemp(prefix="moe-small-test-")
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 
 fails = []
 def check(ok, what):
