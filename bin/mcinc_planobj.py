@@ -319,6 +319,14 @@ class Machine:
 
     def gpu_process_text(self): return win_gpu_process_text()       # LAUNCHER-1133
 
+    def dxgi_adapters(self):
+        """ENGINE-1876 (review item 11): the DXGI adapter list (name, LUID, dedicated bytes, software), so the room stage can tell which adapter the card is; [] on failure."""
+        try:
+            import moe_cache_hw
+            return moe_cache_hw.dxgi_adapters() or []
+        except Exception:
+            return []
+
     def free_vram_bytes(self):
         planner_path()
         from gguf_plan import free_vram_bytes
