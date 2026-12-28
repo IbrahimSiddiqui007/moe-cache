@@ -247,7 +247,7 @@ def on_demand(argv):
             if alias == model_alias(c["model"], c.get("args", [])):
                 raise SystemExit(f"{alias} is already the default model (give the second one another file or -- --alias NAME)")
             c["extra"] = [e for e in c.get("extra") or [] if model_alias(e["model"], e.get("args", [])) != alias] + [{"model": model, "args": args, "env": env}]
-            c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v})
+            c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v is not None})
             if a.idle_release is not None:
                 c["idle_release"] = a.idle_release
             save_choice(c)
@@ -263,7 +263,7 @@ def on_demand(argv):
                     os.unlink(CUSTOM_KEY_FILE)       # SERVER-624: only when asked; a new start without --api-key keeps the earlier custom key
                 except OSError:
                     pass
-            c = {"model": model, "args": args, "env": env, "port": a.port or old.get("port", 8080), "idle": a.idle or old.get("idle", 15),
+            c = {"model": model, "args": args, "env": env, "port": a.port or old.get("port", 8080), "idle": old.get("idle", 15) if a.idle is None else a.idle,
                  "idle_release": old.get("idle_release", 5) if a.idle_release is None else a.idle_release}
             save_choice(c)
             say(f"on-demand: remembered {os.path.basename(model)} with {' '.join(args) or 'the default options'} ({CHOICE_FILE})"
@@ -277,8 +277,8 @@ def on_demand(argv):
         from moe_cache_pick import pick_missing
         raise SystemExit("no model chosen yet: moe_cache.py on-demand MODEL.gguf [launcher options] (" +
                          (pick_missing() or "or let moe_cache.py pick choose one") + ")")
-    elif a.port or a.idle or a.idle_release is not None:
-        c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v})
+    elif a.port or a.idle is not None or a.idle_release is not None:
+        c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v is not None})
         if a.idle_release is not None:
             c["idle_release"] = a.idle_release
         save_choice(c)

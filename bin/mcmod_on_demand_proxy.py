@@ -455,9 +455,11 @@ class Backend:
             st, body = mc.http(f"http://127.0.0.1:{port}{path}", api_key=self.key, timeout=5)
             if st == 200:
                 try:
-                    seen[path] = json.loads(body)
+                    v = json.loads(body)
                 except ValueError:
-                    pass
+                    continue
+                if isinstance(v, dict):              # TOOLS-1912 (N4): the next load drops anything but an object, so a list or a number is not kept
+                    seen[path] = v
         if seen and seen != self.seen:
             self.seen = self.c["seen"] = seen
             try:

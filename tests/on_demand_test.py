@@ -825,6 +825,47 @@ r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choic
 check("--remember-only: returns 0 at once, says it remembered the model", r.returncode == 0 and "remembered" in r.stdout and time.monotonic() - t0 < 20, (r.returncode, r.stdout[-200:], r.stderr[-200:]))
 check("--remember-only: no listener was left on the port", not mc.port_busy(PORT))
 check("--remember-only: the port is remembered", (od.load_choice() or {}).get("port") == PORT, od.load_choice())
+_keep_file = open(od.CHOICE_FILE, encoding="utf-8").read()      # the TOOLS-1912 block changes the saved choice; the tests after it get it back
+# TOOLS-1912: --idle 0 is kept (it used to be read as "not given"), by the command that remembers and by the one that changes a saved choice
+r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT), "--idle", "0", "--remember-only"],
+                   capture_output=True, text=True, timeout=60, env=dict(os.environ, LLAMA_SERVER=sys.executable))
+_c = od.load_choice() or {}
+check("TOOLS-1912: --idle 0 with a model is saved as 0, not as 15", r.returncode == 0 and _c.get("idle") == 0, (r.returncode, r.stderr[-200:], _c))
+r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT), "--remember-only"],
+                   capture_output=True, text=True, timeout=60, env=dict(os.environ, LLAMA_SERVER=sys.executable))
+check("TOOLS-1912: a later start without --idle keeps the saved 0", (od.load_choice() or {}).get("idle") == 0, od.load_choice())
+r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--status", "--idle", "7"], capture_output=True, text=True, timeout=60)
+check("TOOLS-1912: --status --idle 7 changes the saved choice", (od.load_choice() or {}).get("idle") == 7, (r.stderr[-200:], od.load_choice()))
+r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--status", "--idle", "0"], capture_output=True, text=True, timeout=60)
+check("TOOLS-1912: --status --idle 0 changes the saved choice to 0", (od.load_choice() or {}).get("idle") == 0, (r.stderr[-200:], od.load_choice()))
+# TOOLS-1912 (N4, N7): the listener keeps only an object as what the model server answered, and a failing save does not stop it
+_real_http, _real_save = mc.http, od.save_choice
+open(od.CHOICE_FILE, "w").write(json.dumps(dict(choice, port=PORT, idle=15)))      # the entry _remember looks for (same model and args)
+_calls = []
+_bk = od.Backend(dict(choice), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=lambda m: None)
+mc.http = lambda url, *a, **k: (200, "[1, 2]" if url.endswith("/v1/models") else '{"default_generation_settings": {"n_ctx": 4096}}')
+try:
+    _bk.seen = {}
+    _bk._remember(9)
+    check("TOOLS-1912 N4: a list answer is not kept, an object answer is", list(_bk.seen) == ["/props"], _bk.seen)
+    for _exc in (RecursionError, ValueError, OSError):
+        _bk.seen = {}
+        def _boom(c, _exc=_exc):
+            _calls.append(_exc)
+            raise _exc("x")
+        od.save_choice = _boom
+        _err = ""
+        try:
+            _bk._remember(9)
+        except BaseException as e:
+            _err = repr(e)
+        check(f"TOOLS-1912 N7: a save that raises {_exc.__name__} does not stop the listener", not _err and "/props" in _bk.seen and _calls[-1:] == [_exc], (_err, _bk.seen, _calls))
+finally:
+    mc.http, od.save_choice = _real_http, _real_save
+# TOOLS-1912 (N5): a file without a model is no choice, so the agents' URL stays at 8080 like the listener's
+open(od.CHOICE_FILE, "w").write(json.dumps({"port": 8123}))
+check("TOOLS-1912 N5: default_agent_url ignores the port of a file with no model", mc.default_agent_url() == "http://127.0.0.1:8080", mc.default_agent_url())
+open(od.CHOICE_FILE, "w").write(_keep_file)
 r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--remember-only"], capture_output=True, text=True, timeout=60)
 check("--remember-only without a model is refused", r.returncode != 0 and "needs the model" in (r.stderr + r.stdout), (r.stderr + r.stdout)[-200:])
 
