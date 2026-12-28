@@ -78,12 +78,30 @@ def absolute_llama_server(args, found):
 
 
 def expand_launcher_flags(args):
-    """args with each shortened launcher flag (--api, --por, --plan-j, --llama) written out in full, as the launcher's own parser (argparse) reads it; a flag it would refuse as ambiguous is left as typed (the dry run refuses it)."""
+    """args (up to a `--`) with each shortened launcher flag (--api, --por, --plan-j, --llama) written out in full, as the launcher's own parser (argparse) reads it; a flag it would refuse as ambiguous is left as typed (the dry run refuses it)."""
     options = mc.server_parser()._option_string_actions
     out = []
-    for t in args:
+    for i, t in enumerate(args):
+        if t == "--":
+            return out + list(args[i:])         # what follows is llama-server's own: not the launcher's to read
         name, eq, val = t.partition("=")
         out.append(mc._resolve_opt(name, options) + eq + val if t.startswith("--") else t)
+    return out
+
+
+def saved_launcher_args(args):
+    """The options of a saved choice as the backend runs them: shortened flags written out (expand_launcher_flags) and the options the listener sets itself (OWN) dropped: a
+    choice saved before on-demand read shortened flags can hold `--por 9000`, which the launcher would read as --port and which beats the listener's own --port (N2)."""
+    out, i = [], 0
+    args = expand_launcher_flags(args)
+    stop = args.index("--") if "--" in args else len(args)
+    while i < len(args):
+        t = args[i]
+        if i < stop and t.split("=", 1)[0] in OWN:
+            i += 2 if t == "--port" and i + 1 < stop else 1      # --port takes a value; the others are switches
+            continue
+        out.append(t)
+        i += 1
     return out
 
 

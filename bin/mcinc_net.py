@@ -541,7 +541,7 @@ def take_api_key_from_args(extra):
     i = 0
     while i < len(extra):
         x = extra[i]
-        if x == "--api-key" and i + 1 < len(extra):
+        if x == "--api-key" and i + 1 < len(extra) and not extra[i + 1].startswith("--"):      # N1: a word that starts with -- is the next option, not a key: left for the launcher's dry run to refuse
             key = extra[i + 1]
             del extra[i:i + 2]
         elif x.startswith("--api-key="):

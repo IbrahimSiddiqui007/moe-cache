@@ -197,7 +197,7 @@ class Backend:
     def __init__(self, choice, launcher=None, idle_min=15.0, start_timeout=900, log=log, release_min=5.0):
         self.c, self.launcher, self.idle, self.start_timeout, self.log = choice, launcher or LAUNCHER, idle_min * 60, start_timeout, log
         self.release, self.released = release_min * 60, False      # N3: earlier idle stage, the cache's RAM goes back but the server stays
-        self.args = list(choice.get("args", []))
+        self.args = saved_launcher_args(choice.get("args", []))      # N2: a choice saved before shortened flags were expanded (--api KEY, --por N) is read as the launcher reads it
         self.share_args, self.llama_args = [], []        # set by Pool.go_concurrent (MM1)
         self.key = mc.take_api_key_from_args(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
         self.lock = threading.Lock()             # held while starting / stopping
