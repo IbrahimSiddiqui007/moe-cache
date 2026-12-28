@@ -1301,6 +1301,12 @@ real_ml, gguf_plan.mtp_layers = gguf_plan.mtp_layers, (lambda path: (1, 1) if "G
 ui._MTP_SERVER.update({"ls-new": True, "ls-old": False})
 _dense_real = ui.mc.is_dense_model
 check(_dense_real(small["path"]) is True, "the synthetic test model is dense (header: no expert layers)")
+# DECODE-1860 (2026-12-28): the row mtp is off (wrong-output guard): Auto is off, and the line says why and how to turn it on
+import moe_cache_approx as _ax_mtp
+_r = ui.mtp_reason(small["path"], None, False, "ls-new")
+check(_r.startswith("MTP off") and "--mtp turns it on" in _r and "held since 2026-12-28" in _r, f"MTP: Auto with the row off: off, says why and how to turn it on ({_r[:120]})")
+check(ui.mtp_reason(small["path"], True, False, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: On (--mtp) with the row off: on")
+_ax_mtp.token_mode("mtp")["status"] = "kept"      # the checks below keep the default-on path tested for when the gate passes (this process only)
 # LAUNCHER-1641 (was LAUNCHER-1133's hard off): a dense model is on by default like a MoE model; the line says the per-machine forecast after the GPU plan decides
 _r = ui.mtp_reason(small["path"], None, True, "ls-new")
 check(_r.startswith("MTP on: by default") and "per-machine rule" in _r and "--no-mtp turns it off" in _r, f"MTP: dense model, agent mode: on by default, the rule decides after the plan ({_r[:80]})")
@@ -1327,6 +1333,7 @@ p = ui.plan_model(small["path"], ram="1", agent=True, mtp=True, ls="ls-new")
 check(any(r.startswith("MTP on:") for r in p["reasons"]), "MTP: with On, the plan's Why list has the on line")
 ui.mc.is_dense_model = _dense_real
 gguf_plan.mtp_layers = real_ml
+_ax_mtp.token_mode("mtp")["status"] = "lost"
 check(not any(x in ui.server_args(dict(base, engine="auto")) for x in ("--stock", "--always-plugin")), "server args: Auto adds nothing")
 check(not ui.mc.decide(small["path"], f"{(sz + ui.mc.STOCK_HEADROOM - 1) / 1e9}")[0], "decide(): model + 1.5 GB headroom must fit")
 
