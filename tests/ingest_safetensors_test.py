@@ -8,6 +8,8 @@ import contextlib, io, json, os, shutil, struct, subprocess, sys, tempfile, hash
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_ingest as ing  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher and the split modules as one text each; CLEANUP-1709)
 # LAUNCHER-1858: the files below are made a moment before they are hashed, so by the real clock none would be remembered (racy). The other checks run
 # on a clock 10 s ahead (every file looks settled); the racy checks set the real clock back
 REAL_NOW = ing.now_ns_fn
@@ -174,7 +176,7 @@ check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=Non
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
 check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "Q3_K_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
-check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
+check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in launcher_src.read_module_src("moe_cache_ingest").split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
 check(ing.pick_quant(125e9)[0] == "Q3_K_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is Q3_K_S, and the line says why")
 check(ing.pick_quant(500e9)[0] == "Q2_K" and "WARNING" in ing.pick_quant(500e9)[1] and "poor answers" in ing.pick_quant(500e9)[1] and "--imatrix build" in ing.pick_quant(500e9)[1], "quant: the 2-bit tier says plainly that a file made without a matrix may give poor answers and points to a matrix")
@@ -566,8 +568,6 @@ ing.llama_dirs, shutil.which = real_dirs, real_which
 os.environ.update(saved)
 
 # K: the hook runs before the UI branch; L: the native path names the converter
-sys.path.insert(0, os.path.join(HERE, "tests"))
-import launcher_src  # noqa: E402  (the launcher as one text)
 src_ = launcher_src.read_launcher_src()
 check(src_.index("moe_cache_ingest.rewrite_argv") < src_.index('["server"] and "--ui" in sys.argv'), "server --ui DIR: the ingest hook runs before the UI branch")
 empty_conv = os.path.join(tmp, "empty_convert.py")
@@ -975,7 +975,7 @@ cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
 check("gets `--nextn`" not in row and "kept at q4_k" in row, "Q2: the CHANGELOG says what is done for NextN layers")
 check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
-src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
+src_ = launcher_src.read_module_src("moe_cache_ingest")
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")
 
 # Codex review cfc5c2fa #5: the matrix the quantizer is given is part of the cache key, hidden or upper case; replacing it alone is a cache miss

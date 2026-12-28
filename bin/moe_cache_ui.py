@@ -2131,8 +2131,7 @@ def audit_need(model_size, model_path=None, ctx=None):
         return None
     old = int(model_size * 1.10 + 1.5 * GIB)
     try:
-        if os.path.join(HERE, "planner") not in sys.path:
-            mc.planner_path()
+        mc.planner_path()      # planner/ FIRST on sys.path (LAUNCHER-1903)
         import gguf_plan as gp
         c = max(512, int(ctx or 8192))
         kv = gp.kv_bytes(model_path, c, kv_q8=False)
