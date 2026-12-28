@@ -160,9 +160,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for opts_, what in ((["--head-cpu"], "--head-cpu"), ([], "default")):
         rs = lp.run_case("linux", ["--vram", "2.2", "--ram", "24", "--ctx", "8192"] + opts_, [], hyb, tmp)      # 2.68 GiB needed even without the head: it cannot close the gap
         c_ = cmdline(rs)
-        check("output\\.weight$=CPU" not in c_ and " -ngl " not in c_ and " -fitt " in c_ and "llama.cpp's --fit places the layers by free GPU memory" in rs["stdout"]
-              and "stays where llama.cpp's --fit puts it: even with the head in host RAM" in rs["stdout"] and "output head in host RAM (" not in rs["stdout"],
-              f"LAUNCHER-1916, --fit branch, short by more than the head ({what}): no head rule (it would turn --fit off and spill), --fit runs, one line says why")
+        parts = [("no head rule", "output\\.weight$=CPU" not in c_), ("no -ngl", " -ngl " not in c_), ("--fit-target", " -fitt " in c_),
+                 ("--fit line", "llama.cpp's --fit places the layers by free GPU memory" in rs["stdout"]),
+                 ("why line", "stays where llama.cpp's --fit puts it: even with the head in host RAM" in rs["stdout"]), ("no head-moved line", "output head in host RAM (" not in rs["stdout"])]
+        bad = [n for n, ok in parts if not ok]
+        lines_ = [l for l in rs["stdout"].splitlines() if "head" in l or "--fit" in l or "dense model" in l]
+        check(not bad, f"LAUNCHER-1916, --fit branch, short by more than the head ({what}): no head rule (it would turn --fit off and spill), --fit runs, one line says why"
+              + (f" [failed: {bad}; command: {c_[-300:]}; lines: {lines_}]" if bad else ""))
     ru = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], ["-ot", "blk\\.3\\.ffn_up\\.weight=CPU"], hyb, tmp)
     check("output\\.weight$=CPU" not in cmdline(ru) and "your -ot after -- turns llama.cpp's --fit off" in ru["stdout"] and "llama.cpp's --fit places the layers by free GPU memory" not in ru["stdout"],
           "LAUNCHER-1916: your own -ot on the --fit branch: no head rule of ours, and one line says your -ot turns --fit off (never 'llama.cpp's --fit places the layers')")
