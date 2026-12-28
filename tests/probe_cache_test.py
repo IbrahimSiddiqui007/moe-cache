@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-probe-test-")
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 
 mc.CACHE_DIR = os.path.join(TMP, "cache")
 # critic fda6e34e L5: hermetic. The launcher reads llama-server's config.ini, the HF cache and the LLAMA_ARG_* variables: none of the real ones may reach this test, on Linux or on Windows

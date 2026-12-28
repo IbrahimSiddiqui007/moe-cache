@@ -174,6 +174,7 @@ def fake_machine(m, tmp):
     mc.list_devices = lambda ls, ttl=60.0: m["listing"]
     mc.list_devices_env = lambda ls, env: m["raw_env"](env) if "raw_env" in m else (1, "")      # LAUNCHER-1501: the raw Vulkan order (no machine has one unless a test sets it)
     mc.nvidia_reports = lambda: m["nvidia"]
+    mc.nvidia_driver_present = lambda: m.get("nvidia_driver", False)      # ENGINE-1863: the goldens do not depend on this machine's driver (no exit library on LD_PRELOAD)
     mc.ls_found_line = lambda ls: None
     mc.ls_looked = lambda: "(fake)"
     mc.ls_api = lambda ls: "3"
@@ -255,6 +256,7 @@ class FakeMachine(mc.Machine):
     def mem_for_server(self, ram_gb): return float(ram_gb) * 1e9 if ram_gb else self.avail
     def list_devices(self, ls): return f"Available devices:\n  CUDA0: Fake GPU ({self.vram_mib} MiB, {self.free_mib} MiB free)\n"
     def nvidia_reports(self): return True
+    def nvidia_driver(self): return False                  # ENGINE-1863: fixed (no exit library); exit_preload_plan_test turns it on
     def pick_lib(self, ls): return os.path.join(self.tmp, "libggml-moe-cache.so")
     def lib_has_block_cap(self, lib): return True
     def ls_found_line(self, ls): return None
@@ -395,6 +397,44 @@ def lib_env_test(model):
                 os.environ.pop("MOE_CACHE_LIB", None)
             else:
                 os.environ["MOE_CACHE_LIB"] = saved[4]
+    return bad
+
+
+def exit_preload_plan_test(model):
+    """ENGINE-1863 round 3: the plan's LD_PRELOAD with the NVIDIA driver present (the exit library after the plugin) and absent (the plugin alone),
+    from the Machine's fixed answer, not from this computer."""
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in ("llama-server", "libggml-moe-cache.so", "libmoe-cache-exit.so"):
+            open(os.path.join(tmp, f), "w").close()
+        saved = (mc.CACHE_DIR, mc.KEY_FILE, mc.default_llama_server, mc.WINDOWS, os.environ.get("LD_PRELOAD"), os.environ.get("MOE_CACHE_FAST_EXIT"))
+        mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key")
+        mc.WINDOWS = False
+        mc.default_llama_server = lambda refresh=False: os.path.join(tmp, "llama-server")
+        os.environ.pop("LD_PRELOAD", None); os.environ.pop("MOE_CACHE_FAST_EXIT", None)
+        plug, ex = os.path.join(tmp, "libggml-moe-cache.so"), os.path.join(tmp, "libmoe-cache-exit.so")
+
+        def preload(driver, *flags):
+            class M(FakeMachine):
+                def nvidia_driver(self): return driver
+            a, extra, argv = mc.parse_server([model, "--llama-server", os.path.join(tmp, "llama-server"), "--ram", "12", "--no-pin", "--always-plugin", "--plan-json", *flags])
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return dict(mc.launch_plan(a, extra, argv, machine=M(tmp), quiet=True).env).get("LD_PRELOAD")
+        try:
+            for name, driver, flags, want in (("NVIDIA driver present: the exit library after the plugin", True, (), plug + ":" + ex),
+                                              ("NVIDIA driver absent: the plugin alone", False, (), plug),
+                                              ("NVIDIA driver present, --exact: the plugin alone", True, ("--exact",), plug)):
+                got = preload(driver, *flags)
+                ok = got == want
+                print("  " + ("ok  " if ok else "FAIL") + f" LD_PRELOAD, {name} ({got})")
+                bad += not ok
+        finally:
+            mc.CACHE_DIR, mc.KEY_FILE, mc.default_llama_server, mc.WINDOWS = saved[:4]
+            for k, v in (("LD_PRELOAD", saved[4]), ("MOE_CACHE_FAST_EXIT", saved[5])):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
     return bad
 
 
@@ -624,7 +664,7 @@ def main():
             for cname, opts, extra in CASES:
                 results[f"{mname}/{cname}"] = run_case(mname, opts, extra, model, tmp)
     fp = fingerprint(model)
-    inj_bad = injection_test(model) + vk_pin_test(model) + lib_env_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model)
+    inj_bad = injection_test(model) + vk_pin_test(model) + lib_env_test(model) + exit_preload_plan_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model)
     # --plan-json is the same plan as --dry-run: the lines the page shows (dry_run_lines) are the dry run's lines in the same order, nothing else is printed
     consistent_bad = 0
     with tempfile.TemporaryDirectory() as tmp:
