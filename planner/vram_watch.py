@@ -54,7 +54,8 @@ class Pinned:
 
     def set_llama(self, host_lines, any_buffer):
         """At ready: the sum of the _Host buffer lines; 0 when other buffer sizes were printed but none pinned; None (not known) when no buffer size was printed."""
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        _p = os.path.dirname(os.path.abspath(__file__))
+        sys.path[:] = [_p] + [_e for _e in sys.path if _e != _p]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
         import load_record as lr
         tot = 0.0; got = False
         for ln in host_lines or []:
@@ -273,7 +274,7 @@ class PdhSampler:
         self.pid, self.luid = pid, luid
         if counters is None:
             b = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
-            sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+            sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
             import moe_cache_hw
             counters = moe_cache_hw._WinCounters(counter_paths(pid))
         self.c = counters
@@ -301,7 +302,7 @@ def demand_spill(ev, others_now, room, cache_dir):
     line. The record keeps the demand the load asked for, not the whole moved figure as its ask. True when a record was written."""
     try:
         p = os.path.dirname(os.path.abspath(__file__))
-        sys.path[:] = [p] + [_e for _e in sys.path if _e != p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+        sys.path[:] = [p] + [_e for _e in sys.path if _e != p]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
         import real_room as rr
         if not rr.enabled() or not room or (ev or {}).get("kind") != "spill":
             return False

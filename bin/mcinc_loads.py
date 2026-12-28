@@ -208,7 +208,7 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4, spec_gib_pe
         dev = REAL_ROOM.get("device")
         if not dev:
             return None
-        sys.path.insert(0, os.path.join(HERE, "planner"))
+        path_first(os.path.join(HERE, "planner"))      # LAUNCHER-1906
         from real_room import measure_load, measured_need_gib, enabled
         if not enabled():
             return None
