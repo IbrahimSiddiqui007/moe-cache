@@ -19,7 +19,7 @@ void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
         c->tmpls.clear();
         ggml_backend_synchronize(c->gpu);
         ggml_gallocr_free(c->galloc);
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
         c->blocks_ran = false;
     } catch (...) {
         c->blocks_ran = false;

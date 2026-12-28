@@ -3,6 +3,20 @@
 
 namespace {
 
+// PLUGIN-1869: the buffer type of the plugin's own GPU block graphs: VRAM only where the backend offers it (patch 0131), else the default
+static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev) {
+    if (!S().gpu_device_local || !dev) {
+        return nullptr;
+    }
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    auto fn = reg ? (ggml_backend_buffer_type_t (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_local_buffer_type") : nullptr;
+    return fn ? fn(dev) : nullptr;
+}
+static ggml_backend_buffer_type_t block_buft(ggml_backend_t gpu) {
+    auto b = block_buft_for_dev(gpu ? ggml_backend_get_device(gpu) : nullptr);
+    return b ? b : ggml_backend_get_default_buffer_type(gpu);
+}
+
 // ---- backend ----
 
 // The CPU backend is reached through the registry only, so this works with builds that load their backends as separate libraries.
@@ -117,6 +131,8 @@ struct moe_cache_backend_ctx {
     unsigned           abort_sent_gpu = ~0u;
     uint64_t           gpu_retry_at = 0;     // a GPU allocation failed: long-prompt blocks stay on the CPU until this many graphs have run
     int                gpu_alloc_fails = 0;
+    size_t             block_buf_said = 0;          // PLUGIN-1869: the block buffer size the last placement line named (a new line when it grows or moves)
+    ggml_backend_buffer_t block_buf_said_buf = nullptr;
     ggml_gallocr_t     galloc_in_alloc = nullptr;   // PLUGIN-1404: the allocator ggml_gallocr_alloc_graph is running on; still set after a throw out of it (the card guard may have swapped the cards by then)
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
@@ -201,6 +217,38 @@ struct moe_cache_backend_ctx {
     std::unordered_map<int, hb_pg_t> hpg;    // by layer
 };
 
+// PLUGIN-1869: where the block buffer really landed, one line at the default log level per allocation or growth. The spill watch
+// (planner/vram_watch.py, codexfix-1 / LAUNCHER-1744) reads exactly this text: keep it. device_local = DEVICE_LOCAL without HOST_VISIBLE,
+// host_visible = DEVICE_LOCAL|HOST_VISIBLE (ReBAR), host = no DEVICE_LOCAL bit, unknown = the backend cannot say (no patch 0131, not Vulkan).
+static const char * block_placement_word(ggml_backend_buffer_t buf) {
+    ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    auto fn = reg ? (bool (*)(ggml_backend_buffer_t, uint32_t *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_memory_flags") : nullptr;
+    uint32_t f = 0;
+    if (!fn || !fn(buf, &f)) {
+        return "unknown";
+    }
+    const uint32_t DEVICE_LOCAL = 0x1, HOST_VISIBLE = 0x2;     // VkMemoryPropertyFlagBits
+    return !(f & DEVICE_LOCAL) ? "host" : (f & HOST_VISIBLE) ? "host_visible" : "device_local";
+}
+static void say_block_placement(moe_cache_backend_ctx * c, ggml_cgraph * g) {
+    ggml_backend_buffer_t buf = nullptr;
+    for (int i = 0; i < ggml_graph_n_nodes(g) && !buf; i++) {
+        ggml_tensor * t = ggml_graph_node(g, i);
+        if (t && !t->view_src && t->buffer) {
+            buf = t->buffer;
+        }
+    }
+    const size_t sz = c->galloc ? ggml_gallocr_get_buffer_size(c->galloc, 0) : 0;
+    if (!buf || sz == 0 || (sz == c->block_buf_said && buf == c->block_buf_said_buf)) {
+        return;
+    }
+    c->block_buf_said = sz;
+    c->block_buf_said_buf = buf;
+    fprintf(stderr, "moe-cache: GPU block buffer: %.1f MiB in %s memory (%s)\n", sz / 1048576.0, block_placement_word(buf),
+            ggml_backend_buft_name(ggml_backend_buffer_get_type(buf)));
+}
+
 // PLUGIN-1404: ggml_gallocr_alloc_graph frees the old buffer before it allocates the bigger one; a throw from the allocation (Vulkan) leaves a dangling pointer
 // inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
 // else keeps its allocator and its buffer).
@@ -208,12 +256,15 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     c->galloc_in_alloc = c->galloc;
     const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
     c->galloc_in_alloc = nullptr;
+    if (ok) {
+        say_block_placement(c, g);
+    }
     if (!ok) {              // PLUGIN-1454: false = the growth failed after the old buffer was freed (ordinary Vulkan out-of-memory): see mc_galloc.h
         try {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
-        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
+        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;
 }
@@ -858,7 +909,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             c->seg_why = "the GPU backend could not be started";
             return false;
         }
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
     }
     // Worst case from the real node count: every node plus every source of every node is a tensor of its own (a view or a clone). The graph
     // is built with exactly that size (ggml_new_graph_custom), so the pool never depends on what ggml_new_graph's default size costs in the
@@ -996,7 +1047,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         ggml_backend_synchronize(c->gpu);
         mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
         ggml_gallocr_free(c->galloc);
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
         given_back = held;
         held = 0;
         ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
@@ -1027,7 +1078,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (!c->gpu) {
             c->gpu = ggml_backend_dev_init(s.gpu_dev2, nullptr);
             if (c->gpu) {
-                c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+                c->galloc = ggml_gallocr_new(block_buft(c->gpu));
             } else {
                 c->alt_failed = true;
                 fprintf(stderr, "moe-cache: MOE_CACHE_GPU_DEV2: the second card could not be started: long-prompt blocks stay on the first card\n");

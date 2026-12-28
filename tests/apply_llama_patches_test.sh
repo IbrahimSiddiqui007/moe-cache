@@ -153,6 +153,14 @@ grep -q 'pick = bad\[mode\] ? 0 : mode;' "$P118" || fail "0118: a forced kernel 
 grep -q 'med\[0\] \* 1.05 <= med\[best\]' "$P118" || fail "0118: the 5 % rule (AVX2 kept only when at least 5 % faster) is missing"
 for T in K512_MXFP4 K512_Q4_K K512_Q6_K K512_IQ4_XS; do grep -q "^+    K512_DISPATCH($T," "$P118" || fail "0118: $T not wired into its vec_dot"; done
 grep -q 'k512_note_unavailable();' "$P118" || fail "0118: builds without the kernels must say so when GGML_K_AVX512 asks for them"
+# PLUGIN-1869 (0131): the VRAM-only buffer type and the memory-flags query the plugin looks up by name, with its off switch
+P131="$HERE/patches/llama.cpp/0131-vk-block-device-local.patch"
+[ -f "$P131" ] || fail "0131 patch missing"
+grep -q '^+    if (strcmp(name, "ggml_backend_vk_device_local_buffer_type") == 0) {' "$P131" || fail "0131: the buffer type is not exported by name"
+grep -q '^+    if (strcmp(name, "ggml_backend_vk_buffer_memory_flags") == 0) {' "$P131" || fail "0131: the memory-flags query is not exported by name"
+grep -q 'getenv("GGML_VK_DISABLE_DEVICE_LOCAL_BUFT")' "$P131" || fail "0131: off switch missing"
+grep -q 'return !(mem_props->memoryTypes\[i\].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible);' "$P131" || fail "0131: memory types without HOST_VISIBLE must come first"
+grep -q '^+        return ggml_vk_create_buffer_device(device, size);' "$P131" || fail "0131: UMA and out-of-VRAM must fall back to the normal allocation"
 # DECODE-1345 (0115): device-to-host input reads of a host split are queued and waited for once per split, behind GGML_SCHED_BATCH_READS (default off)
 P115="$HERE/patches/llama.cpp/0115-sched-batch-host-reads.patch"
 [ -f "$P115" ] || fail "0115 patch missing"
