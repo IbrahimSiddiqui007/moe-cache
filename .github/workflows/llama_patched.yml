@@ -116,7 +116,7 @@ jobs:
         shell: bash
         working-directory: llama.cpp/build/bin/Release
         run: |
-          set -e
+          set -eo pipefail   # a crashed test fails the step with its own exit status, not only through the greps
           ./test-alloc.exe 2>&1 | tee ../../../../alloc_test_win.log | tail -3
           grep -q "^test_reallocation_buffer_id PASSED" ../../../../alloc_test_win.log || { echo "FAIL: test_reallocation_buffer_id did not pass on Windows"; grep -n reallocation_buffer_id ../../../../alloc_test_win.log; exit 1; }
           ./test-moe-cache-ops.exe 2>&1 | tee ../../../../moecache_win.log | tail -4
