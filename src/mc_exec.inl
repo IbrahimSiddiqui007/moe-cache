@@ -1078,6 +1078,9 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     if (po_threshold() > 0) {
         o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
     }
+    if (s.gpu_dev) {      // PREFILL-1786 (critic e5a7d0bc F2): the start line names token slicing and its off switch
+        o += mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true) ? " token_slice=on(MOE_CACHE_TOKEN_SLICE=0 turns it off)" : " token_slice=off(MOE_CACHE_TOKEN_SLICE=0)";
+    }
     {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
         const bool dflt_src = !strcmp(s.gpu_min_src, "default");
         if (s.gpu_dev && s.gpu_min_tokens > 0) {          // LAUNCHER-1806: a device picked only for --hybrid is no long-prompt block
