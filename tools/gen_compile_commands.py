@@ -86,6 +86,9 @@ def main():
     for f in sorted(src.glob("*.h")):
         if f.name not in parts:                     # a header the plugin does not include reads on its own
             db.append(entry(f, args.api, ["-x", "c++"]))
+    for f in sorted(src.glob("*.cpp")):             # a translation unit of its own (ENGINE-1863 round 3: src/moe_cache_exit.cpp, the exit library) compiles as it is
+        if f != plugin:
+            db.append(entry(f, args.api))
     # CI builds the C++ tests against the API 3 headers (.github/workflows/quick.yml), so their entries do too
     tests = sorted((root / "tests").glob("*.cpp"))
     db += [entry(f, 3) for f in tests]

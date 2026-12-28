@@ -183,6 +183,7 @@ import tempfile, types
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp   # noqa: E402
 import moe_cache as mc          # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 
 print("guard stop: the profile save may not hold the stop while commit is under the floor (LAUNCHER-991 review)")
 class _P:
