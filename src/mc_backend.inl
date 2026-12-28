@@ -3,6 +3,20 @@
 
 namespace {
 
+// PLUGIN-1869: the buffer type of the plugin's own GPU block graphs: VRAM only where the backend offers it (patch 0131), else the default
+static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev) {
+    if (!S().gpu_device_local || !dev) {
+        return nullptr;
+    }
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    auto fn = reg ? (ggml_backend_buffer_type_t (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_local_buffer_type") : nullptr;
+    return fn ? fn(dev) : nullptr;
+}
+static ggml_backend_buffer_type_t block_buft(ggml_backend_t gpu) {
+    auto b = block_buft_for_dev(gpu ? ggml_backend_get_device(gpu) : nullptr);
+    return b ? b : ggml_backend_get_default_buffer_type(gpu);
+}
+
 // ---- backend ----
 
 // The CPU backend is reached through the registry only, so this works with builds that load their backends as separate libraries.
@@ -117,6 +131,8 @@ struct moe_cache_backend_ctx {
     unsigned           abort_sent_gpu = ~0u;
     uint64_t           gpu_retry_at = 0;     // a GPU allocation failed: long-prompt blocks stay on the CPU until this many graphs have run
     int                gpu_alloc_fails = 0;
+    size_t             block_buf_said = 0;          // PLUGIN-1869: the block buffer size the last placement line named (a new line when it grows or moves)
+    ggml_backend_buffer_t block_buf_said_buf = nullptr;
     ggml_gallocr_t     galloc_in_alloc = nullptr;   // PLUGIN-1404: the allocator ggml_gallocr_alloc_graph is running on; still set after a throw out of it (the card guard may have swapped the cards by then)
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
@@ -130,6 +146,13 @@ struct moe_cache_backend_ctx {
     bool               hb_dropped = false;   // the bank was freed so a long prompt's GPU block fits; it is loaded again at the next decode step
     bool               seg_nomem = false;    // the last gpu_segment() call failed for lack of free GPU memory
     const char *       seg_why = nullptr;    // TRAPS-A: why the last gpu_segment() call kept the block on the CPU (nullptr: not recorded), for the running fallback line
+    bool               tok_slice_ok = false; // PREFILL-1786: this gpu_segment() call may ask for token slices (set by gpu_segment_guarded, which runs them)
+    bool               in_tok_slice = false; // PREFILL-1786: this call is one token slice: it never asks for slices again (it may still split by experts)
+    bool               tok_slice_probed = false;   // PREFILL-1786: the last call reached the slice check (for the "cannot run in token slices" line)
+    double             tok_slice_need = 0;   // LAUNCHER-1817: MiB the whole block needed (not held + headroom), for the start line
+    size_t             tok_slice_parts = 0;  // LAUNCHER-1817: expert parts each slice is expected to split into (0: slices hold their experts whole); for the start line
+    size_t             tok_slice_k = 0;      // PREFILL-1786: the slices the last call asked for (0: none); it returned false without touching the GPU
+    double             tok_slice_free = 0;   // PREFILL-1786: free GPU MiB when it asked, for the first-time line
     bool               seg_skip = false;     // PREFILL-1640 L3: the last gpu_segment() call kept the block on the CPU on purpose (MOE_CACHE_GPU_MIN_EXPERT_REUSE): not a fallback, not counted, not said
     ggml_backend_buffer_t rb_buf = nullptr;  // N22: the long-prompt block's result is read back into this pinned host buffer (the GPU device's own type)
     // idea P07 (MOE_CACHE_GPU_TMPL=1): finished long-prompt block graphs, kept by shape signature and reused by later blocks of the same shape
@@ -201,6 +224,38 @@ struct moe_cache_backend_ctx {
     std::unordered_map<int, hb_pg_t> hpg;    // by layer
 };
 
+// PLUGIN-1869: where the block buffer really landed, one line at the default log level per allocation or growth. The spill watch
+// (planner/vram_watch.py, codexfix-1 / LAUNCHER-1744) reads exactly this text: keep it. device_local = DEVICE_LOCAL without HOST_VISIBLE,
+// host_visible = DEVICE_LOCAL|HOST_VISIBLE (ReBAR), host = no DEVICE_LOCAL bit, unknown = the backend cannot say (no patch 0131, not Vulkan).
+static const char * block_placement_word(ggml_backend_buffer_t buf) {
+    ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    auto fn = reg ? (bool (*)(ggml_backend_buffer_t, uint32_t *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_memory_flags") : nullptr;
+    uint32_t f = 0;
+    if (!fn || !fn(buf, &f)) {
+        return "unknown";
+    }
+    const uint32_t DEVICE_LOCAL = 0x1, HOST_VISIBLE = 0x2;     // VkMemoryPropertyFlagBits
+    return !(f & DEVICE_LOCAL) ? "host" : (f & HOST_VISIBLE) ? "host_visible" : "device_local";
+}
+static void say_block_placement(moe_cache_backend_ctx * c, ggml_cgraph * g) {
+    ggml_backend_buffer_t buf = nullptr;
+    for (int i = 0; i < ggml_graph_n_nodes(g) && !buf; i++) {
+        ggml_tensor * t = ggml_graph_node(g, i);
+        if (t && !t->view_src && t->buffer) {
+            buf = t->buffer;
+        }
+    }
+    const size_t sz = c->galloc ? ggml_gallocr_get_buffer_size(c->galloc, 0) : 0;
+    if (!buf || sz == 0 || (sz == c->block_buf_said && buf == c->block_buf_said_buf)) {
+        return;
+    }
+    c->block_buf_said = sz;
+    c->block_buf_said_buf = buf;
+    fprintf(stderr, "moe-cache: GPU block buffer: %.1f MiB in %s memory (%s)\n", sz / 1048576.0, block_placement_word(buf),
+            ggml_backend_buft_name(ggml_backend_buffer_get_type(buf)));
+}
+
 // PLUGIN-1404: ggml_gallocr_alloc_graph frees the old buffer before it allocates the bigger one; a throw from the allocation (Vulkan) leaves a dangling pointer
 // inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
 // else keeps its allocator and its buffer).
@@ -208,12 +263,15 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     c->galloc_in_alloc = c->galloc;
     const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
     c->galloc_in_alloc = nullptr;
+    if (ok) {
+        say_block_placement(c, g);
+    }
     if (!ok) {              // PLUGIN-1454: false = the growth failed after the old buffer was freed (ordinary Vulkan out-of-memory): see mc_galloc.h
         try {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
-        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
+        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;
 }
@@ -858,7 +916,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             c->seg_why = "the GPU backend could not be started";
             return false;
         }
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
     }
     // Worst case from the real node count: every node plus every source of every node is a tensor of its own (a view or a clone). The graph
     // is built with exactly that size (ggml_new_graph_custom), so the pool never depends on what ggml_new_graph's default size costs in the
@@ -996,7 +1054,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         ggml_backend_synchronize(c->gpu);
         mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
         ggml_gallocr_free(c->galloc);
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
         given_back = held;
         held = 0;
         ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
@@ -1027,7 +1085,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (!c->gpu) {
             c->gpu = ggml_backend_dev_init(s.gpu_dev2, nullptr);
             if (c->gpu) {
-                c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+                c->galloc = ggml_gallocr_new(block_buft(c->gpu));
             } else {
                 c->alt_failed = true;
                 fprintf(stderr, "moe-cache: MOE_CACHE_GPU_DEV2: the second card could not be started: long-prompt blocks stay on the first card\n");
@@ -1083,6 +1141,53 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {
+            // PREFILL-1786: before splitting the experts, try the whole block over token slices (run by gpu_segment_guarded, mc_compute.inl): the weights
+            // count whole, every other tensor of the block for one slice's tokens. Nothing is on the GPU yet, so this call ends here and the slices run as blocks of their own.
+            if (c->tok_slice_ok) {
+                c->tok_slice_probed = true;
+                size_t need_w = 0, need_t = 0, w_expert = 0;      // w_expert: one expert's bytes over the block's weight tensors (LAUNCHER-1817)
+                const size_t n_w = pack_ids ? pack_used.size() : 0;
+                std::unordered_set<const ggml_tensor *> seen;
+                for (ggml_tensor * n : seg) {
+                    need_t += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
+                    for (int k = 0; k < GGML_MAX_SRC; k++) {
+                        const ggml_tensor * src = n->src[k];
+                        if (!src || inside.count(src) || !seen.insert(src).second) {
+                            continue;
+                        }
+                        const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0;
+                        const size_t b = ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w && n_w > 0 ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
+                        (w ? need_w : need_t) += b;
+                        if (w) {
+                            w_expert += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * src->ne[3]);
+                        }
+                    }
+                }
+                size_t k = mctok::pick_slices(full_ids->ne[1], need_w, need_t, fits, (int64_t) s.gpu_min_tokens);
+                if (k < 2) {
+                    // LAUNCHER-1817: no slice fits with the weights whole, and an expert split alone keeps the token tensors full size (at 321 MiB free on the
+                    // PC no part count fit and blocks ran on the CPU): slices that each split by experts (the slice's own gpu_segment call splits them)
+                    const mctok::hybrid_t h = mctok::pick_hybrid(full_ids->ne[1], w_expert, full_used.size(), need_t, fits, (int64_t) s.gpu_min_tokens);
+                    k = h.slices;
+                    c->tok_slice_parts = h.parts;
+                }
+                if (k > 1) {
+                    c->tok_slice_k = k;
+                    c->tok_slice_free = gpu_free / 1048576.0;
+                    {   // LAUNCHER-1817 (floor-1 reads it): the whole block's need as the CPU fallback line counts it, the part not held plus the headroom
+                        const size_t need = need_w + need_t;
+                        c->tok_slice_need = ((need > held ? need - held : 0) + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0;
+                    }
+                    ctx_free(c, ctx);
+                    c->seg_why = "token slices asked";
+                    return false;
+                }
+                static std::atomic<int> said_no_slice{0};      // rule 8: not silent
+                if (said_no_slice++ == 0) {
+                    fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory (%.0f MiB) even in %zu token slices of %lld tokens, split by experts or not: it splits by experts instead (shown once)\n",
+                            gpu_free / 1048576.0, mctok::MAX_SLICES, (long long) mctok::slice_len(full_ids->ne[1], mctok::MAX_SLICES));
+                }
+            }
             for (size_t k = 2; k <= 32; k++) {         // CACHE-1523: up to 32 parts (was 16)
                 if (fits(need_for((full_used.size() + k - 1) / k))) {
                     n_chunk = k;
@@ -1196,6 +1301,40 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // idea P01 (MOE_CACHE_GPU_COMPACT=1, default off): a split block computes, for each part, only the (token, slot) rows whose expert is in that part
     // (a graph of 1 x R rows, built per part) instead of the whole n_ids x n_tok shape with the other rows thrown away. Each row is the same
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
+    // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
+    std::unique_ptr<uint8_t[]> out_stage;       // not zero-filled: every row of out is written by exactly one part (critic-2 F3)
+    char * out_dst = (char *) out->data;        // only the split paths below write through it (out is not moved for a split block)
+    if (n_chunk > 1) {
+        std::vector<std::pair<uintptr_t, size_t>> reads;
+        for (ggml_tensor * n : seg) {
+            for (int k = 0; k < GGML_MAX_SRC; k++) {
+                const ggml_tensor * src = n->src[k];
+                if (src && !inside.count(src) && src->data) {
+                    reads.emplace_back((uintptr_t) src->data, ggml_nbytes(src));
+                }
+            }
+        }
+        if (pack_ids && pack_ids->data) {
+            reads.emplace_back((uintptr_t) pack_ids->data, ggml_nbytes(pack_ids));
+        }
+        if (mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), reads)) {
+            if (!ggml_is_contiguous(out)) {        // critic-2 F4: the copy back is one whole-buffer memcpy; a strided out keeps the block on the CPU
+                ctx_free(c, ctx);
+                return seg_fail(c, "a split block's output shares memory with an input and is not in one piece");
+            }
+            out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
+            if (!out_stage) {        // critic-2 F3: no host memory for the copy: the block stays on the CPU (it is right there), never a crash
+                ctx_free(c, ctx);
+                return seg_fail(c, "a split block's output shares memory with an input and its copy could not be allocated (host memory)");
+            }
+            out_dst = (char *) out_stage.get();
+            static std::atomic<int> said_stage{0};
+            if (said_stage++ == 0) {
+                fprintf(stderr, "moe-cache: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
+                                "copied into the output after the last part (shown once)\n");
+            }
+        }
+    }
     static const bool compact_env = mcenv::env_on("MOE_CACHE_GPU_COMPACT");
     if (compact_env && n_chunk > 1 && pack_ids && pack_weights.size() > 0) {
         const int64_t n_ids = pack_ids->ne[0], n_tok = pack_ids->ne[1];
@@ -1361,12 +1500,19 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 hostbuf.resize(row * (size_t) R);
                 ggml_backend_tensor_get(pout, hostbuf.data(), 0, hostbuf.size());
                 for (int64_t r = 0; r < R; r++) {
-                    memcpy((char *) out->data + (size_t) rows[(size_t) r].second * out->nb[1] + (size_t) rows[(size_t) r].first * out->nb[2], hostbuf.data() + (size_t) r * row, row);
+                    memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1] + (size_t) rows[(size_t) r].first * out->nb[2], hostbuf.data() + (size_t) r * row, row);
                 }
                 ctx_free(c, pctx);
             }
             ctx_free(c, ctx);
-            if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
+            if (out_stage) {        // was anything staged: never compare addresses (an unsplit block that takes the GPU sum moves out to the sum node below)
+                ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
+                staged.data = out_dst;
+                if (gpu_result_bad(c, s, &staged, seg, gdev)) {
+                    return false;
+                }
+                memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: every part has read its inputs
+            } else if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
                 return false;
             }
             s.gpu_segments++;
@@ -2088,7 +2234,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     const size_t v = (size_t) pack_map[(size_t) *(const int32_t *) ((const char *) pack_ids->data + i0 * pack_ids->nb[0] + i1 * pack_ids->nb[1])];
                     if (v >= lo && v < hi) {
                         const size_t off = (size_t) i0 * out->nb[1] + (size_t) i1 * out->nb[2];
-                        memcpy((char *) out->data + off, res + off, row);
+                        memcpy(out_dst + off, res + off, row);         // ENGINE-1923: a copy of out when out shares memory with an input
                     }
                 }
             }
@@ -2099,7 +2245,15 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
     }
     // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
-    if (gpu_result_bad(c, s, out, seg, gdev)) {
+    if (out_stage) {        // was anything staged: never compare addresses (an unsplit block that takes the GPU sum moves out to the sum node below)
+        ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
+        staged.data = out_dst;
+        if (gpu_result_bad(c, s, &staged, seg, gdev)) {
+            ctx_free(c, ctx);
+            return false;
+        }
+        memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part, when no part reads its inputs any more
+    } else if (gpu_result_bad(c, s, out, seg, gdev)) {
         ctx_free(c, ctx);
         return false;
     }

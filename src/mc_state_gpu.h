@@ -17,12 +17,14 @@ struct state_gpu_t {
     std::atomic<uint64_t> hyb_ens_ns{0}, hyb_set_ns{0};   // hybrid_put: time making sure the expert is in RAM (a read from the SSD if it was evicted) / uploading it to the bank
     std::atomic<uint64_t> hyb_ph_ns[7] = {};            // hybrid_group phase time: scan, build graph, input copies, launch, CPU misses, GPU wait, read-back (ns, summed over layer steps)
     std::atomic<uint64_t> gpu_segments{0}, gpu_fallbacks{0}, gpu_nomem{0}, gpu_split_blocks{0};   // gpu_nomem: blocks kept on the CPU because the GPU had too little free memory; gpu_split_blocks: blocks run in parts (N23)
+    std::atomic<uint64_t> gpu_tok_slice_blocks{0}, gpu_tok_slices{0};   // PREFILL-1786: blocks run in token slices (mc_tok_slice.h) and the slices they ran
     std::atomic<uint64_t> gpu_low_reuse_skips{0};       // PREFILL-1640 L3: short prompt batches kept on CPU because expert reuse per uploaded expert was below MOE_CACHE_GPU_MIN_EXPERT_REUSE
     std::atomic<bool> sum_latched_off{false};           // PATCH-127: a block that had the sum nodes claimed did not take them: not claimed again in this process (mc_sum_claim.h latch_off)
     std::atomic<bool> sum_unclaim{false};               // PATCH-127 (mc_sum_claim.h): the last GPU block was split or failed: supports_op does not claim the router-weight MUL / expert-sum ADD
     std::atomic<uint64_t> gpu_up_bytes{0}, gpu_up_saved{0};     // gpu_up_saved: idea P11, bytes whose upload a held GPU copy made unnecessary
     // LAUNCHER-1462 (mc_block_check.h): the result of every GPU long-prompt block is checked for NaN / inf; a bad one is computed again on the CPU
     bool   gpu_giveback = true;                         // MOE_CACHE_GPU_GIVEBACK=0 turns the PLUGIN-1383 b give-back of the block buffer off
+    bool   gpu_device_local = true;                     // PLUGIN-1869: MOE_CACHE_GPU_DEVICE_LOCAL=0: the block buffer comes from the GPU's default buffer type
     bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off
     int    test_poison_gpu = 0;                         // MOE_CACHE_TEST_POISON_GPU_BLOCK=N: test switch, the Nth checked block's result gets a NaN before the check (-1: every block)
     std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0};   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"

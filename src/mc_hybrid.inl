@@ -232,7 +232,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     c->tmpls.clear();
     ggml_gallocr_free(c->galloc);
     c->galloc = nullptr;                // a throw from the allocator below must not leave the freed pointer for the next block or the teardown
-    c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+    c->galloc = ggml_gallocr_new(block_buft(c->gpu));
     c->hb_buf = ggml_backend_alloc_ctx_tensors(c->hb_ctx, c->gpu);
     if (!c->hb_buf) {
         fprintf(stderr, "moe-cache: hybrid: the bank no longer fits after a long prompt: choosing a smaller one\n");
@@ -311,7 +311,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
             c->gpu_failed = true;
             return false;
         }
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
     }
     std::map<int, size_t> layer_bytes;                        // all expert tensors of one layer, for one expert
     for (const auto & tp : s.tensors) {
@@ -669,7 +669,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         }
         ggml_build_forward_expand(g, gout);
         if (use_pg) {
-            own_ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+            own_ga = ggml_gallocr_new(block_buft(c->gpu));
         }
         ggml_cgraph * ga_rules = gpu_graph_supported(c, g) ? gpu_alloc_rules(c, s, ctx, g) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
         if (!ga_rules || !(own_ga ? ggml_gallocr_alloc_graph(own_ga, ga_rules) : galloc_alloc_graph(c, ga_rules))) {

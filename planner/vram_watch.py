@@ -37,6 +37,15 @@ FULL_MIB = 256              # LAUNCHER-1744 P2 (PC 12-26): a residual rise count
 RULE_LABEL = f"rules of ours, not measured: every {EVERY_S:.0f} s, +{SPILL_MIB} MiB in 2 readings with the card within {FULL_MIB} MiB of full or memory moved out of it"
 
 PLUGIN_PIN_RE = re.compile(r"moe-cache: pinned host buffer: [+-]?[\d.]+ MiB for .*?, plugin total ([\d.]+) MiB")
+# LAUNCHER-1744 (n1228p1869, PLUGIN-1869 patch 0131): the plugin says where its long-prompt GPU block buffer sits, once per block upload. device_local = DEVICE_LOCAL
+# without HOST_VISIBLE, host_visible = both (a ReBAR buffer: Windows counts it as shared memory), host = no DEVICE_LOCAL, unknown = the plugin could not ask.
+BLOCK_RE = re.compile(r"moe-cache: GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory")
+BLOCK_SHARE = 0.9           # a host_visible block counts as sitting in shared memory when the residual ROSE by at least this share of its size since the reading before
+                            # its line (2 readings in a row). A rule of ours, not measured.
+BLOCK_LEVEL_MIB = 900       # ... and when its line came before the watch's first reading (the block is placed at the server's warm-up: n1228p1869 arm P), there is no
+                            # reading before it, so the residual's LEVEL must reach this AND BLOCK_SHARE of the block. A rule of ours, not measured: above the healthy
+                            # residuals seen with no slow block (n1228p1869 arm H 516 MiB; P2 12-26 875 MiB), under arm P's ~990 MiB with the ~980 MiB block 7.85x
+                            # slower (critic-2 F1 on fd48af3f: a residual alone that size can be healthy, so a small block placed at warm-up is not judged).
 
 
 def enabled(argv=None, env=None):
@@ -51,6 +60,10 @@ class Pinned:
     def __init__(self):
         self.llama_mib = None       # None = not known
         self.plugin_mib = 0.0
+        self.block_mib = None       # LAUNCHER-1744: the plugin's GPU block buffer (its latest line); None = no line read
+        self.block_place = None     # device_local | host_visible | host | unknown; None = no line read
+        self.block_seq = 0          # bumped when a line changes the size or the placement (the same line again at the next upload is no news)
+        self.block_new_mib = None   # the MiB the latest change added in this placement (the whole block when the placement changed)
 
     def set_llama(self, host_lines, any_buffer):
         """At ready: the sum of the _Host buffer lines; 0 when other buffer sizes were printed but none pinned; None (not known) when no buffer size was printed."""
@@ -72,6 +85,14 @@ class Pinned:
         m = PLUGIN_PIN_RE.search(line or "")
         if m:
             self.plugin_mib = float(m.group(1))
+            return
+        m = BLOCK_RE.search(line or "")
+        if m:
+            mib, place = float(m.group(1)), m.group(2)
+            if (mib, place) != (self.block_mib, self.block_place):
+                self.block_new_mib = mib - self.block_mib if place == self.block_place and self.block_mib is not None else mib
+                self.block_mib, self.block_place = mib, place
+                self.block_seq += 1
 
     @property
     def known(self):
@@ -92,6 +113,8 @@ class SpillDetector:
         self.res_min = self.res_max = None
         self.over = 0; self.last_warn_t = None; self.armed = True; self.warnings = 0
         self.grew = 0.0         # the largest residual rise that was NOT a spill (dedicated had room, nothing evicted): said in the summary
+        self.block_warned = False; self.block_over = 0      # LAUNCHER-1744: the GPU block buffer's own warning, at most one per start
+        self.prev_res = None; self.blk_seen = 0; self.blk_before = None     # the residual of the reading before the block's latest line (None: the line came first)
 
     def _others(self, t):
         if self.others_fn is None:
@@ -124,6 +147,10 @@ class SpillDetector:
         self.sha_peak = sha if self.sha_peak is None else max(self.sha_peak, sha)
         self.res_min = res if self.res_min is None else min(self.res_min, res)
         self.res_max = res if self.res_max is None else max(self.res_max, res)
+        ev = self._block(t, ded, sha, res)
+        self.prev_res = res
+        if ev:
+            return ev
         if self.base is None:
             self.firsts.append((res, sha))
             if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded, t):
@@ -150,6 +177,29 @@ class SpillDetector:
             return self._warn(t, "spill", ded, sha, up)
         return None
 
+    def _block(self, t, ded, sha, res):
+        """LAUNCHER-1744: the plugin's GPU block buffer in host memory (its own line says so), or in host-visible memory while the residual covers it (2 readings): one
+        event per start, also during the baseline readings (the block is placed at warm-up). device_local, unknown or no line: the residual rules below decide alone."""
+        p = self.pinned
+        if self.block_warned or p.block_place not in ("host", "host_visible") or not p.block_mib:
+            return None
+        if p.block_seq != self.blk_seen:
+            self.blk_seen, self.blk_before, self.block_over = p.block_seq, self.prev_res, 0
+        if p.block_place == "host_visible":
+            if not p.known:
+                return None
+            if self.blk_before is not None:
+                covered = res - self.blk_before >= max(SPILL_MIB, BLOCK_SHARE * (p.block_new_mib or 0))
+            else:
+                covered = res >= max(BLOCK_LEVEL_MIB, BLOCK_SHARE * p.block_mib)
+            self.block_over = self.block_over + 1 if covered else 0
+            if self.block_over < 2:
+                return None
+        self.block_warned = True; self.warnings += 1
+        self.armed = False; self.over = 0; self.last_warn_t = t           # critic-2 F2: the old rule does not warn a second time for the same rise
+        return {"kind": "block_" + p.block_place, "ded": ded, "sha": sha, "moved": res if p.block_place == "host_visible" else p.block_mib, "ded_peak": self.ded_peak,
+                "pinned": p.total() if p.known else None, "weak": False, "block_mib": p.block_mib}
+
     def _warn(self, t, kind, ded, sha, moved):
         self.armed = False; self.over = 0; self.last_warn_t = t; self.warnings += 1
         return {"kind": kind, "ded": ded, "sha": sha, "moved": moved, "ded_peak": self.ded_peak, "pinned": self.pinned.total() if self.pinned.known else None,
@@ -162,18 +212,36 @@ class SpillDetector:
         return (f"moe-cache: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
                 + (f", baseline {self.base:.0f} MiB" if self.base is not None and self.pinned.known else "")
                 + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})"
-                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: host-visible memory, not a spill (seen on our test PC)"      # LAUNCHER-1716 probe
+                + self._block_text()
+                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: "      # LAUNCHER-1716 probe
+                   + ("host-visible memory, not the plugin's GPU block (seen on our test PC)" if self.pinned.block_place == "device_local" else
+                      "the plugin did not report where its GPU block sits, so this cannot be told from a slow block in system memory (n1228p1869)")
                    if self.grew else ""))
+
+    def _block_text(self):
+        p = self.pinned
+        if p.block_place is None and not p.plugin_mib:
+            return ""                   # critic-2 F3: no plugin line at all (stock llama-server or no plugin buffer yet): nothing to report
+        if p.block_place in (None, "unknown"):
+            return "; GPU block placement not reported" + (" (the plugin's line said unknown)" if p.block_place == "unknown" else "")
+        return f"; GPU block buffer {p.block_mib:.1f} MiB in {p.block_place} memory"
 
 
 def warning_line(ev, others_mib=None, ncmoe=None):
     """The user's line for one event (F-1: what was measured, both causes, no promise that it moves back)."""
     oth = f"; other programs hold {others_mib:.0f} MiB of this card" if others_mib is not None else ""
     pin = f", pinned host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""
+    hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
+    if ev["kind"] in ("block_host", "block_host_visible"):
+        where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
+                 f"in host-visible memory, and llama-server's shared system memory beyond its pinned host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
+                 f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
+        return (f"moe-cache: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
+                "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
+                f"{hint}")
     head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
             if ev["kind"] == "at_start" else
             "moe-cache: warning: GPU spill: Windows moved about {m:.0f} MiB of llama-server's GPU memory to shared system memory").format(m=ev["moved"])
-    hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
     return (f"{head} (dedicated {ev['ded']:.0f} MiB now, peak {ev['ded_peak']:.0f} MiB; shared {ev['sha']:.0f} MiB{pin}{oth}; {RULE_LABEL}){weak}. "
             f"Decode may stay slower while it lasts. Causes: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")

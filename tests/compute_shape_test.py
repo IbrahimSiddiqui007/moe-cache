@@ -38,6 +38,9 @@ check(gguf_plan.shape_compute_mib(S, 65536, 2048) >= 676 * 1.25, "64k -ub 2048 c
 check(gguf_plan.shape_compute_mib(S, 131072, 2048) >= 816 * 1.25, "128k -ub 2048 covers the PC's 816 MiB at +25 %")
 for c, measured in ((32768, 361), (65536, 489), (131072, 746)):
     check(gguf_plan.shape_compute_mib(S, c, 2048) >= measured * 1.25, f"{c} -ub 2048 covers the laptop's {measured} MiB at +25 %")
+check(gguf_plan.shape_compute_mib(S, 8192, 2048) >= 336 * 1.25, "8k -ub 2048 covers the PC's 336 MiB (Qwen3.6-35B-A3B UD-IQ3_XXS, stored by 2026-12-28) at +25 %")
+check(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 8192, 2048) >= 602 * 1.10,
+      "Qwen4 8k -ub 2048 covers the PC's 602 MiB (Qwen4-35B-A3B UD-Q4_K_M) at +10 % (the laptop's loads there: 427 UD-IQ3_XXS, 395 a Qwen4-35B IQ2_S finetune)")
 for c, measured in ((32768, 713), (65536, 969), (131072, 1482)):
     check(gguf_plan.shape_compute_mib(S, c, 4096) >= measured * 1.25, f"{c} -ub 4096 covers the laptop's {measured} MiB at +25 %")
 check(gguf_plan.shape_compute_mib(S, 65536, 1024) >= 249 * 1.25, "64k -ub 1024 covers the laptop's 249 MiB at +25 %")
@@ -47,6 +50,12 @@ check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-
 check(abs(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) - 3124) < 1 and gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 262144, 2048) is None, "Qwen4 table row (+10 % on the recorded loads), none past 128k")
 check(abs(gguf_plan.shape_compute_mib(S, 196608, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 131073, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 131072, 2048) - 1020) < 1 and abs(gguf_plan.shape_compute_mib(S, 100000, 2048) - 1020) > 1, "critic f4fdfd51: between 128k and 256k the 256k figure is used (no interpolation below the only measured end); below 128k still interpolated")
 check(abs(gguf_plan.shape_compute_mib(S, 262144, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 262144, 1024) - 822.5) < 1 and gguf_plan.shape_compute_mib(S, 262145, 2048) is None, "LAUNCHER-1491: Qwen3.6 256k row = the PC's 1316 +25 % (822 at -ub 1024, the PC measured 660); past 256k nothing is measured: our table as before")
+# LAUNCHER-1920 C: rows under 32k (a context there used to take the 32k figure). Qwen3.6 8k = the PC's 336 +25 % rounded up; Qwen4 8k = +10 % on the largest load (602, PC).
+check(gguf_plan.shape_compute_mib(S, 8192, 2048) == 425 and gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 8192, 2048) == 665,
+      f"LAUNCHER-1920 C: the 8k rows (Qwen3.6 {gguf_plan.shape_compute_mib(S, 8192, 2048)}, Qwen4 {gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 8192, 2048)} MiB at -ub 2048, want 425 / 665)")
+for sh, lo, hi in ((S, 425, 625), (gguf_plan.QWEN4_35B_SHAPE, 665, 893)):
+    v16 = gguf_plan.shape_compute_mib(sh, 16384, 2048)
+    check(lo < v16 < hi, f"LAUNCHER-1920 C: 16k interpolates between the 8k and 32k figures ({v16:.0f} MiB, between {lo} and {hi})")
 
 # scaling from a recorded load
 # critic 83083b15 N3: our PC's Qwen3.6-35B-A3B pair (1129 MiB at -ub 4096, a real 632 at 2048): scaled down it covers the real load
@@ -60,8 +69,9 @@ check(gguf_plan.scaled_compute_mib({}, 2048) == (None, None) and gguf_plan.scale
 check(gguf_plan.scaled_compute_mib({1024: {"compute_mib": 249}, 3072: {"compute_mib": 729}}, 2048)[1] == 3072, "equally near: the larger recorded micro-batch")
 
 # every measured plugin load, scaled from every other measured -ub of the same model and context, never comes out below the measurement (critic round 2)
-MEASURED = {("Qwen3.6", 32768): {2048: 361, 4096: 713}, ("Qwen3.6", 65536): {1024: 249, 2048: 489, 4096: 969}, ("Qwen3.6", 262144): {1024: 660, 2048: 1316}, ("Qwen3.6", 131072): {2048: 746, 4096: 1482},
-            ("Qwen4", 32768): {2048: 812, 4096: 1559}, ("Qwen4", 65536): {2048: 1420, 4096: 2776}, ("Qwen4", 131072): {1024: 1224, 2048: 2541}}
+MEASURED = {("Qwen3.6", 8192): {2048: 336}, ("Qwen3.6", 32768): {2048: 361, 4096: 713}, ("Qwen3.6", 65536): {1024: 249, 2048: 489, 4096: 969}, ("Qwen3.6", 262144): {1024: 660, 2048: 1316},
+            ("Qwen3.6", 131072): {2048: 746, 4096: 1482},
+            ("Qwen4", 8192): {2048: 602}, ("Qwen4", 32768): {2048: 812, 4096: 1559}, ("Qwen4", 65536): {2048: 1420, 4096: 2776}, ("Qwen4", 131072): {1024: 1224, 2048: 2541}}
 under = [(k, a, b) for k, pts in MEASURED.items() for a in pts for b in pts if a != b and gguf_plan.scaled_compute_mib({a: {"compute_mib": pts[a]}}, b)[0] < pts[b]]
 check(not under, f"scaled from any measured -ub covers every other measured one ({under})")
 

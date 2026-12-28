@@ -398,6 +398,10 @@
                         (unsigned long long) coalesced.load(), (unsigned long long) coalesced_async.load(), (unsigned long long) one_call_reads.load());
             }
             fprintf(stderr, "moe-cache: long-prompt blocks computed on the GPU %llu (in parts %llu, uploaded %.1f GB, %.1f GB saved by held GPU copies), fell back to the CPU %llu (of which too little free GPU memory: %llu)\n", (unsigned long long) gpu_segments, (unsigned long long) gpu_split_blocks, gpu_up_bytes / 1e9, gpu_up_saved.load() / 1e9, (unsigned long long) gpu_fallbacks, (unsigned long long) gpu_nomem);
+            if (gpu_tok_slice_blocks) {      // PREFILL-1786 (mc_tok_slice.h)
+                fprintf(stderr, "moe-cache: long-prompt blocks run in token slices %llu (%llu slices, each whole or split into expert parts; MOE_CACHE_TOKEN_SLICE=0 turns this off)\n",
+                        (unsigned long long) gpu_tok_slice_blocks.load(), (unsigned long long) gpu_tok_slices.load());
+            }
             if (gpu_alloc_rules) {
                 fprintf(stderr, "moe-cache: GPU blocks: %llu allocation rule(s) of the GPU backend applied (inputs of fused kernels kept until the kernel is done)\n",
                         (unsigned long long) gpu_alloc_rules.load());

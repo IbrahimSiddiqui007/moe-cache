@@ -36,7 +36,11 @@ check(mc.dense_placement_line([]) is None and mc.dense_placement_line(["random t
 src = launcher_src.read_launcher_src()
 i = src.index("def command_stage(")
 body = src[i:src.index("\ndef ", i + 10)]
-check('DENSE_PLACEMENT_WATCH[0] = bool(dense and not cpu_only and "-ngl" not in cmd)' in body, "command_stage sets DENSE_PLACEMENT_WATCH for a dense --fit plan only")
+check('else "llama.cpp\'s --fit") if dense and not cpu_only and "-ngl" not in cmd\n' in body, "command_stage sets DENSE_PLACEMENT_WATCH for a dense plan without -ngl only")
+check('else "this plan (-ngl 999, the output head in host RAM; --fit off)" if head_ngl else False)' in body, "LAUNCHER-1916: the head plan's own -ngl 999 keeps the read-back, worded as this plan's")
+check("your -ot turned --fit off" in body, "LAUNCHER-1916: with your own -ot the watch names llama.cpp's default placement, not --fit (llama.cpp refuses to fit beside a tensor override)")
+check(mc.dense_placement_line(LINES, "llama.cpp's default placement (your -ot turned --fit off)").startswith("moe-cache: llama.cpp's default placement (your -ot turned --fit off) placed"),
+      "LAUNCHER-1916: dense_placement_line says whose placement it was")
 
 # run_child_once with a fake llama-server: the verbosity reaches the child, the hidden lines stay off the terminal, the placement line and the offload warning are said
 with tempfile.TemporaryDirectory() as tmp:
@@ -73,6 +77,9 @@ with tempfile.TemporaryDirectory() as tmp:
     said1, shown1 = run(True, cmd_extra=["-lv", "3"])
     check("verbosity=unset" in shown1, "your own -lv: the launcher does not raise the verbosity")
     check(any("printed no buffer sizes" in m for m in said1) or any("--fit placed" in m for m in said1), "your own -lv: the placement line or a line saying it is not shown")
+    saidw, _ = run("llama.cpp's default placement (your -ot turned --fit off)")
+    check(any("your -ot turned --fit off) placed this dense model: 58 of 65 layers" in m for m in saidw) and not any("--fit placed" in m for m in saidw),
+          "LAUNCHER-1916: a plan whose -ot turned --fit off: the placement line does not say --fit placed it")
     mc.DENSE_PLACEMENT_WATCH[0] = False
 
 print("dense placement checks", "FAILED: %d" % len(fails) if fails else "passed")

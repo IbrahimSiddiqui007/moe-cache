@@ -770,7 +770,7 @@ def handover_vendor_why(a, machine=None):
     (the gated scratch growth can run the card out of GPU memory; llama-server's shared-slot default sends AMD, NVIDIA and Intel Xe down that path), except an AMD RDNA4 card
     on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each, no error; that Windows pages what does not fit instead of failing is likely, not recorded).
     machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage).
-    Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patch 0117 (ENGINE-1705 fix) is in the kit."""
+    Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patches 0127 and 0128 (ENGINE-1705 fix) are in the kit and their PC A/B is done."""
     gpu = getattr(a, "ho_gpu", None)
     if gpu and str(gpu[0]).startswith("Vulkan"):
         if HANDOVER_NVIDIA_RE.search(str(gpu[1])):

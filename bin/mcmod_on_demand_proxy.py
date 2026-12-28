@@ -13,6 +13,8 @@ PID_FILE = os.path.join(mc.CACHE_DIR, "on-demand.pid")
 STOP_WORST_S = 60 + ((30 + mc.ROOM_SETTLE_S) if WINDOWS else 0) + 5      # the longest a normal stop holds the server lock: p.wait(60), plus on Windows the 30 s usage-profile save and the ROOM_SETTLE_S wait for llama-server to end (LAUNCHER-1861 (b): _settle_child holds the lock while it waits, and it waits only on Windows), plus a beat
 LOAD_STOP_GRACE = 15         # SERVER-836: seconds a stop() during a model load waits after SIGTERM before it kills the launcher (not on macOS)
 CUSTOM_KEY_FILE = os.path.join(mc.CACHE_DIR, "on-demand.key")      # the --api-key given with the default model (mode 0600)
+HF_TOKEN_FILE = os.path.join(mc.CACHE_DIR, "on-demand.hf")         # TOOLS-1901: the --hf-token given after `--` (mode 0600); the model server gets it as HF_TOKEN
+SECRET_FLAGS = ("--api-key", "--hf-token")
 LISTENER_LOG = os.path.join(mc.CACHE_DIR, "on-demand-listener.log")   # the listener's own lines when it has no console (Windows)
 LAUNCHER = [mc.python_cmd(), os.path.join(mc.HERE, "bin", "moe_cache.py"), "server"]     # tests replace it with a fake server
 UNIT = "moe-cache-on-demand.service"
@@ -177,20 +179,26 @@ def migrate_choice(c):
     try:
         args = saved_launcher_args(c.get("args") or [])      # shortened flags written out first: --api KEY is a key
         key = take_choice_key(args)
+        token = take_choice_key(args, "--hf-token")
         extra, dead = [], False
         for e in c.get("extra") or []:
             eargs = saved_launcher_args(e.get("args") or [])
             dead = bool(take_choice_key(eargs)) or dead
+            token = take_choice_key(eargs, "--hf-token") or token
             extra.append(dict(e, args=eargs))
-        if not key and not dead:
+        if not key and not dead and not token:
             return c
         if key:
             old = custom_key()
             save_custom_key(key)
             if old and old != key:
                 log(f"WARNING: {CUSTOM_KEY_FILE} held a different API key; it is replaced by the key given last, the one the model server was started with")
+        if token:
+            save_hf_token(token)
         c = dict(c, args=args, **({"extra": extra} if "extra" in c else {}))
         save_choice(c)
+        if token:
+            log(f"moved the Hugging Face token saved in {CHOICE_FILE} to {HF_TOKEN_FILE}")
         if key:
             log(f"moved the API key saved in {CHOICE_FILE} to {CUSTOM_KEY_FILE}")
         if dead:
@@ -266,6 +274,18 @@ def save_custom_key(k):
 def custom_key():
     try:
         return open(CUSTOM_KEY_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def save_hf_token(k):
+    """TOOLS-1901: a user-given --hf-token is kept here (mode 0600), not in on-demand.json, not in any argument list and not in any printed line."""
+    write_private(HF_TOKEN_FILE, k + "\n")
+
+
+def hf_token():
+    try:
+        return open(HF_TOKEN_FILE, encoding="utf-8").read().strip()
     except OSError:
         return ""
 
@@ -367,6 +387,7 @@ class Backend:
         self.args = saved_launcher_args(choice.get("args", []))      # N2: a choice saved before shortened flags were expanded (--api KEY, --por N) is read as the launcher reads it
         self.share_args, self.llama_args = [], []        # set by Pool.go_concurrent (MM1)
         self.key = take_choice_key(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
+        self.hf_token = take_choice_key(self.args, "--hf-token") or hf_token()       # TOOLS-1901: never on the model server's command line
         self.lock = threading.Lock()             # held while starting / stopping
         self.count = threading.Lock()
         self.p, self.port, self.state, self.active, self.last, self.t0 = None, None, "idle", 0, _clock(), 0.0
@@ -455,9 +476,11 @@ class Backend:
             st, body = mc.http(f"http://127.0.0.1:{port}{path}", api_key=self.key, timeout=5)
             if st == 200:
                 try:
-                    seen[path] = json.loads(body)
+                    v = json.loads(body)
                 except ValueError:
-                    pass
+                    continue
+                if isinstance(v, dict):              # TOOLS-1912 (N4): the next load drops anything but an object, so a list or a number is not kept
+                    seen[path] = v
         if seen and seen != self.seen:
             self.seen = self.c["seen"] = seen
             try:
@@ -474,6 +497,10 @@ class Backend:
         env = dict(os.environ)
         env.update(self.c.get("env") or {})
         env["LLAMA_API_KEY"] = self.key          # the same key the listener checks
+        if self.hf_token:                        # TOOLS-1901: the model server reads it from HF_TOKEN. The token the user gave wins, as in the dry run of the command
+            if env.get("HF_TOKEN") and env["HF_TOKEN"] != self.hf_token:
+                self.log("the Hugging Face token given with --hf-token replaces a different HF_TOKEN from the environment")
+            env["HF_TOKEN"] = self.hf_token
         kw = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "env": env, "stdin": subprocess.DEVNULL}
         if sys.platform.startswith("linux"):
             kw["preexec_fn"] = mc._die_with_parent_linux

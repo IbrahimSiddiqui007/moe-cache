@@ -105,6 +105,20 @@ open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + mo
 check(get_iq(["--exact"], True, ls=PL) == [] and "your GGML_IQ_AVX512='1' is kept" in OUT[0], "--exact, user set 1, server with 0108: nothing added and the plan line says the user's value is kept (R22)")
 check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "no --exact, user set 1: nothing added, no launcher line (llama.cpp prints its own)")
 os.environ.pop("GGML_IQ_AVX512", None)
+# PREFILL-1786: --exact passes MOE_CACHE_TOKEN_SLICE=0 (plugin engines only); the user's own value wins; the default leaves it to the plugin (on)
+def get_ts(args, stock=False):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", stock, "off", M(False))[3]
+    return [v for k, v in e if k == "MOE_CACHE_TOKEN_SLICE"]
+os.environ.pop("MOE_CACHE_TOKEN_SLICE", None)
+check(get_ts(["--exact"]) == ["0"], "--exact: MOE_CACHE_TOKEN_SLICE=0 passed")
+check(get_ts([]) == [], "default: token slices left to the plugin (on)")
+check(get_ts(["--exact"], stock=True) == [], "--exact, stock engine (no plugin): nothing passed")
+os.environ["MOE_CACHE_TOKEN_SLICE"] = "1"
+check(get_ts(["--exact"]) == [], "--exact, user set 1: the user's word wins")
+os.environ.pop("MOE_CACHE_TOKEN_SLICE", None)
 # ENGINE-1757 (patch 0118): --exact passes GGML_K_AVX512=0 the same way (all platforms, both engines), the user's own value wins, the plan line only with 0118.
 def get_k(args, win, stock=False, ls="llama-server"):
     a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)

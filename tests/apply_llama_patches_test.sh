@@ -153,6 +153,17 @@ grep -q 'pick = bad\[mode\] ? 0 : mode;' "$P118" || fail "0118: a forced kernel 
 grep -q 'med\[0\] \* 1.05 <= med\[best\]' "$P118" || fail "0118: the 5 % rule (AVX2 kept only when at least 5 % faster) is missing"
 for T in K512_MXFP4 K512_Q4_K K512_Q6_K K512_IQ4_XS; do grep -q "^+    K512_DISPATCH($T," "$P118" || fail "0118: $T not wired into its vec_dot"; done
 grep -q 'k512_note_unavailable();' "$P118" || fail "0118: builds without the kernels must say so when GGML_K_AVX512 asks for them"
+# PLUGIN-1869 (0131): the VRAM-only buffer type and the memory-flags query the plugin looks up by name, with its off switch
+P131="$HERE/patches/llama.cpp/0131-vk-block-device-local.patch"
+[ -f "$P131" ] || fail "0131 patch missing"
+grep -q '^+    if (strcmp(name, "ggml_backend_vk_device_local_buffer_type") == 0) {' "$P131" || fail "0131: the buffer type is not exported by name"
+grep -q '^+    if (strcmp(name, "ggml_backend_vk_buffer_memory_flags") == 0) {' "$P131" || fail "0131: the memory-flags query is not exported by name"
+grep -q 'getenv("GGML_VK_DISABLE_DEVICE_LOCAL_BUFT")' "$P131" || fail "0131: off switch missing"
+grep -q 'return !(mem_props->memoryTypes\[i\].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible);' "$P131" || fail "0131: memory types without HOST_VISIBLE must come first"
+grep -q '^+        return ggml_vk_create_buffer_device(device, size);' "$P131" || fail "0131: UMA and out-of-VRAM must fall back to the normal allocation"
+grep -q '^+static bool ggml_backend_vk_buft_is_device(ggml_backend_t backend, ggml_backend_buffer_type_t buft) {' "$P131" || fail "0131: the async copy paths must accept the VRAM-only buffer type (critic 215dd428 F1)"
+grep -c '^+.*ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft)' "$P131" | grep -qx 2 || fail "0131: set_tensor_2d_async and get_tensor_2d_async must both accept the VRAM-only buffer type"
+grep -q '^+    if (!ggml_backend_vk_buft_is_device(backend_dst, dst->buffer->buft)) {' "$P131" || fail "0131: cpy_tensor_async must accept the VRAM-only buffer type"
 # ENGINE-1876 (review item 7): every worker thread calls k512_note_unavailable on its first dot products: an atomic once flag, never a plain static int
 ! grep -q '^+    static int done = 0;' "$P118" || fail "0118: k512_note_unavailable must not use a plain static flag (a data race between worker threads)"
 grep -q '^+    if (K512_NOTE_DONE() || !K512_NOTE_CLAIM()) return;' "$P118" || fail "0118: k512_note_unavailable claims its one line with an atomic compare-exchange"
