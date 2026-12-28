@@ -369,7 +369,9 @@ same_stat = [st2.st_size, st2.st_mtime_ns, st2.st_ino, st2.st_ctime_ns] == [st.s
 check(st2.st_ino == st.st_ino and st2.st_size == st.st_size and (same_stat or h1 != h2),
       "a file overwritten in place with the same size and time is hashed again (when the change time moved)" + (" [this run: same change time, see the racy checks]" if same_stat else ""))
 # racy: a file hashed within RACY_NS of its last change is not remembered, so an in-place rewrite inside one timestamp tick is still seen (the CI flake)
-g = os.path.join(m1, "tokenizer_config.json") if os.path.exists(os.path.join(m1, "tokenizer_config.json")) else f
+# a file the memo has never seen: tokenizer.json was remembered as settled by the fake clock above, and on a runner whose timestamps are coarse (the ggml-0.29 leg of identity.yml)
+# the rewrite below lands in the same tick, so size, mtime, inode and change time all match the remembered entry and it is trusted: the test, not the rule, was wrong
+g = os.path.join(m1, "racy_probe.json")
 open(g, "w").write("{" + " " * 30 + "}")
 sg = os.stat(g)
 ing.now_ns_fn = lambda: max(sg.st_mtime_ns, sg.st_ctime_ns) + 10**6     # 1 ms after the change: inside one tick
