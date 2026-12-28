@@ -39,8 +39,16 @@ def stage_problems(b):
     if "out_dst != (char *) out->data" in b:
         p.append("a staged copy is chosen by comparing out_dst with out->data: an unsplit block that takes the GPU sum moves out to the sum node, so that "
                  "copies the raw expert rows over the right sum (ENGINE-1923 round 3, Qwen3.6-35B-A3B PPL 102 vs 11.13)")
-    if not re.search(r"stage_out_needed\([^\n]*\) \{\s*if \(!ggml_is_contiguous\(out\)\) \{", b):
-        p.append("a strided out is staged (the copy back is one whole-buffer memcpy)")
+    if len(re.findall(r"stage_out_needed\([^\n]*\) \{\s*if \(!ggml_is_contiguous\(out\)\) \{", b)) != 2:
+        p.append("a strided out is staged (the copy back is one whole-buffer memcpy; split and whole blocks)")
+    # ENGINE-1925: a whole block decides after out may have moved to the sum node, and its read-back goes into the copy
+    w = re.search(r"if \(n_chunk == 1 && s\.gpu_check && mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), block_reads\(\)\)\) \{(?:(?!\n    \}\n).){0,900}?out_dst = \(char \*\) out_stage\.get\(\);", b, re.S)
+    if not w:
+        p.append("a whole block no longer writes into a copy of out when out shares memory with what it reads")
+    elif "            out = sum;" not in b or b.index("            out = sum;") > w.start():
+        p.append("a whole block decides whether to copy before out moves to the sum node (it would test the wrong tensor)")
+    if "char * whole_dst = out_stage ? (char *) out_stage.get() : (char *) out->data;" not in b or "memcpy(whole_dst, res, out_bytes);" not in b or "ggml_backend_tensor_get(gout, whole_dst, 0, out_bytes);" not in b:
+        p.append("a whole block reads its result back into out directly again")
     return p
 # ENGINE-1923 round 3: tests/split_ids_test.cpp block_emu models every place gpu_segment points out elsewhere (its start and the GPU-sum take);
 # a new one must be added there first (rounds 1-2 broke the unsplit GPU-sum path because nothing modelled out moving)
@@ -59,8 +67,13 @@ for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (
                     ("copy checked after it overwrote out", "if (gpu_result_bad(c, s, &staged, seg, gdev)) {\n            ctx_free(c, ctx);", "if (false) {\n            ctx_free(c, ctx);"),
                     ("throwing allocation", "new (std::nothrow) uint8_t[ggml_nbytes(out)]", "new uint8_t[ggml_nbytes(out)]"),
                     ("staged copy chosen by address", "    if (out_stage) {        // was anything staged", "    if (out_dst != (char *) out->data) {        // was anything staged"),
-                    ("strided out staged", "if (!ggml_is_contiguous(out)) {        // critic-2 F4", "if (false) {        // critic-2 F4")):
-    check(a in be and bool(stage_problems(be.replace(a, b2, 1))), f"ENGINE-1923: the check notices: {name}")
+                    ("strided out staged", "if (!ggml_is_contiguous(out)) {        // critic-2 F4", "if (false) {        // critic-2 F4"),
+                    ("whole: decision dropped", "if (n_chunk == 1 && s.gpu_check && mcsplit::stage_out_needed(", "if (false && n_chunk == 1 && s.gpu_check && mcsplit::stage_out_needed("),
+                    ("whole: strided out staged", "if (!ggml_is_contiguous(out)) {        // the copy back is one whole-buffer memcpy", "if (false) {        // the copy back is one whole-buffer memcpy"),
+                    ("whole: read-back straight into out", "memcpy(whole_dst, res, out_bytes);", "memcpy(out->data, res, out_bytes);"),
+                    ("whole: GPU get straight into out", "ggml_backend_tensor_get(gout, whole_dst, 0, out_bytes);", "ggml_backend_tensor_get(gout, out->data, 0, out_bytes);"),
+                    ("whole: decided before the sum move", "            out = sum;\n            sum_taken = true;", "            sum_taken = true;")):
+    check(a in be and bool(stage_problems(be.replace(a, b2, 1))), f"ENGINE-1923/1925: the check notices: {name}")
 t = tempfile.mkdtemp(); exe = os.path.join(t, "sc")
 r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "sum_claim_test.cpp"), "-o", exe], capture_output=True, text=True)
 check(r.returncode == 0, "sum_claim_test.cpp builds" + ((": " + r.stderr[:200]) if r.returncode else ""))
