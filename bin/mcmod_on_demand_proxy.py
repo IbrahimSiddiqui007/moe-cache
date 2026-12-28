@@ -47,6 +47,11 @@ def log_once(msg):
         log(msg)
 
 
+def idle_phrase(seconds):
+    """'after 15 min', or 'never' for the infinite idle time (--idle inf)."""
+    return "never" if math.isinf(seconds) else f"after {seconds / 60:g} min"
+
+
 def _is_port(v):
     return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535
 
@@ -92,9 +97,8 @@ def _clean_fields(e, where, problems, risk, converted):
                 else:
                     problems.append(f"{where}word {i} of 'args' is not text: dropped")
                     risk.append(_mentions_key(w))
-                    if words and words[-1] == "--api-key":
-                        words.pop()
-                        problems.append(f"{where}the --api-key before it has no value: dropped")
+                    if words and words[-1].startswith("--api") and "--api-key".startswith(words[-1]):
+                        problems.append(f"{where}the {words.pop()} before it has no value: dropped")
                         risk.append(True)
             out[k] = words
         else:
@@ -119,7 +123,7 @@ def clean_choice(c):
         why = "not a JSON object" if not isinstance(c, dict) else "no model file name"
         line = f"{CHOICE_FILE} does not hold a choice ({why}): ignored"
         if _mentions_key(c):
-            kept = {k: v for k, v in c.items() if k not in ("args", "extra") and not _mentions_key(v)} if isinstance(c, dict) else {}
+            kept = {k: v for k, v in c.items() if k not in ("args", "extra") and not _mentions_key((k, v))} if isinstance(c, dict) else {}
             try:
                 save_choice(kept)
                 line += "; a possible API key in it is not used and was removed from the file"
@@ -152,9 +156,9 @@ def clean_choice(c):
         if any(risk):
             try:
                 save_choice(out)
-                line += " (an API key in what was dropped is not used; the file is rewritten now)"
+                line += " (a possible API key in what was dropped is not used; the file is rewritten now)"
             except (OSError, RecursionError, ValueError):
-                line += " (an API key in what was dropped is not used, but the file could not be rewritten: the key stays in it)"
+                line += " (a possible API key in what was dropped is not used, but the file could not be rewritten: it stays in it)"
         log_once(line)
     return out
 
@@ -404,7 +408,7 @@ class Backend:
         port = free_port()
         self.stop_asked = False
         self.state, self.t0, self.port, self.profile = "starting", _clock(), port, None
-        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; idle stop after {self.idle / 60:g} min)")
+        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; idle stop {idle_phrase(self.idle)})")
         got, ready = {}, threading.Event()
         # Linux sends the parent-death signal when the THREAD that started the child ends: a thread that lives as long as the server starts it
         threading.Thread(target=self._life, args=(port, got, ready), daemon=True).start()
@@ -580,7 +584,7 @@ class Backend:
         pid = ui.child_pid(self.p.pid) if self.running() else None
         if pid and ui.ask_idle_release(pid):
             self.log(f"{self.release / 60:g} min without a request: the expert cache's RAM goes back to the system; the server keeps running "
-                     f"(it stops after {self.idle / 60:g} min)")
+                     f"(idle stop {idle_phrase(self.idle)})")
 
     def models(self):
         return self.seen.get("/v1/models") or {"object": "list", "data": [{"id": self.alias, "object": "model", "created": 0, "owned_by": "moe-cache"}]}

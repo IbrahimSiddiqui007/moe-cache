@@ -575,12 +575,14 @@ for _what, _text in (("a list at the top", "[1, 2]"), ("a string at the top", '"
 _P = "holds options on-demand cannot use: ignored, and left out of the file when it is next saved: "
 _M, _O = choice["model"], other["model"]
 _base = {"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15}
-_RISK = " (an API key in what was dropped is not used; the file is rewritten now)"
+_RISK = " (a possible API key in what was dropped is not used; the file is rewritten now)"
 _W = "'args' is not a list of words"
 _shapes = [
     # (name, file, the exact phrase(s) after the prefix, what the cleaned default choice must hold or None)
     ("a number among the args is read as text", dict(_base, args=["--ram", 8, "--ctx", "65536"]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ram", "8", "--ctx", "65536"]}),
     ("a whole-number float among the args is read as '65536', not '65536.0' (H9)", dict(_base, args=["--ctx", 65536.0]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ctx", "65536"]}),
+    ("a dropped word right after a shortened --api drops it too (N2)", dict(_base, args=["--ram", "8", "--api", ["K-zz"]]),
+     "word 4 of 'args' is not text: dropped; the --api before it has no value: dropped" + _RISK, {"args": ["--ram", "8"]}),
     ("a dropped word right after --api-key drops that --api-key too (H6)", dict(_base, args=["--ram", "8", "--api-key", ["K-zz"]]),
      "word 4 of 'args' is not text: dropped; the --api-key before it has no value: dropped" + _RISK, {"args": ["--ram", "8"]}),
     ("a huge int as idle (H1)", dict(_base, idle=int("1" + "0" * 400)), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
@@ -668,7 +670,7 @@ try:
 finally:
     od.save_choice = _real_sc
 check("G3: when the rewrite fails the line says the file could not be rewritten and the key stays in it (not 'rewritten now')",
-      "could not be rewritten: the key stays in it" in _buf.getvalue() and "rewritten now" not in _buf.getvalue() and "K-zz" in open(od.CHOICE_FILE).read() and "K-zz" not in _buf.getvalue(), _buf.getvalue())
+      "could not be rewritten: it stays in it" in _buf.getvalue() and "rewritten now" not in _buf.getvalue() and "K-zz" in open(od.CHOICE_FILE).read() and "K-zz" not in _buf.getvalue(), _buf.getvalue())
 # G9: a file that cannot be parsed: one line, no traceback
 for _name, _text in (("invalid JSON", "{not json"), ("nested too deep", "[" * 200000)):
     od._LOGGED_ONCE.clear()
@@ -685,6 +687,7 @@ for _name, _text, _want in (("a top level without a model", json.dumps({"args": 
                             ("a top level with a number as model", json.dumps({"model": 5}), "does not hold a choice (no model file name): ignored"),
                             ("a top level without a model holding a key", json.dumps({"args": ["--api-key", "K-zz"], "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
                             ("a top level without a model with a key in another field (H5)", json.dumps({"port": "x --api-key K-zz", "args": []}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
+                            ("a top level without a model with a key in a field name (K1)", json.dumps({"LLAMA_API_KEY": "sk-zz", "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
                             ("a list at the top", "[1]", "does not hold a choice (not a JSON object): ignored")):
     od._LOGGED_ONCE.clear()
     open(od.CHOICE_FILE, "w").write(_text)
@@ -699,7 +702,7 @@ for _name, _text, _want in (("a top level without a model", json.dumps({"args": 
     except BaseException as e:
         _err = repr(e)
     check(f"E3/E8: {_name}: no choice, one exact line, no traceback, the recovery command works", not _err and _c is None and (od.CHOICE_FILE + " " + _want) in _buf.getvalue()
-          and od.load_choice()["model"] == _M and "K-zz" not in _raw_top, _err or _buf.getvalue())
+          and od.load_choice()["model"] == _M and "K-zz" not in _raw_top and "sk-zz" not in _raw_top, _err or _buf.getvalue())
 open(od.CHOICE_FILE, "w").write(json.dumps({"model": _M, "args": None, "env": {}, "port": 8123, "idle": 15, "extra": None, "seen": None, "concurrent": None}))
 od._LOGGED_ONCE.clear()
 _buf = io.StringIO()
