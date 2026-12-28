@@ -235,8 +235,7 @@ def _floor_compare(a, extra, ours, twin):
     n_o, ub_o, kv_o = floor_facts(ours)
     n_s, ub_s, kv_s = floor_facts(twin)
     user_n = getattr(a, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in extra)
-    user_ub = (str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
-               or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
+    user_ub = _floor_user_ub(a, extra)     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
     bad, pin, why = [], {}, []
     pa = getattr(ours, "a", None) or a          # the planned options carry the measured-win flags (lp_shape35, lp_kv), the copy made before planning does not
     win_e = floor_ub_win(pa, ub_o)
@@ -418,6 +417,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         def replan(p):
             a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
             extra[:] = x0
+            if p.get("ub_fixed") is not None: a.floor_ub_fixed = int(p["ub_fixed"])      # LAUNCHER-1861 (a): the floor's own fixed -ub, on an attribute of its own NOT a.ub (readers take a.ub != "auto" as the USER's micro-batch); tune_launch turns it into the plan's fixed -ub (kw["ub"], layers_stage's -ub line comes from that plan); every replan restores a from a0, which never has it, and _floor_compare's user_ub reads a0: never leaked into another pass, never reported as yours
             a.floor_pin = {k: p[k] for k in ("ncmoe", "ub_max") if k in p}
             notes_ = []
             _TL.notes = [notes_]
@@ -453,6 +453,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         if plan is None:
             plan, re_notes = replan(pin)
             v2 = _floor_compare(a0, x0, plan, twin)
+        plan, v2, re_notes = floor_fixed_ub_guard(pin, plan, v2, re_notes, replan, a, extra, a0, x0, twin)     # LAUNCHER-1861 (a), rule 8: the fixed--ub re-plan guard (mcinc_rules.py: floor_fixed_ub_guard): once more at the twin's -ub when the pin's cap was lost on the way there
         if room_why:
             v2["notes"].append(room_why)
         if not v2["ok"] and "ncmoe" in pin and waived and (v2["ours"][0] is None or v2["ours"][0] > pin["ncmoe"]):
@@ -656,6 +657,8 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             free, kw, desk_kw, use_room = inp["free"], inp["kw"], inp["desk_kw"], inp["use_room"]
             if (ub_asked or "").isdigit():
                 kw["ub"] = int(ub_asked)
+            elif getattr(a, "floor_ub_fixed", None):
+                kw["ub"] = int(a.floor_ub_fixed)          # LAUNCHER-1861 (a): the floor's own fixed -ub (replan's ub_fixed), not yours: the plan is sized at exactly that -ub (gguf_plan's fixed_ub ladder is that one value), and every "your -ub" test below (the WARNING lines, ub_too_big) keys on ub_asked, which stays None here, so none of them fires for it
             from gguf_plan import plan_rule_active, find_fit_params
             fp = find_fit_params(ls)
             if plan_rule_active(fp):          # MOE_CACHE_PLAN_RULE=1 (default off): reserve measured by llama-fit-params or from the formula, monotone in -ub

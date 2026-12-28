@@ -408,6 +408,32 @@ def pid_alive(pid):
     return True
 
 
+# LAUNCHER-1861 (b): how long a start may wait for a llama-server that was just stopped to end and free its GPU memory (Windows tears it down asynchronously:
+# the job object kills it when the launcher process ends, so a stop that returns can leave the card held for seconds). MOE_CACHE_ROOM_SETTLE_S overrides it;
+# 0 turns the wait off; a bad value keeps 20.
+ROOM_SETTLE_S = 20
+try:
+    _room_settle = float(os.environ.get("MOE_CACHE_ROOM_SETTLE_S", "") or "")
+    if _room_settle >= 0:
+        ROOM_SETTLE_S = _room_settle
+except ValueError:
+    pass
+
+
+def wait_pid_gone(pid, limit_s, alive=None, clock=time.monotonic, sleep=time.sleep):
+    """LAUNCHER-1861 (b): wait for process `pid` to end, at most `limit_s` s (one 0.25 s sleep per poll): the seconds waited when it ended, None when it is
+    still alive at the limit, 0.0 for a falsy pid (no wait, nothing polled). alive defaults to pid_alive; alive / clock / sleep are the parts tests replace."""
+    if not pid:
+        return 0.0
+    alive = alive or pid_alive
+    t0 = clock()
+    while alive(pid):
+        if clock() - t0 >= limit_s:
+            return None
+        sleep(0.25)
+    return clock() - t0
+
+
 def pid_start(pid):
     """An opaque token for when process `pid` started ('' when it cannot be read): a record that names a pid also names this token, so a pid the system
     handed to another program later (pid reuse) is not taken for the process that wrote the record."""
@@ -534,14 +560,17 @@ def port_arg(s):
     return v
 
 
-def take_api_key_from_args(extra):
+def take_api_key_from_args(extra, launcher_words=False):
     """Remove every user-given `--api-key KEY` / `--api-key=KEY` from llama-server's arguments (it would show in the process list) and return the LAST KEY (the launcher
-    uses the last one), else None. A shortened flag (--api) must be expanded by the caller first."""
+    uses the last one), else None. A shortened flag (--api) must be expanded by the caller first.
+    extra = the words after `--` (llama-server's own parser: it always takes the next word as the key, and so do we). launcher_words=True is for words the LAUNCHER reads
+    (argparse): a next word that starts with -- is the next option, not a key (N1), so both stay for the launcher's dry run to refuse; a single-dash word (-x) is still taken
+    as the key here, where argparse would refuse it (harmless: nothing is left on the command line)."""
     key = None
     i = 0
     while i < len(extra):
         x = extra[i]
-        if x == "--api-key" and i + 1 < len(extra):
+        if x == "--api-key" and i + 1 < len(extra) and not (launcher_words and extra[i + 1].startswith("--")):
             key = extra[i + 1]
             del extra[i:i + 2]
         elif x.startswith("--api-key="):
