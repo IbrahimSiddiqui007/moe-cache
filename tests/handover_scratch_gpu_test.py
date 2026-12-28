@@ -58,9 +58,9 @@ def main():
         req = urllib.request.Request(url + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         return json.load(urllib.request.urlopen(req, timeout=timeout))
 
-    errs = []
+    errs, stuck = [], []
     with open(log, "w") as lf:
-        win = os.name == "nt"   # Windows: no process groups (os.killpg); a new process group and CTRL_BREAK, then terminate
+        win = os.name == "nt"   # Windows: no process groups (os.killpg); the teardown is a tree kill by PID (taskkill /T)
         p = subprocess.Popen(cmd, stdout=lf, stderr=lf, env=env, **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if win else {"start_new_session": True}))
         try:
             for _ in range(1200):
@@ -89,9 +89,10 @@ def main():
                     print(f"{name}: HTTP {e.code}", flush=True)
                     break
         finally:
+            # Windows: end the launcher and its llama-server together by the launcher's PID (a tree kill; never by name), so no server keeps the GPU memory
             try:
                 if win:
-                    p.send_signal(signal.CTRL_BREAK_EVENT)
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
                 else:
                     os.killpg(p.pid, signal.SIGINT)
                 p.wait(timeout=60)
@@ -100,7 +101,10 @@ def main():
                     p.kill() if win else os.killpg(p.pid, signal.SIGKILL)
                 except Exception:
                     pass
-                p.wait(timeout=120)
+                try:
+                    p.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    stuck.append(p.pid)
     ho = open(holog, errors="replace").read()
     srv = open(log, errors="replace").read()
     gated = re.search(r"HO scratch fa grow: gated 1", ho) is not None
@@ -108,6 +112,8 @@ def main():
     oom = "ErrorOutOfDeviceMemory" in srv
     refused = "HO split refused: long batch" in srv
     print(f"gated growth: {gated}; presize line: {bool(pres)}; out-of-memory line: {oom}; long-batch refusals: {refused}; logs in {out}")
+    if stuck:
+        print(f"FAIL: the server (pid {stuck[0]}) did not end within 120 s after a tree kill by its PID; it may still hold GPU memory (end it by that PID)"); return 1
     if refused and not gated:
         print("SETUP: the long-prompt GPU block ran (long batches were not gated), so the failing path was not reached"); return 2
     if not gated:
