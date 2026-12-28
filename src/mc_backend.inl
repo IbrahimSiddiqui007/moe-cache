@@ -1197,7 +1197,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // (a graph of 1 x R rows, built per part) instead of the whole n_ids x n_tok shape with the other rows thrown away. Each row is the same
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
     // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
-    std::vector<uint8_t> out_stage;
+    std::unique_ptr<uint8_t[]> out_stage;       // not zero-filled: every row of out is written by exactly one part (critic-2 F3)
     char * out_dst = (char *) out->data;
     if (n_chunk > 1) {
         std::vector<std::pair<uintptr_t, size_t>> reads;
@@ -1213,12 +1213,16 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             reads.emplace_back((uintptr_t) pack_ids->data, ggml_nbytes(pack_ids));
         }
         if (mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), reads)) {
-            out_stage.resize(ggml_nbytes(out));
-            out_dst = (char *) out_stage.data();
+            out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
+            if (!out_stage) {        // critic-2 F3: no host memory for the copy: the block stays on the CPU (it is right there), never a crash
+                ctx_free(c, ctx);
+                return seg_fail(c, "a split block's output shares memory with an input and its copy could not be allocated (host memory)");
+            }
+            out_dst = (char *) out_stage.get();
             static std::atomic<int> said_stage{0};
             if (said_stage++ == 0) {
                 fprintf(stderr, "moe-cache: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
-                                "copied into the output after the last part (ENGINE-1923; shown once)\n");
+                                "copied into the output after the last part (shown once)\n");
             }
         }
     }
@@ -1393,9 +1397,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
             ctx_free(c, ctx);
             if (out_dst != (char *) out->data) {
+                ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
+                staged.data = out_dst;
+                if (gpu_result_bad(c, s, &staged, seg, gdev)) {
+                    return false;
+                }
                 memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: every part has read its inputs
-            }
-            if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
+            } else if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
                 return false;
             }
             s.gpu_segments++;
@@ -2127,11 +2135,16 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         comp_ns += std::chrono::duration<double, std::nano>(t_g0 - t_c0).count();
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
     }
-    if (out_dst != (char *) out->data) {
-        memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part, when no part reads its inputs any more
-    }
     // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
-    if (gpu_result_bad(c, s, out, seg, gdev)) {
+    if (out_dst != (char *) out->data) {
+        ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
+        staged.data = out_dst;
+        if (gpu_result_bad(c, s, &staged, seg, gdev)) {
+            ctx_free(c, ctx);
+            return false;
+        }
+        memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part, when no part reads its inputs any more
+    } else if (gpu_result_bad(c, s, out, seg, gdev)) {
         ctx_free(c, ctx);
         return false;
     }

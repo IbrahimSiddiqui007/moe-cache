@@ -25,21 +25,25 @@ check("if (!ok) {" in gg and "s.sum_unclaim.store(true" in gg[gg.index("if (!ok)
 # and copies it into out only after the last part. Each check must also fail on a copy of the source with its line removed.
 def stage_problems(b):
     p = []
-    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{\s*out_stage\.resize\(ggml_nbytes\(out\)\);\s*out_dst = ", b):
+    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{\s*out_stage\.reset\(new \(std::nothrow\) uint8_t\[ggml_nbytes\(out\)\]\);", b):
         p.append("the split block no longer asks mcsplit::stage_out_needed whether out shares memory with what its parts read")
     if "memcpy(out_dst + off, res + off, row);" not in b:
         p.append("the parts loop writes its rows into out directly again")
     if "memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1]" not in b:
         p.append("the compact parts loop (MOE_CACHE_GPU_COMPACT) writes its rows into out directly again")
-    if len(re.findall(r"if \(out_dst != \(char \*\) out->data\) \{\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
-        p.append("the staged copy of out is not copied into out after the last part (both parts loops)")
+    if len(re.findall(r"if \(out_dst != \(char \*\) out->data\) \{\s*ggml_tensor staged = \*out;[^\n]*\n\s*staged\.data = out_dst;\s*if \(gpu_result_bad\(c, s, &staged, seg, gdev\)\) \{[^}]*\}\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
+        p.append("the staged copy of out is not checked and then copied into out after the last part (both parts loops)")
+    if "new (std::nothrow) uint8_t[ggml_nbytes(out)]" not in b or "if (!out_stage) {" not in b:
+        p.append("the staging copy is not allocated without throwing (a failed allocation must keep the block on the CPU)")
     return p
 sp = stage_problems(be)
 check(not sp, "ENGINE-1923: split parts write into a copy of out when it shares memory with an input" + ("" if not sp else ": " + "; ".join(sp)))
 for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (false && mcsplit::stage_out_needed("),
                     ("rows straight into out", "memcpy(out_dst + off, res + off, row);", "memcpy((char *) out->data + off, res + off, row);"),
                     ("compact rows straight into out", "memcpy(out_dst + (size_t) rows[(size_t) r].second", "memcpy((char *) out->data + (size_t) rows[(size_t) r].second"),
-                    ("no final copy", "memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part", "(void) 0;        // ENGINE-1923: after the last part")):
+                    ("no final copy", "memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part", "(void) 0;        // ENGINE-1923: after the last part"),
+                    ("copy checked after it overwrote out", "if (gpu_result_bad(c, s, &staged, seg, gdev)) {\n            ctx_free(c, ctx);", "if (false) {\n            ctx_free(c, ctx);"),
+                    ("throwing allocation", "new (std::nothrow) uint8_t[ggml_nbytes(out)]", "new uint8_t[ggml_nbytes(out)]")):
     check(a in be and bool(stage_problems(be.replace(a, b2, 1))), f"ENGINE-1923: the check notices: {name}")
 t = tempfile.mkdtemp(); exe = os.path.join(t, "sc")
 r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "sum_claim_test.cpp"), "-o", exe], capture_output=True, text=True)
