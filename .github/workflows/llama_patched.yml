@@ -99,7 +99,9 @@ jobs:
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON %CMAKE_ARGS% -DLLAMA_BUILD_TESTS=ON > cmake_configure.log 2>&1
           if errorlevel 1 (type cmake_configure.log & exit /b 1)
           type cmake_configure.log
-          cmake --build build --config Release --target llama-server llama-fit-params llama-perplexity test-backend-ops > cmake_build.log 2>&1
+          set T=llama-server llama-fit-params llama-perplexity test-backend-ops
+          if "${{ matrix.variant }}"=="patched" set T=%T% test-alloc test-moe-cache-ops
+          cmake --build build --config Release --target %T% > cmake_build.log 2>&1
           if errorlevel 1 (type cmake_build.log & exit /b 1)
           type cmake_build.log
       - name: Version line, and the web UI is the pinned release's
@@ -109,6 +111,18 @@ jobs:
           # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
           grep "UI: " llama.cpp/cmake_configure.log llama.cpp/cmake_build.log || true
           cat llama.cpp/cmake_configure.log llama.cpp/cmake_build.log | grep -qE "UI: HF download succeeded.*resolved: $HF_UI_VERSION\)|UI: HF stamp matches 'ggml-org/llama-ui[|]$HF_UI_VERSION'" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
+      - name: "MoE cache lends a size-limited compute buffer (patch 0116), Windows build: buffer ids, and the bank-list compare on the host (no GPU on this runner, so the borrow and warm_profile device tests run on Linux lavapipe only)"
+        if: matrix.variant == 'patched'
+        shell: bash
+        working-directory: llama.cpp/build/bin/Release
+        run: |
+          set -eo pipefail   # a crashed test fails the step with its own exit status, not only through the greps
+          ./test-alloc.exe 2>&1 | tee ../../../../alloc_test_win.log | tail -3
+          grep -q "^test_reallocation_buffer_id PASSED" ../../../../alloc_test_win.log || { echo "FAIL: test_reallocation_buffer_id did not pass on Windows"; grep -n reallocation_buffer_id ../../../../alloc_test_win.log; exit 1; }
+          ./test-moe-cache-ops.exe 2>&1 | tee ../../../../moecache_win.log | tail -4
+          grep -q "borrow_where: OK" ../../../../moecache_win.log || { echo "FAIL: the host bank-list test (borrow_where) did not pass on Windows"; cat ../../../../moecache_win.log; exit 1; }
+          grep -q " 0 failed" ../../../../moecache_win.log || { echo "FAIL: test-moe-cache-ops failed on Windows"; exit 1; }
+          rm -f test-alloc.exe test-moe-cache-ops.exe   # the server artifact below takes *.exe: keep it as before
       - name: The applied-patches manifest goes beside the server (LAUNCHER-1608)
         if: matrix.variant == 'patched'
         shell: bash
