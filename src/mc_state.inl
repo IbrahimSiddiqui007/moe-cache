@@ -927,9 +927,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 // The state lives on the heap; a static guard ends it at exit. Normally (threads alive) it is deleted: threads joined, profile saved. When the
 // process is exiting on Windows, the other threads are already gone, or (both systems) exit came while a graph held the cache lock, the state is
 // only asked to report (see exit_without_threads).
+// ENGINE-1863: the start-main wrap (libmoe-cache-exit.so) runs end() itself before it leaves with _exit, so the destructor must not repeat the teardown.
 struct state_exit_t {
     state_t * s;
-    ~state_exit_t() {
+    std::atomic<bool> done{false};
+    ~state_exit_t() { end(); }
+    void end() {
+        if (done.exchange(true)) { return; }
         if (plat::process_exiting()) {
             s->exit_without_threads();
             return;
@@ -954,11 +958,74 @@ struct state_exit_t {
     }
 };
 
+#if defined(__linux__) && defined(__GLIBC__)
+// ENGINE-1863 round 3 (see the design note). Round 1 registered on_exit(fast_exit_handler) BEFORE the exit guard below, so at exit (handlers run
+// last-registered first) the guard's teardown and patch 0101's hand-over line ran first and then this one flushed and left with _exit. That was
+// too late: everything registered after the plugin state had already run, among it the Vulkan backend's function-local statics, whose destructors
+// are the NVIDIA driver's teardown, where the ENGINE-1852 race is (a partial gate run on 12-28 aborted 1 of 2). Round 2 made the executable's main
+// come through a __libc_start_main wrapper inside the plugin, which left right after main returns: the guard's teardown runs explicitly (end(),
+// once), llama.cpp's logger is drained, stdio is flushed, then _exit. That wrapper only ran when the plugin itself was LD_PRELOADed, so round 3
+// moved it into libmoe-cache-exit.so (src/moe_cache_exit.cpp), which the launcher preloads in both load modes; the plugin only exports the hook
+// that wrapper calls, moe_cache_after_main (end of this file). The on_exit handler stays registered whenever the fast exit is wanted: it is the
+// net for exit() called directly (llama-server's second Ctrl+C calls exit(1)) and the only path when libmoe-cache-exit.so is not preloaded.
+std::atomic<bool> main_wrapped{false};      // this process's __libc_start_main is the exit library's (set in fast_exit_register)
+std::atomic<bool> state_made{false};        // S() made the plugin state in this process
+std::atomic<bool> fast_wanted{false};       // fast_exit_wanted() at the first S() call
+state_exit_t * exit_guard = nullptr;        // the state's exit guard, once it is made
+
+// moe_cache_after_main's hook (called by the exit library's wrapper after main returned): false leaves the exit to libc (no plugin state in this
+// process, or the fast exit is off).
+bool after_main_hook(int) {
+    if (!mcexit::leave_after_main(state_made, fast_wanted)) { return false; }
+    if (exit_guard) { exit_guard->end(); }
+    // llama.cpp leaks its logger singleton on purpose (issue 22142), so a normal exit does not drain its queue either; drain it here, so that
+    // nothing written before main returned is lost. The symbols are missing in a static build: the start line says so.
+    using log_main_fn = void * (*)(void);                 // common_log * common_log_main()
+    using log_pause_fn = void (*)(void *);                // void common_log_pause(common_log *)
+    void * log_main = dlsym(RTLD_DEFAULT, "_Z15common_log_mainv");
+    void * log_pause = dlsym(RTLD_DEFAULT, "_Z16common_log_pauseP10common_log");
+    if (log_main && log_pause) {
+        ((log_pause_fn) log_pause)(((log_main_fn) log_main)());
+    }
+    return true;
+}
+
+void fast_exit_handler(int status, void *) {
+    fflush(nullptr);
+    _exit(status);
+}
+
+bool fast_exit_register() {
+    const bool nvidia = access("/proc/driver/nvidia/version", R_OK) == 0;
+    const bool wanted = mcexit::fast_exit_wanted(getenv("MOE_CACHE_FAST_EXIT"), nvidia);
+    fast_wanted = wanted;
+    if (!wanted) { return false; }
+    if (on_exit(fast_exit_handler, nullptr) != 0) { return false; }
+    // ENGINE-1863 round 3: the wrapper is not ours any more. main_wrapped is true when this process's __libc_start_main is the exit library's.
+    void * p = dlsym(RTLD_DEFAULT, "__libc_start_main");
+    Dl_info i;
+    main_wrapped = p && dladdr(p, &i) && i.dli_fname && strstr(i.dli_fname, "libmoe-cache-exit") != nullptr;
+    const bool drain = dlsym(RTLD_DEFAULT, "_Z15common_log_mainv") != nullptr && dlsym(RTLD_DEFAULT, "_Z16common_log_pauseP10common_log") != nullptr;
+    fputs(mcexit::fast_exit_line(mcexit::choose_fast_path(wanted, main_wrapped), drain), stderr);
+    return true;
+}
+#endif
+
 state_t & S() {
     static state_t * s = new state_t;
+#if defined(__linux__) && defined(__GLIBC__)
+    static const bool fast_exit = fast_exit_register();      // ENGINE-1863: before the guard (see the block above: the on_exit net runs after the guard's teardown)
+    (void) fast_exit;
+#endif
     static state_exit_t guard{ s };
     static const bool pinned = plat::pin_module((const void *) &S);        // PLUGIN-1416: no unload by FreeLibrary (Windows); the exit path is the only teardown
     (void) pinned;
+#if defined(__linux__) && defined(__GLIBC__)
+    // ENGINE-1863 round 3: the state and its guard now exist in this process, so the exit library's wrapper may leave with _exit (moe_cache_after_main
+    // -> after_main_hook runs the guard's teardown itself first). Set once, in a static's initializer: S() is called on hot paths and from many threads.
+    static const bool exit_wired = [] { exit_guard = &guard; state_made = true; return true; }();
+    (void) exit_wired;
+#endif
     return *s;
 }
 
@@ -1123,3 +1190,12 @@ void remove_crash_report() {
 #endif
 
 }  // namespace
+
+#if defined(__linux__) && defined(__GLIBC__)
+// ENGINE-1863 round 3: outside the anonymous namespace on purpose: this must be an exported symbol of the plugin, so that libmoe-cache-exit.so's
+// wrapper finds it (dlsym(RTLD_DEFAULT, ...), or by asking every loaded object, which also reaches the plugin when ggml dlopen'ed it with
+// RTLD_LOCAL). It answers the wrapper's one question: leave now (1) or let libc exit as usual (0)?
+extern "C" MOE_CACHE_EXPORT int moe_cache_after_main(int rc) {
+    return after_main_hook(rc) ? 1 : 0;
+}
+#endif

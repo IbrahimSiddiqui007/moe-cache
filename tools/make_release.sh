@@ -29,7 +29,7 @@ for API in 2 3; do
   ./build.sh --portable
   if [ $API = 3 ]; then GGML_API=4 BUILD_DIR=build-api4 ./build.sh --portable; fi   # ggml 1.0 headers (backend API 4 tag): the bundled llama.cpp b13565 is ggml 1.3, an API-3 plugin must not be its only match
   N=moe-cache-v$V$SUF-linux-x86_64; rm -rf dist/$N; mkdir -p dist/$N
-  cp -r bin planner ui tests tools profiles docs LICENSE README.md CHANGELOG.md models.json build.sh install.sh third_party dist/$N/ ; mkdir -p dist/$N/build dist/$N/src; cp build/libggml-moe-cache.so dist/$N/build/; if [ $API = 3 ]; then mkdir -p dist/$N/build-api4; cp build-api4/libggml-moe-cache.so dist/$N/build-api4/; fi; tools/release_copy_src.sh dist/$N/src
+  cp -r bin planner ui tests tools profiles docs LICENSE README.md CHANGELOG.md models.json build.sh install.sh third_party dist/$N/ ; mkdir -p dist/$N/build dist/$N/src; cp build/libggml-moe-cache.so build/libmoe-cache-exit.so dist/$N/build/; if [ $API = 3 ]; then mkdir -p dist/$N/build-api4; cp build-api4/libggml-moe-cache.so build-api4/libmoe-cache-exit.so dist/$N/build-api4/; fi; tools/release_copy_src.sh dist/$N/src
   echo "$MOE_CACHE_BUILD_COMMIT" > dist/$N/BUILD_COMMIT     # the kit has no .git: the launcher's --version and the check header read this (LAUNCHER-1281)
   rm -rf dist/$N/docs/internal dist/$N/tools/make_release.sh dist/$N/tools/release_copy_src.sh dist/$N/tools/bundle_llama_linux.sh dist/$N/tools/bundle_llama_patched.sh dist/$N/tools/ci
   # the ggml 0.26-and-newer tarball carries the official llama.cpp Vulkan/CPU build that matches its backend API (b13565 = ggml 1.3, our API 4 build; b12969 = ggml 1.1 before; b12651 = ggml 1.0 before; b12207 = ggml 0.29 = API 3 before), unmodified, sha256-checked

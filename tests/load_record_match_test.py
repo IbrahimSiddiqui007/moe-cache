@@ -50,6 +50,7 @@ make_twin(TWIN)
 lay = gguf_plan.model_layout(TWIN)
 
 import moe_cache as mc   # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 said = []
 mc.say = lambda *a, **k: said.append(" ".join(str(x) for x in a))
 
