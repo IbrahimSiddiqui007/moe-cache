@@ -163,8 +163,7 @@ def gate_passed(gate):
     try:
         import sys
         b = os.path.join(os.path.dirname(HERE), "bin")
-        if b not in sys.path:
-            sys.path.insert(0, b)
+        sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
         import moe_cache_approx as ax
         return ax.default_on(gate)
     except Exception:

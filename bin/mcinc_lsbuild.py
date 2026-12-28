@@ -350,8 +350,7 @@ def llama_candidates():
 def planner_path():
     """Idea 28: the planner import path, inserted only when missing — every stage used to do its own sys.path.insert, so a long-lived process's sys.path grew one duplicate entry per stage."""
     p = os.path.join(HERE, "planner")
-    if p not in sys.path:
-        sys.path.insert(0, p)
+    sys.path[:] = [p] + [_e for _e in sys.path if _e != p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
     return p
 
 
