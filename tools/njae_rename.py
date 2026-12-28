@@ -74,7 +74,12 @@ def rewrite_literal(body, raw=False):
     return rewrite_text(body, code=True)
 
 
-def py_transform(src):
+def keep_for_source(body, nb, corpus):
+    """a TEST literal that quotes source text (a comment, a docstring, a line of code) which the tool leaves must keep the old words: old text is in the source, the new one is not."""
+    return corpus is not None and nb != body and len(body) >= 10 and body in corpus and nb not in corpus
+
+
+def py_transform(src, corpus=None):
     """splice the rewritten literals into the original text (positions from tokenize); -> new text."""
     lines = src.splitlines(keepends=True)
     starts = [0]
@@ -100,6 +105,8 @@ def py_transform(src):
             q = m.group(2)
             body = t.string[len(m.group(0)):len(t.string) - len(q)]
             nb = rewrite_literal(body, raw="r" in pre)
+            if keep_for_source(body, nb, corpus):
+                nb = body
             if nb != body:
                 a = off(t.start) + len(m.group(0))
                 edits.append((a, a + len(body), nb))
@@ -111,6 +118,8 @@ def py_transform(src):
             a, b = off(t.start), off(t.end)
             body = src[a:b]
             nb = rewrite_literal(body, raw=bool(fstack and fstack[-1]))
+            if keep_for_source(body, nb, corpus):
+                nb = body
             if nb != body:
                 edits.append((a, b, nb))
     out, last = [], 0
@@ -123,16 +132,20 @@ def py_transform(src):
 LIT_RE = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'")
 
 
-def lit_transform(src, path):
+def lit_transform(src, path, corpus=None):
     sq = path.endswith((".sh", ".ps1", ".js", ".html"))      # single quotes are strings there (not in C/C++: character constants)
 
     def f(m):
         if m.group(1) is not None:
             nb = rewrite_literal(m.group(1))
+            if keep_for_source(m.group(1), nb, corpus):
+                nb = m.group(1)
             return '"' + nb + '"' if nb != m.group(1) else m.group(0)
         if not sq:
             return m.group(0)
         nb = rewrite_literal(m.group(2))
+        if keep_for_source(m.group(2), nb, corpus):
+            nb = m.group(2)
         return "'" + nb + "'" if nb != m.group(2) else m.group(0)
     out = []
     for ln in src.splitlines(keepends=True):
@@ -157,15 +170,15 @@ def golden_transform(text):
     return GOLDEN_STR.sub(fix, text)
 
 
-def transform(path, text):
+def transform(path, text, corpus=None):
     if path in GOLDEN_FILES:
         return golden_transform(text)
     if path.endswith(DOC_EXT):
         return rewrite_text(text)
     if path.endswith(PY_EXT):
-        return py_transform(text)
+        return py_transform(text, corpus)
     if path.endswith(LIT_EXT):
-        return lit_transform(text, path)
+        return lit_transform(text, path, corpus)
     return text
 
 
@@ -173,23 +186,42 @@ def tracked(root):
     return [p for p in git(root, "ls-files").split("\n") if p and not excluded(p)]
 
 
+def read_text(root, p):
+    try:
+        with open(os.path.join(root, p), encoding="utf-8", newline="") as f:
+            return f.read()
+    except (UnicodeDecodeError, OSError):
+        return None
+
+
 def run(root, write):
-    changed = {}
-    for p in tracked(root):
-        if not p.endswith(DOC_EXT + PY_EXT + LIT_EXT) and p not in GOLDEN_FILES:
-            continue
-        fp = os.path.join(root, p)
-        try:
-            with open(fp, encoding="utf-8", newline="") as f:
-                text = f.read()
-        except (UnicodeDecodeError, OSError):
-            continue
-        new = transform(p, text)
-        if new != text:
-            changed[p] = sum(1 for a, b in zip(text.splitlines(), new.splitlines()) if a != b)
-            if write:
-                with open(fp, "w", encoding="utf-8", newline="") as f:
-                    f.write(new)
+    """phase 1: every file that is not a test; its new text joins the corpus of source text. phase 2: the tests, which keep a literal that quotes source text the tool left alone."""
+    changed, newtext = {}, {}
+    files = tracked(root)
+    eligible = lambda p: p.endswith(DOC_EXT + PY_EXT + LIT_EXT) or p in GOLDEN_FILES
+    corpus = None
+    for phase in (1, 2):
+        if phase == 2:
+            parts = []
+            for p in git(root, "ls-files").split("\n"):
+                if p and not p.startswith(("tests/", "third_party/", "archive/", "benchmarks/", "patches/")) and p.endswith((".md", ".py", ".h", ".inl", ".cpp", ".c", ".sh", ".ps1", ".js", ".html", ".yml", ".bat", ".txt")):
+                    t = newtext.get(p) if p in newtext else read_text(root, p)
+                    if t is not None:
+                        parts.append(t)
+            corpus = "\0".join(parts)
+        for p in files:
+            if (phase == 2) != p.startswith("tests/") or not eligible(p):
+                continue
+            text = read_text(root, p)
+            if text is None:
+                continue
+            new = transform(p, text, corpus)
+            newtext[p] = new
+            if new != text:
+                changed[p] = sum(1 for a, b in zip(text.splitlines(), new.splitlines()) if a != b)
+                if write:
+                    with open(os.path.join(root, p), "w", encoding="utf-8", newline="") as f:
+                        f.write(new)
     return changed
 
 
