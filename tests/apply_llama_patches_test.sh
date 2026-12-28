@@ -161,6 +161,9 @@ grep -q '^+    if (strcmp(name, "ggml_backend_vk_buffer_memory_flags") == 0) {' 
 grep -q 'getenv("GGML_VK_DISABLE_DEVICE_LOCAL_BUFT")' "$P131" || fail "0131: off switch missing"
 grep -q 'return !(mem_props->memoryTypes\[i\].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible);' "$P131" || fail "0131: memory types without HOST_VISIBLE must come first"
 grep -q '^+        return ggml_vk_create_buffer_device(device, size);' "$P131" || fail "0131: UMA and out-of-VRAM must fall back to the normal allocation"
+grep -q '^+static bool ggml_backend_vk_buft_is_device(ggml_backend_t backend, ggml_backend_buffer_type_t buft) {' "$P131" || fail "0131: the async copy paths must accept the VRAM-only buffer type (critic 215dd428 F1)"
+grep -c '^+.*ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft)' "$P131" | grep -qx 2 || fail "0131: set_tensor_2d_async and get_tensor_2d_async must both accept the VRAM-only buffer type"
+grep -q '^+    if (!ggml_backend_vk_buft_is_device(backend_dst, dst->buffer->buft)) {' "$P131" || fail "0131: cpy_tensor_async must accept the VRAM-only buffer type"
 # DECODE-1345 (0115): device-to-host input reads of a host split are queued and waited for once per split, behind GGML_SCHED_BATCH_READS (default off)
 P115="$HERE/patches/llama.cpp/0115-sched-batch-host-reads.patch"
 [ -f "$P115" ] || fail "0115 patch missing"

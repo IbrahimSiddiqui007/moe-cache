@@ -98,7 +98,7 @@ index 59251fc..218b376 100644
      bool disable_fusion;
      std::atomic<bool> fusion_stats_enabled {false};
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 3077ed6..f660db6 100644
+index 3077ed6..faf7699 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -6821,6 +6821,13 @@ vk_device ggml_vk_get_device(size_t idx) {
@@ -128,7 +128,45 @@ index 3077ed6..f660db6 100644
      } catch (const vk::SystemError& e) {
          return nullptr;
      }
-@@ -20445,6 +20456,34 @@ static ggml_backend_buffer_type_t ggml_backend_vk_device_get_buffer_type(ggml_ba
+@@ -17658,11 +17669,18 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
+     return &ctx->device->buffer_type;
+ }
+ 
++// 0131: the device's VRAM-only buffer type (buffer_type_device_local) holds the same vk buffers as the default one, so the async
++// copy paths accept both (the plugin's block graphs read their output back with tensor_get_async from that buffer type).
++static bool ggml_backend_vk_buft_is_device(ggml_backend_t backend, ggml_backend_buffer_type_t buft) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    return buft == &ctx->device->buffer_type || buft == &ctx->device->buffer_type_device_local;
++}
++
+ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17725,7 +17743,7 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_get_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17786,7 +17804,7 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+         return true;
+     }
+ 
+-    if (dst->buffer->buft != ggml_backend_vk_get_default_buffer_type(backend_dst)) {
++    if (!ggml_backend_vk_buft_is_device(backend_dst, dst->buffer->buft)) {
+         return false;
+     }
+ 
+@@ -20445,6 +20463,34 @@ static ggml_backend_buffer_type_t ggml_backend_vk_device_get_buffer_type(ggml_ba
      return ggml_backend_vk_buffer_type(ctx->device);
  }
  
@@ -163,7 +201,7 @@ index 3077ed6..f660db6 100644
  static ggml_backend_buffer_type_t ggml_backend_vk_device_get_host_buffer_type(ggml_backend_dev_t dev) {
      UNUSED(dev);
      return ggml_backend_vk_host_buffer_type();
-@@ -21482,6 +21521,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -21482,6 +21528,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
      if (strcmp(name, "ggml_backend_fusion_set_enabled") == 0) {
          return (void *) ggml_backend_vk_fusion_set_enabled;
      }
