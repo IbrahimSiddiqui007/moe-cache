@@ -81,7 +81,7 @@ mc._LS.clear(); mc._LS.update(source="PATH", path=SYS, done=True)
 m = Fake({SYS: "3"}, {OLD: "2", LIB3: "3"}, {SYS: LIB3})
 rc, out = doctor(m, env_lib=OLD)
 ls, lib, stock = start(m, SYS, env_lib=OLD)
-check(lib == LIB3 and not stock, "launch: the matching build replaces MOE_CACHE_LIB")
+check(lib == LIB3 and not stock, "launch: the matching build replaces NJAE_LIB")
 check(rc == 0 and "[FAIL]" not in out, f"doctor: no FAIL where the start works (rc {rc})")
 check(OLD in line(out, "MOE_CACHE_LIB", "WARN") and lib in line(out, "MOE_CACHE_LIB", "WARN") and line(out, "plugin", " OK ").endswith(lib), "doctor: warns and names the build the start loads")
 
@@ -112,7 +112,7 @@ finally:
     os.environ.pop("MOE_CACHE_LIB", None)
     if old is not None:
         os.environ["MOE_CACHE_LIB"] = old
-check(said and rc == 1 and said in line(out, "plugin", "FAIL"), "a missing MOE_CACHE_LIB file: doctor and launch say the same sentence")
+check(said and rc == 1 and said in line(out, "plugin", "FAIL"), "a missing NJAE_LIB file: doctor and launch say the same sentence")
 
 # a plain good machine, and the facts come from the Machine
 m = Fake({SYS: "3"}, {LIB3: "3"}, {SYS: LIB3})

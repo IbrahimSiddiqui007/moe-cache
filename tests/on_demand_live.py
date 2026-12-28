@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""`moe_cache.py on-demand` with a real model (CI: Granite 1B): the first request starts the server, answers stream back, the idle stop frees it,
+"""`njae on-demand` with a real model (CI: Granite 1B): the first request starts the server, answers stream back, the idle stop frees it,
 a second request starts it again, `connect opencode --write` points at the endpoint without starting the model.
 
-   python3 tests/on_demand_live.py MODEL.gguf --llama-server PATH [--port 8087]     (MOE_CACHE_LIB as for the launcher)
+   python3 tests/on_demand_live.py MODEL.gguf --llama-server PATH [--port 8087]     (NJAE_LIB as for the launcher)
 """
 import argparse, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 

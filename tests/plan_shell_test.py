@@ -24,17 +24,17 @@ def plan(*args, **env):
     return r.returncode, r.stdout
 
 rc, out = plan("--shell", "bash")
-gg = [l for l in out.splitlines() if l.startswith("export MOE_CACHE_GGUF=")]
-check(rc == 0 and "export MOE_CACHE_STATS=1" in out and "export MOE_CACHE_RAM_GIB=16.0" in out, "bash: simple values stay as they were (export K=V)")
+gg = [l for l in out.splitlines() if l.startswith("export NJAE_GGUF=")]
+check(rc == 0 and "export NJAE_STATS=1" in out and "export NJAE_RAM_GIB=16.0" in out, "bash: simple values stay as they were (export K=V)")
 check(gg and shlex.split(gg[0][len("export "):]) == ["MOE_CACHE_GGUF=" + model], "bash: a path with a space and a quote survives a shell round trip")
 rc, out = plan("--shell", "fish")
-check("set -x MOE_CACHE_STATS '1'" in out and "export " not in out, "fish: set -x NAME 'value', no export")
-check("set -x MOE_CACHE_GGUF '" + model.replace("\\", "\\\\").replace("'", "\\'") + "'" in out, "fish: quote inside the path is escaped with a backslash")
+check("set -x NJAE_STATS '1'" in out and "export " not in out, "fish: set -x NAME 'value', no export")
+check("set -x NJAE_GGUF '" + model.replace("\\", "\\\\").replace("'", "\\'") + "'" in out, "fish: quote inside the path is escaped with a backslash")
 rc, out = plan("--shell", "powershell")
 check("$env:MOE_CACHE_STATS = '1'" in out and "$env:MOE_CACHE_GGUF = '" + model.replace("'", "''") + "'" in out, "PowerShell: $env:NAME = 'value', quote doubled")
 check("export " in plan(SHELL="/usr/bin/zsh")[1], "auto: zsh gets export lines")
-check("set -x MOE_CACHE_STATS" in plan(SHELL="/usr/bin/fish")[1], "auto: $SHELL ending in fish gets set -x")
-check("set -x MOE_CACHE_STATS" in plan(FISH_VERSION="4.0.0")[1], "auto: FISH_VERSION gets set -x")
+check("set -x NJAE_STATS" in plan(SHELL="/usr/bin/fish")[1], "auto: $SHELL ending in fish gets set -x")
+check("set -x NJAE_STATS" in plan(FISH_VERSION="4.0.0")[1], "auto: FISH_VERSION gets set -x")
 rc, out = plan("--json", "--shell", "fish")
 check(rc == 0 and out.lstrip().startswith("{"), "--json is unchanged by --shell")
 sys.exit(1 if fails else 0)

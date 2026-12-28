@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench-report starts `moe_cache.py server` for every run. When the control page cancels "Share my numbers" it sends SIGTERM to bench-report alone
+"""bench-report starts `njae server` for every run. When the control page cancels "Share my numbers" it sends SIGTERM to bench-report alone
 (Python dies without running its finally), so on Linux each server it started must carry the parent-death signal (SERVER-1465: set by _own_group_child, which also gives it its own session), or the launcher and llama-server stay
 running on the benchmark port. Fake process, no server.
    python3 tests/bench_orphan_test.py"""

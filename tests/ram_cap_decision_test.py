@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ram_cap_decision_test: the real decision function bin/moe_cache.ram_cap_decision / avail_reserve_gib (no stubs of the function itself; only the machine's probes are fixed numbers).
 The plugin's RAM is sized from the RAM available at start minus a reserve for the OS and the user's programs, on Windows and Linux; a model file bigger than the cache keeps
-extra back for its memory-mapped pages. The user's --ram, MOE_CACHE_RAM_GIB, stock, and a Linux cgroup limit are untouched. Numbers: the PC on 2026-11-17 (31.1 GiB, 17.4 GiB
+extra back for its memory-mapped pages. The user's --ram, NJAE_RAM_GIB, stock, and a Linux cgroup limit are untouched. Numbers: the PC on 2026-11-17 (31.1 GiB, 17.4 GiB
 available with the owner's programs open, Flash-Next IQ3_XXS 70.6 GB file). Built, not measured: the stream term is an assumption until the PC re-run."""
 import os, sys, tempfile
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
@@ -38,7 +38,7 @@ check(mc.ram_keep_bytes(31.1 * GIB) == 4 * GIB and mc.ram_keep_bytes(64 * GIB) =
 check(all(mc.ram_keep_bytes(t * GIB) >= max(3e9, 0.10 * t * GIB) for t in (8, 16, 31.1, 64, 128)), "never below the brief's max(3 GB, 10 %)")
 # 5. untouched cases
 check(D(17.4 * GIB, TOT, windows=True, ram_flag="10") is None, "--ram wins")
-check(D(17.4 * GIB, TOT, windows=True, env_ram="9") is None, "MOE_CACHE_RAM_GIB wins")
+check(D(17.4 * GIB, TOT, windows=True, env_ram="9") is None, "NJAE_RAM_GIB wins")
 check(D(17.4 * GIB, TOT, windows=True, stock=True) is None, "stock: nothing set")
 check(D(17.4 * GIB, TOT, windows=False, cgroup_limit=20 * GIB) is None, "Linux cgroup limit: the plugin reads it itself")
 check(D(17.4 * GIB, TOT, windows=True, cgroup_limit=20 * GIB) is not None, "a cgroup figure means nothing on Windows")
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as td:
         check(rc and abs(rc[0] - 26.0) < 0.01, f"the reserve is taken once: 30 GiB available -> 26, not the clipped 28 - 4 = 24 ({rc and rc[0]})")
         os.environ["MOE_CACHE_STREAM_GIB"] = "0"
         r = mc.avail_reserve_gib(a, M(17.4 * GIB, True), model=big)
-        check(r and abs(r[0] - 13.4) < 0.01, "MOE_CACHE_STREAM_GIB=0 gives the old 13.4")
+        check(r and abs(r[0] - 13.4) < 0.01, "NJAE_STREAM_GIB=0 gives the old 13.4")
     finally:
         os.environ.pop("MOE_CACHE_STREAM_GIB", None)
         if saved is not None:
@@ -89,10 +89,10 @@ with tempfile.TemporaryDirectory() as td:
 K = mc.live_keep_decision
 check(abs(K(31.1 * GIB) - 4.0) < 1e-9 and abs(K(64 * GIB) - 8.0) < 1e-9, "live keep = the start reserve: 4 GiB at 31 GiB, 8 GiB at 64 GiB")
 check(K(31.1 * GIB, stock=True) is None and K(31.1 * GIB, exact=True) is None and K(31.1 * GIB, env_keep="6") is None and K(31.1 * GIB, off="0") is None and K(None) is None,
-      "live keep off: stock, --exact, the user's own value, MOE_CACHE_LIVE_FOLLOW=0, no RAM figure")
+      "live keep off: stock, --exact, the user's own value, NJAE_LIVE_FOLLOW=0, no RAM figure")
 check(K(31.1 * GIB, windows=True) is None and K(31.1 * GIB, windows=True, off="0") is None and abs(K(31.1 * GIB, windows=True, off="1") - 4.0) < 1e-9
       and abs(K(31.1 * GIB, windows=False) - 4.0) < 1e-9 and K(31.1 * GIB, windows=True, off="1", stock=True) is None,
-      "0.3.9: Windows live follow is OFF by default, MOE_CACHE_LIVE_FOLLOW=1 turns it on, Linux unchanged")
+      "0.3.9: Windows live follow is OFF by default, NJAE_LIVE_FOLLOW=1 turns it on, Linux unchanged")
 import contextlib, io
 class M2(M):
     def load_env(self, ls, lib, method="auto"): return [("LD_PRELOAD", lib)], "preload"
@@ -102,17 +102,17 @@ out = io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     envd = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
 os.environ.pop("MOE_CACHE_LIVE_FOLLOW", None)
-check("MOE_CACHE_AVAIL_KEEP_GIB" not in envd and "live RAM follow: off (default on Windows" in out.getvalue(), "Windows default: no MOE_CACHE_AVAIL_KEEP_GIB, the plan line says off and names the switch")
+check("MOE_CACHE_AVAIL_KEEP_GIB" not in envd and "live RAM follow: off (default on Windows" in out.getvalue(), "Windows default: no NJAE_AVAIL_KEEP_GIB, the plan line says off and names the switch")
 os.environ["MOE_CACHE_LIVE_FOLLOW"] = "1"
 out = io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     envd = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
-check(envd.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000" and "live RAM follow" in out.getvalue(), "Windows with MOE_CACHE_LIVE_FOLLOW=1: MOE_CACHE_AVAIL_KEEP_GIB is passed and the plan line is printed")
+check(envd.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000" and "live RAM follow" in out.getvalue(), "Windows with NJAE_LIVE_FOLLOW=1: NJAE_AVAIL_KEEP_GIB is passed and the plan line is printed")
 os.environ.pop("MOE_CACHE_LIVE_FOLLOW", None)
 out = io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     envl = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, False))[3])
-check(envl.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000", "Linux default unchanged: MOE_CACHE_AVAIL_KEEP_GIB is set")
+check(envl.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000", "Linux default unchanged: NJAE_AVAIL_KEEP_GIB is set")
 ax2, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--exact"])
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     envx = dict(mc.memory_env_stage(ax2, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
@@ -135,7 +135,7 @@ for _win in (False, True):
             mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", _mach)
         _says_off = "live RAM follow: off on Linux's default path" in _o.getvalue()
         _file_view = (_env != "0")                     # Linux default = file view; the Windows default view does not matter (is_windows wins)
-        check(_says_off == (not _plugin_follows(_file_view, _win)), f"plan line matches the plugin guard (windows={_win}, MOE_CACHE_LINUX_VIEW={_env}): says off {_says_off}")
+        check(_says_off == (not _plugin_follows(_file_view, _win)), f"plan line matches the plugin guard (windows={_win}, NJAE_LINUX_VIEW={_env}): says off {_says_off}")
 os.environ.pop("MOE_CACHE_LINUX_VIEW", None)
 
 # the plugin's two use sites call the one rule (a copy of the old inline guard would not fail the truth table above); live_keep is set only where it follows (critic 2026-11-23: with it set and the probe skipped, growth stopped)

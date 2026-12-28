@@ -139,7 +139,7 @@ cache = gguf_plan.tune(INK, 4096, free=8 * GiB, want_cache=True, loop_ubs=(128,)
 check(cache["n_cpu_moe"] in (999,) or cache.get("gpu_cache_mib") == 0, "a GPU-cache plan is left to the cache stage")
 fit = gguf_plan.tune(INK, 8192, free=free_pc, want_cache=False, loop_ubs=(512, 256, 128))
 r128 = gguf_plan.tune(INK, 8192, free=free_pc, want_cache=False, ub=128, loop_n_head=24)
-check(fit["ub"] in (512, 256, 128) and fit["n_cpu_moe"] == r128["n_cpu_moe"], f"MOE_CACHE_LOOP_FIT ladder: the fewest CPU layers, then the largest -ub (-ub {fit['ub']}, {fit['n_cpu_moe']} layers)")
+check(fit["ub"] in (512, 256, 128) and fit["n_cpu_moe"] == r128["n_cpu_moe"], f"NJAE_LOOP_FIT ladder: the fewest CPU layers, then the largest -ub (-ub {fit['ub']}, {fit['n_cpu_moe']} layers)")
 for f in (7.5, 11.0, 15.06, 23.0):
     lp = gguf_plan.tune(INK, 4096, free=f * GiB, want_cache=False, loop_ubs=(128,))
     od = gguf_plan.tune(INK, 4096, free=f * GiB, want_cache=False)
@@ -315,7 +315,7 @@ os.environ["MOE_CACHE_PLAN_RULE"] = "1"
 try:
     for cap, plug in ((256, False), (128, True)):
         t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=plug)      # no except: any error is a failure of the test, not a pass
-        check(t["ub"] == cap, f"MOE_CACHE_PLAN_RULE=1: compact plan capped at -ub {cap} (plugin {plug}) is planned at {t['ub']}")
+        check(t["ub"] == cap, f"NJAE_PLAN_RULE=1: compact plan capped at -ub {cap} (plugin {plug}) is planned at {t['ub']}")
 finally:
     if _old_rule is None: os.environ.pop("MOE_CACHE_PLAN_RULE", None)
     else: os.environ["MOE_CACHE_PLAN_RULE"] = _old_rule

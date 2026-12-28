@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""moe_cache.py update --apply (bin/moe_cache_update.py): a fake release folder served through file://, the real install.sh. Checks: a copy the
+"""njae update --apply (bin/moe_cache_update.py): a fake release folder served through file://, the real install.sh. Checks: a copy the
 installer did not put there is refused, same version is a no-op, --dry-run downloads nothing, a good update installs the new version and keeps
 the previous one in versions/, a damaged package makes the installer refuse and leaves the old install working. Linux only.
    python3 tests/update_apply_test.py"""
@@ -63,7 +63,7 @@ def say_to_str(fn):
 
 # a checkout is not an installed copy
 rc, out = say_to_str(lambda: up.apply("9.9.1", HERE, tag="v9.9.2", yes=True, env=env))
-check(rc == 1 and "not put here by the moe-cache installer" in out, "a checkout / unpacked copy is refused")
+check(rc == 1 and "not put here by the njae installer" in out, "a checkout / unpacked copy is refused")
 
 # install 9.9.1 with the installer, as a user would
 r1 = release("9.9.1")
@@ -96,7 +96,7 @@ for label, extra, why, strict in (("gh not installed", dict(PATH=NOGH), "is not 
     rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, require_attestation=strict, env=dict(env, **extra), base_url="file://" + r2))
     check(rc == 1 and "REFUSED" in out and "NOT checked" in out and why in out and still_9_9_1(), f"{label}{' (strict)' if strict else ''}: update refused, says what was not checked, nothing changed")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, PATH=NOGH, MOE_CACHE_REQUIRE_ATTESTATION="1"), base_url="file://" + r2))
-check(rc == 1 and "REFUSED" in out and "--require-attestation" in out and still_9_9_1(), "MOE_CACHE_REQUIRE_ATTESTATION=1 is the strict mode too")
+check(rc == 1 and "REFUSED" in out and "--require-attestation" in out and still_9_9_1(), "NJAE_REQUIRE_ATTESTATION=1 is the strict mode too")
 # the PC bug (2026-11-06): `gh auth status` fails for a bad second account, the active login works: the update goes on (verify decides)
 st, note = up.attestation(os.path.join(r2, [f for f in os.listdir(r2) if f.endswith(".tar.gz")][0]), env=dict(env, FAKE_GH_AUTH_STATUS="1"))
 check(st == "verified", f"update check: gh auth status failing does not skip the attestation ({st}: {note})")
@@ -106,7 +106,7 @@ check(rc == 0 and "nothing was downloaded" in out, "--dry-run does not need gh")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, PATH=NOGH), base_url="file://" + release("9.9.2", tamper=True), unverified=True))
 check(rc != 0 and "the installer stopped" in out and "WARNING: going on without" in out and still_9_9_1(), "--yes-unverified never skips sha256: a damaged package is still refused by the installer")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, FAKE_GH_VERIFY="1", MOE_CACHE_ALLOW_UNVERIFIED="1"), base_url="file://" + r2))
-check(rc == 1 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and still_9_9_1(), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
+check(rc == 1 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and still_9_9_1(), "NJAE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, unverified=True, env=dict(env, FAKE_GH_VERIFY="1"), base_url="file://" + r2))
 check(rc == 1 and "nothing overrides it" in out and still_9_9_1(), "--yes-unverified does NOT override a failed verification either")
 net = dict(env, FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
@@ -153,7 +153,7 @@ check(rc == 1 and "not a release number" in out and "--allow-downgrade" in out, 
 rc, out = say_to_str(lambda: up.apply("local-build", here1, tag="v9.9.0", yes=True, dry=True, allow_downgrade=True, env=env, base_url="file://" + release("9.9.0")))
 check(rc == 0 and "nothing was downloaded" in out, "--allow-downgrade lets it through")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, MOE_CACHE_BASE_URL="http://example.invalid/mirror")))
-check(rc == 1 and "not https" in out, "a plain-http MOE_CACHE_BASE_URL is refused")
+check(rc == 1 and "not https" in out, "a plain-http NJAE_BASE_URL is refused")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, MOE_CACHE_BASE_URL="http://localhost:80@example.invalid/m")))
 check(rc == 1 and "not https" in out, "...also with a user part that makes localhost look like the host")
 # RELEASE-691: a downgrade needs --allow-downgrade; roll_back never points `current` at a folder that is not there

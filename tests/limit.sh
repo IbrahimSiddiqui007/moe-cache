@@ -37,7 +37,7 @@ for name, p, n in tests:
         print(f"  {name}: FAILED ({type(e).__name__}) - the server was probably killed"); ok = False; break
 print("PASS" if ok else "FAIL"); sys.exit(0 if ok else 1)
 PY
-if ! grep -qE "moe-cache: (cache mode|pass-through mode)" "$LOG"; then echo "FAIL: the plugin was not active in this run (no 'moe-cache: cache mode' line in the server log)"; RC=2; fi
+if ! grep -qE "njae: (cache mode|pass-through mode)" "$LOG"; then echo "FAIL: the plugin was not active in this run (no 'njae: cache mode' line in the server log)"; RC=2; fi
 systemctl --user stop "$UNIT.scope" >/dev/null 2>&1 || true; sleep 2
-grep -h "moe-cache: graphs" "$LOG" | sed 's/.*hit/  cache: hit/' | cut -c1-170 | tail -1
+grep -h "njae: graphs" "$LOG" | sed 's/.*hit/  cache: hit/' | cut -c1-170 | tail -1
 exit $RC

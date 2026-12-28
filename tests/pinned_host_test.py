@@ -3,8 +3,8 @@
 
 Windows counts memory of the GPU device's host buffer type (pinned host memory) as the process's "Shared GPU memory". chainkit's spill tool
 (TOOLS-1721) subtracts two printed figures from that counter:
-  1. the launcher, once at ready: "moe-cache: pinned host buffers (llama.cpp): <total> MiB (...)", the sum of llama.cpp's <dev>_Host buffer lines;
-  2. the plugin, at each pinned allocation: "moe-cache: pinned host buffer: +<n> MiB for <what>, plugin total <t> MiB".
+  1. the launcher, once at ready: "njae: pinned host buffers (llama.cpp): <total> MiB (...)", the sum of llama.cpp's <dev>_Host buffer lines;
+  2. the plugin, at each pinned allocation: "njae: pinned host buffer: +<n> MiB for <what>, plugin total <t> MiB".
 The texts are fixed: the tool's regexes match them.
 """
 import os
@@ -35,7 +35,7 @@ pc = ["0.01.546.566 I load_tensors:      Vulkan0 model buffer size =  8522.81 Mi
       "0.19.656.581 I sched_reserve:    Vulkan0 compute buffer size =  1182.13 MiB",
       "0.19.656.586 I sched_reserve: Vulkan_Host compute buffer size =   673.19 MiB"]
 ln = lr.host_pinned_line(pc)
-check("PC log: the line has the agreed text", ln == "moe-cache: pinned host buffers (llama.cpp): 676.98 MiB (Vulkan_Host compute 673.19 + output 3.79)", ln)
+check("PC log: the line has the agreed text", ln == "njae: pinned host buffers (llama.cpp): 676.98 MiB (Vulkan_Host compute 673.19 + output 3.79)", ln)
 m = CHAIN_RE.search(ln or "")
 check("PC log: chainkit's regex reads 676.98", bool(m) and float(m.group(1)) == 676.98, ln)
 check("device buffers (Vulkan0) are not counted", "8522" not in (ln or "") and "1182" not in (ln or ""), ln)
@@ -44,7 +44,7 @@ check("device buffers (Vulkan0) are not counted", "8522" not in (ln or "") and "
 cu = [b"I load_tensors:   CUDA_Host model buffer size =   120.50 MiB", b"I llama_context:  CUDA_Host  output buffer size =     0.95 MiB",
       b"I sched_reserve:  CUDA_Host compute buffer size =    30.00 MiB", b"I sched_reserve:  CUDA_Host compute buffer size =    10.00 MiB"]
 ln = lr.host_pinned_line(cu)
-check("CUDA bytes log: summed by kind", ln == "moe-cache: pinned host buffers (llama.cpp): 161.45 MiB (CUDA_Host compute 40.00 + output 0.95 + model 120.50)", ln)
+check("CUDA bytes log: summed by kind", ln == "njae: pinned host buffers (llama.cpp): 161.45 MiB (CUDA_Host compute 40.00 + output 0.95 + model 120.50)", ln)
 
 # 3. no buffer lines (a log below verbosity 4): no line, so the tool says unknown instead of 0
 check("no buffer lines: None", lr.host_pinned_line(["I srv load_model: initializing", "model loaded"]) is None)
@@ -61,7 +61,7 @@ for n, var, after in sites:
 for n, s in src.items():
     for var in ("c->rb_buf", "c->up_buf", "c->alt.rb_buf", "c->alt.up_buf", "c->pin"):
         check(f"{n}: {var} is never freed past the counter", "ggml_backend_buffer_free(" + var + ")" not in s)
-fmt = 'moe-cache: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB'
+fmt = 'njae: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB'
 check("the plugin's line has the agreed text", fmt in src["mc_buffer.inl"])
 check("chainkit's plugin regex reads the line", PLUGIN_RE.search(fmt.replace("%.2f", "12.00").replace("%s", "x")) is not None)
 
@@ -74,7 +74,7 @@ check("N1: other buffer lines but no _Host: 0.00 MiB, read as 0 by chainkit", ln
 ln = lr.host_pinned_ready_line([], False)
 check("N1: no buffer lines at all (log level): 'not known', chainkit's number regex finds nothing", ln == lr.HOST_UNKNOWN_LINE and CHAIN_RE.search(ln) is None, ln)
 ln = lr.host_pinned_ready_line(pc, True)
-check("N1: with _Host lines the sum is said as before", ln.startswith("moe-cache: pinned host buffers (llama.cpp): 676.98 MiB"), ln)
+check("N1: with _Host lines the sum is said as before", ln.startswith("njae: pinned host buffers (llama.cpp): 676.98 MiB"), ln)
 
 print(f"pinned_host_test: {len(fails)} FAIL" if fails else "pinned_host_test: all passed")
 sys.exit(1 if fails else 0)

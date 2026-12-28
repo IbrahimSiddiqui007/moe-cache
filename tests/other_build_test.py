@@ -66,7 +66,7 @@ def kit(name, tag, body):
     p = os.path.join(d, "llama-server")
     open(p, "w").write(body)
     if tag:
-        open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(f"llama.cpp {tag} + moe-cache patches 0004,0020 built in, switches all off\n")
+        open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(f"llama.cpp {tag} + njae patches 0004,0020 built in, switches all off\n")
     return p
 
 
@@ -289,7 +289,7 @@ def codes_of(line):
     open(os.path.join(d, "PATCHES-moe-cache.txt"), "w", newline="").write(line)
     return mc8.llama_patch_codes(os.path.join(d, "llama-server"))
 NUMS = [c for c in NEW if not c.startswith(("h", "n"))]
-good = "llama.cpp b12969 + moe-cache patches " + ",".join(NUMS) + " built in, switches all off"
+good = "llama.cpp b12969 + njae patches " + ",".join(NUMS) + " built in, switches all off"
 check(codes_of(good + "\n") == sorted(NUMS) and codes_of(good + "\r\n") == sorted(NUMS), "the bundler's line (LF or CRLF) parses to the full sorted list")
 check(codes_of(good + "\npatch content " + H1[1:] + "\npatch 0108 content " + ND[1:] + "\n") == sorted(NEW) and codes_of(good + "\npatch content zz\n") == sorted(NUMS), "the second line adds the content hash; a malformed one adds nothing (no exemption)")
 # Codex ac112b91 (4): 0108 with other content, or no digest, gets no exemption
@@ -298,11 +298,11 @@ check(lr.neutral_patch_diff(["0108", H1, ND], [H1]) is None and not lr.patch_lis
 # M1 (critic-opus-20): equal numbers but a different content hash, or no hash on one side, keep the margin
 H2 = "hfedcba9876543210"
 check(lr.other_build_margin(100, NEW, [c for c in OLD if c != H1] + [H2]) == 256.0 and lr.other_build_margin(100, NEW, [c for c in OLD if c != H1]) == 256.0 and lr.other_build_margin(100, [c for c in NEW if c != H1], OLD) == 256.0, "a different or missing content hash keeps the margin")
-for bad_line in ("llama.cpp b12969 + moe-cache patches 0004,0108, 0109 built in, switches all off", "llama.cpp b12969 + moe-cache patches 0004,0108,0109x built in, switches all off",
-                 "llama.cpp b12969 + moe-cache patches 0004,0004 built in, switches all off", good + " extra", "llama.cpp b12969 + moe-cache patches 0004,0108", "official build", "",
-                 "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 80)]) + " built in, switches all off X"):
+for bad_line in ("llama.cpp b12969 + njae patches 0004,0108, 0109 built in, switches all off", "llama.cpp b12969 + njae patches 0004,0108,0109x built in, switches all off",
+                 "llama.cpp b12969 + njae patches 0004,0004 built in, switches all off", good + " extra", "llama.cpp b12969 + njae patches 0004,0108", "official build", "",
+                 "llama.cpp b12969 + njae patches " + ",".join(["%04d" % i for i in range(4, 80)]) + " built in, switches all off X"):
     check(codes_of(bad_line + "\n") is None, f"odd PATCHES line is refused (None, margin kept): {bad_line[:70]!r}")
-long_ok = "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 60)]) + " built in, switches all off"
+long_ok = "llama.cpp b12969 + njae patches " + ",".join(["%04d" % i for i in range(4, 60)]) + " built in, switches all off"
 check(len(long_ok) > 200 and codes_of(long_ok + "\n") == ["%04d" % i for i in range(4, 60)], "a long but complete list (over 200 characters) is read whole, not truncated")
 check(mc8.llama_patch_codes(os.path.join(tmp, "nonexistent", "llama-server")) is None, "no PATCHES file: None")
 

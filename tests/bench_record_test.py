@@ -40,7 +40,7 @@ log = ["print_info: n_layer          = 48", "load_tensors: offloaded 49/49 layer
        "load_tensors:      Vulkan0 model buffer size = 11234.50 MiB", "llama_kv_cache:    Vulkan0 KV buffer size =   384.00 MiB", "sched_reserve:    Vulkan0 compute buffer size =  1500.00 MiB"]
 pl = rr.parse_llama_log(log)
 check(pl["n_layer"] == 48 and pl["offloaded"] == 49 and pl["vram_from_log_mib"] == 13118.5 and "CPU_Mapped" in pl["buffers"], f"llama log: layers and GPU buffers ({pl['vram_from_log_mib']} MiB, CPU not counted)")
-cl = "env MOE_CACHE_SIZE_GIB=auto GGML_VK_X=1 llama-server -m x.gguf -c 65536 -ngl 99 --n-cpu-moe 39 -ub 2048 -b 4096 -ctk q8_0 -ctv q8_0 -t 8 -fa on"
+cl = "env NJAE_SIZE_GIB=auto GGML_VK_X=1 llama-server -m x.gguf -c 65536 -ngl 99 --n-cpu-moe 39 -ub 2048 -b 4096 -ctk q8_0 -ctv q8_0 -t 8 -fa on"
 pc = rr.parse_cmdline(cl)
 check((pc["ctx"], pc["ub"], pc["b"], pc["n_cpu_moe"], pc["ngl"], pc["kv_k"], pc["threads"], pc["flash_attn"]) == (65536, 2048, 4096, 39, 99, "q8_0", 8, "on"), f"command line: {pc}")
 check(rr.env_in_line(cl) == {"MOE_CACHE_SIZE_GIB": "auto", "GGML_VK_X": "1"}, "env prefix of the command line")
@@ -272,7 +272,7 @@ runs = cc.load_runs(bdir)
 check(set(runs) == {rid1, rid2}, "load_runs: both run files")
 cli = lambda *a: cc.main(["--dir", bdir, *a])
 with contextlib.redirect_stdout(io.StringIO()):
-    r1 = cli("claim", "add", "first", "--run", rid1, "--vs", "stock", "--title", "moe-cache decodes 2.2x faster", "--statement", "Fake run set.", "--valid-moe", "0.3.5-0.3.5", "--valid-llama", "11966-11966")
+    r1 = cli("claim", "add", "first", "--run", rid1, "--vs", "stock", "--title", "njae decodes 2.2x faster", "--statement", "Fake run set.", "--valid-moe", "0.3.5-0.3.5", "--valid-llama", "11966-11966")
 check(r1 == 0 and os.path.exists(os.path.join(bdir, "claims", "first.md")), "claim add: writes claims/ID.md")
 claims = cc.load_claims(bdir)
 c1 = claims["first"]
@@ -282,10 +282,10 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     cli("claim", "show", "first")
 shown = buf.getvalue()
-check("status: " in shown and "| moe-cache | decode tok/s | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
+check("status: " in shown and "| njae | decode tok/s | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
 st, _ = cc.compute_status(claims, runs, version="0.3.5", pin=11966)
 check(st["first"][0] == "current", "status: current inside the validity range")
-check(cc.compute_status(claims, runs, version="0.3.6", pin=11966)[0]["first"][0] == "stale", "status: stale when the moe-cache version moved past the claim")
+check(cc.compute_status(claims, runs, version="0.3.6", pin=11966)[0]["first"][0] == "stale", "status: stale when the njae version moved past the claim")
 sp = cc.compute_status(claims, runs, version="0.3.5", pin=12064)[0]["first"]
 check(sp[0] == "stale" and "b12064" in sp[1], f"status: stale when the llama.cpp pin moved ({sp[1]})")
 with contextlib.redirect_stdout(io.StringIO()):
@@ -312,7 +312,7 @@ _cl["b"]["runs"] = [_rid3]; _cl["b"]["cells"] = [dict(c, run=_rid3) for c in _cl
 _st2, _conf2 = cc.compute_status(_cl, _runs2, version="0.3.5", pin=11966)
 check(_conf2 and all(len(ids) == len(set(ids)) >= 2 for _, ids in _conf2), f"DOCS-885: two different claims of the same date and different numbers are still a conflict ({_conf2})")
 board = cc.board_text(claims, runs, version="0.3.5", pin=11966)
-check("| moe-cache | 300.0 (+0.0 % vs stock) | 23.50 (+130.4 % vs stock) | 2026-11-02 | current | [second](claims/second.md) |" in board,
+check("| njae | 300.0 (+0.0 % vs stock) | 23.50 (+130.4 % vs stock) | 2026-11-02 | current | [second](claims/second.md) |" in board,
       "board: one row per machine, model, setting, arm with the newest claim's number")
 check("| [first](claims/first.md) | superseded |" in board and "## Conflicts" in board, "board: claims that are not current are listed")
 check("2026-11-02" in cc.journal_text(claims, runs) and rid1 in cc.journal_text(claims, runs), "journal: one line per run set")
@@ -410,7 +410,7 @@ model = os.path.join(tmp, "m.gguf")
 open(model, "wb").write(b"GGUF" + b"\0" * 4096)
 
 # ---- 6c. records from GitHub issues (community): found in the report's JSON block, validated, written as community-N, never executed
-body_ok = "### The report\n\n## moe-cache benchmark report\n\nText; `rm -rf ~`; $(touch /tmp/should-not-exist)\n\n<details><summary>Record (JSON)</summary>\n\n```json\n" + json.dumps(rec_a, indent=1) + "\n```\n\n</details>\n\n### Backend\n\nVulkan\n"
+body_ok = "### The report\n\n## njae benchmark report\n\nText; `rm -rf ~`; $(touch /tmp/should-not-exist)\n\n<details><summary>Record (JSON)</summary>\n\n```json\n" + json.dumps(rec_a, indent=1) + "\n```\n\n</details>\n\n### Backend\n\nVulkan\n"
 r_, why_ = cc.extract_record(body_ok)
 check(r_ is not None and r_["record_schema"] == rec_a["record_schema"], "ingest-issue: the record is found inside the pasted report")
 check(cc.extract_record("no json here")[0] is None and "no JSON block" in cc.extract_record("no json here")[1], "ingest-issue: an issue without a record says so")
