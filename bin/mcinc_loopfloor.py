@@ -418,6 +418,12 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         def replan(p):
             a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
             extra[:] = x0
+            if p.get("ub_fixed") is not None:
+                # LAUNCHER-1861 (a): the floor's own fixed -ub, on an attribute of its own, NOT a.ub: many readers (long_prompt_stage, the plan file's ub row, the autotune,
+                # warm and dense-spill stages) take a.ub != "auto" to mean the USER chose the micro-batch, and would print or act on the floor's as yours. tune_launch turns
+                # it into the plan's fixed -ub (kw["ub"]), and layers_stage's -ub line comes from that plan. a is restored from a0 by every replan, and a0 never has it, so
+                # it never leaks into another pass; _floor_compare's user_ub reads a0, so the floor's own -ub is never reported as yours
+                a.floor_ub_fixed = int(p["ub_fixed"])
             a.floor_pin = {k: p[k] for k in ("ncmoe", "ub_max") if k in p}
             notes_ = []
             _TL.notes = [notes_]
@@ -453,6 +459,30 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         if plan is None:
             plan, re_notes = replan(pin)
             v2 = _floor_compare(a0, x0, plan, twin)
+        # LAUNCHER-1861 (a), rule 8 (the owner's PC, RX 9070 XT 16 GB, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, two of four starts): the pin's cap can be lost on the way to the -ub
+        # decision (there both re-plans came back at -ub 4096 above the twin's 2048 and the launcher ran the NOT MET plan: about 1 GB spilled into shared GPU memory, the prompt
+        # time doubled). Whatever loses the cap, the plan is made ONCE more with the micro-batch FIXED at the twin's -ub (replan's ub_fixed, the launcher's own --ub path, so it
+        # cannot be lost the same way), and taken only when it holds the cap without more CPU expert layers than the kept plan; else the kept plan stays, its NOT MET line stays
+        # true and the options are restored (plan.a / plan.extra are the live objects, so a dropped trial puts them back, as _floor_offset_plan does). Your own -ub is never
+        # touched: the same user_ub test _floor_compare uses, read on a0 (the floor's own fixed -ub is not "yours").
+        if ("ub_max" in pin and isinstance(v2["ours"][1], int) and v2["ours"][1] > pin["ub_max"]
+                and not (str(getattr(a0, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in x0)
+                         or bool(getattr(a0, "fast", None)) or bool(getattr(a0, "approx", None)) or bool(getattr(a0, "long_prompt", False)))):
+            keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
+            taken = False
+            try:
+                plan_f, notes_f = replan(dict(pin, ub_fixed=pin["ub_max"]))
+                v_f = _floor_compare(a0, x0, plan_f, twin)
+                if v_f["ours"][1] is not None and v_f["ours"][1] <= pin["ub_max"] \
+                        and (v_f["ours"][0] is None or v2["ours"][0] is None or v_f["ours"][0] <= v2["ours"][0]):
+                    v_f["notes"].append(f"the re-plan kept -ub {v2['ours'][1]} above llama.cpp's {pin['ub_max']}; planned again at -ub {pin['ub_max']}")
+                    plan, v2, re_notes = plan_f, v_f, notes_f
+                    taken = True
+            except Exception as e:
+                v2["notes"].append(f"the re-plan at llama.cpp's -ub {pin['ub_max']} was not taken: it failed ({type(e).__name__}: {e})")
+            if not taken:
+                a.__dict__.clear(); a.__dict__.update(keep_a)      # not taken (or it failed): the kept plan stays, and its options never see the floor's own -ub
+                extra[:] = keep_x
         if room_why:
             v2["notes"].append(room_why)
         if not v2["ok"] and "ncmoe" in pin and waived and (v2["ours"][0] is None or v2["ours"][0] > pin["ncmoe"]):
@@ -656,6 +686,11 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             free, kw, desk_kw, use_room = inp["free"], inp["kw"], inp["desk_kw"], inp["use_room"]
             if (ub_asked or "").isdigit():
                 kw["ub"] = int(ub_asked)
+            elif getattr(a, "floor_ub_fixed", None):
+                # LAUNCHER-1861 (a): the floor's own fixed -ub (the re-plan at llama.cpp's -ub, replan's ub_fixed), not yours: the plan is sized at exactly that -ub (the
+                # planner's ladder is that one value, gguf_plan's fixed_ub), and every "your -ub" test below (the WARNING lines, ub_too_big) keys on ub_asked, which stays
+                # None here, so none of them fires for it
+                kw["ub"] = int(a.floor_ub_fixed)
             from gguf_plan import plan_rule_active, find_fit_params
             fp = find_fit_params(ls)
             if plan_rule_active(fp):          # MOE_CACHE_PLAN_RULE=1 (default off): reserve measured by llama-fit-params or from the formula, monotone in -ub

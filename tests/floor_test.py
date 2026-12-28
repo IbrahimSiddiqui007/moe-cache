@@ -448,6 +448,81 @@ def main():
         n_k, ub_k, env_k, fl_k, _ = plan1a([], (("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
         check(n_k == n_s1 and ub_k == ub_s1 and "the long-prompt block's room is not kept (MOE_CACHE_FLOOR_KEEPS_BLOCK=0)" in fl_k and "block's room (" not in fl_k,
               f"fix 1a off (MOE_CACHE_FLOOR_KEEPS_BLOCK=0): llama.cpp's placement again ({n_k} CPU layers, -ub {ub_k}; llama.cpp {n_s1})")
+        # LAUNCHER-1861 (a), rule 8 (the owner's PC, RX 9070 XT 16 GB, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, two of four starts): the pin's -ub cap can be lost on the way to the -ub
+        # decision (there both re-plans came back at -ub 4096 above the twin's 2048 and the launcher ran the NOT MET plan: about 1 GB spilled into shared GPU memory, the prompt
+        # time doubled). The wrapper below loses it the same way: it drops floor_ub_max from every tune call (the launcher reaches tune as gguf_plan.tune, imported inside the
+        # function) and forces the long-prompt -ub rule on the plugin's calls, which is where the PC lost it; the twin is planned as --stock (plugin off) and keeps its own -ub
+        # ladder, as the real one did. No build pin here either, as plan1a above: with b13565's measured rows this machine's first plan lands inside the block's allowance
+        # (fix 1's own path) and the layers pin that holds the fixed plan would be missing. others_mib: pc16's own 1000 is the PC-like figure (the fix 1a row shows the first
+        # plan above the twin's -ub there); the loop walks a few values and takes the first whose first plan really is -ub 4096, so the test fails with a message if none does.
+        real_tune = gguf_plan.tune
+        def lost_cap():
+            def tune_no_cap(path, ctx=8192, **kw):
+                kw.pop("floor_ub_max", None)        # the PC's path: the pin's cap never reached the -ub decision
+                if kw.get("plugin"):
+                    kw["long_prompt"] = True        # every pass of ours takes -ub 4096 when it fits; the twin (plugin off) keeps its own rules
+                return real_tune(path, ctx=ctx, **kw)
+            gguf_plan.tune = tune_no_cap
+        p61, o_mib = None, None
+        for o_mib in (1000, 700, 400, 200, 100, 40, 0):      # the room grows as the desktop's use falls: the first plan reaches -ub 4096 somewhere in here
+            lpt.MACHINES["pc16"]["others_mib"] = o_mib
+            try:
+                r = lpt.run_case("pc16", ["--ram", "24", "--ctx", "65536"], [], twin, tmp, flag="--plan-json", call=lost_cap)
+            finally:
+                gguf_plan.tune = real_tune              # restored after the case: the cases below see the real tune
+            lpt.mc._LS_BUILD.clear()
+            p61 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            if p61 is not None and ((p61.get("floor") or {}).get("first") or [None, None])[1] == 4096:
+                break                                   # the first plan at -ub 4096 above the twin: the lost-cap shape, the wrapper held for every re-plan too
+        lpt.MACHINES["pc16"]["others_mib"] = 1000           # pc16 as the cases below see it
+        fl61 = (p61 or {}).get("floor") or {}
+        ub61 = num([str(x) for x in (p61 or {}).get("argv") or []], "-ub", "--ubatch-size") or 512
+        ub_s61 = (fl61.get("stock") or [None, None, None])[1]
+        line61 = next((t for t, _ in (p61 or {}).get("notes") or [] if t.startswith("moe-cache: floor:")), "")
+        # the floor's fixed -ub is never the user's: no "you set the micro-batch yourself" line in the notes (long_prompt_stage reads a.ub), and the plan json's decided-setting
+        # rows (LaunchPlan.to_dict's "settings", the plan file's rows; the planner's input rows land there too) hold no ub row with source "user" (the plan file's ub row read
+        # a.ub as a digit before the fix and said "your --ub / -ub")
+        yours61 = [t for t, _ in (p61 or {}).get("notes") or [] if "you set the micro-batch yourself" in t]
+        rows61 = list((p61 or {}).get("inputs") or [])        # the planner's own input rows, if the plan json carries them
+        _st61 = (p61 or {}).get("settings")
+        rows61 += (_st61.get("settings") or []) if isinstance(_st61, dict) else []
+        ub_row61 = next((r for r in rows61 if isinstance(r, dict) and r.get("setting") == "ub"), None)
+        # the guard (replan's ub_fixed) plans once more at the twin's -ub and runs that: the first plan was -ub 4096 (the floor dict's "first", so the test proves the guard
+        # ran: without the fix the re-plan's -ub 4096 is what runs), the plan that runs is at the twin's -ub, the floor line does not say NOT MET and carries the note, and
+        # nowhere is that -ub said to be yours
+        check(p61 is not None and fl61.get("first") and fl61["first"][1] == 4096 and ub_s61 is not None and ub61 == ub_s61 == 2048 and "NOT MET" not in line61
+              and f"the re-plan kept -ub 4096 above llama.cpp's {ub_s61}; planned again at -ub {ub_s61}" in line61
+              and not yours61 and ub_row61 is not None and ub_row61.get("source") != "user",
+              f"1861 (a): the lost cap (floor_ub_max dropped, our plans forced to -ub 4096): the first plan was -ub {(fl61.get('first') or [None, None])[1]}, the twin runs "
+              f"{ub_s61}, and the plan that runs is at the twin's -ub {ub61} with the guard's note, and that -ub is never said to be yours (a 'you set the micro-batch "
+              f"yourself' line {'in' if yours61 else 'not in'} the notes; the ub row's source is {(ub_row61 or {}).get('source')}) "
+              f"(others_mib {o_mib} of 1000 down to 0, engine {(p61 or {}).get('engine')})")
+        # LAUNCHER-1861 (b), rule 8's other half: the same inputs always give the same plan. The plain pc16 case three times in a row in the same tmp (the cache folder
+        # persists between runs, so a warm store is part of the inputs); nothing the floor does reads the machine twice, so every pass lands on the same argv.
+        argv61 = []
+        for _ in range(3):
+            r = lpt.run_case("pc16", ["--ram", "24", "--ctx", "65536"], [], twin, tmp, flag="--plan-json")
+            lpt.mc._LS_BUILD.clear()
+            p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            argv61.append([str(x) for x in p["argv"]] if p else None)
+        check(all(argv61) and argv61[0] == argv61[1] == argv61[2],
+              f"1861 (b): the same pc16 case three times in the same tmp gives the same plan (parsed: {[a is not None for a in argv61]}, "
+              f"equal: {argv61[0] == argv61[1] == argv61[2]})")
+        # LAUNCHER-1861 (c): your own -ub is never "fixed" by the guard (the same user_ub test _floor_compare uses): with the cap lost the same way, a typed --ub 4096
+        # stays 4096 (the twin runs it too: it is your option, both plans get it); the floor line may say NOT MET, as before the fix.
+        try:
+            r = lpt.run_case("pc16", ["--ram", "24", "--ctx", "65536", "--ub", "4096"], [], twin, tmp, flag="--plan-json", call=lost_cap)
+        finally:
+            gguf_plan.tune = real_tune
+        lpt.mc._LS_BUILD.clear()
+        p61c = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+        ub61c = num([str(x) for x in (p61c or {}).get("argv") or []], "-ub", "--ubatch-size") or 512
+        line61c = next((t for t, _ in (p61c or {}).get("notes") or [] if t.startswith("moe-cache: floor:")), "")
+        check(p61c is not None and ub61c == 4096 and "planned again at -ub" not in line61c,
+              f"1861 (c): your own --ub 4096 with the cap lost: it stays 4096 (final -ub {ub61c}), the guard never touched it")
+        if VERBOSE:
+            print(f"       1861: (a) first {fl61.get('first')}, twin {fl61.get('stock')}, final -ub {ub61}, engine {(p61 or {}).get('engine')}; "
+                  f"(b) {len({tuple(x) for x in argv61 if x})} distinct plans of 3; (c) final -ub {ub61c}")
         # Inkling 2 Mini-like looped model, 64k, 16 GB PC (main 12-23 from the PC records, one run each, forecast: stock with 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode,
         # all 24 on the CPU 84.7-85.4 / 17.9-18.4): the default runs the plugin (not plain llama-server) and never puts more expert layers on the CPU than the stock twin
         loopm = os.path.join(tmpd, "Inkling-2-Mini-twin.gguf")
