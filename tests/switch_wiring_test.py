@@ -112,7 +112,7 @@ expect_ok("MOE_CACHE_POLICY=classlru", check_classlru(srcs))
 # the same checks on broken copies must complain
 bad = dict(srcs); bad["src/mc_backend.inl"] = srcs["src/mc_backend.inl"].replace('mcenv::env_on("MOE_CACHE_GPU_BALANCE")', 'getenv("MOE_CACHE_GPU_BALANCE") != nullptr')
 expect_fail("GPU_BALANCE read by a bare getenv", check_switches(bad, doc))
-expect_fail("a switch documented as on", check_switches(srcs, doc.replace("`NJAE_GPU_EVENTS`", "`MOE_CACHE_GPU_EVENTS_X`")))
+expect_fail("a switch documented as on", check_switches(srcs, doc.replace("`NJAE_GPU_EVENTS`", "`NJAE_GPU_EVENTS_X`")))
 expect_fail("FAULT_EVERY fires for any value", check_fault_every(srcs["src/mc_state.inl"], srcs["src/mc_state_io.inl"].replace("fault_every > 0 &&", "")))
 st = read("src/mc_state.inl")
 expect_fail("crash veh swallows the exception", check_crash(st.replace("crash_report(ep, true);\n    return EXCEPTION_CONTINUE_SEARCH;", "crash_report(ep, true);\n    return EXCEPTION_CONTINUE_EXECUTION;")))

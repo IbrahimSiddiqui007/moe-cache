@@ -154,7 +154,7 @@ def agent_run_spec (agent ,url ,names ,ctx ,api_key ):
     lives in the child's environment (and in `-c` overrides that hold no key), so the key never reaches a file or a command line. names = the served model names, first = the default.
       claude   : claude_env (ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ...)
       opencode : OPENCODE_CONFIG_CONTENT = the same provider entry `connect opencode --write` would put in opencode.json (OpenCode merges this variable over its files)
-      codex    : -c overrides for the njae provider; the key is named by env_key and read from NJAE_API_KEY
+      codex    : -c overrides for the moe-cache provider; the key is named by env_key and read from MOE_CACHE_API_KEY
     From the agents' own docs, same shapes as the --write paths; not run against the real agents by this code's tests (they use a fake agent)."""
     name =names [0 ]
     base =url .rstrip ("/")+"/v1"
@@ -488,8 +488,8 @@ def codex_blocks (base ,name ,ctx ,key ):
     which llama-server answers on /v1/responses; web_search is turned off because that tool is not a function tool and llama-server answers 400
     to it ('type' of tool must be 'function')."""
     q =json .dumps 
-    top =[CODEX_BEGIN ,f"model = {q (name )}",'model_provider = "njae"',f"model_context_window = {agent_window (ctx )}",'web_search = "disabled"',CODEX_END ]
-    tab =[CODEX_BEGIN ,"[model_providers.moe-cache]",'name = "njae"',f"base_url = {q (base )}",'wire_api = "responses"']
+    top =[CODEX_BEGIN ,f"model = {q (name )}",'model_provider = "moe-cache"',f"model_context_window = {agent_window (ctx )}",'web_search = "disabled"',CODEX_END ]
+    tab =[CODEX_BEGIN ,"[model_providers.moe-cache]",'name = "moe-cache"',f"base_url = {q (base )}",'wire_api = "responses"']
     if key :
         tab .append (f"experimental_bearer_token = {q (key )}")
     return "\n".join (top )+"\n","\n".join (tab +[CODEX_END ])+"\n"

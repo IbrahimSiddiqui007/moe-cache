@@ -37,7 +37,7 @@ CMD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache-(server|check|learn|project|di
 PYCMD_RE = re.compile(r"(?<![\w/\\.~@-])moe_cache\.py (?=(?:launch|server|pick|models|doctor|check|update|bench-report|bench-record|learn|project|connect|on-demand|diffusion|ingest|pack|key|room|ui|--version|--help)\b)")
 PREFIX_RE = re.compile(r"(?<![\w/\\.~@-])moe-cache:")
 # whole strings that are data written to a user's disk or read from old files: never rewritten
-KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|^moe-cache v?\d[\d.]*$|installed: moe-cache|picked moe-cache|moe-cache patches")
+KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|^moe-cache v?\d[\d.]*$|installed: moe-cache|picked moe-cache|moe-cache patches|model_provider = \"moe-cache|name = \"moe-cache|\"provider\": \{\"moe-cache|model_providers\.moe-cache")
 
 
 def git(root, *args, check=True):

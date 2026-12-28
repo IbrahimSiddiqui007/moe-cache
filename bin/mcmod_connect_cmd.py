@@ -364,7 +364,7 @@ def agent_snippets (port ,model ,ctx ,api_key ,host ="",base =None ,only =None ,
     f"      api_key: {key }"]
     opencode =[
     "  OpenCode, opencode.json:",
-    '    {"$schema": "https://opencode.ai/config.json", "provider": {"njae": {"npm": "@ai-sdk/openai-compatible", "name": "njae",',
+    '    {"$schema": "https://opencode.ai/config.json", "provider": {"moe-cache": {"npm": "@ai-sdk/openai-compatible", "name": "moe-cache",',
     f'      "options": {{"baseURL": "{base }"'+(f', "apiKey": "{api_key }"'if api_key else "")+
     (f', "headerTimeout": {opencode_header_timeout (ctx )}'if opencode_header_timeout (ctx )else "")+'},',
     f'      "models": {{"{model }": {{"name": "{model }", "tool_call": true, "limit": {{"context": {ctx }, "output": {out }}}}}}}}}}},',
