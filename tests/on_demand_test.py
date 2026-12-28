@@ -652,10 +652,25 @@ _buf = io.StringIO()
 with contextlib.redirect_stdout(_buf):
     od.on_demand([_M, "--ram", "8", "--status", "--idle", "inf", "--idle-release", "inf", "--port", "8123"])
     _c = od.load_choice()
+check("N3: --idle inf is shown as never stopping", "never stops when idle" in _buf.getvalue(), _buf.getvalue())
 check("H2: --idle inf (never stop) is saved and kept on the next load, with no line", _c["idle"] == float("inf") and _c["idle_release"] == float("inf") and _c["port"] == 8123 and od.CHOICE_FILE + " holds " not in _buf.getvalue(), (_c, _buf.getvalue()))
 for _port, _want_url in ((8123, "http://127.0.0.1:8123"), (70000, "http://127.0.0.1:8080"), (8123.5, "http://127.0.0.1:8080"), (float("inf"), "http://127.0.0.1:8080"), ("x", "http://127.0.0.1:8080")):
     open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, port=_port)))
     check(f"H8: default_agent_url reads port {_port!r} by the validator's rule", mc.default_agent_url() == _want_url, mc.default_agent_url())
+# critic c8c58615 F1/N5: a 307-digit int idle is stored as a float, so --status and the start line cannot overflow; -0 reads as 0
+for _idle, _want_txt in ((10 ** 307, "stops after"), (-0.0, "stops after 0 min idle"), (15, "stops after 15 min idle")):
+    open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, idle=_idle)))
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            od.status(_c)
+            _bk = od.Backend(_c, idle_min=_c["idle"])
+            _txt = od.idle_stops(_bk.idle)
+    except BaseException as e:
+        _err = repr(e)
+    check(f"F1/N5: idle {str(_idle)[:12]}: stored as a float, --status and the start line do not raise, no -0", not _err and isinstance(_c["idle"], float) and _want_txt in _buf.getvalue() + _txt and "after -0" not in _buf.getvalue() + _txt, _err or (_buf.getvalue(), _txt))
 # G3: the rewrite fails: the line says so (no false "rewritten now"), the key stays in the file, nothing raises
 od._LOGGED_ONCE.clear()
 open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, args="--api-key K-zz --ram 8")))

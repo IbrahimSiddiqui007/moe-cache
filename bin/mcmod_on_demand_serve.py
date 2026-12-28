@@ -216,7 +216,7 @@ def status(c):
         say("on-demand: no model chosen yet (moe_cache.py on-demand MODEL.gguf [launcher options])")
         say(f"on-demand: listener {'running, PID ' + str(pid) if pid else 'not running'}")
         return 0
-    say(f"on-demand: model {c['model']}  options {' '.join(masked_args(c.get('args', []))) or '-'}  port {c.get('port', 8080)}  idle stop {idle_phrase(c.get('idle', 15) * 60)}")
+    say(f"on-demand: model {c['model']}  options {' '.join(masked_args(c.get('args', []))) or '-'}  port {c.get('port', 8080)}  the model {idle_stops(c.get('idle', 15) * 60.0)}")
     for e in c.get("extra") or []:
         say(f"on-demand: also {model_alias(e['model'], e.get('args', []))}: {e['model']}  options {' '.join(masked_args(e.get('args', []))) or '-'}")
     say(f"on-demand: listener {'running, PID ' + str(pid) if pid else 'not running'}; autostart "

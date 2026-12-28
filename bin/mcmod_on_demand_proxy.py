@@ -47,9 +47,9 @@ def log_once(msg):
         log(msg)
 
 
-def idle_phrase(seconds):
-    """'after 15 min', or 'never' for the infinite idle time (--idle inf)."""
-    return "never" if math.isinf(seconds) else f"after {seconds / 60:g} min"
+def idle_stops(seconds):
+    """What the model does when idle, as a verb phrase: 'stops after 15 min idle', or 'never stops when idle' for the infinite idle time (--idle inf). -0 reads as 0."""
+    return "never stops when idle" if math.isinf(seconds) else f"stops after {seconds / 60 + 0.0:g} min idle"
 
 
 def _is_port(v):
@@ -111,6 +111,8 @@ def _clean_fields(e, where, problems, risk, converted):
                 problems.append(f"{where}'{k}' is not {what}")
                 risk.append(_mentions_key(v))
                 del out[k]
+            elif k in ("idle", "idle_release"):
+                out[k] = float(v)               # never an int: nothing downstream (idle * 60, idle / 60) can overflow
     return out
 
 
@@ -408,7 +410,7 @@ class Backend:
         port = free_port()
         self.stop_asked = False
         self.state, self.t0, self.port, self.profile = "starting", _clock(), port, None
-        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; idle stop {idle_phrase(self.idle)})")
+        self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; the model {idle_stops(self.idle)})")
         got, ready = {}, threading.Event()
         # Linux sends the parent-death signal when the THREAD that started the child ends: a thread that lives as long as the server starts it
         threading.Thread(target=self._life, args=(port, got, ready), daemon=True).start()
@@ -584,7 +586,7 @@ class Backend:
         pid = ui.child_pid(self.p.pid) if self.running() else None
         if pid and ui.ask_idle_release(pid):
             self.log(f"{self.release / 60:g} min without a request: the expert cache's RAM goes back to the system; the server keeps running "
-                     f"(idle stop {idle_phrase(self.idle)})")
+                     f"(the model {idle_stops(self.idle)})")
 
     def models(self):
         return self.seen.get("/v1/models") or {"object": "list", "data": [{"id": self.alias, "object": "model", "created": 0, "owned_by": "moe-cache"}]}
