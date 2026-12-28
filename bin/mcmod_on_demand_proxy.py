@@ -343,19 +343,35 @@ class Backend:
             self.state = "idle"
             self.log(f"the server ended by itself (exit code {rc}); the next request starts it again. Output: {LOG_FILE}")
 
+    def _settle_child(self, kid):
+        """LAUNCHER-1861 (b): after a stop, wait for the stopped llama-server child to end: the job object kills it asynchronously when the launcher is
+        terminated, so the launcher process having ended says nothing about it, and a start that follows within seconds would otherwise count the GPU memory
+        it still holds among the other programs' and plan with far too little room. -> the text for the stop log line ('' without a wait); a child still
+        alive at the limit gets its own line."""
+        if not kid or not (mc.ROOM_SETTLE_S > 0):
+            return ""
+        s = mc.wait_pid_gone(kid, mc.ROOM_SETTLE_S)
+        if s is None:
+            self.log(f"llama-server (pid {kid}) was still running {mc.ROOM_SETTLE_S:g} s after the stop; the next start may plan with less GPU memory")
+            return ""
+        return f"; waited {s:.1f} s for llama-server (pid {kid}) to end" if s > 0.5 else ""
+
     def _stop_locked(self, reason):
         p = self.p
         if p is None or p.poll() is not None:
             self.state = "idle"
             return
+        try:
+            from moe_cache_ui import child_pid       # LAUNCHER-1861 (b): read before the stop, while the launcher still runs (the child is found through its pid)
+            kid = child_pid(p.pid)
+        except Exception:
+            kid = None
         self.state = "stopping"
         if WINDOWS and stopevent.request_stop(p.pid, timeout=45, proc=p):
             pass                                 # LAUNCHER-1765: the launcher stopped itself (save request, server stop, its exit work)
         elif WINDOWS:
             # an older launcher (no stop event) or one that did not end in 45 s: ask for the usage profile, then TerminateProcess as before
             try:
-                from moe_cache_ui import child_pid
-                kid = child_pid(p.pid)
                 if kid and self.profile:
                     mc.win_request_save(kid, self.profile, timeout=30)
             except Exception:
@@ -367,8 +383,9 @@ class Backend:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             p.kill(); p.wait()
+        extra = self._settle_child(kid)          # LAUNCHER-1861 (b): before "idle", so a start that follows at once plans against a card that is really free
         self.state = "idle"
-        self.log(f"stopped ({reason}) after {(_clock() - self.t0) / 60:.1f} min; the memory is free until the next request")
+        self.log(f"stopped ({reason}) after {(_clock() - self.t0) / 60:.1f} min; the memory is free until the next request" + extra)
 
     def stop(self, reason):
         if not self.lock.acquire(timeout=5):
@@ -376,6 +393,11 @@ class Backend:
             p = self.p
             if self.state == "starting" and p is not None and p.poll() is None:      # only a load: a stop already in progress (graceful, may save the usage profile) is left to finish
                 self.stop_asked = True
+                try:
+                    from moe_cache_ui import child_pid       # LAUNCHER-1861 (b): as in _stop_locked, read before the stop, while the launcher still runs
+                    kid = child_pid(p.pid)
+                except Exception:
+                    kid = None
                 try:
                     # SIGTERM first (the launcher passes it on to llama-server, as in the normal stop); SIGKILL only if it is still there after the grace, and never on macOS:
                     # there is no parent-death signal there, so a killed launcher would leave llama-server running (Linux has PR_SET_PDEATHSIG, Windows the job object)
@@ -387,7 +409,7 @@ class Backend:
                             p.kill()
                 except OSError:
                     pass
-                self.log(f"stopped while the model was loading ({reason})")
+                self.log(f"stopped while the model was loading ({reason})" + self._settle_child(kid))
                 return
             # a hung holder must not block the handler thread forever: raise, so the HTTP caller answers 503 and the swap can start again. The wait is the
             # worst case of a normal stop (STOP_WORST_S), so a stop that is merely slow is waited for, not reported as hung
