@@ -81,8 +81,9 @@ base = dict(free=12 * GIB, want_cache=False)
 check(real == gguf_plan.QWEN35B_SHAPE, "the synthetic header has the Qwen3.6-35B shape")
 gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)
 old = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
+want = max(gguf_plan.compute_buffer_mib(65536, old["ub"]), gguf_plan.table_raise_mib(65536, old["ub"], MODEL) or 0)   # LAUNCHER-1920 A2: outside SCALABLE_SHAPES the 64k -ub 2048 cell is raised
 gguf_plan.model_shape = orig
-check(comp(old)["value"] == gguf_plan.compute_buffer_mib(65536, old["ub"]) and "compute_note" not in old, "another shape keeps our table and says nothing new")
+check(comp(old)["value"] == want and "compute_note" not in old, f"another shape keeps our table (with the A2 raise outside SCALABLE_SHAPES) and says nothing new ({comp(old)['value']} vs {want})")
 try:
     gguf_plan.model_shape = lambda p: S
     new = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
