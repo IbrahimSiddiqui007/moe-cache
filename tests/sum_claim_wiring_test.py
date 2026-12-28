@@ -21,6 +21,45 @@ check("const bool sum_offered = mcsum::offered(gpu_sum_on(), tmpl_off, last + 1 
 check(re.search(r"void gpu_failed_cleanup\([^)]*\) \{\s*s\.sum_unclaim\.store\(true", comp) is not None, "a failed GPU block stops the claim")
 gg = comp[comp.index("bool gpu_segment_guarded("):comp.index("bool gpu_segment_guarded(") + 900]
 check("if (!ok) {" in gg and "s.sum_unclaim.store(true" in gg[gg.index("if (!ok) {"):], "every block that returns false (allocation failure, rejected output, cancel) stops the claim, not only a throw")
+# ENGINE-1923: a split block whose out shares memory with an input writes its parts into a copy of out (mcsplit::stage_out_needed), in both parts loops,
+# and copies it into out only after the last part. Each check must also fail on a copy of the source with its line removed.
+def stage_problems(b):
+    p = []
+    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{(?:(?!\n    \}\n).){0,600}?out_stage\.reset\(new \(std::nothrow\) uint8_t\[ggml_nbytes\(out\)\]\);", b, re.S):
+        p.append("the split block no longer asks mcsplit::stage_out_needed whether out shares memory with what its parts read")
+    if "memcpy(out_dst + off, res + off, row);" not in b:
+        p.append("the parts loop writes its rows into out directly again")
+    if "memcpy(out_dst + (size_t) rows[(size_t) r].second * out->nb[1]" not in b:
+        p.append("the compact parts loop (MOE_CACHE_GPU_COMPACT) writes its rows into out directly again")
+    if len(re.findall(r"if \(out_stage\) \{[^\n]*\n\s*ggml_tensor staged = \*out;[^\n]*\n\s*staged\.data = out_dst;\s*if \(gpu_result_bad\(c, s, &staged, seg, gdev\)\) \{[^}]*\}\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
+        p.append("the staged copy of out is not checked and then copied into out after the last part (both parts loops)")
+    if "new (std::nothrow) uint8_t[ggml_nbytes(out)]" not in b or "if (!out_stage) {" not in b:
+        p.append("the staging copy is not allocated without throwing (a failed allocation must keep the block on the CPU)")
+    if "out_dst != (char *) out->data" in b:
+        p.append("a staged copy is chosen by comparing out_dst with out->data: an unsplit block that takes the GPU sum moves out to the sum node, so that "
+                 "copies the raw expert rows over the right sum (ENGINE-1923 round 3, Qwen3.6-35B-A3B PPL 102 vs 11.13)")
+    if not re.search(r"stage_out_needed\([^\n]*\) \{\s*if \(!ggml_is_contiguous\(out\)\) \{", b):
+        p.append("a strided out is staged (the copy back is one whole-buffer memcpy)")
+    return p
+# ENGINE-1923 round 3: tests/split_ids_test.cpp block_emu models every place gpu_segment points out elsewhere (its start and the GPU-sum take);
+# a new one must be added there first (rounds 1-2 broke the unsplit GPU-sum path because nothing modelled out moving)
+def out_moves(b):
+    i = b.index("\nbool gpu_segment(")
+    j = b.index("\n}\n", i)
+    return re.findall(r"(?<![\w>.])out = [^;]*;", b[i:j])
+check(out_moves(be) == ["out = seg.back();", "out = sum;"], "ENGINE-1923: gpu_segment points out elsewhere only where block_emu models it: " + repr(out_moves(be)))
+check(out_moves(be.replace("            out = sum;", "            out = sum;\n            out = split_sum;", 1)) != ["out = seg.back();", "out = sum;"], "ENGINE-1923: the check notices a new out move")
+sp = stage_problems(be)
+check(not sp, "ENGINE-1923: split parts write into a copy of out when it shares memory with an input" + ("" if not sp else ": " + "; ".join(sp)))
+for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (false && mcsplit::stage_out_needed("),
+                    ("rows straight into out", "memcpy(out_dst + off, res + off, row);", "memcpy((char *) out->data + off, res + off, row);"),
+                    ("compact rows straight into out", "memcpy(out_dst + (size_t) rows[(size_t) r].second", "memcpy((char *) out->data + (size_t) rows[(size_t) r].second"),
+                    ("no final copy", "memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part", "(void) 0;        // ENGINE-1923: after the last part"),
+                    ("copy checked after it overwrote out", "if (gpu_result_bad(c, s, &staged, seg, gdev)) {\n            ctx_free(c, ctx);", "if (false) {\n            ctx_free(c, ctx);"),
+                    ("throwing allocation", "new (std::nothrow) uint8_t[ggml_nbytes(out)]", "new uint8_t[ggml_nbytes(out)]"),
+                    ("staged copy chosen by address", "    if (out_stage) {        // was anything staged", "    if (out_dst != (char *) out->data) {        // was anything staged"),
+                    ("strided out staged", "if (!ggml_is_contiguous(out)) {        // critic-2 F4", "if (false) {        // critic-2 F4")):
+    check(a in be and bool(stage_problems(be.replace(a, b2, 1))), f"ENGINE-1923: the check notices: {name}")
 t = tempfile.mkdtemp(); exe = os.path.join(t, "sc")
 r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "sum_claim_test.cpp"), "-o", exe], capture_output=True, text=True)
 check(r.returncode == 0, "sum_claim_test.cpp builds" + ((": " + r.stderr[:200]) if r.returncode else ""))
