@@ -38,7 +38,7 @@ check(L("moe-cache: plugin v1") == "njae: plugin v1" and L("\nmoe-cache: x") == 
 check(L("see MOE_CACHE_X for $MOE_CACHE_Y") == "see NJAE_X for $MOE_CACHE_Y", "code: a message names NJAE_ but a $variable it reads stays")
 check(L("moe-cache: active:", raw=True) == "(?:moe-cache|njae): active:" and L("(?:moe-cache|njae): a", raw=True) == "(?:moe-cache|njae): a", "code: a parsing regex learns the new prefix once")
 check(L("# >>> moe-cache block") == "# >>> moe-cache block" and L("moe-cache command written by install.sh") == "moe-cache command written by install.sh", "code: markers written to disk stay")
-check(L("moe-cache 0.4.0 version") == "moe-cache 0.4.0 version", "code: the --version first line stays")
+check(L("moe-cache 0.4.0") == "moe-cache 0.4.0" and L("moe-cache 0.4.0 is out") == "njae 0.4.0 is out", "code: the --version first line stays; a message with a version changes")
 src = 'x = "moe-cache"\nprint("moe-cache: hi")\nf = f"moe-cache {v} ready"\nr = re.compile(r"moe-cache: active:")\n# moe-cache comment\n'
 out = nr.py_transform(src)
 check(out == 'x = "moe-cache"\nprint("njae: hi")\nf = f"njae {v} ready"\nr = re.compile(r"(?:moe-cache|njae): active:")\n# moe-cache comment\n', "python source: only message literals change, comments and bare strings do not")

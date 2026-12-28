@@ -1277,7 +1277,7 @@ def bench_compare(rows):
     groups = {}
     for r in rows:
         mode = str(r.get("mode", ""))
-        kind = "stock" if mode.startswith("stock") else mode if mode.startswith("moe-cache") else None
+        kind = "stock" if mode.startswith("stock") else mode if mode.startswith(("moe-cache", "njae")) else None
         if kind and num(r.get("decode_mean")):
             key = tuple(r.get(k) or "" for k in ("model", "ram_gb", "ctx", "start", "gpu", "os")) + (mode.endswith("+ MTP"),)   # MTP runs pair with MTP runs
             groups.setdefault(key, {})[kind] = r                 # rows come oldest first: the newest of each kind wins

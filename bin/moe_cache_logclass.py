@@ -38,14 +38,14 @@ def classify(line, starting):
     """(source, level) of a log line. starting: the launcher is still deciding (before its PHRASE_READY_URL line)."""
     if line.startswith("ui:"):
         src = "ui"
-    elif line.startswith("njae:") or line.startswith("njae "):
+    elif line.startswith(("njae:", "njae ", "moe-cache:", "moe-cache ")):
         src = "launcher" if starting else "plugin"
     elif LLAMA_RE.match(line):
         src = "llama"
     else:
         src = "llama" if not starting else "launcher"
-    level = "error" if ERR_RE.search(line) and not line.startswith("njae: ") else "warn" if WARN_WORDS_RE.search(line) else "info"
-    if line.startswith("njae: warning") or line.startswith("WARNING"):
+    level = "error" if ERR_RE.search(line) and not line.startswith(("njae: ", "moe-cache: ")) else "warn" if WARN_WORDS_RE.search(line) else "info"
+    if line.startswith(("njae: warning", "moe-cache: warning")) or line.startswith("WARNING"):
         level = "warn"
     m = LEVEL_RE.match(line)            # llama-server's own level letter after its clock: W / E
     if m and m.group(1) == "E" or line.startswith("error:"):

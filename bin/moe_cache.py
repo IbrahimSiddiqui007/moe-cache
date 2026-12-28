@@ -204,6 +204,7 @@ _UMASK_LOCK = threading.Lock()      # umask is per process: plans that change an
 
 
 def say(msg, err=False):
+    msg = njae_env.message_names(msg) if isinstance(msg, str) else msg      # RELEASE-1853: a launcher message names NJAE_X, whatever name the code holds inside
     for rec in getattr(_TL, "notes", ()):
         rec.append((str(msg), bool(err)))
     if not getattr(_TL, "quiet", 0):

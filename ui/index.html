@@ -1361,7 +1361,7 @@ async function paintBench(st) {
   }
   if (S.sel) { delete S.plans[planKey(S.sel)]; planAll(); }          // the Why list shows this computer's stock vs moe-cache pairs
   $("benchstate").textContent = "done" + (b.compare ? ", both sides (" + (b.results || []).map(r => r.mode).join(" · ") + ")" + (b.cold ? "" : "; warm: stock may look faster than on a first start, tick Cold start for a fair result") +
-    ((b.results || []).length == 2 && !(b.results || []).some(r => /^moe-cache/.test(r.mode)) ? "; no njae run to compare: the launcher found nothing for the cache to do here (all experts fit on the GPU, or set a lower VRAM)" : "") : "") + (b.cold ? " (cold start: " + (b.result || {}).flush + ", ready in " + (b.result || {}).load_s + " s)" : "") +
+    ((b.results || []).length == 2 && !(b.results || []).some(r => /^(moe-cache|njae)/.test(r.mode)) ? "; no njae run to compare: the launcher found nothing for the cache to do here (all experts fit on the GPU, or set a lower VRAM)" : "") : "") + (b.cold ? " (cold start: " + (b.result || {}).flush + ", ready in " + (b.result || {}).load_s + " s)" : "") +
     (b.csv ? " · saved to " + b.csv : b.csv_error ? " · not saved: " + b.csv_error : "");
   const j = await api("/api/bench");
   const model = (b.result || {}).model;

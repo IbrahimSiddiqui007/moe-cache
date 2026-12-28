@@ -23,7 +23,7 @@ import tokenize
 
 PROTECTED = ("main", "master", "experimental", "HEAD")
 EXCLUDE_DIRS = (".git/", "third_party/", "patches/", "archive/", "benchmarks/", "dist/", "build/", "work/", "node_modules/", "rust/", "tests/agent_sessions/", "packaging/winget_manifests_old/", ".github/")
-EXCLUDE_FILES = ("CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
+EXCLUDE_FILES = ("docs/reference/models.md", "CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
                  "tools/make_starter_profile.py")
 DOC_EXT = (".md",)
 PY_EXT = (".py",)
@@ -37,7 +37,7 @@ CMD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache-(server|check|learn|project|di
 PYCMD_RE = re.compile(r"(?<![\w/\\.~@-])moe_cache\.py (?=(?:launch|server|pick|models|doctor|check|update|bench-report|bench-record|learn|project|connect|on-demand|diffusion|ingest|pack|key|room|ui|--version|--help)\b)")
 PREFIX_RE = re.compile(r"(?<![\w/\\.~@-])moe-cache:")
 # whole strings that are data written to a user's disk or read from old files: never rewritten
-KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|installed: moe-cache|picked moe-cache|moe-cache patches")
+KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|^moe-cache v?\d[\d.]*$|installed: moe-cache|picked moe-cache|moe-cache patches")
 
 
 def git(root, *args, check=True):
@@ -86,12 +86,20 @@ def rewrite_literal(body, raw=False, shell=False):
 GETENV_RE = re.compile(r"(?<![A-Za-z0-9_:])(?:std::)?getenv\(")
 
 
+def follow_names(body, nb, corpus):
+    """a test literal that quotes a message of src/ or bin/ (a pattern, raw or not): the message now names NJAE_X, so the quote follows when only the new spelling is in the source."""
+    if corpus is None or len(body) < 12 or "MOE_CACHE_" not in body:
+        return nb
+    alt = ENV_RE.sub("NJAE_", body)
+    return alt if alt != body and alt in corpus and body not in corpus else nb
+
+
 def follow_getenv(body, nb, corpus):
     """a test that quotes a line of src/ with getenv( : src/ now says njae_getenv( (RELEASE-1853 compat header), so the quote follows."""
     if corpus is None or "getenv(" not in body:
         return nb
     alt = GETENV_RE.sub("njae_getenv(", body)
-    return alt if alt != body and alt in corpus and body not in corpus else nb
+    return alt if alt != body and alt.replace('\\"', '"') in corpus and body.replace('\\"', '"') not in corpus else nb
 
 
 def keep_for_source(body, nb, corpus):
@@ -153,7 +161,9 @@ def py_transform(src, corpus=None):
             q = m.group(2)
             body = t.string[len(m.group(0)):len(t.string) - len(q)]
             nb = rewrite_literal(body, raw="r" in pre)
-            nbg = follow_getenv(body, nb, corpus)
+            nbg = follow_names(body, nb, corpus)
+            if nbg == nb:
+                nbg = follow_getenv(body, nb, corpus)
             if nbg != nb:
                 nb = nbg
             elif t.start in docs_at and "r" not in pre:
@@ -171,6 +181,7 @@ def py_transform(src, corpus=None):
             a, b = off(t.start), off(t.end)
             body = src[a:b]
             nb = rewrite_literal(body, raw=bool(fstack and fstack[-1]))
+            nb = follow_names(body, nb, corpus)
             nb = follow_getenv(body, nb, corpus)
             if keep_for_source(body, nb, corpus):
                 nb = body
