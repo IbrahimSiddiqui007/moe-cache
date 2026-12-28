@@ -553,7 +553,7 @@ def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=N
         ex = os.path.join(d, "libmoe-cache-exit.so")
         if not os.path.isfile(ex):
             ex, line = None, (f"moe-cache: libmoe-cache-exit.so not found next to the plugin ({d}): the NVIDIA exit-abort guard uses its weaker on_exit form, "
-                              "which can still abort at exit (ENGINE-1863)")
+                              "which can still abort at exit")
     has_pre = any(k == "LD_PRELOAD" for k, _ in load)
     if ex is None and not has_pre:
         return load, line           # path mode, nothing to add: your own LD_PRELOAD is inherited as it is
