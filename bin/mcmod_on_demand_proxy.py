@@ -44,21 +44,44 @@ def log_once(msg):
         log(msg)
 
 
+def clean_choice(c):
+    """The saved choice as the listener may use it: a file that is not a choice object gives None, an `extra` that is not a list and entries of it that are not added models are
+    ignored (a hand-edited file), one line each (once per process), so nothing downstream meets a string where it expects a model."""
+    if not isinstance(c, dict):
+        log_once(f"{CHOICE_FILE} does not hold a choice (not a JSON object): ignored")
+        return None
+    if "extra" in c:
+        raw = c["extra"]
+        if raw is not None and not isinstance(raw, list):
+            log_once(f"'extra' in {CHOICE_FILE} is not a list: ignored")
+            raw = []
+        good = []
+        for e in raw or []:
+            if isinstance(e, dict):
+                good.append(e)
+            else:
+                log_once(f"an entry of 'extra' in {CHOICE_FILE} is not an added model: ignored")
+        c = dict(c, extra=good)
+    if not isinstance(c.get("args", []), list):
+        log_once(f"'args' in {CHOICE_FILE} is not a list: ignored")
+        c = dict(c, args=[])
+    return c
+
+
 def migrate_choice(c):
     """F4: a default choice saved before the key moved to its own file (or with a shortened --api KEY) holds the key in on-demand.json in plain text: move it to the 0600 key
     file and write the choice without it, once, saying so (never a key value in a line). A different key already in the key file is replaced, and the warning is printed straight
     after the key file is written (before the choice is): the key in the choice is the one given last, the one the model server was started with. An added model's key is dead
     data (every backend uses the default's key): it is dropped from the file. When the files cannot be written the key stays where it is, one line says so (once per process), and
     the next load tries again."""
+    c = clean_choice(c)
+    if c is None:
+        return None
     try:
         args = saved_launcher_args(c.get("args") or [])      # shortened flags written out first: --api KEY is a key
         key = take_choice_key(args)
         extra, dead = [], False
         for e in c.get("extra") or []:
-            if not isinstance(e, dict):
-                log_once(f"an entry of 'extra' in {CHOICE_FILE} is not an added model: skipped")
-                extra.append(e)
-                continue
             eargs = saved_launcher_args(e.get("args") or [])
             dead = bool(take_choice_key(eargs)) or dead
             extra.append(dict(e, args=eargs))
@@ -77,8 +100,6 @@ def migrate_choice(c):
             log(f"removed the API key of an added model from {CHOICE_FILE} (the default model's key is used for every model)")
     except OSError as e:
         log_once(f"could not rewrite {CHOICE_FILE} or {CUSTOM_KEY_FILE} to take an API key out of the saved options ({e.__class__.__name__}); it stays there and the move is tried again at the next load")
-    except (AttributeError, TypeError):
-        pass
     return c
 
 

@@ -503,7 +503,7 @@ _buf = io.StringIO()
 with contextlib.redirect_stdout(_buf):
     _l = od.load_choice()
 _raw = open(od.CHOICE_FILE).read()
-check("N3: an existing different key file is replaced with a warning, one line, no key value printed",
+check("N3: an existing different key file is replaced with a warning line, no key value printed",
       od.custom_key() == "K-new" and "WARNING" in _buf.getvalue() and "K-new" not in _buf.getvalue() and "K-existing" not in _buf.getvalue(), _buf.getvalue())
 check("N1/N7: an added model's key is dropped from the file and the load says so; the other options are kept",
       "XK-dead" not in _raw and "K-new" not in _raw and "removed the API key of an added model" in _buf.getvalue() and _l["extra"][0]["args"] == ["--ram", "9"], (_raw, _buf.getvalue()))
@@ -553,6 +553,23 @@ od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--por", "9"], 
 with contextlib.redirect_stdout(io.StringIO()):
     od.load_choice()
 check("C5: when the file is rewritten the default's shortened flags are written out too", json.load(open(od.CHOICE_FILE))["args"] == ["--ram", "8"], open(od.CHOICE_FILE).read())
+# critic 68c90cd7: D1/D2 (a hand-edited file with junk: the listener must start, not die after saying "ignored"; never a silent pass)
+for _what, _junk in (("a junk entry", {"extra": ["junk"]}), ("a string extra", {"extra": "abc"}), ("a number extra", {"extra": 5}), ("a null extra", {"extra": None})):
+    od._LOGGED_ONCE.clear()
+    od.save_choice(dict({"model": choice["model"], "args": ["--ram", "8", "--api", "K-junk"], "env": {}, "port": 8123, "idle": 15}, **_junk))
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+        _pool = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])          # as the listener builds it
+    check(f"D1/D2: {_what} in extra: ignored with a line (none for null), the listener's pool still builds with the default model, its key is moved",
+          len(_pool.bs) == 1 and (_what == "a null extra" or "ignored" in _buf.getvalue()) and "K-junk" not in open(od.CHOICE_FILE).read() and od.custom_key() == "K-junk", (_buf.getvalue(), open(od.CHOICE_FILE).read()))
+for _what, _text in (("a list at the top", "[1, 2]"), ("a string at the top", '"x"')):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        _c = od.load_choice()
+    check(f"D2: {_what} of on-demand.json is no choice: None with one line", _c is None and "does not hold a choice" in _buf.getvalue(), _buf.getvalue())
 _a = ["--", "--api-key", "K", "--"]
 od.take_choice_key(_a)
 check("C8: no run of bare -- is left when the key was all that followed", _a == [], _a)
