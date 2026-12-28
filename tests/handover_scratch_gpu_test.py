@@ -12,8 +12,10 @@ Needs a Vulkan GPU, a patched llama-server (the kit's patch set) and a MoE model
   python3 tests/handover_scratch_gpu_test.py MODEL.gguf --llama-server PATCHED_LLAMA_SERVER [--ctx 65536] [--tokens 60000] [--n-cpu-moe 27] [--control]
 
 Pass: every request answers, the log shows a gated growth and the presize line (rows R of C with C = the KV cache length), and no request fails.
---control runs with GGML_VK_HANDOVER_PRESIZE=0 and passes when the bug shows (an HTTP 500 or an out-of-memory line after a gated growth): it proves the
-setup reaches the failing path on this machine. On a card with much more memory than the scratch needs the control may not fail; it then says so (exit 3).
+--control runs with both fixes off (GGML_VK_HANDOVER_PRESIZE=0 GGML_VK_HANDOVER_REAP=0) and passes when the bug shows (an HTTP 500 or an out-of-memory
+line after a gated growth): it proves the setup reaches the failing path on this machine. Either fix alone can keep this run in memory (laptop 12-28: with
+presize off, 0127's reap freed every retired batch and all requests answered), so a control with only one of them off does not show the bug.
+--control-one presize|reap turns off only that one (a pass there means the other fix alone protects this run; reported, not a control). On a card with much more memory than the scratch needs the control may not fail; it then says so (exit 3).
 Exit 0 pass, 1 fail, 2 setup error, 3 control did not reproduce.
 """
 import argparse, glob, json, os, re, signal, subprocess, sys, tempfile, time, urllib.error, urllib.request
@@ -30,6 +32,7 @@ def main():
     ap.add_argument("--n-cpu-moe", default="27")
     ap.add_argument("--port", type=int, default=18397)
     ap.add_argument("--control", action="store_true")
+    ap.add_argument("--control-one", choices=("presize", "reap"))
     ap.add_argument("--keep", default="")
     a = ap.parse_args()
     if not os.path.isfile(a.model) or not os.access(a.llama_server, os.X_OK):
@@ -39,10 +42,12 @@ def main():
     log, holog = os.path.join(out, "server.log"), os.path.join(out, "handover_scratch.log")
     open(holog, "w").close()
     env = dict(os.environ, LLAMA_SERVER=a.llama_server, MOE_CACHE_HANDOVER="1", MOE_CACHE_GPU_MIN_TOKENS="0", GGML_VK_HANDOVER_LOG=holog)
+    for k in ("GGML_VK_HANDOVER_PRESIZE", "GGML_VK_HANDOVER_REAP"):
+        env.pop(k, None)
     if a.control:
-        env["GGML_VK_HANDOVER_PRESIZE"] = "0"
-    else:
-        env.pop("GGML_VK_HANDOVER_PRESIZE", None)
+        env["GGML_VK_HANDOVER_PRESIZE"] = env["GGML_VK_HANDOVER_REAP"] = "0"
+    elif a.control_one:
+        env["GGML_VK_HANDOVER_" + a.control_one.upper()] = "0"
     cmd = [sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", a.model, "--ctx", str(a.ctx), "--no-mtp", "--no-ngram",
            "--port", str(a.port), "--n-cpu-moe", str(a.n_cpu_moe)]
     print("start:", " ".join(cmd), "(control)" if a.control else "", flush=True)
@@ -104,20 +109,24 @@ def main():
         print("SETUP: no gated scratch growth (is this the kit's patch set with 0127, a Vulkan card, the hand-over on?), nothing was tested"); return 2
     if a.control:
         if errs or oom:
-            print("PASS (control): the bug shows with GGML_VK_HANDOVER_PRESIZE=0:", "; ".join(errs) or "out-of-memory line"); return 0
+            print("PASS (control): the bug shows with GGML_VK_HANDOVER_PRESIZE=0 GGML_VK_HANDOVER_REAP=0:", "; ".join(errs) or "out-of-memory line"); return 0
         print("CONTROL DID NOT REPRODUCE: this card has room for the step growth; the main run still checks 0128's path"); return 3
     fail = []
     if errs:
         fail.append("; ".join(errs))
     if oom:
         fail.append("an out-of-memory line in the server log")
+    if a.control_one == "presize":
+        if fail:
+            print("FAIL (presize off, reap on):", "; ".join(fail)); return 1
+        print("PASS (presize off): 0127's reap alone kept every request answered"); return 0
     if not pres:
         fail.append("no presize line (0128 did not act on a gated growth)")
     elif int(pres.group(1)) < a.ctx // 2:
         fail.append(f"the presize took {pres.group(1)} cache rows, under half of --ctx {a.ctx} (the cache length is read wrong)")
     if fail:
         print("FAIL:", "; ".join(fail)); return 1
-    print(f"PASS handover_scratch_gpu_test (presize to {pres.group(1)} rows, every request answered)"); return 0
+    print(f"PASS handover_scratch_gpu_test (presize to {pres.group(1)} rows, every request answered{', reap off: 0128 alone' if a.control_one == 'reap' else ''})"); return 0
 
 
 if __name__ == "__main__":
