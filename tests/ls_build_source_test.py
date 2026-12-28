@@ -100,7 +100,7 @@ ub, why, out = loop_ub(fake("shallow", "version: 1.1.0-dev (build 38, commit 74e
 check(ub == "512" and "b12969" in why and "commit 74e7f4465" in why, f"shallow clone of the pin: compact-bias -ub 512, the source printed [got {ub}, {why[:160]!r}]")
 ub, why, out = loop_ub(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
 note = [m for m in out if "build is unknown" in m]
-check(ub == "128" and note and "dense-bias rule" in note[0] and "MOE_CACHE_LS_BUILD" in note[0], f"unknown build: -ub 128, and a start line says why (no silent fallback) [got {ub}, {note}]")
+check(ub == "128" and note and "dense-bias rule" in note[0] and "NJAE_LS_BUILD" in note[0], f"unknown build: -ub 128, and a start line says why (no silent fallback) [got {ub}, {note}]")
 ub, why, out = loop_ub(fake("real", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"))
 check(ub == "512" and not [m for m in out if "build is unknown" in m], f"real b12969: -ub 512, no unknown-build line [got {ub}]")
 

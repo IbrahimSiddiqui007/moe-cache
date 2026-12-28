@@ -470,7 +470,7 @@ def load_mode_low_ram(a, cmd, extra, machine, model, spill_gib=None):
     if ws_short and avail / 2**30 >= stage + 2 * margin:
         return (f"the memory-mapped load would put the whole {size / 2**30:.1f} GiB file into the working set (file-backed pages, also the part that stays in RAM) and, with the "
                 f"{cram:.1f} GiB prompt cache, leave under the {margin:.1f} GiB the machine keeps free ({avail_now / 2**30:.1f} GiB available now): --load-mode none (switched on by "
-                f"{MMAP_SPIKE_ENV}=1; not measured at this size; --exact or --load-mode after -- keeps llama.cpp's default)")
+                f"{njae_env.canonical_name(MMAP_SPIKE_ENV)}=1; not measured at this size; --exact or --load-mode after -- keeps llama.cpp's default)")
     return (f"the model file is {size / 2**30:.1f} GiB, {avail / 2**30:.1f} GiB of RAM is available to the server and a memory-mapped load would stage about {stage:.1f} GiB of it through RAM "
             f"(plus {margin:.1f} GiB the machine keeps free, twice); about {spill_gib:.1f} GiB stays in RAM: --load-mode none (the weights are read into memory as the GPU takes them; "
             "--exact or --load-mode after -- keeps llama.cpp's default)")

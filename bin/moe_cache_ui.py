@@ -728,7 +728,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         out.update(kind="cache", verdict="runs with njae (fits in RAM, some expert layers stay on the CPU)")
         R.append(PARTIAL_FIT_EVIDENCE)
     else:
-        name = {"fast": "njae --fast", "hybrid": "njae --hybrid", "max": "njae --preset max"}.get(mode, "moe-cache")
+        name = {"fast": "njae --fast", "hybrid": "njae --hybrid", "max": "njae --preset max"}.get(mode, "njae")
         why = "you chose --always-plugin" if mode in ("default", "exact") else mode + " needs the plugin"
         out.update(kind="cache", verdict=f"runs with {name} (fits in RAM, but {why})" if stock_fits else f"runs with {name} (bigger than free RAM)")
         if mode == "fast":
@@ -841,7 +841,7 @@ def shown_command(s, windows=None):
     of & ( ) ^ | < > % " ' ; , $ ` { } is put in single quotes (' doubled), and the key is `$env:LLAMA_API_KEY = 'KEY'; ` (the NAME=value prefix is
     not valid in cmd.exe or PowerShell). Elsewhere: double quotes around an argument with a space, `LLAMA_API_KEY=KEY ` in front."""
     win = (os.name == "nt") if windows is None else windows
-    args = ["moe-cache-server"] + server_args(s)
+    args = ["njae-server"] + server_args(s)
     if win:
         def q(x):
             return x if x and re.fullmatch(r"[A-Za-z0-9_@+=:./\\-]+", x) else "'" + x.replace("'", "''") + "'"

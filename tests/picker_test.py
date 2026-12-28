@@ -71,8 +71,8 @@ check("no GPU" in recs[("32 GB, no GPU", "agents")]["measured"], "no GPU: the no
 check(any("without a GPU" in w for w in recs[("32 GB, no GPU", "agents")]["warnings"]), "no GPU + agents: warns that long prompts are slow")
 
 # engine follows the launcher's own stock-or-plugin rule (moe_cache.decide: model + 1.5 GB in the memory the server may use)
-check(recs[(pc, "agents")]["engine"].startswith("stock") and recs[(pc, "chat")]["engine"].startswith("moe-cache"), "engine: Bolt stock, Flash-Next njae on 32 GB")
-check(recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["engine"].startswith("moe-cache"), "engine: Qwen3.6 (21.7 GB) needs njae on 16 GB")
+check(recs[(pc, "agents")]["engine"].startswith("stock") and recs[(pc, "chat")]["engine"].startswith("njae"), "engine: Bolt stock, Flash-Next njae on 32 GB")
+check(recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["engine"].startswith("njae"), "engine: Qwen3.6 (21.7 GB) needs njae on 16 GB")
 check(recs[(pc, "agents")]["args"] == ["--agent", "--ctx", "131072"] and "--agent" not in recs[(pc, "chat")]["args"], "args: --agent only for agents")
 check(any(a["id"] == "flash-next-iq3_xxs" for a in recs[(pc, "agents")]["alternatives"]), "PC agents: the Flash-Next line (IQ3_XXS) is offered as the alternative")
 _alt = next((a for a in recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["alternatives"] if a["id"] == "flash-next-q2_0"), None)
@@ -161,7 +161,7 @@ for use in ("agents", "docs", "chat"):
     for label, m in (("PC", machine(32, 16)), ("128 GB", machine(128, 24, disk_gb=900))):
         check(pk.recommend(m, use)["id"] not in ("gpt-oss-120b", "deepseek-v41-flash"), f"{label}, {use}: neither untested model is the automatic pick")
 r = pk.recommend(machine(32, 16), "chat", model="gpt-oss-120b")
-check(r["id"] == "gpt-oss-120b" and r["untested"] and r["measured"] == "untested on this class of machine" and not r["key"] and r["engine"].startswith("moe-cache"),
+check(r["id"] == "gpt-oss-120b" and r["untested"] and r["measured"] == "untested on this class of machine" and not r["key"] and r["engine"].startswith("njae"),
       "gpt-oss-120b chosen: untested, no speed quoted, njae (63 GB > the memory)")
 check(r["download"]["steps"][0].startswith("hf download ggml-org/gpt-oss-120b-GGUF --include \"gpt-oss-120b-MXFP4.gguf\"") and len(r["download"]["steps"]) == 1
       and r["download"]["sha256"] == g["sha256"], f"gpt-oss-120b download: one hf command and the sha256 ({r['download']['steps']})")

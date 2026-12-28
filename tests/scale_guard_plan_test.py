@@ -70,7 +70,7 @@ class VK(lpt.FakeMachine):
 
 
 EXL = "njae: the plugin's CPU executor is off for this model"
-GUARD_PREFIXES = ("njae: long-prompt GPU block off for this model", "njae: the plugin's CPU executor is off for this model", "njae: WARNING: your NJAE_")
+GUARD_PREFIXES = ("njae: long-prompt GPU block off for this model", "njae: the plugin's CPU executor is off for this model", "njae: WARNING: your NJAE_", "njae: WARNING: your MOE_CACHE_")
 
 
 def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"):

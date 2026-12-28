@@ -867,9 +867,9 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
         big = (f"; WARNING: {n} checkpoints could take up to {mib / 1024:.1f} GiB when they fill, over half of the {avail / 2**30:.1f} GiB this server may use"
                if each and avail and mib * 2**20 > avail / 2 else "")
         # critic 653f5b14 F2/N1/N3: no RAM claim here (the reserve stage says what it keeps, by the plan's KV type), and the depth benefit is measured at 32, not at your count
-        line = (f"njae: context checkpoints: {n} (yours, {n_src}), min step 0 (ours: llama.cpp's own 8192 thins them, so an edit far back may be read "
+        line = (f"njae: context checkpoints: {n} (yours, {njae_env.canonical_name(n_src)}), min step 0 (ours: llama.cpp's own 8192 thins them, so an edit far back may be read "
                 f"again from the start; --checkpoint-min-step after -- sets yours){big}; --no-deep-checkpoints turns ours off")
-        return {"n": n, "each": each, "mib": mib, "source": f"your {n_src}", "line": line, "user": "count",
+        return {"n": n, "each": each, "mib": mib, "source": f"your {njae_env.canonical_name(n_src)}", "line": line, "user": "count",
                 # MOE_CACHE_CKPT is a count no flag carries yet (agent_stage reads it only in agent mode): pass it here so it holds in every mode
                 "args": (["--ctx-checkpoints", str(n)] if n_src == "MOE_CACHE_CKPT" else []) + ["--checkpoint-min-step", "0"]}
     try:

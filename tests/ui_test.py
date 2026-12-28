@@ -64,7 +64,7 @@ check(any("stock 14.89 tok/s, njae 21.94" in r for r in mf) and any(r.startswith
       f"measured: Flash-Next IQ2_XS on the PC, and the --ram 16 row without a stock number ({mf})")
 mq = ui.measured(fnx, 66.4e9)
 check(len(mq) == 1 and "stock 18.41 tok/s, njae 22.16" in mq[0] and "Q2_0" in mq[0], f"measured: Flash-Next Q2_0 gets its own row, not IQ2_XS's (closest size; {mq})")
-check(any("moe-cache 21.94" in r for r in ui.measured(fnx, 67.5e9)), "measured: a size nearer IQ2_XS still gets IQ2_XS")
+check(any("njae 21.94" in r for r in ui.measured(fnx, 67.5e9)), "measured: a size nearer IQ2_XS still gets IQ2_XS")
 m122 = os.path.join(TMP, "q122-blob")
 gguf_header(m122, [("general.architecture", "qwen35moe"), ("qwen35moe.block_count", 48), ("qwen35moe.expert_count", 256)])
 check(any("stock 15.95 tok/s, njae 19.73" in r and "RESULTS 61" in r for r in ui.measured(m122, 36.6e9)), "measured: the 122B row is RESULTS 61's re-measure (+24 %)")
@@ -185,7 +185,7 @@ check("KEY" in ui.shown_command({"model": "m.gguf", "api_key": "secret"}) and "s
 # AUD-044: the shown command runs in the user's shell (PowerShell on Windows: quoting for & ( ) ^ and spaces, the key as $env:, not NAME=value)
 _sc = {"model": "C:\\Users\\Ann & Bob (x)\\m^1.gguf", "api_key": "secret"}
 _w, _p = ui.shown_command(_sc, windows=True), ui.shown_command(_sc, windows=False)
-check(_w.startswith("$env:LLAMA_API_KEY = 'KEY'; moe-cache-server ") and "'C:\\Users\\Ann & Bob (x)\\m^1.gguf'" in _w and "secret" not in _w and "LLAMA_API_KEY=KEY" not in _w,
+check(_w.startswith("$env:LLAMA_API_KEY = 'KEY'; njae-server ") and "'C:\\Users\\Ann & Bob (x)\\m^1.gguf'" in _w and "secret" not in _w and "LLAMA_API_KEY=KEY" not in _w,
       f"AUD-044: Windows form quotes & ( ) ^ and spaces, key as $env: ({_w})")
 check("$env" not in ui.shown_command({"model": "m.gguf"}, windows=True), "AUD-044: no key, no prefix")
 check("it''s a.gguf" in ui.shown_command({"model": "it's a.gguf"}, windows=True), "AUD-044: a single quote is doubled in the Windows form")
