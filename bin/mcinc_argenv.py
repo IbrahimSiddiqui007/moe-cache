@@ -137,6 +137,36 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     return env
 
 
+CACHE_POLICY_CLASSES = "8"      # CACHE-1874 P2 base check (replay): 8 classes >= 4 on every trace (Flash-Next 64k at the PC RAM size 97.14 vs LRU 96.66 %)
+
+
+def cache_policy_stage(a, env, stock):
+    """CACHE-1874 (opt-in, not a default until its paired PC A/B passes, rule 6): --cache-policy classlru makes the plugin's RAM expert cache keep experts
+    that are used often as well as recently (MOE_CACHE_POLICY=classlru, MOE_CACHE_CLASSES=8: a decayed use count, half-life 128 tokens, in 8 classes; the
+    victim is the oldest of each class by age / 2^class). Residency only: which expert stays in RAM, never what is computed. --cache-policy lru (the
+    default) leaves the plain least-recently-used rule. Your own MOE_CACHE_POLICY / MOE_CACHE_CLASSES win. Not with --stock (no plugin) or --exact
+    (everything off, R19). Prints one line when asked for. Appends to env; returns the policy the plugin runs."""
+    want = getattr(a, "cache_policy", None)
+    if want in (None, "lru"):
+        return "lru"
+    if stock or a.exact:
+        say(f"moe-cache: --cache-policy {want} ignored: {'--stock or a model that runs stock (no plugin RAM cache)' if stock else '--exact'}")
+        return "lru"
+    if os.environ.get("MOE_CACHE_POLICY"):
+        mine = os.environ["MOE_CACHE_POLICY"]
+        say(f"moe-cache: --cache-policy {want}: your MOE_CACHE_POLICY={mine} kept" if mine == want else
+            f"moe-cache: --cache-policy {want} ignored: your MOE_CACHE_POLICY={mine} wins")
+        return os.environ["MOE_CACHE_POLICY"]
+    classes = os.environ.get("MOE_CACHE_CLASSES") or CACHE_POLICY_CLASSES
+    env[:] = [(k, v) for k, v in env if k not in ("MOE_CACHE_POLICY", "MOE_CACHE_CLASSES")]
+    env.append(("MOE_CACHE_POLICY", "classlru"))
+    env.append(("MOE_CACHE_CLASSES", classes))
+    say(f"moe-cache: RAM expert cache: classlru, {classes} classes ({'your MOE_CACHE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'}; "
+        "opt-in, residency only (which expert stays in RAM, not what is computed; the bit-identity check is pending); the hit-rate gain is a replay forecast, "
+        "decode not measured; --cache-policy lru is the default)")
+    return "classlru"
+
+
 def leave_room_stage(a, env, extra, pinargs, machine):
     """ENGINE-029, stage "--leave-room": lower priority for llama-server and, unless threads are pinned or given, two physical cores left free. Returns the arguments for llama-server (a new list when -t was added)."""
     if a.leave_room:
