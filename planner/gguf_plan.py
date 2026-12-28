@@ -1334,6 +1334,35 @@ def others_dedicated_mib(text, exclude_pid=None, luid=None):
     return tot
 
 
+def pid_dedicated_mib(text, luid=None):
+    """{pid: MiB of dedicated GPU memory} of every process the counter text lists on one card (LAUNCHER-1861 (b): which pids hold the card, so a just-stopped
+    llama-server still freeing its memory can be told from a live second server). The same parsing and the same adapter filter as others_dedicated_mib (the
+    pid is the number in pid_<N>_; luid: the card llama-server is placed on, without it the busiest adapter counts, without adapter counters every instance does)."""
+    adapters, proc = {}, []
+    for item in text.replace("\n", ";").split(";"):
+        path, _, val = item.rpartition("|")
+        path = path.lower()
+        try:
+            v = float(val) / 1048576
+        except ValueError:
+            continue
+        if "gpu adapter memory" in path and path.endswith("dedicated usage"):
+            lu = _luid(path)
+            if lu:
+                adapters[lu] = max(adapters.get(lu, 0.0), v)
+        elif "gpu process memory" in path and path.endswith("dedicated usage"):
+            proc.append((path, v))
+    target = luid_key_text(luid) if luid else (max(adapters, key=adapters.get) if adapters else None)
+    out = {}
+    for path, v in proc:
+        if target and _luid(path) not in (None, target):
+            continue                                      # another adapter (the iGPU)
+        m = re.search(r"pid_(\d+)_", path)
+        if m:
+            out[int(m.group(1))] = out.get(int(m.group(1)), 0.0) + v
+    return out
+
+
 def real_room_mib(total_mib, others_mib, reserve_mib=ROOM_RESERVE_MIB):
     """What a new process keeps in dedicated VRAM: the card's size minus the other programs' dedicated use minus a growth reserve; None when a figure is missing or the result is not plausible."""
     if not total_mib or others_mib is None or others_mib >= total_mib:

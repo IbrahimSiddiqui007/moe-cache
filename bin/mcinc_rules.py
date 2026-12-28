@@ -592,3 +592,41 @@ def cache_record_ident(a, machine, ls, model):
         return (lr, gid, build, mid) if (gid and build and mid) else None
     except Exception:
         return None
+
+
+def _floor_user_ub(a, extra):
+    """True when the micro-batch is the user's own: a --ub / --ubatch-size they gave (after `--`), a.ub set (not "auto"), or a mode they asked for that sets its
+    own -ub (--fast, --approx, --long-prompt). The ONE test for it: _floor_compare and the LAUNCHER-1861 (a) fixed--ub re-plan guard (floor_fixed_ub_guard below,
+    called from _floor_plan_checked in mcinc_loopfloor.py) ask through this helper, so the two cannot drift apart (the guard used to copy _floor_compare's
+    expression term by term)."""
+    return (str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
+            or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))
+
+
+def floor_fixed_ub_guard(pin, plan, v2, re_notes, replan, a, extra, a0, x0, twin):
+    """LAUNCHER-1861 (a), rule 8 (the owner's PC, RX 9070 XT 16 GB, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, two of four starts): the pin's cap can be lost on the way to
+    the -ub decision (there both re-plans came back at -ub 4096 above the twin's 2048 and the launcher ran the NOT MET plan: about 1 GB spilled into shared GPU
+    memory, the prompt time doubled). Whatever loses the cap, the plan is made ONCE more with the micro-batch FIXED at the twin's -ub (replan's ub_fixed, the
+    launcher's own --ub path, so it cannot be lost the same way), and taken only when it holds the cap without more CPU expert layers than the kept plan; else
+    the kept plan stays, its NOT MET line stays true and the options are restored (plan.a / plan.extra are the live objects, so a dropped trial puts them back,
+    as _floor_offset_plan does). Your own -ub is never touched: the same _floor_user_ub test _floor_compare uses, read on a0 (the floor's own fixed -ub is not
+    "yours"). Called from _floor_plan_checked (mcinc_loopfloor.py) between the re-plan and the room note; returns (plan, v2, re_notes), unchanged when the guard
+    does not fire."""
+    import copy
+    if "ub_max" in pin and isinstance(v2["ours"][1], int) and v2["ours"][1] > pin["ub_max"] and not _floor_user_ub(a0, x0):
+        keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
+        taken = False
+        try:
+            plan_f, notes_f = replan(dict(pin, ub_fixed=pin["ub_max"]))
+            v_f = _floor_compare(a0, x0, plan_f, twin)
+            if v_f["ours"][1] is not None and v_f["ours"][1] <= pin["ub_max"] \
+                    and (v_f["ours"][0] is None or v2["ours"][0] is None or v_f["ours"][0] <= v2["ours"][0]):
+                v_f["notes"].append(f"the re-plan kept -ub {v2['ours'][1]} above llama.cpp's {pin['ub_max']}; planned again at -ub {pin['ub_max']}")
+                plan, v2, re_notes = plan_f, v_f, notes_f
+                taken = True
+        except Exception as e:
+            v2["notes"].append(f"the re-plan at llama.cpp's -ub {pin['ub_max']} was not taken: it failed ({type(e).__name__}: {e})")
+        if not taken:
+            a.__dict__.clear(); a.__dict__.update(keep_a)      # not taken (or it failed): the kept plan stays, and its options never see the floor's own -ub
+            extra[:] = keep_x
+    return plan, v2, re_notes
