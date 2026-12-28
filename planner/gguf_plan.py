@@ -2823,7 +2823,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999:
         block_cost_layers = max(gpu_layers_that_fit(fit_lay, room + block) - (fit_lay["n_layers"] - int(n_cpu_moe)), 0)
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)     # LAUNCHER-1920 B: computed up here (was at the return): the floor's trim below reads it
-    floor_slack, floor_block_off = 0, False
+    floor_slack, floor_block_off, floor_block_forecast = 0, False, False
     floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
     if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
         no_blk_room = room + block
@@ -2853,6 +2853,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     # understated: the block is not switched off for lack of room. It stays on, capped at its planned room; the plugin checks the free GPU memory before
                     # each block and runs it on the CPU when there is not enough (src/mc_backend.inl, the PLUGIN-1454 catch).
                     block_cap = max(64, int(block // MiB))
+                    floor_block_forecast = True          # the launcher prints it at start (bin/mcinc_stages3.py floor_block_off_stage): a change to what the user gets is said
                     why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does; the compute buffer here is our table's, "
                                f"not measured on this machine, so the long-prompt GPU block stays on, capped at {block_cap} MiB: the plugin checks the free GPU memory "
                                f"before each block and runs it on the CPU when there is not enough")
@@ -2872,7 +2873,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     "block_mib": int(block // MiB),
                     "block_off_under_mib": BLOCK_HEADROOM_MIN_MIB}     # critic bcfaa275 F2: a pin's block goes off only where it cannot run (the headroom); the floor's split share
                                                                           # (FLOOR_BLOCK_PAYS_SHARE, a forecast) stays the floor's own rule: above the headroom a pin's block is capped, not switched off
-    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off, "floor_block_forecast": floor_block_forecast} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
