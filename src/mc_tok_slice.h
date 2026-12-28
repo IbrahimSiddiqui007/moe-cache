@@ -8,6 +8,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace mctok {
 
@@ -104,6 +105,32 @@ hybrid_t pick_hybrid(int64_t n_tok, size_t w_expert, size_t n_used, size_t need_
 // never writes the experts' rows, so if another slice left the tail to the CPU, the CPU would sum rows that were never written for the first slice's tokens.
 inline bool node_agrees(size_t taken, size_t n_run, bool expert_node) {
     return expert_node ? taken == n_run : (taken == 0 || taken == n_run);
+}
+
+
+// PREFILL-1786 (E4 gate 12-28, Inkling-2-Mini: PPL 7.9 with whole slices, 1452 with slices x parts, CPU 5.61): llama.cpp's graph allocator gives a block
+// node the memory of an input whose last reader came before it (the router weights' memory once the weighted multiply has read them, an expert
+// multiply's input once it is read). One whole block reads every input before it writes anything, so that is safe; token slices are not: slice 1
+// writes its output rows, and slice 2 then reads its input rows from memory slice 1 has just written. A block input whose bytes overlap a node of
+// the block is copied aside before the first slice, and the slices read the copy. byte_range: [lo, hi) of a tensor's memory.
+struct byte_range { uintptr_t lo; uintptr_t hi; };
+
+inline bool overlaps(byte_range a, byte_range b) {
+    return a.lo < b.hi && b.lo < a.hi && a.lo < a.hi && b.lo < b.hi;
+}
+
+// The inputs (by index) whose memory overlaps any of the block's nodes: these must be read from a copy while the slices run.
+inline std::vector<size_t> inputs_to_copy(const std::vector<byte_range> & inputs, const std::vector<byte_range> & nodes) {
+    std::vector<size_t> r;
+    for (size_t i = 0; i < inputs.size(); i++) {
+        for (const byte_range & n : nodes) {
+            if (overlaps(inputs[i], n)) {
+                r.push_back(i);
+                break;
+            }
+        }
+    }
+    return r;
 }
 
 }  // namespace mctok
