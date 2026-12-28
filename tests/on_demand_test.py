@@ -381,6 +381,36 @@ except SystemExit as e:
     rm = str(e)
 check("--remove of the default is refused (replace it instead)", rm and "replaced, not removed" in rm, rm)
 check("the added model keeps the full llama-server path (autostart has no shell PATH)", all(e["env"].get("LLAMA_SERVER") == sys.executable for e in od.load_choice()["extra"]), od.load_choice()["extra"])
+# TOOLS-1875 I1/Q1/Q2: a relative --llama-server is saved absolute, the LAST of two flags wins (as in the launcher), earlier ones stay as typed
+_rel_ls = os.path.join(TMP, "fake-ls-rel")
+open(_rel_ls, "w").close(); os.chmod(_rel_ls, 0o755)
+_old_cwd = os.getcwd()
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-server", "no-such-first", "--llama-server", "fake-ls-rel"])
+finally:
+    os.chdir(_old_cwd)
+_e = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+check("on-demand saves a relative --llama-server as the absolute path, using the last of two flags (the first one need not exist)",
+      _e["args"] == ["--ram", "9", "--llama-server", "no-such-first", "--llama-server", os.path.join(TMP, "fake-ls-rel")], _e["args"])
+# TOOLS-1875 L1: the launcher's parser reads --llama / --llama-s as --llama-server, so on-demand must resolve it the same way (it checked the default server and saved the relative path)
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama", "fake-ls-rel"])
+    _e2 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-s=fake-ls-rel"])
+    _e3 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    _l1_miss = ""
+    try:
+        od.on_demand([other["model"], "--ram", "9", "--add", "--ll", "no-such-abbrev"])
+    except SystemExit as e:
+        _l1_miss = str(e)
+finally:
+    os.chdir(_old_cwd)
+check("on-demand resolves a shortened --llama flag: saved as the absolute path (the check runs on that program, not the default)",
+      _e2["args"] == ["--ram", "9", "--llama-server", os.path.join(TMP, "fake-ls-rel")]
+      and _e3["args"] == ["--ram", "9", "--llama-server=" + os.path.join(TMP, "fake-ls-rel")], (_e2, _e3))
+check("a shortened --llama naming a missing program is refused as llama-server not found", "llama-server not found: no-such-abbrev" in _l1_miss, _l1_miss)
 check("--remove forgets an added model", od.on_demand(["--remove", "Other-Coder"]) == 0 and od.load_choice()["extra"] == [], od.load_choice())
 # AUD-029: a user --api-key is not written to on-demand.json (0600, folder 0700), not put on the launcher's argv, and still the listener's key
 DUMP = os.path.join(TMP, "plan_dump.json")
@@ -404,6 +434,24 @@ od.on_demand([choice["model"], "--ram", "8", "--status"])
 check("api-key: a new default without a key keeps the custom key (SERVER-624)", os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == SECRET)
 od.on_demand([choice["model"], "--port", "8099", "--status"])          # a port or idle change, as the control page does
 check("api-key: a port change keeps the custom key", od.Backend(od.load_choice()).key == SECRET)
+# TOOLS-1875 F2: the launcher's parser reads --api as --api-key and --por as --port, so on-demand must too (key in on-demand.json / argv; backend port clash)
+SECRET2, K1, K2 = "sekrit-abbrev-777", "first-key-111", "second-key-222"
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api", SECRET2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: a shortened --api KEY is kept out of on-demand.json and the launcher's argv, and is the listener's key",
+      SECRET2 not in saved and "--api" not in saved and SECRET2 not in " ".join(dump["argv"]) and dump["key"] == SECRET2 and od.Backend(od.load_choice()).key == SECRET2, (saved, dump))
+od.on_demand([choice["model"], "--ram", "8", "--status", "--api-key", K1, "--api-key=" + K2])
+saved = open(od.CHOICE_FILE).read(); dump = json.load(open(DUMP))
+check("F2: with two --api-key flags none is saved or on the argv, and the last one is the key (as in the launcher)",
+      K1 not in saved and K2 not in saved and "--api-key" not in saved and K1 not in " ".join(dump["argv"]) and K2 not in " ".join(dump["argv"])
+      and dump["key"] == K2 and od.Backend(od.load_choice()).key == K2, (saved, dump))
+for _short, _full in (("--por", "--port"), ("--plan-j", "--plan-json"), ("--dry", "--dry-run"), ("--op", "--open"), ("--agen", "--agent")):
+    _own = ""
+    try:
+        od.on_demand([choice["model"], "--ram", "8", "--status", _short, "9000"])
+    except SystemExit as e:
+        _own = str(e)
+    check(f"F2: {_short} (= {_full}) is refused as an option on-demand sets itself", f"on-demand sets {_full} itself" in _own, _own)
 od.on_demand([choice["model"], "--ram", "8", "--status", "--forget-key"])
 check("api-key: --forget-key drops it; the launcher's own key applies again", not os.path.exists(od.CUSTOM_KEY_FILE) and od.Backend(od.load_choice()).key == KEY)
 

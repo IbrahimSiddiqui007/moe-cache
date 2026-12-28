@@ -25,9 +25,14 @@
 
 `moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
-import importlib, math, os, re, signal, sys, time
+import os, sys
 if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `import moe_cache` in the helper modules would load a SECOND copy with its own quiet state and said-once set
     sys.modules.setdefault("moe_cache", sys.modules["__main__"])
+    # Codex review cfc5c2fa #3 (critic F4): before any other import, no empty, relative or working-folder entry on our own search path (a PYTHONPATH of ":x" or "." would import from a model folder we are started in)
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _cwd = os.path.normcase(os.path.realpath(os.getcwd()))
+    sys.path[:] = [_here] + [_e for _e in sys.path if _e and os.path.isabs(_e) and _e != _here and os.path.normcase(os.path.realpath(_e)) != _cwd]
+import importlib, math, re, signal, time
 
 
 import _thread  # noqa: E402  (built in; the HTTP opener lock)
