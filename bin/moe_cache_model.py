@@ -13,8 +13,8 @@ import glob, hashlib, json, os, re, struct, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (os.path.join(HERE, "planner"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "planner")):
-    if os.path.isdir(_p) and _p not in sys.path:
-        sys.path.insert(0, _p)
+    if os.path.isdir(_p):
+        sys.path[:] = [_p] + [_e for _e in sys.path if _e != _p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
 from gguf_plan import _FMT, _read_str, _skip_value        # noqa: E402
 
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")

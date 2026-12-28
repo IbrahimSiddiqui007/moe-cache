@@ -273,8 +273,7 @@ class PdhSampler:
         self.pid, self.luid = pid, luid
         if counters is None:
             b = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
-            if b not in sys.path:
-                sys.path.insert(0, b)
+            sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
             import moe_cache_hw
             counters = moe_cache_hw._WinCounters(counter_paths(pid))
         self.c = counters
@@ -302,8 +301,7 @@ def demand_spill(ev, others_now, room, cache_dir):
     line. The record keeps the demand the load asked for, not the whole moved figure as its ask. True when a record was written."""
     try:
         p = os.path.dirname(os.path.abspath(__file__))
-        if p not in sys.path:
-            sys.path.insert(0, p)
+        sys.path[:] = [p] + [_e for _e in sys.path if _e != p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
         import real_room as rr
         if not rr.enabled() or not room or (ev or {}).get("kind") != "spill":
             return False
