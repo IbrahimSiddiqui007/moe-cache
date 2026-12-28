@@ -38,6 +38,8 @@ param(
     [switch]$RequireAttestation
 )
 
+# RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
+Get-ChildItem Env: | Where-Object { $_.Name -like 'NJAE_*' } | ForEach-Object { Set-Item -Path ('Env:MOE_CACHE_' + $_.Name.Substring(5)) -Value $_.Value }
 $Repo = 'IbrahimSiddiqui007/moe-cache'
 $Marker = 'rem moe-cache command written by install.ps1'
 
@@ -194,6 +196,7 @@ function Install-MoeCache {
         $pyU = Join-Path $Root 'python'; if (Test-Path -LiteralPath $pyU) { Remove-Tree $pyU; Say "removed $pyU (the kit's own Python)" }
         $kitPrevU = Join-Path $Root 'kit.prev'; if (Test-Path -LiteralPath $kitPrevU) { Remove-Tree $kitPrevU; Say "removed $kitPrevU" }
         if ((Test-Path -LiteralPath $shim) -and ((Get-Content -LiteralPath $shim -Raw) -like "*$Marker*")) { Remove-Item -LiteralPath $shim -Force; Say "removed $shim" }
+        $njaeU = Join-Path $bin 'njae.cmd'; if ((Test-Path -LiteralPath $njaeU) -and ((Get-Content -LiteralPath $njaeU -Raw) -like "*$Marker*")) { Remove-Item -LiteralPath $njaeU -Force; Say "removed $njaeU" }
         if ($old.added_path -and -not $NoPath) {
             $list = Split-PathList (Get-UserPathRaw)
             $keep = @($list | Where-Object { -not (Same-Dir $_ $old.bin) })
@@ -333,12 +336,13 @@ function Install-MoeCache {
         ($Marker + ' (remove: install.ps1 -Uninstall)'),
         'setlocal',
         'set "KIT=%~dp0..\kit"',
-        'set "PY=%NJAE_PYTHON%"',
+        'if defined NJAE_PYTHON set "MOE_CACHE_PYTHON=%NJAE_PYTHON%"',
+        'set "PY=%MOE_CACHE_PYTHON%"',
         'rem a path with a space (C:\Program Files\...) runs only quoted; quotes the user typed into the value are taken off first',
         'if defined PY set "PY=%PY:"=%"',
         'if defined PY set "PY="%PY%""',
         'if defined PY goto run',
-        'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through NJAE_PYTHON',
+        'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through NJAE_PYTHON (or the old MOE_CACHE_PYTHON)',
         'set "PYV="',
         'if exist "%KIT%\python\VERSION" set /p PYV=<"%KIT%\python\VERSION"',
         'if defined PYV if exist "%~dp0..\python\%PYV%\.moe-cache-complete" if exist "%~dp0..\python\%PYV%\python.exe" set "PY="%~dp0..\python\%PYV%\python.exe""',
@@ -365,6 +369,9 @@ function Install-MoeCache {
     ) -join "`r`n"
     $shimTouched = $true
     [IO.File]::WriteAllText($shim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding))
+    # RELEASE-1853: the command is njae.cmd; moe-cache.cmd (above) keeps working. Same marker, so -Uninstall removes both; a foreign njae.cmd is left alone.
+    $njaeShim = Join-Path $bin 'njae.cmd'
+    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
     Fail-At 'shim'
 
     $added = $false

@@ -51,7 +51,7 @@ def excluded(path):
 
 
 # in code a `$MOE_CACHE_X`, `${MOE_CACHE_X}` or `$env:MOE_CACHE_X` inside a string is a variable the script reads: never rewritten there
-ENV_CODE_RE = re.compile(r"(?<![A-Za-z0-9_$:{])" + ENV_RE.pattern.replace("(?<![A-Za-z0-9_])", "", 1))
+ENV_CODE_RE = re.compile(r"(?<![A-Za-z0-9_$:{%])" + ENV_RE.pattern.replace("(?<![A-Za-z0-9_])", "", 1))
 
 
 def rewrite_text(s, code=False):
