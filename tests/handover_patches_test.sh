@@ -23,7 +23,10 @@ awk '/^@@.*ggml_backend_vk_event_record/{h=1;next} /^@@/{h=0} h && /^\+        g
 # 0127: the retire fence goes with the submit, the batch is registered before any create can throw, reap does not wait, the cleanup frees everything
 has "$P27" 'GGML_VK_HANDOVER_REAP' "the off switch"
 has "$P27" '+        ggml_vk_submit(subctx, retire_fence);' "the retired buffers are tied to the fence of the submission made right before they are replaced"
-has "$P27" '+        ctx->handover_retired_batches.push_back({ retire_fence, {} });' "the fence is registered before the creates below can throw (no leak)"
+has "$P27" '+        ctx->handover_retired_batches.push_back({ retire_fence, {} });' "the fence is registered before the submit and the creates below can throw (no leak)"
+# critic F2 (17cc472b): the registration comes before the submit, so a submit that throws cannot leak the fence
+awk '/handover_retired_batches.push_back\(\{ retire_fence/{r=NR} /ggml_vk_submit\(subctx, retire_fence\);/{s=NR} END{exit !(r && s && r < s)}' "$P27" \
+  || fail "0127: the retire fence is registered after the submit (a throwing submit leaks it)"
 has "$P27" 'getFenceStatus(v[i].fence) == vk::Result::eSuccess' "a batch is freed only after its fence signalled, without a wait"
 has "$P27" '+            ctx->device->device.destroyFence(v[i].fence);' "the fence is destroyed with its batch"
 has "$P27" '+    ggml_vk_handover_reap(ctx, true);' "the graph cleanup frees every batch"
@@ -39,7 +42,8 @@ has "$P27" 'GGML_VK_HANDOVER_LOG' "the log file switch"
 has "$P28" 'GGML_VK_HANDOVER_PRESIZE' "the off switch"
 has "$P28" 'ctx->handover_wait.s && kv_rows && !dequant_cache && cache_rows > kv_scratch_rows' "presize only for a gated growth with row lists"
 has "$P28" 'k->view_src ? k->view_src : k' "the cache length comes from the tensor the view is cut from (not the grown view)"
-has "$P28" 'ggml_nbytes(k_src) / k->nb[1]' "cache rows = bytes over the row stride"
+has "$P28" 'ggml_nbytes(k_src) / k->nb[1] / src_streams' "cache rows = bytes over the row stride, per stream (k_sz already counts the streams; critic F1)"
+has "$P28" 'std::max<int64_t>(1, k_src->ne[2] * k_src->ne[3])' "the streams of the cache tensor [n_embd, kv_size, n_stream]"
 has "$P28" 'full <= kv_scratch_limit' "the full size must still be a valid scratch"
 has "$P28" 'maxStorageBufferRange' "each part must fit one storage buffer range"
 has "$P28" 'std::min(ROUNDUP_POW2(want, step), kv_scratch_limit)' "the size stays capped and rounded as before"

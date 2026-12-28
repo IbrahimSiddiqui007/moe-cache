@@ -103,8 +103,8 @@ index 14a0d20..cdff45e 100644
          subctx->in_memcpys.clear();
 -        ggml_vk_submit(subctx, {});
 +        retire_fence = ctx->device->device.createFence({});
++        ctx->handover_retired_batches.push_back({ retire_fence, {} });   // registered before the submit, so a submit or create that throws cannot leak the fence (critic F2; freed at the cleanup)
 +        ggml_vk_submit(subctx, retire_fence);   // held with the fence while gated (0126), so the fence keeps its place in the queue order
-+        ctx->handover_retired_batches.push_back({ retire_fence, {} });   // registered now, so a create that throws below cannot leak the fence
          ctx->submit_pending = true;
          ggml_vk_ctx_begin(ctx->device, subctx);
          ggml_vk_handover_gate_begin(subctx, ctx->handover_wait);
