@@ -25,6 +25,6 @@ cp -a "$(dirname "$S")"/. "$D/llama/"        # the whole folder as shipped (syml
 chmod +x "$D/llama/llama-server"
 if [ -n "$LLAMA_LICENSE_FILE" ]; then cp "$LLAMA_LICENSE_FILE" "$D/llama/LICENSE-llama.cpp.txt"
 else "$(dirname "$0")/ci/fetch.sh" "https://raw.githubusercontent.com/ggml-org/llama.cpp/$TAG/LICENSE" "$CACHE/LICENSE-llama.cpp-$TAG.txt" || exit 1; cp "$CACHE/LICENSE-llama.cpp-$TAG.txt" "$D/llama/LICENSE-llama.cpp.txt"; fi
-printf 'Official llama.cpp %s build for Linux x86-64, unmodified (%s, sha256 %s), from\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\nLicence: MIT (LICENSE-llama.cpp.txt). njae finds it here; set LLAMA_SERVER to use another build.\nThe Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n' \
+printf 'Official llama.cpp %s build for Linux x86-64, unmodified (%s, sha256 %s), from\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\nLicence: MIT (LICENSE-llama.cpp.txt). moe-cache finds it here; set LLAMA_SERVER to use another build.\nThe Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n' \
   "$TAG" "$ASSET" "$SHA" "$TAG" > "$D/llama/README-moe-cache.txt"
 echo "bundled llama.cpp $TAG ($ASSET) in $D/llama"

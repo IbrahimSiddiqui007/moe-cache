@@ -23,4 +23,4 @@ for r in range(int(os.environ.get("ROUNDS", "2"))):
 P
 [ -n "$KEEPLOG" ] && cp "$TMP/log" "$KEEPLOG"; kill -INT $SPID 2>/dev/null; wait $SPID 2>/dev/null || true; SPID=
 [ -n "$KEEPLOG" ] && cp "$TMP/log" "$KEEPLOG"
-grep -E "njae:" "$TMP/log" | grep -v "^$" | cut -c1-700 | tail -${TAILN:-25}
+grep -E "moe-cache:" "$TMP/log" | grep -v "^$" | cut -c1-700 | tail -${TAILN:-25}

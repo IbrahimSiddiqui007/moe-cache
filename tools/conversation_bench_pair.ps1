@@ -48,7 +48,7 @@ $env:MOE_CACHE_LIB = $Lib
 $dryMc = @(& python $launcher server $Model --agent --ctx $Ctx --always-plugin --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --no-vk-pipeline-cache --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $mm = @($dryMc | Where-Object { $_ -match "llama-server\.exe" })
 $mcArgs = if ($mm.Count -gt 0) { (($mm[$mm.Count - 1] -replace '^.*llama-server\.exe"?\s+', '') -replace "'", '"') } else { "" }
-Log "njae arguments: $mcArgs"
+Log "moe-cache arguments: $mcArgs"
 $kl = @(& python $launcher key 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ } | ForEach-Object { $_.Trim() })
 $key = $kl[$kl.Count - 1]     # the stored per-user key (made on first use); never logged
 
@@ -80,10 +80,10 @@ foreach ($kind in $kinds) {
   }
   if (-not $ready) { Log "run $k ($kind): the server did not become ready (see $se)"; Stop-Tree $p; exit 1 }
   if ($kind -eq "mc") {
-    $cm = @(Get-Content $so, $se -ErrorAction SilentlyContinue | Where-Object { $_ -match "njae: cache mode" })
+    $cm = @(Get-Content $so, $se -ErrorAction SilentlyContinue | Where-Object { $_ -match "moe-cache: cache mode" })
     # 2026-11-24 (030c): a plugin-off arm (MOE_CACHE_DISABLE=1) never prints the cache-mode line; it runs and is logged as plugin off
-    if ($env:MOE_CACHE_DISABLE -eq "1") { Log "run $k (mc): NJAE_DISABLE=1, plugin off on purpose (no cache-mode check)" }
-    elseif ($cm.Count -eq 0) { Log "run $k (mc): no 'njae: cache mode' line in the server log (plugin not active): stop"; Stop-Tree $p; exit 1 }
+    if ($env:MOE_CACHE_DISABLE -eq "1") { Log "run $k (mc): MOE_CACHE_DISABLE=1, plugin off on purpose (no cache-mode check)" }
+    elseif ($cm.Count -eq 0) { Log "run $k (mc): no 'moe-cache: cache mode' line in the server log (plugin not active): stop"; Stop-Tree $p; exit 1 }
   }
   Start-Sleep 15
   $quiet = 0; $g0 = Get-Date; $load = 0
@@ -102,7 +102,7 @@ foreach ($kind in $kinds) {
   # every run: resource peaks (VRAM, process RAM, free RAM, CPU) sampled by the runner on llama-server's pid, the run's own command line (GPU layers, ctx, ub),
   # llama-server's log (layer counts, buffer sizes) and the load time measured above
   $llama = @(Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" | Sort-Object CreationDate -Descending)
-  $cmdText = if ($kind -eq "mc") { "env NJAE_LIB=$Lib NJAE_STATS_SIGNAL=1 llama-server $mcArgs" } else { "llama-server $stockArgs" }
+  $cmdText = if ($kind -eq "mc") { "env MOE_CACHE_LIB=$Lib MOE_CACHE_STATS_SIGNAL=1 llama-server $mcArgs" } else { "llama-server $stockArgs" }
   $cmdFile = Join-Path $OutDir "cmd-$tag.txt"; Set-Content -Path $cmdFile -Value $cmdText -Encoding UTF8
   $ba += @("--command-line", "@$cmdFile", "--server-log", $se, "--server-log", $so, "--load-s", "$loadS")
   if ($llama.Count -gt 0) { $ba += @("--monitor-pid", "$($llama[0].ProcessId)") }
@@ -116,8 +116,8 @@ foreach ($kind in $kinds) {
   Log ("run $k ($kind): " + $(if ($lines.Count) { $lines[$lines.Count - 1] } else { "no output" }))
   if (Test-Path $json) { $runs += $json } else { Log "run ${k}: no result file (see $txt)" }
   if ($kind -eq "mc") {
-    $active = @(Get-Content $so, $se -ErrorAction SilentlyContinue | Where-Object { $_ -match "njae: active:" })
-    if ($active.Count -eq 0) { Log "run $k (mc): no 'njae: active:' line after the run (the plugin computed nothing): stop"; Stop-Tree $p; exit 1 }
+    $active = @(Get-Content $so, $se -ErrorAction SilentlyContinue | Where-Object { $_ -match "moe-cache: active:" })
+    if ($active.Count -eq 0) { Log "run $k (mc): no 'moe-cache: active:' line after the run (the plugin computed nothing): stop"; Stop-Tree $p; exit 1 }
   }
   Stop-Tree $p
   Start-Sleep 5

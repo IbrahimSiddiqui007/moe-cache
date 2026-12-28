@@ -21,7 +21,7 @@ TD="$(mktemp -d)"; TMP="$TD/report"; trap 'rm -rf "$TD"' EXIT     # one private 
 say() { echo "$@" | tee -a "$TMP"; }
 run() { echo "\$ $*" >> "$TMP"; "$@" 2>&1 | tee -a "$TMP"; }
 
-say "njae friend test $(date -u +%Y-%m-%dT%H:%MZ)"
+say "moe-cache friend test $(date -u +%Y-%m-%dT%H:%MZ)"
 say "== 1. machine"
 say "kernel: $(uname -sr)   distro: $( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
 say "cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')   threads: $(nproc)"
