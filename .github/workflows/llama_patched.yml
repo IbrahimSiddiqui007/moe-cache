@@ -392,6 +392,14 @@ jobs:
           set -e
           ./test-cpu-gpu-split 2>&1 | tee ../../../split_test.log | tail -5
           grep -q "test-cpu-gpu-split: PASS" ../../../split_test.log
+      - name: "AVX-512 K kernels (patch 0118): a CPU variant without them says so once, however many worker threads arrive at once (ENGINE-1876, review item 7)"
+        if: matrix.variant == 'patched'
+        run: |
+          set -e
+          lib=llama.cpp/build/bin/libggml-cpu-haswell.so
+          test -f "$lib" || { echo "FAIL: no $lib (the test needs a variant without the AVX-512 kernels; a skip proves nothing)"; ls llama.cpp/build/bin/; exit 1; }
+          cc -O1 -Wall -pthread tests/k512_note_once.c -o k512_note_once -ldl
+          for i in $(seq 20); do ./k512_note_once "$lib"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-linux-x64

@@ -195,6 +195,31 @@ glines = [x for x in s3 if "GPU room" in x]
 check(abs(a3.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len(glines) == 2 and "guard floor" in glines[1] and glines[1].startswith("moe-cache: GPU room: an earlier start"),
       f"the guard floor through the stage: today's room and its own line after the pre-load room line: {[x[:80] for x in glines]}")
 
+# --- ENGINE-1876 (review item 11): the card's adapter is told apart, or the start learns nothing ---
+class SM2(SM):
+    adapters = []
+    def dxgi_adapters(self): return self.adapters
+    def gpu_process_text(self):
+        return (f"\\\\pc\\gpu process memory(pid_100_luid_0x0_0x1_phys_0)\\dedicated usage|{self.others * 1048576};"
+                "\\\\pc\\gpu process memory(pid_101_luid_0x0_0x2_phys_0)\\dedicated usage|9437184000")      # 9000 MiB on the other card
+def stage2(store_dir, adapters):
+    sv = SM; globals()["SM"] = SM2; SM2.adapters = adapters
+    try:
+        return stage(store_dir)
+    finally:
+        globals()["SM"] = sv
+twin = [{"name": "AMD Radeon RX 9070 XT", "luid": (0, 1), "dedicated": 16304 << 20, "software": False},
+        {"name": "AMD Radeon RX 9070 XT", "luid": (0, 2), "dedicated": 16304 << 20, "software": False}]
+a4, s4 = stage2(dw, twin)
+amb = [x for x in s4 if "could not be told" in x]
+check(len(amb) == 1 and "2 of the 2 adapters" in amb[0] and "nothing is learned" in amb[0] and "device" not in mc.REAL_ROOM and mc.REAL_ROOM.get("luid") is None
+      and not any("an earlier start" in x for x in s4), f"two identical cards: said once, nothing learned or reused for the card ({amb}; REAL_ROOM keys {sorted(mc.REAL_ROOM)})")
+one = [twin[0], {"name": "AMD Radeon(TM) Graphics", "luid": (0, 2), "dedicated": 512 << 20, "software": False}]
+a5, s5 = stage2(os.path.join(TMP, "wire_luid"), one)
+check(mc.REAL_ROOM.get("luid") == (0, 1) and mc.REAL_ROOM.get("others_mib") == 2400 and abs(a5.room_gib - (15400 - 2400 - 300) / 1024) < 0.01
+      and not any("could not be told" in x for x in s5) and mc.REAL_ROOM.get("device"),
+      f"card + iGPU: the card's LUID by name, the others' use is the card's 2400 MiB, not the sum with the other adapter's 9000 ({mc.REAL_ROOM.get('others_mib')})")
+
 # --- the golden case: the fake PC fed our test PC's own recorded loads, the bad record stored, the floor on ---
 import shutil   # noqa: E402
 import load_record as lr   # noqa: E402
