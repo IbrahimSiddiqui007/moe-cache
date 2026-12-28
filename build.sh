@@ -72,6 +72,9 @@ if [ "$MODE" = "--portable" ]; then
   g++ -O2 $OPT_FLAGS $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp $OUT/compat_glibc.o \
       -o $OUT/libggml-moe-cache.so -lpthread -ldl -Wl,-z,undefs -Wl,--as-needed $LDHARDEN
   echo "built portable $OUT/libggml-moe-cache.so"
+  # ENGINE-1863 round 3: the exit wrapper (src/moe_cache_exit.cpp) is a library of its own, which the launcher LD_PRELOADs in both load modes
+  g++ -O2 $HARDEN -fPIC -shared -std=c++17 -fvisibility=hidden -Wall -Isrc src/moe_cache_exit.cpp -o $OUT/libmoe-cache-exit.so -Wl,--as-needed -ldl -static-libstdc++ -static-libgcc $LDHARDEN   # critic de6b9feb F3: needs libc (and libdl before glibc 2.34) only, nothing it would bring into every process
+  echo "built $OUT/libmoe-cache-exit.so"
   exit 0
 fi
 LIBS="${GGML_LIB_DIR:-}"
@@ -88,3 +91,6 @@ mkdir -p $OUT
 echo "using libggml-base from $LIBS"
 g++ -O2 $OPT_FLAGS $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp -o $OUT/libggml-moe-cache.so -lpthread -ldl "$BASE" -Wl,-rpath,"$LIBS" $LDHARDEN
 echo "built $OUT/libggml-moe-cache.so"
+# ENGINE-1863 round 3: the exit wrapper (src/moe_cache_exit.cpp) is a library of its own, which the launcher LD_PRELOADs in both load modes
+g++ -O2 $HARDEN -fPIC -shared -std=c++17 -fvisibility=hidden -Wall -Isrc src/moe_cache_exit.cpp -o $OUT/libmoe-cache-exit.so -Wl,--as-needed -ldl -static-libstdc++ -static-libgcc $LDHARDEN   # critic de6b9feb F3: needs libc (and libdl before glibc 2.34) only, nothing it would bring into every process
+echo "built $OUT/libmoe-cache-exit.so"
