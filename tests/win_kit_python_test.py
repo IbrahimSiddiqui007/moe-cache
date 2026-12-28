@@ -80,7 +80,7 @@ check(sha not in sh, "the sha256 lives only in tools/win_python_pin.txt")
 
 # P2: every Windows finder takes MOE_CACHE_PYTHON, then the installed copy (<root>\python\<VERSION>, complete), then the kit's python\, then the system Python
 bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read()
-order = [bat.index(s) for s in ('set "PY=%NJAE_PYTHON%"', '..\\..\\python\\%PYV%\\.moe-cache-complete', '"%HERE%..\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
+order = [bat.index(s) for s in ('set "PY=%MOE_CACHE_PYTHON%"', '..\\..\\python\\%PYV%\\.moe-cache-complete', '"%HERE%..\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
 check(order == sorted(order), "njae-ui.bat: NJAE_PYTHON, installed kit Python, kit python\\, py, python.exe (in that order)")
 check(bat.index('cd /d "%USERPROFILE%"') < bat.index('%PY% "%HERE%moe_cache.py" ui'), "njae-ui.bat: the working folder leaves the kit before Python starts")
 ps = open(os.path.join(HERE, "install.ps1"), encoding="utf-8").read()
@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as d:
 
 bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read()
 for name, txt in (("the shim", ps), ("moe-cache-ui.bat", bat)):
-    i = txt.index('set "PY=%NJAE_PYTHON%"')
+    i = txt.index('set "PY=%MOE_CACHE_PYTHON%"')
     check('if defined PY set "PY=%PY:"=%"' in txt[i:i + 400] and 'if defined PY set "PY="%PY%""' in txt[i:i + 400],
           f"{name}: NJAE_PYTHON is unquoted then quoted (a path with a space runs; critic a72f8541 F1)")
 check(".Trim().Trim('\"')" in ps[ps.index("function Find-Python"):ps.index("function Find-Python") + 1500], "install.ps1 Find-Python: quotes typed into NJAE_PYTHON are taken off")

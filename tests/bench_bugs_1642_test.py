@@ -32,7 +32,7 @@ api2 = os.path.join(d, "ggml-moe-cache-api2.dll")
 for p_ in (api4, api2):
     open(p_, "wb").write(b"x")
 os.utime(api4, (1, 1)); os.utime(api2, (2_000_000_000, 2_000_000_000))        # api2 is the NEWER file
-line = f'$env:GGML_BACKEND_PATH="{api4}"; $env:NJAE_SIZE_GIB="auto"; & C:\\x\\llama-server.exe -m x.gguf -c 8192'
+line = f'$env:GGML_BACKEND_PATH="{api4}"; $env:MOE_CACHE_SIZE_GIB="auto"; & C:\\x\\llama-server.exe -m x.gguf -c 8192'
 check(mb.plan_plugin_lib(line) == api4, "item 1: the plan's GGML_BACKEND_PATH (a path with spaces, PowerShell quotes) is the DLL the record names, not the newer api2 file")
 d2 = tempfile.mkdtemp(prefix="bb1642-")
 so = os.path.join(d2, "libggml-moe-cache.so")
@@ -49,7 +49,7 @@ check(ui.pick_descendant(procs, 20) is None and ui.pick_descendant([], 10) is No
 check(ui.pick_descendant([(10, 11, "python.exe"), (11, 10, "python.exe")], 10) is None, "item 2: a parent-id cycle ends (never loops)")
 
 # ---- item 3: PowerShell env syntax in the plan line
-ps = '$env:NJAE_SIZE_GIB="auto"; $env:LLAMA_NO_MMAP_PREFETCH="1"; $env:NJAE_RAM_GIB="11.293"; & llama-server.exe -m x.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -ub 2048'
+ps = '$env:MOE_CACHE_SIZE_GIB="auto"; $env:LLAMA_NO_MMAP_PREFETCH="1"; $env:MOE_CACHE_RAM_GIB="11.293"; & llama-server.exe -m x.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -ub 2048'
 check(rr.env_in_line(ps) == {"MOE_CACHE_SIZE_GIB": "auto", "LLAMA_NO_MMAP_PREFETCH": "1", "MOE_CACHE_RAM_GIB": "11.293"}, f"item 3: record env without quotes or ';' ({rr.env_in_line(ps)})")
 check(rr.env_in_line("env NJAE_SIZE_GIB=auto GGML_VK_X=1 llama-server") == {"MOE_CACHE_SIZE_GIB": "auto", "GGML_VK_X": "1"}, "item 3: the Linux 'env A=1 B=2' form is unchanged")
 check("cache size: auto" in mb.plan_summary(ps) and '"' not in mb.plan_summary(ps) and ";" not in mb.plan_summary(ps), f"item 3: the report says 'cache size: auto' ({mb.plan_summary(ps)})")

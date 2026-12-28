@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"; MODEL="${1:-}"; shift || true
 LS="${LLAMA_SERVER:-llama-server}"; PARTS="4 32"; NCMOE=999; PORT=8097
 while [ $# -gt 0 ]; do case "$1" in --llama-server) LS=$2; shift 2;; --parts) PARTS=$2; shift 2;; --n-cpu-moe) NCMOE=$2; shift 2;; *) echo "unknown option $1"; exit 1;; esac; done
 [ -f "$MODEL" ] || { echo "usage: tests/split_exact_test.sh MODEL.gguf --llama-server PATH [--parts \"4 32\"]"; exit 1; }
-. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${NJAE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" "${METHOD:-auto}"
+. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" "${METHOD:-auto}"
 TMP=$(mktemp -d); SPID=""; trap '[ -n "$SPID" ] && kill $SPID 2>/dev/null; rm -rf "$TMP"' EXIT
 COMMON=(-m "$MODEL" -ngl 99 --n-cpu-moe "$NCMOE" -c 8192 -np 1 -fa on --load-mode mmap --no-warmup --port $PORT --seed 42)
 wait_up() { for i in $(seq 300); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/health)" = 200 ] && return 0; sleep 2; done; echo "server did not start"; return 1; }

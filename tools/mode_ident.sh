@@ -18,7 +18,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$1"; N="${2:-100}"
 [ -n "$MODEL" ] || { echo "usage: A=... B=... [COMMON=...] [EFFECT=regex] mode_ident.sh MODEL.gguf [N_TOKENS]" >&2; exit 2; }
 LS="${LLAMA_SERVER:-llama-server}"; PORT=${PORT:-8097}
-. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${NJAE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
+. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMP"' EXIT
 for arm in A B; do
   ENVS="${!arm}"; EFF="EFFECT_$arm"; EFF="${!EFF:-$EFFECT}"

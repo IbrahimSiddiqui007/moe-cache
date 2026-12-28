@@ -12,7 +12,7 @@ mk() {   # mk DIR VERSION_TEXT   a tree holding the given version in every place
   cp "$HERE/tools/set_version.sh" "$d/tools/"
   printf '# Changelog\n\n## Unreleased\n\n| Area | Change |\n|---|---|\n| X | new thing |\n\n## 0.3.4 (2026-10-30)\n\nold\n' > "$d/CHANGELOG.md"
   printf '<img src="https://img.shields.io/badge/status-v%s%%20beta-orange">\n## Known issues in v%s (honest list)\n- **v%s vs v0.3.4:** history stays\n' "$b" "$v" "$v" > "$d/README.md"
-  printf 'NJAE_REF="${NJAE_REF:-v%s}"   # tag\n' "$v" > "$d/install.sh"
+  printf 'NJAE_REF="${MOE_CACHE_REF:-v%s}"   # tag\n' "$v" > "$d/install.sh"
   printf 'fprintf(stderr, "njae: plugin v%s (ggml backend API %%d)\\n", 3);\n' "$v" > "$d/src/mc_state.inl"
   printf 'VERSION = "%s"                    # tools/set_version.sh fills this in\n' "$v" > "$d/bin/moe_cache.py"
   printf 'security\n' > "$d/docs/reference/security.md"
