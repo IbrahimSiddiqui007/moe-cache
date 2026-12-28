@@ -669,7 +669,7 @@
    ],
    "notes": [
     "The biggest candidate; suggested for chat only where it fits in RAM (128 GB+).",
-    "MTP is used by default when the file carries the head (--no-mtp turns it off); speed figures follow in a later release."
+    "MTP is off by default since 2026-12-28 (a wrong-output guard; --mtp turns it on when the file carries the head); speed figures follow in a later release."
    ],
    "warnings": [
     "On a 32 GB PC it is a 102 GB model read from the drive: very slow, 64k contexts did not finish."
