@@ -143,6 +143,21 @@ int main() {
         CHECK(!mcsplit::stage_out_needed(100, 50, { { 150, 10 }, { 0, 100 } }));      // touching ranges do not overlap
         CHECK(mcsplit::stage_out_needed(100, 50, { { 149, 1 } }));
         CHECK(!mcsplit::stage_out_needed(100, 0, { { 100, 10 } }));
+        // ENGINE-1923 round 3: an unsplit block that takes the GPU sum writes the right sum into the sum node and then moves `out` to it, after the staging
+        // decision. Copying back when "the staging pointer differs from out" (the 4edb6829 / 6b0e2e12 code) copies the raw expert rows over that sum
+        // (Qwen3.6-35B-A3B-UD-IQ3_XXS PPL 102.39 vs 11.13); copying back only when something was staged leaves it alone.
+        {
+            std::vector<float> rows(8, 1.0f), sum(8, 2.0f);
+            float * out = rows.data();
+            float * dst = out;                  // nothing staged: an unsplit block
+            const bool staged = false;
+            out = sum.data();                   // the GPU-sum path moves out to the sum node
+            std::vector<float> by_flag(sum), by_addr(sum);
+            if (staged) memcpy(by_flag.data(), dst, 8 * sizeof(float));
+            if (dst != out) memcpy(by_addr.data(), dst, 8 * sizeof(float));
+            CHECK(by_flag == sum);
+            CHECK(by_addr != sum);              // the round-2 rule overwrites the sum: the control
+        }
     }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("split-ids checks passed\n");

@@ -1198,7 +1198,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
     // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
     std::unique_ptr<uint8_t[]> out_stage;       // not zero-filled: every row of out is written by exactly one part (critic-2 F3)
-    char * out_dst = (char *) out->data;
+    char * out_dst = (char *) out->data;        // only the split paths below write through it (out is not moved for a split block)
     if (n_chunk > 1) {
         std::vector<std::pair<uintptr_t, size_t>> reads;
         for (ggml_tensor * n : seg) {
@@ -1213,6 +1213,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             reads.emplace_back((uintptr_t) pack_ids->data, ggml_nbytes(pack_ids));
         }
         if (mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), reads)) {
+            if (!ggml_is_contiguous(out)) {        // critic-2 F4: the copy back is one whole-buffer memcpy; a strided out keeps the block on the CPU
+                ctx_free(c, ctx);
+                return seg_fail(c, "a split block's output shares memory with an input and is not in one piece");
+            }
             out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
             if (!out_stage) {        // critic-2 F3: no host memory for the copy: the block stays on the CPU (it is right there), never a crash
                 ctx_free(c, ctx);
@@ -1396,7 +1400,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ctx_free(c, pctx);
             }
             ctx_free(c, ctx);
-            if (out_dst != (char *) out->data) {
+            if (out_stage) {        // was anything staged: never compare addresses (an unsplit block that takes the GPU sum moves out to the sum node below)
                 ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
                 staged.data = out_dst;
                 if (gpu_result_bad(c, s, &staged, seg, gdev)) {
@@ -2136,7 +2140,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
     }
     // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
-    if (out_dst != (char *) out->data) {
+    if (out_stage) {        // was anything staged: never compare addresses (an unsplit block that takes the GPU sum moves out to the sum node below)
         ggml_tensor staged = *out;        // critic-2 F2: check the copy first: a rejected result must not overwrite the inputs the CPU recompute reads
         staged.data = out_dst;
         if (gpu_result_bad(c, s, &staged, seg, gdev)) {
