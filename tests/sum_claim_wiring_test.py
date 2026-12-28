@@ -41,6 +41,14 @@ def stage_problems(b):
     if not re.search(r"stage_out_needed\([^\n]*\) \{\s*if \(!ggml_is_contiguous\(out\)\) \{", b):
         p.append("a strided out is staged (the copy back is one whole-buffer memcpy)")
     return p
+# ENGINE-1923 round 3: tests/split_ids_test.cpp block_emu models every place gpu_segment points out elsewhere (its start and the GPU-sum take);
+# a new one must be added there first (rounds 1-2 broke the unsplit GPU-sum path because nothing modelled out moving)
+def out_moves(b):
+    i = b.index("\nbool gpu_segment(")
+    j = b.index("\n}\n", i)
+    return re.findall(r"(?<![\w>.])out = [^;]*;", b[i:j])
+check(out_moves(be) == ["out = seg.back();", "out = sum;"], "ENGINE-1923: gpu_segment points out elsewhere only where block_emu models it: " + repr(out_moves(be)))
+check(out_moves(be.replace("            out = sum;", "            out = sum;\n            out = split_sum;", 1)) != ["out = seg.back();", "out = sum;"], "ENGINE-1923: the check notices a new out move")
 sp = stage_problems(be)
 check(not sp, "ENGINE-1923: split parts write into a copy of out when it shares memory with an input" + ("" if not sp else ": " + "; ".join(sp)))
 for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (false && mcsplit::stage_out_needed("),

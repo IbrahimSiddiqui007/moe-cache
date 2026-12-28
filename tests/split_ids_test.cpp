@@ -53,6 +53,59 @@ static int parts_emu(int64_t T, int64_t D, int64_t U, int64_t out_at, size_t n_p
     return memcmp(out, want.data(), (size_t) no * sizeof(float)) == 0 ? 0 : 1;
 }
 
+// ENGINE-1923 round 3: every path of gpu_segment that writes the block result or moves `out`, in its order (src/mc_backend.inl):
+//   1. the staging decision (split blocks only): staged = out shares memory with an input;
+//   2. MOE_CACHE_GPU_COMPACT split path: parts write rows through out_dst, copy back, return (a split block's sum is left to the CPU);
+//   3. the GPU-sum take: an unsplit block that takes the router-weight multiply and the expert sum moves out to the sum node (out = sum);
+//   4. the parts loop: unsplit = one read-back into out (the sum node when moved); split = each part re-reads x and writes rows through out_dst;
+//   5. the copy back; 6. a split block's sum on the GPU after the parts (split tail), reading out.
+// by_flag: copy back when something was staged (round 3); otherwise the round-1/2 rule (out_dst differs from out->data). Returns 0 when what the
+// next node reads (the sum when taken, else the expert rows) is the whole block's result. tests/sum_claim_wiring_test.py fails when gpu_segment
+// gets an `out =` this does not model.
+static int block_emu(bool split, bool take_sum, bool overlap, bool compact, bool by_flag) {
+    const int64_t T = 64, D = 16, U = 4, E = 8, nx = D * T, no = D * U * T;
+    std::vector<float> arena((size_t) (nx + no + D * T + 64), 0.0f);
+    float * x = arena.data();
+    float * rows_buf = overlap ? arena.data() : arena.data() + nx;       // where the allocator put the expert rows (over x or not)
+    std::vector<float> sum_buf((size_t) (D * T), 0.0f);
+    for (int64_t i = 0; i < nx; i++) x[i] = (float) ((i * 13) % 29) / 29.0f;
+    std::vector<int32_t> ids((size_t) (U * T));
+    for (int64_t t = 0; t < T; t++) for (int64_t u = 0; u < U; u++) ids[(size_t) (t * U + u)] = (int32_t) ((t * 5 + u * 3) % E);
+    auto row = [&](const float * xt, int32_t e, float * y) { for (int64_t j = 0; j < D; j++) y[j] = xt[(j * 3 + e) % D] * (float) (e + 1) + (float) j; };
+    auto reduce = [&](const float * r, float * sm) { for (int64_t t = 0; t < T; t++) for (int64_t j = 0; j < D; j++) {
+        float a = 0; for (int64_t u = 0; u < U; u++) a += r[(t * U + u) * D + j] * (float) (u + 1); sm[t * D + j] = a; } };
+    std::vector<float> want_rows((size_t) no), want_sum((size_t) (D * T));
+    for (int64_t t = 0; t < T; t++) for (int64_t u = 0; u < U; u++) row(x + t * D, ids[(size_t) (t * U + u)], want_rows.data() + (t * U + u) * D);
+    reduce(want_rows.data(), want_sum.data());
+    float * out = rows_buf;
+    std::vector<float> stage;
+    float * out_dst = out;                                                          // 1
+    bool staged = false;
+    if (split && overlap) { stage.assign((size_t) no, 0.0f); out_dst = stage.data(); staged = true; }
+    auto copy_back = [&]() {          // ggml_nbytes(out): the size of the tensor out points at now
+        if (by_flag ? staged : (out_dst != out)) memcpy(out, out_dst, (size_t) (out == sum_buf.data() ? D * T : no) * sizeof(float)); };
+    auto parts = [&]() { for (int p = 0; p < 3; p++) { std::vector<float> up(x, x + nx);       // each part uploads x from host memory now
+        for (int64_t t = 0; t < T; t++) for (int64_t u = 0; u < U; u++) { const int32_t e = ids[(size_t) (t * U + u)];
+            if (e % 3 == p) { std::vector<float> y((size_t) D); row(up.data() + t * D, e, y.data()); memcpy(out_dst + (t * U + u) * D, y.data(), (size_t) D * sizeof(float)); } } } };
+    const float * next = nullptr;                                                   // what the next graph node reads
+    if (compact && split) {                                                         // 2
+        parts(); copy_back();
+        std::vector<float> cpu_sum((size_t) (D * T)); reduce(out, cpu_sum.data());   // the CPU runs the sum from out
+        if (take_sum) { memcpy(sum_buf.data(), cpu_sum.data(), sum_buf.size() * sizeof(float)); next = sum_buf.data(); } else { next = out; }
+        return memcmp(next, take_sum ? want_sum.data() : want_rows.data(), (size_t) (take_sum ? D * T : no) * sizeof(float)) ? 1 : 0;
+    }
+    if (!split && take_sum) out = sum_buf.data();                                   // 3: out = sum
+    if (!split) {                                                                   // 4, unsplit: the GPU read all inputs before this one read-back
+        if (take_sum) memcpy(out, want_sum.data(), (size_t) (D * T) * sizeof(float)); else memcpy(out, want_rows.data(), (size_t) no * sizeof(float));
+    } else {
+        parts();
+    }
+    copy_back();                                                                    // 5 (with the round-1/2 rule an unsplit sum is overwritten here)
+    if (take_sum && split) { reduce(out, sum_buf.data()); next = sum_buf.data(); }  // 6: split tail
+    else next = out;
+    return memcmp(next, take_sum ? want_sum.data() : want_rows.data(), (size_t) (take_sum ? D * T : no) * sizeof(float)) ? 1 : 0;
+}
+
 int main() {
     CHECK(mcsplit::min_part_slots(128, 8) == 128);
     CHECK(mcsplit::min_part_slots(4, 8) == 8);         // 8 used experts in parts of 4 (seen on the laptop): the tensor gets 8 slots
@@ -143,21 +196,20 @@ int main() {
         CHECK(!mcsplit::stage_out_needed(100, 50, { { 150, 10 }, { 0, 100 } }));      // touching ranges do not overlap
         CHECK(mcsplit::stage_out_needed(100, 50, { { 149, 1 } }));
         CHECK(!mcsplit::stage_out_needed(100, 0, { { 100, 10 } }));
-        // ENGINE-1923 round 3: an unsplit block that takes the GPU sum writes the right sum into the sum node and then moves `out` to it, after the staging
-        // decision. Copying back when "the staging pointer differs from out" (the 4edb6829 / 6b0e2e12 code) copies the raw expert rows over that sum
-        // (Qwen3.6-35B-A3B-UD-IQ3_XXS PPL 102.39 vs 11.13); copying back only when something was staged leaves it alone.
-        {
-            std::vector<float> rows(8, 1.0f), sum(8, 2.0f);
-            float * out = rows.data();
-            float * dst = out;                  // nothing staged: an unsplit block
-            const bool staged = false;
-            out = sum.data();                   // the GPU-sum path moves out to the sum node
-            std::vector<float> by_flag(sum), by_addr(sum);
-            if (staged) memcpy(by_flag.data(), dst, 8 * sizeof(float));
-            if (dst != out) memcpy(by_addr.data(), dst, 8 * sizeof(float));
-            CHECK(by_flag == sum);
-            CHECK(by_addr != sum);              // the round-2 rule overwrites the sum: the control
+    }
+    {
+        // ENGINE-1923 round 3: every out path (whole / split, GPU sum or not, out over x or not, default / compact parts loop) gives the block's result
+        // with the round-3 rule; the round-1/2 rule breaks exactly the unsplit blocks that take the GPU sum (Qwen3.6-35B-A3B PPL 102.39 vs 11.13)
+        int wrong_flag = 0, wrong_addr_sum = 0, wrong_addr_other = 0;
+        for (int m = 0; m < 16; m++) {
+            const bool split = m & 1, take_sum = m & 2, overlap = m & 4, compact = m & 8;
+            wrong_flag += block_emu(split, take_sum, overlap, compact, true);
+            const int a = block_emu(split, take_sum, overlap, compact, false);
+            if (!split && take_sum) wrong_addr_sum += a; else wrong_addr_other += a;
         }
+        CHECK(wrong_flag == 0);
+        CHECK(wrong_addr_sum == 4);         // the control: all 4 unsplit + GPU-sum layouts
+        CHECK(wrong_addr_other == 0);
     }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("split-ids checks passed\n");
