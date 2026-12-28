@@ -63,8 +63,8 @@ check(dict(env).get("MOE_CACHE_RAM_LOCK") == "1" and dict(env).get("MOE_CACHE_PR
 # --- locked_dims ---
 A = lambda **k: types.SimpleNamespace(**dict(dict(ub="auto", exact=False, n_cpu_moe=None, hybrid=False), **k))
 check(set(at.locked_dims(A(), ["m.gguf"], {})) == {"np"}, "no user flags: only the slot count is locked (LAUNCHER-1464: -np 1 only on request)")
-check("np" not in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "1"}), "NJAE_TUNE_NP1=1: -np 1 is tried (LAUNCHER-1464)")
-check("np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "0"}) and "np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "off"}), "NJAE_TUNE_NP1=0/off: not tried")
+check("np" not in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "1"}), "MOE_CACHE_TUNE_NP1=1: -np 1 is tried (LAUNCHER-1464)")
+check("np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "0"}) and "np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "off"}), "MOE_CACHE_TUNE_NP1=0/off: not tried")
 import moe_cache_approx as _ax
 _ax.token_mode("tune-ub")["status"] = "lost"
 check("ub" in at.locked_dims(A(), ["m.gguf"], {}), "tune-ub row marked lost: the -ub candidate is not tried (the table decides, LAUNCHER-1464)")
@@ -334,13 +334,13 @@ try:
     check(any("--retune: measuring again" in l for l in out) and not any("first start" in l for l in out), f"--retune says it is measuring again, not 'first start' ({[l for l in out if 'trying' in l and 'plans' in l][:1]})")
     n = len(calls)
     cmd, env, info, out = stage(exact=True)
-    check(info["state"] == "off" and cmd == BASE_CMD and len(calls) == n and out == ["njae: auto-tune: off (--exact)"], f"--exact: the tuner is off, the plan is untouched, one line says so ({out})")
+    check(info["state"] == "off" and cmd == BASE_CMD and len(calls) == n and out == ["moe-cache: auto-tune: off (--exact)"], f"--exact: the tuner is off, the plan is untouched, one line says so ({out})")
     cmd, env, info, out = stage(stock=True)
-    check(info["state"] == "off" and cmd == BASE_CMD and out == ["njae: auto-tune: off (--stock)"], f"--stock: the tuner is off and says so ({out})")
+    check(info["state"] == "off" and cmd == BASE_CMD and out == ["moe-cache: auto-tune: off (--stock)"], f"--stock: the tuner is off and says so ({out})")
     os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
     r_off = stage()
-    check(r_off[2]["state"] == "off" and r_off[3] == ["njae: auto-tune: off (NJAE_NO_AUTOTUNE is set)"] and r_off[0] == BASE_CMD, f"NJAE_NO_AUTOTUNE=1 skips it (scripts, CI) and says so ({r_off[3]})")
-    check(stage(probe=False)[3] == ["njae: auto-tune: off (NJAE_NO_AUTOTUNE is set)"], "...also in a dry-run / plan-json")
+    check(r_off[2]["state"] == "off" and r_off[3] == ["moe-cache: auto-tune: off (MOE_CACHE_NO_AUTOTUNE is set)"] and r_off[0] == BASE_CMD, f"MOE_CACHE_NO_AUTOTUNE=1 skips it (scripts, CI) and says so ({r_off[3]})")
+    check(stage(probe=False)[3] == ["moe-cache: auto-tune: off (MOE_CACHE_NO_AUTOTUNE is set)"], "...also in a dry-run / plan-json")
     del os.environ["MOE_CACHE_NO_AUTOTUNE"]
     # a user flag wins even against a stored pick: tuned with ncmoe free, then the user passes --n-cpu-moe 20
     cmd, env, info, out = stage(argv=("--", "--n-cpu-moe", "20"))
@@ -611,7 +611,7 @@ try:
         os.unlink(os.path.join(mc.CACHE_DIR, "autotune", f))
     cmd, env, info, out = stage3(fake_runner)
     prog = [l for l in out if "trying plan" in l]
-    check(len(prog) >= 3 and prog[0].startswith("njae: auto-tune: trying plan 1 of ") and " of " in prog[1], f"progress lines 'trying plan N of M' ({prog[:2]})")
+    check(len(prog) >= 3 and prog[0].startswith("moe-cache: auto-tune: trying plan 1 of ") and " of " in prog[1], f"progress lines 'trying plan N of M' ({prog[:2]})")
     import moe_cache_ui as ui
     check(not any(ui.is_warning(l) for l in prog), "...and the control page does not take them for warnings (it lists them under 'What the launcher decided')")
 
@@ -993,8 +993,8 @@ check("mtp" not in [c.id for c in _k], "dense at 64k: the MTP candidate is vetoe
 _saved = {k: os.environ.pop(k, None) for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS")}
 check(mc.tune_threads_of(["x", "-t", "8"]) is None and mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="m"), ["x"]) is False, "switches off: no thread count, no MTP")
 os.environ["MOE_CACHE_TUNE_THREADS"] = "1"; os.environ["MOE_CACHE_TUNE_MTP"] = "1"
-check(mc.tune_threads_of(["x", "-t", "8"]) == 8 and mc.tune_threads_of(["x"]) == mc.physical_cores(), "NJAE_TUNE_THREADS=1: the plan's -t, else the physical cores")
-check(mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "moe"}, model="m"), ["x"]) is False, "NJAE_TUNE_MTP=1 on a MoE model: no candidate (dense only)")
+check(mc.tune_threads_of(["x", "-t", "8"]) == 8 and mc.tune_threads_of(["x"]) == mc.physical_cores(), "MOE_CACHE_TUNE_THREADS=1: the plan's -t, else the physical cores")
+check(mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "moe"}, model="m"), ["x"]) is False, "MOE_CACHE_TUNE_MTP=1 on a MoE model: no candidate (dense only)")
 check(mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="/no/such.gguf"), ["x"]) is False, "...unreadable model: no candidate")
 for _k2, _v2 in _saved.items():
     os.environ.pop(_k2, None)
@@ -1070,11 +1070,11 @@ try:
             mc.say = old_say
         check(r5 is not p1 and at.flag_value(r5.cmd, "--n-cpu-moe") == str(n2) and any("the plan the next start would make" in t for t in out5), "real path: settle_first_start hands back the re-plan and says so")
         check(any("managed by the cache" in t and f"experts of {n2} layers" in t for t in out5), "real path (plugin): the settle says how many layers stay on the CPU and that the cache manages them (critic dc358b25 N2)")
-        check(mc.settle_line("plugin", 27, 23) == "njae: experts of 23 layers stay on the CPU and are managed by the cache (not the 27 named above: the auto-tune's loads measured this machine)"
-              and mc.settle_line("stock", 7, 4) == "njae: after measuring, experts of 4 layers stay on the CPU (the plan first said 7)"
+        check(mc.settle_line("plugin", 27, 23) == "moe-cache: experts of 23 layers stay on the CPU and are managed by the cache (not the 27 named above: the auto-tune's loads measured this machine)"
+              and mc.settle_line("stock", 7, 4) == "moe-cache: after measuring, experts of 4 layers stay on the CPU (the plan first said 7)"
               and "managed by the cache" not in mc.settle_line("stock", 7, 4) and "named above" not in mc.settle_line("stock", 7, 4)
-              and mc.settle_line("stock", 3, 0) == "njae: after measuring, all experts fit on the GPU (the plan first said 3)"
-              and mc.settle_line("plugin", None, 5) == "njae: experts of 5 layers stay on the CPU and are managed by the cache (the auto-tune's loads measured this machine)"
+              and mc.settle_line("stock", 3, 0) == "moe-cache: after measuring, all experts fit on the GPU (the plan first said 3)"
+              and mc.settle_line("plugin", None, 5) == "moe-cache: experts of 5 layers stay on the CPU and are managed by the cache (the auto-tune's loads measured this machine)"
               and mc.settle_line("stock", 4, 4) is None and mc.settle_line("stock", None, 0) is None, "LAUNCHER-1521: the settle line has its own true wording on the stock engine and for the 0 cases")
         check(any(f"experts of {n2} layers stay on the CPU" in t for t in out5), "LAUNCHER-1521: after a settle the start says how many layers stay on the CPU now")
     mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = False, False, False

@@ -16,7 +16,7 @@ def check(ok, what):
 HOST = ["sched_reserve:  Vulkan_Host compute buffer size =   342.45 MiB", "llama_context:  Vulkan_Host  output buffer size =     3.79 MiB"]
 def pc_pinned(plugin=317.0):
     p = vw.Pinned(); p.set_llama(HOST, True)
-    p.feed(f"njae: pinned host buffer: +{plugin:.2f} MiB for hand-over compute, plugin total {plugin:.2f} MiB")
+    p.feed(f"moe-cache: pinned host buffer: +{plugin:.2f} MiB for hand-over compute, plugin total {plugin:.2f} MiB")
     return p
 
 def feed_all(det, rows, t0=0.0, dt=2.0):
@@ -30,7 +30,7 @@ def feed_all(det, rows, t0=0.0, dt=2.0):
 print("pinned sizes")
 p = pc_pinned()
 check(p.known and abs(p.total() - (342.45 + 3.79 + 317.0)) < 0.01, f"llama.cpp _Host lines + the plugin total are the pinned figure ({p.total():.2f} MiB)")
-p.feed("njae: pinned host buffer: +16.00 MiB for read-back, plugin total 333.00 MiB")
+p.feed("moe-cache: pinned host buffer: +16.00 MiB for read-back, plugin total 333.00 MiB")
 check(abs(p.plugin_mib - 333.0) < 0.01, "a later plugin line replaces the plugin total (not added)")
 p.feed(b"moe-cache: pinned host buffer: +1.00 MiB for x, plugin total 334.00 MiB")
 check(abs(p.plugin_mib - 334.0) < 0.01, "bytes lines are read too")
@@ -60,7 +60,7 @@ print("the plugin allocates more pinned memory (its line is read): no warning")
 p = pc_pinned()
 det = vw.SpillDetector(p, room_mib=13505)
 feed_all(det, [(13100, 663.0)] * 3)
-p.feed("njae: pinned host buffer: +300.00 MiB for read-back, plugin total 617.00 MiB")
+p.feed("moe-cache: pinned host buffer: +300.00 MiB for read-back, plugin total 617.00 MiB")
 ev = feed_all(det, [(13100, 963.0)] * 5, t0=10)
 check(ev == [], "shared up by exactly the new pinned buffer: residual flat")
 
@@ -87,7 +87,7 @@ check(len(ev) == 1 and ev[0]["kind"] == "at_start", "room unknown: the residual 
 
 print("P2 12-26 (PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k, our default ncmoe 4): shared rose 8 -> 1142 MiB with about 920 MiB of the room left: no warning")
 p2 = vw.Pinned(); p2.set_llama(["sched_reserve:  Vulkan_Host compute buffer size =   337.09 MiB", "llama_context:  Vulkan_Host  output buffer size =     3.79 MiB"], True)
-p2.feed("njae: pinned host buffer: +96.00 MiB for the long-prompt block's read-back, plugin total 96.00 MiB")
+p2.feed("moe-cache: pinned host buffer: +96.00 MiB for the long-prompt block's read-back, plugin total 96.00 MiB")
 det = vw.SpillDetector(p2, room_mib=13998)                    # the plan's 13.67 GiB
 ev = feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3 + [(13090, 1141.8)] * 4 + [(13075, 1141.8)] * 3 + [(13147, 1141.8)] * 3)
 check(ev == [], f"the P2 run's readings: no spill warning (was a false one) ({[e['kind'] for e in ev]})")
@@ -136,11 +136,11 @@ check(ev == [], "no at-start warning when the pinned sizes are not known")
 
 print("lines")
 ln = vw.warning_line({"kind": "spill", "ded": 12900, "sha": 900, "moved": 237, "ded_peak": 13100, "pinned": 663, "weak": False}, others_mib=2400, ncmoe="7")
-check(ln.startswith("njae: warning: GPU spill:") and "237 MiB" in ln and "other programs hold 2400 MiB" in ln and "--n-cpu-moe 8" in ln and "not measured" in ln, "warning line: figures, the others, the labelled hint")
+check(ln.startswith("moe-cache: warning: GPU spill:") and "237 MiB" in ln and "other programs hold 2400 MiB" in ln and "--n-cpu-moe 8" in ln and "not measured" in ln, "warning line: figures, the others, the labelled hint")
 check("another program" in ln and "own memory grew" in ln and "moves back" not in ln, "both causes named, no promise that it moves back (F-1)")
 ln2 = vw.warning_line({"kind": "spill", "ded": 1, "sha": 2, "moved": 3, "ded_peak": 4, "pinned": None, "weak": True}, ncmoe=None)
 check("--n-cpu-moe" not in ln2 and "not known at this log level" in ln2, "no hint without a known --n-cpu-moe; the weak mode is said")
-check(vw.start_line(False, True) is None and vw.start_line(True, True).startswith("njae: GPU spill watch: on") and "--no-vram-watch" in vw.start_line(True, True), "start line: none on Linux, one on Windows naming the off flag")
+check(vw.start_line(False, True) is None and vw.start_line(True, True).startswith("moe-cache: GPU spill watch: on") and "--no-vram-watch" in vw.start_line(True, True), "start line: none on Linux, one on Windows naming the off flag")
 check("off" in vw.start_line(True, False) and "dedicated to shared" in vw.start_line(True, True, pinned_known=False), "start line: off, and the weak mode")
 check(vw.plan_line(False, True).startswith("GPU spill watch: off (Windows only"), "plan line on Linux")
 check(vw.enabled([], {}) and not vw.enabled(["--no-vram-watch"], {}) and not vw.enabled([], {"MOE_CACHE_VRAM_WATCH": "0"}) and vw.enabled(["--exact"], {}), "off flag and env; --exact keeps it")
@@ -176,11 +176,11 @@ def alive():
 said, st, slept = [], {}, []
 det = vw.run(9, said.append, alive, lambda: True, pc_pinned(), room_mib=13505, ncmoe="7", others=lambda: 2400.0, sampler=smp, sleep=slept.append, clock=lambda: 0.0, state=st)
 check(det is st.get("det") and det.n >= 6, f"the loop read every fake sample ({det.n if det else None})")
-check(sum(1 for m in said if m.startswith("njae: warning: GPU spill:")) == 1 and any("other programs hold 2400 MiB" in m for m in said), "one warning, with the others read at the warning")
+check(sum(1 for m in said if m.startswith("moe-cache: warning: GPU spill:")) == 1 and any("other programs hold 2400 MiB" in m for m in said), "one warning, with the others read at the warning")
 check(slept[0] == vw.SETTLE_S and set(slept[1:]) == {vw.EVERY_S}, f"settle, then every {vw.EVERY_S} s ({slept[:3]})")
 check(fc.closed, "the PDH query is closed when the server ends")
 s = vw.summary_line(st)
-check(s and s.startswith("njae: GPU spill watch:") and "1 warning(s)" in s and "readings" in s, f"exit summary line ({s})")
+check(s and s.startswith("moe-cache: GPU spill watch:") and "1 warning(s)" in s and "readings" in s, f"exit summary line ({s})")
 check(vw.summary_line({}) is None, "no summary before the first reading")
 
 print("slow samples move the interval to 10 s")
@@ -226,7 +226,7 @@ for rows, lost, ever in (([(13100.0, None)] * 3, "'Shared Usage'", False), ([(13
         n["i"] += 1
         return n["i"] < 20
     det = vw.run(9, said.append, alive, lambda: True, pc_pinned(), sampler=smp, sleep=lambda s: None, clock=lambda: 0.0)
-    check(len(said) == 1 and said[0].startswith("njae: warning: GPU spill watch: stopped") and lost in said[0]
+    check(len(said) == 1 and said[0].startswith("moe-cache: warning: GPU spill watch: stopped") and lost in said[0]
           and (("3 times in a row" in said[0]) if ever else ("at all" in said[0])), f"{rows[-1]} x{len(rows)}: one warning stop naming {lost} ({said})")
     check(det is not None and det.n == (1 if ever else 0), f"the half readings never reach the detector ({det.n if det else None})")
 said = []
@@ -284,10 +284,10 @@ print("LAUNCHER-1744 n1228p1869 (PC RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M 64k -ub 
 P1869_HOST = ["llama_context: Vulkan_Host  output buffer size =     3.79 MiB", "sched_reserve: Vulkan_Host compute buffer size =   321.95 MiB"]
 def p1869(place=None, mib=977.0):
     p = vw.Pinned(); p.set_llama(P1869_HOST, True)
-    p.feed("njae: pinned host buffer: +484.13 MiB for a hand-over compute buffer, plugin total 484.13 MiB")
+    p.feed("moe-cache: pinned host buffer: +484.13 MiB for a hand-over compute buffer, plugin total 484.13 MiB")
     if place:      # the plugin's 0131 line, said at warm-up before ready (block size about 980 MiB, from the run notes: the old kit printed no line)
-        p.feed(f"njae: GPU block buffer: {mib:.1f} MiB in {place} memory (Vulkan0)")
-    p.feed("njae: pinned host buffer: +32.00 MiB for the long-prompt block's read-back, plugin total 516.13 MiB")
+        p.feed(f"moe-cache: GPU block buffer: {mib:.1f} MiB in {place} memory (Vulkan0)")
+    p.feed("moe-cache: pinned host buffer: +32.00 MiB for the long-prompt block's read-back, plugin total 516.13 MiB")
     return p
 q = p1869("host_visible")
 check(q.block_place == "host_visible" and abs(q.block_mib - 977.0) < 0.01 and abs(q.total() - (325.74 + 516.13)) < 0.01, "the block line is read and is not counted as pinned")
@@ -322,7 +322,7 @@ ev = feed_all(det, ARM_P)
 check(ev == [] and "the plugin's line said unknown" in det.summary(), "unknown: the old rule, and the summary says so")
 p = p1869(None); det = vw.SpillDetector(p, room_mib=ROOM_1869)
 ev = feed_all(det, [(12307, 842.0)] * 3)
-p.feed("njae: GPU block buffer: 977.0 MiB in host_visible memory (Vulkan0)")       # a later first long prompt places the block after the baseline
+p.feed("moe-cache: GPU block buffer: 977.0 MiB in host_visible memory (Vulkan0)")       # a later first long prompt places the block after the baseline
 ev += feed_all(det, [(12307, 1834.0)] * 3, t0=6.0)
 check([e["kind"] for e in ev] == ["block_host_visible"] and det.warnings == 1, f"a block placed after the baseline: one warning, not two ({[e['kind'] for e in ev]})")
 check(vw.demand_spill({"kind": "block_host_visible", "moved": 990.0}, 0, {"device": "x"}, None) is False, "a block warning writes no demand record (kind 'spill' only)")
@@ -336,7 +336,7 @@ check(ev == [], "F1: a 500 MiB host_visible block with arm H's 516 MiB residual:
 def later_block(mib, rise, room=ROOM_1869, ded=12307, base=300.0):
     p = p1869(None); det = vw.SpillDetector(p, room_mib=room)
     ev = feed_all(det, [(ded, 841.9 + base)] * 4)
-    p.feed(f"njae: GPU block buffer: {mib:.1f} MiB in host_visible memory (Vulkan0)")
+    p.feed(f"moe-cache: GPU block buffer: {mib:.1f} MiB in host_visible memory (Vulkan0)")
     ev += feed_all(det, [(ded, 841.9 + base + rise)] * 4, t0=8.0)
     return det, ev
 det, ev = later_block(178.5, 180.0)
@@ -345,7 +345,7 @@ det, ev = later_block(178.5, 60.0)
 check(ev == [], "F1: the same block with a residual rise of 60 MiB (it stayed on the card): no warning")
 p = p1869("host_visible"); det = vw.SpillDetector(p, room_mib=ROOM_1869)
 ev = feed_all(det, ARM_P[:1])
-p.feed("njae: GPU block buffer: 977.0 MiB in host_visible memory (Vulkan0)")       # the same line again at the next upload
+p.feed("moe-cache: GPU block buffer: 977.0 MiB in host_visible memory (Vulkan0)")       # the same line again at the next upload
 ev += feed_all(det, ARM_P[1:], t0=2.0)
 check([e["kind"] for e in ev] == ["block_host_visible"], f"F1: the same line repeated at the next upload is no news: arm P still warns once ({[e['kind'] for e in ev]})")
 det, ev = later_block(977.0, 992.0, room=12500, ded=12400, base=0.0)
@@ -356,7 +356,7 @@ check("placement" not in det.summary(), "F3: no plugin line at all (stock llama-
 det = vw.SpillDetector(p2, room_mib=13998)
 feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3)
 check("cannot be told from a slow block" in det.summary(), "P2's grown residual without a block line no longer says 'not a spill'")
-p2.feed("njae: GPU block buffer: 96.0 MiB in device_local memory (Vulkan0_DeviceLocal)")
+p2.feed("moe-cache: GPU block buffer: 96.0 MiB in device_local memory (Vulkan0_DeviceLocal)")
 det = vw.SpillDetector(p2, room_mib=13998)
 feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3)
 check("host-visible memory, not the plugin's GPU block" in det.summary(), "with a device_local block line it says the growth is not the block")

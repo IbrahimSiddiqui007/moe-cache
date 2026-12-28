@@ -3,7 +3,7 @@
 
 Low-bit quants (IQ2_*) tend to fall into repetition loops on long answers; sampling settings (the model card's temperature / top-p / top-k / min-p and a
 presence penalty) are the usual cure. This sends the prompts WITHOUT any sampling fields by default, so the server's own defaults are what is measured:
-run it once against `njae server MODEL` and once against `njae server MODEL --no-sampling-defaults`, same seed.
+run it once against `moe_cache.py server MODEL` and once against `moe_cache.py server MODEL --no-sampling-defaults`, same seed.
 
   python3 tools/loop_check.py --url http://127.0.0.1:8080 [--n 20] [--max-tokens 1500] [--json out.json] [--label NAME]
   ... --prefix-file docs.txt --prefix-tokens 60000      (loops at depth: the same long system text before every prompt, read once by llama-server)

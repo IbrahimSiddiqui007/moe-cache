@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """avail_reserve_test: on Windows (and, since ram-cache-free, Linux without a cgroup limit) the plugin's cache plans with the RAM available now minus what the whole-server cap keeps free (max(4 GiB, 12.5 % of RAM)); --ram, stock and an
-environment NJAE_RAM_GIB of your own are untouched. Fake machine, no model (chain's Flash-Next probe 2026-11-13: default cache left 1.3 GB available on a 32 GB PC with apps open)."""
+environment MOE_CACHE_RAM_GIB of your own are untouched. Fake machine, no model (chain's Flash-Next probe 2026-11-13: default cache left 1.3 GB available on a 32 GB PC with apps open)."""
 import contextlib, io, os, sys, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,7 +65,7 @@ try:
     check(v is not None and abs(float(v) - 12.4) < 0.01 and "Linux MemAvailable" in say, f"Linux: the same reserve, source named ({v})")
     os.environ["MOE_CACHE_RAM_GIB"] = "9"
     v, say = env_of(16.4 * GIB)
-    check(v is None and "kept free" not in say, "an NJAE_RAM_GIB of your own in the environment: untouched")
+    check(v is None and "kept free" not in say, "an MOE_CACHE_RAM_GIB of your own in the environment: untouched")
 finally:
     os.environ.pop("MOE_CACHE_RAM_GIB", None)
     if saved is not None:

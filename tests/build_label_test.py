@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""build_label_test (LAUNCHER-1281): `njae --version` and the check header name the version AND the commit; a release kit reads BUILD_COMMIT, a checkout asks git,
+"""build_label_test (LAUNCHER-1281): `moe_cache.py --version` and the check header name the version AND the commit; a release kit reads BUILD_COMMIT, a checkout asks git,
 no source of a commit = the plain version. build.sh passes the commit to the plugin's start-up line (the line keeps its "plugin vX (ggml backend API" prefix).
    python3 tests/build_label_test.py"""
 import os, re, subprocess, sys, tempfile
@@ -42,7 +42,7 @@ snip = "".join(l for l in bs.splitlines(True) if l.startswith(("MC_COMMIT", "[ -
 got = subprocess.run(["bash", "-c", snip + 'echo "$MC_COMMIT"'], cwd=inner, capture_output=True, text=True).stdout.strip()
 check(got == "abc123456", f"build.sh in a kit inside another repo uses BUILD_COMMIT ({got})")
 io = open(os.path.join(HERE, "src", "mc_state_io.inl")).read()
-check("auto cache at exit: final budget" in io and "cache_on && !stats && auto_mode" in io, "stop-time budget/grow counter is printed without NJAE_STATS (LAUNCHER-1279 can be read from the plain log)")
+check("auto cache at exit: final budget" in io and "cache_on && !stats && auto_mode" in io, "stop-time budget/grow counter is printed without MOE_CACHE_STATS (LAUNCHER-1279 can be read from the plain log)")
 pf = open(os.path.join(HERE, "src", "platform.h")).read()
 check("view_drop_stats().calls++" in pf and "file-view drops:" in io, "CACHE-972: the file-view drop is counted and printed at exit")
 calls = []

@@ -44,7 +44,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": "from " + name + " on " + str(port)}}]}).encode() + b"\n\ndata: [DONE]\n\n")
 srv = ThreadingHTTPServer(("127.0.0.1", port), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-print(f"(?:moe-cache|njae): web UI and API will be at http://127.0.0.1:{port}", flush=True)
+print(f"moe-cache: web UI and API will be at http://127.0.0.1:{port}", flush=True)
 while True:
     time.sleep(1)
 ''')

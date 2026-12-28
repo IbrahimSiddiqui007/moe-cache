@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1429 #13 end to end (critic 644ebfd7 M3): the real launcher (`server --agent`, default path, no test-only env overrides except an isolated HOME / cache) is
 started with a stand-in llama-server against a cache folder holding old saves. Checks what is deleted and printed: old saves of another model go (one line each + a total),
-a new one stays; a `--slot-save-path` of yours stays unpruned even when it lies under the cache's slots/ folder; NJAE_SLOT_SAVE_DAYS=0 and --exact keep everything.
+a new one stays; a `--slot-save-path` of yours stays unpruned even when it lies under the cache's slots/ folder; MOE_CACHE_SLOT_SAVE_DAYS=0 and --exact keep everything.
 Linux only (skips elsewhere)."""
 import os, signal, subprocess, sys, tempfile, time
 import atexit as _ae, shutil as _sh, tempfile as _tf
@@ -32,7 +32,7 @@ def launch(extra_args, env_extra, folders, port):
         for l in p.stdout: lines.append(l)
     import threading; threading.Thread(target=reader, daemon=True).start()
     t0 = time.time()
-    while time.time() - t0 < 90 and not any("njae: loading" in l for l in lines) and p.poll() is None:
+    while time.time() - t0 < 90 and not any("moe-cache: loading" in l for l in lines) and p.poll() is None:
         time.sleep(0.5)
     time.sleep(3)         # the helper that prunes runs right after the "loading" line
     try: os.killpg(p.pid, signal.SIGKILL)
@@ -52,8 +52,8 @@ check("slot saves: deleted zzz-other-aaa-s0.bin" in out and "another model or ot
 T, made, out = res[2]
 check(os.path.exists(made["d"][0]) and "slot saves: deleted" not in out, "your --slot-save-path under slots/ is never pruned")
 T, made, out = res[3]
-check(os.path.exists(made["d"][0]) and "slot saves: deleted" not in out, "NJAE_SLOT_SAVE_DAYS=0: kept")
+check(os.path.exists(made["d"][0]) and "slot saves: deleted" not in out, "MOE_CACHE_SLOT_SAVE_DAYS=0: kept")
 T, made, out = res[4]
 check(os.path.exists(made["d"][0]) and "slot saves: deleted" not in out, "--exact: kept")
-check(all("njae: loading" in res[k][2] for k in res), "every launch got as far as the server start (so the negative checks mean something); missing: " + str([k for k in res if "njae: loading" not in res[k][2]]))
+check(all("moe-cache: loading" in res[k][2] for k in res), "every launch got as far as the server start (so the negative checks mean something); missing: " + str([k for k in res if "moe-cache: loading" not in res[k][2]]))
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

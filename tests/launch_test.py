@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""njae launch (bin/moe_cache_launch.py): the guided start's decisions on a fake machine, with fake pick output and answers piped in.
+"""moe_cache.py launch (bin/moe_cache_launch.py): the guided start's decisions on a fake machine, with fake pick output and answers piped in.
 No model, no llama-server, no network, nothing downloaded or started: Deps is replaced by a fake that records what would have run.
    python3 tests/launch_test.py"""
 import os, subprocess, sys, tempfile
@@ -189,7 +189,7 @@ try:
         L.mc.HERE = cur
         check(L.command_word() == f'"{sh2}"', f"install.sh record: the command, quoted when the path has a space ({L.command_word()})")
         L.shutil.which = lambda n: "/usr/bin/moe-cache" if n == "moe-cache" else None
-        check(L.command_word() == "moe-cache", "on the PATH: just njae")
+        check(L.command_word() == "moe-cache", "on the PATH: just moe-cache")
 finally:
     L.mc.HERE, L.shutil.which = _saved_here, _saved_which
 
@@ -297,7 +297,7 @@ check(f.downloaded == [], "...no download on EOF")
 
 # ---- 5. the real command line ----
 r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "launch", "--help"], capture_output=True, text=True, timeout=60)
-check(r.returncode == 0 and "--yes" in r.stdout and "--agent" in r.stdout and "--download" in r.stdout, "`njae launch --help` lists the flags")
+check(r.returncode == 0 and "--yes" in r.stdout and "--agent" in r.stdout and "--download" in r.stdout, "`moe_cache.py launch --help` lists the flags")
 r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py")], capture_output=True, text=True, timeout=60)
 check("launch" in (r.stdout + r.stderr), "the command overview names launch")
 env = dict(os.environ, LLAMA_SERVER=os.path.join(TMP, "no-such"))

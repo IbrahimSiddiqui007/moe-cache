@@ -63,7 +63,7 @@ for win in (True, False):
 # 2. does not fit: 40 layers on the CPU (14 GB) + 0.6 = 14.6 GB; the PC case, 31.1 GiB with ~18 GiB in use -> 13.4 GiB available, room 9.4 GiB (~10.1 GB)
 for win in (True, False):
     d, say, same = stage(13.4 * GIB, CMD(40), windows=win)
-    check(d is not None and d["warn"] and "njae: warning: this model needs about 14.6 GB of RAM beside your open apps; 10.1 GB is free. Close apps or use a smaller context/model." in say,
+    check(d is not None and d["warn"] and "moe-cache: warning: this model needs about 14.6 GB of RAM beside your open apps; 10.1 GB is free. Close apps or use a smaller context/model." in say,
           f"does not fit ({'Windows' if win else 'Linux'}): the plain warning ({say.splitlines()[0][:150] if say else ''})")
     check(same, "the command is never changed")
 # no shorter context fits: 32k frees 1.97 GB, 16k 2.95, 8k 3.44: 14.6 - 3.44 = 11.2 > 10.1

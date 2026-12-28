@@ -3,7 +3,7 @@
    python3 tests/awake_test.py
 Linux: `systemd-inhibit --what=sleep:idle` (skipped quietly when systemd-inhibit/logind is not there, e.g. a container),
 a helper process holds the lock (shown in `systemd-inhibit --list`), llama-server itself is not wrapped, and the lock goes when the launcher releases it or is killed.
-Windows: SetThreadExecutionState is set (the returned release call clears it). --allow-sleep and NJAE_ALLOW_SLEEP=1 change nothing."""
+Windows: SetThreadExecutionState is set (the returned release call clears it). --allow-sleep and MOE_CACHE_ALLOW_SLEEP=1 change nothing."""
 import os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +23,7 @@ c, rel, note = mc.keep_awake(cmd, allow_sleep=True)
 check(c == cmd and "may sleep" in note, f"--allow-sleep: command unchanged, one line says so ({note[:60]})")
 os.environ["MOE_CACHE_ALLOW_SLEEP"] = "1"
 c, rel, note = mc.keep_awake(cmd)
-check(c == cmd and "may sleep" in note, "NJAE_ALLOW_SLEEP=1 does the same")
+check(c == cmd and "may sleep" in note, "MOE_CACHE_ALLOW_SLEEP=1 does the same")
 del os.environ["MOE_CACHE_ALLOW_SLEEP"]
 
 
@@ -35,7 +35,7 @@ def locks():
 
 
 def lock_pids():
-    """PIDs of the njae keep-awake locks listed now (the PID column is the systemd-inhibit process)."""
+    """PIDs of the moe-cache keep-awake locks listed now (the PID column is the systemd-inhibit process)."""
     pids = set()
     for line in locks().splitlines():
         if "llama-server is running" in line:
@@ -71,7 +71,7 @@ def wait_for(cond, limit=20.0):
 
 
 if lock_pids():
-    print(f"  note: {len(lock_pids())} njae keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
+    print(f"  note: {len(lock_pids())} moe-cache keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
 c, rel, note = mc.keep_awake(cmd)
 if mc.WINDOWS:
     check("keeping the PC awake" in note and c == cmd, f"Windows: power request set, command unchanged ({note[:50]})")

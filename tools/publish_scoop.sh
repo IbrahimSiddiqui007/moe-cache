@@ -16,9 +16,9 @@ cd "$work/bucket"
 if git rev-parse -q --verify origin/main >/dev/null; then git checkout -q -B main origin/main; else git checkout -q --orphan main 2>/dev/null || git checkout -q -B main; fi   # build on the bucket's main, or start it
 mkdir -p bucket
 cp "$manifest" bucket/moe-cache.json
-[ -f README.md ] || printf '# njae scoop bucket\n\n```\nscoop bucket add njae https://github.com/IbrahimSiddiqui007/scoop-moe-cache\nscoop install moe-cache\n```\n\nUpdated by the release workflow of https://github.com/IbrahimSiddiqui007/moe-cache.\n' > README.md
+[ -f README.md ] || printf '# moe-cache scoop bucket\n\n```\nscoop bucket add moe-cache https://github.com/IbrahimSiddiqui007/scoop-moe-cache\nscoop install moe-cache\n```\n\nUpdated by the release workflow of https://github.com/IbrahimSiddiqui007/moe-cache.\n' > README.md
 git add -A
-if git diff --cached --quiet; then echo "scoop bucket already has njae $ver: nothing to push"; exit 0; fi
-git -c user.name="njae release" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "njae $ver"
+if git diff --cached --quiet; then echo "scoop bucket already has moe-cache $ver: nothing to push"; exit 0; fi
+git -c user.name="moe-cache release" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "moe-cache $ver"
 git push -q origin HEAD:main
-echo "scoop bucket: njae $ver pushed"
+echo "scoop bucket: moe-cache $ver pushed"

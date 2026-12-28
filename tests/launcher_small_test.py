@@ -31,9 +31,9 @@ for bad in ("GB", "", "0x10", "inf", "nan", "abc20", "20GB", "1e999", "-1", "1_0
         ok = True
     check(ok, f"max-ram number: {bad!r} is a typo (default cap), as in the plugin")
 os.environ["MOE_CACHE_MAX_RAM_GB"] = "20"
-check(mc.mem_cap() == 20e9, "mem_cap(): NJAE_MAX_RAM_GB=20 is 20 GB")
+check(mc.mem_cap() == 20e9, "mem_cap(): MOE_CACHE_MAX_RAM_GB=20 is 20 GB")
 os.environ["MOE_CACHE_MAX_RAM_GB"] = "20GB"
-check(mc.mem_cap() != 20e9, "mem_cap(): NJAE_MAX_RAM_GB=20GB is a typo and keeps the default cap, as in the plugin")
+check(mc.mem_cap() != 20e9, "mem_cap(): MOE_CACHE_MAX_RAM_GB=20GB is a typo and keeps the default cap, as in the plugin")
 os.environ["MOE_CACHE_MAX_RAM_GB"] = "0.0"
 check(mc.mem_cap() is None, "mem_cap(): 0 means no cap")
 os.environ.pop("MOE_CACHE_MAX_RAM_GB")
@@ -243,9 +243,9 @@ class _K:
 _k = _K(0x01F7); _r = mc.win_console_no_quickedit(_k)
 check(_r is True and _k.set is not None and not _k.set & 0x0040 and _k.set & 0x0080 and (_k.set & 0x0137) == (0x01F7 & 0x0137), f"WINDOWS-023: QuickEdit is cleared and EXTENDED_FLAGS set, the other bits stay ({hex(_k.set or 0)})")
 _u = mc._QE_UNDO.pop(); _u()
-check(_k.set == 0x01F7, f"WINDOWS-023: the old console mode is put back when njae ends ({hex(_k.set or 0)})")
+check(_k.set == 0x01F7, f"WINDOWS-023: the old console mode is put back when moe-cache ends ({hex(_k.set or 0)})")
 _k = _K(0x01F7); os.environ["MOE_CACHE_QUICKEDIT"] = "1"
-check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: NJAE_QUICKEDIT=1 leaves the console mode alone")
+check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: MOE_CACHE_QUICKEDIT=1 leaves the console mode alone")
 del os.environ["MOE_CACHE_QUICKEDIT"]
 _k = _K(0x0137); check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: already off: nothing written")
 _k = _K(0x01F7, console=False); check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: input is not a console (service, pipe): nothing written")

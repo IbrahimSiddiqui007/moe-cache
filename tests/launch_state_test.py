@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-003: launch_plan() must not change process-wide state that control-page threads share (NJAE_MAX_RAM_GB, notes, umask).
+"""LAUNCHER-003: launch_plan() must not change process-wide state that control-page threads share (MOE_CACHE_MAX_RAM_GB, notes, umask).
 No model, nothing started: launch_plan is replaced by a stub for _launch_plan.   python3 tests/launch_state_test.py"""
 import os, sys, threading, time
 
@@ -32,7 +32,7 @@ mc._launch_plan = fake
 
 # 1. --max-ram is local to the plan: the environment is not touched, the cap is the plan's own, it is gone afterwards
 p = mc.launch_plan(A("7"), [], [], machine=object(), quiet=True)
-check("MOE_CACHE_MAX_RAM_GB" not in os.environ, "launch_plan does not set NJAE_MAX_RAM_GB in the environment")
+check("MOE_CACHE_MAX_RAM_GB" not in os.environ, "launch_plan does not set MOE_CACHE_MAX_RAM_GB in the environment")
 check(seen["7"] == 7e9, "while planning, mem_cap() is the plan's --max-ram (7 GB)")
 check(getattr(mc._TL, "max_ram", None) is None, "after planning, the plan's cap is gone")
 check(p.notes == [("hello 7", False)], "the plan's notes hold its lines")

@@ -5,7 +5,7 @@
 #   tests/gpu_squeeze_test.sh MODEL.gguf --llama-server GPU_BUILD [--tokens N]      (SQUEEZE_CAP_MIB, default 330)
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 CAP=${SQUEEZE_CAP_MIB:-330}
-OUT=$(GPU_BLOCK_SKIP_POISON=1 GPU_BLOCK_PLUGIN_ENV="NJAE_GPU_BLOCK_CAP_MIB=$CAP ${GPU_BLOCK_PLUGIN_ENV:-}" "$HERE/tests/gpu_block_test.sh" "$@" 2>&1)
+OUT=$(GPU_BLOCK_SKIP_POISON=1 GPU_BLOCK_PLUGIN_ENV="MOE_CACHE_GPU_BLOCK_CAP_MIB=$CAP ${GPU_BLOCK_PLUGIN_ENV:-}" "$HERE/tests/gpu_block_test.sh" "$@" 2>&1)
 RC=$?
 echo "$OUT" | tail -12
 LINE=$(echo "$OUT" | grep "long-prompt blocks computed on the GPU" | tail -1)

@@ -118,11 +118,11 @@ if os.name != "nt":
         os.environ["MOE_CACHE_ROOM_GAP_MIB"] = "600"         # the forecast figure, as the PC test will set it
         tc = gguf_plan.tune(twin, 65536, free=int(13.75 * 1024) * 1048576, want_cache=False, kv_q8=False, plugin=False, measured=nogap, free_source="room")
         rc = {r["setting"]: r for r in tc["inputs"]}["gpu_overhead_mib"]
-        check(rc["value"] == 600 and "your NJAE_ROOM_GAP_MIB" in rc["why"] and rc["source"] == "user" and int(tc["n_cpu_moe"]) == 5,
-              f"C with NJAE_ROOM_GAP_MIB=600: the 13.75 GiB plan keeps 5 CPU layers, not 3 ({tc['n_cpu_moe']}, {rc['value']})")
+        check(rc["value"] == 600 and "your MOE_CACHE_ROOM_GAP_MIB" in rc["why"] and rc["source"] == "user" and int(tc["n_cpu_moe"]) == 5,
+              f"C with MOE_CACHE_ROOM_GAP_MIB=600: the 13.75 GiB plan keeps 5 CPU layers, not 3 ({tc['n_cpu_moe']}, {rc['value']})")
         os.environ["MOE_CACHE_ROOM_GAP_MIB"] = "0"
         t0b = gguf_plan.tune(twin, 65536, free=int(13.75 * 1024) * 1048576, want_cache=False, kv_q8=False, plugin=False, measured=nogap, free_source="room")
-        check(int(t0b["n_cpu_moe"]) == 3, f"NJAE_ROOM_GAP_MIB=0 counts none (3 layers, as before) ({t0b['n_cpu_moe']})")
+        check(int(t0b["n_cpu_moe"]) == 3, f"MOE_CACHE_ROOM_GAP_MIB=0 counts none (3 layers, as before) ({t0b['n_cpu_moe']})")
         os.environ.pop("MOE_CACHE_ROOM_GAP_MIB")
         tn = gguf_plan.tune(twin, 65536, free=int(13.75 * 1024) * 1048576, want_cache=False, kv_q8=False, plugin=False, measured=nogap, free_source="nvidia-smi")
         os.environ["MOE_CACHE_ROOM_GAP_MIB"] = "600"
