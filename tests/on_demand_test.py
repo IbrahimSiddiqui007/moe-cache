@@ -825,6 +825,43 @@ r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choic
 check("--remember-only: returns 0 at once, says it remembered the model", r.returncode == 0 and "remembered" in r.stdout and time.monotonic() - t0 < 20, (r.returncode, r.stdout[-200:], r.stderr[-200:]))
 check("--remember-only: no listener was left on the port", not mc.port_busy(PORT))
 check("--remember-only: the port is remembered", (od.load_choice() or {}).get("port") == PORT, od.load_choice())
+# TOOLS-1901: a --hf-token after `--` goes to its own 0600 file and the model server's HF_TOKEN, never into on-demand.json, a printed line or a command line
+_HF = "hf_TOOLS1901secret"
+_keep_file = open(od.CHOICE_FILE, encoding="utf-8").read()
+for _form, _words in (("two words", ["--hf-token", _HF]), ("one word", [f"--hf-token={_HF}"])):
+    _a = ["--ram", "8", "--"] + _words + ["--alias", "x"]
+    check(f"TOOLS-1901: {_form}: the token is taken out of the words and returned, the rest stays", od.take_choice_key(_a, "--hf-token") == _HF and _a == ["--ram", "8", "--", "--alias", "x"], _a)
+check("TOOLS-1901: --status hides the token of a choice saved by an earlier version (the word and the = form)",
+      _HF not in " ".join(od.masked_args(["--ram", "8", "--", "--hf-token", _HF, f"--hf-token={_HF}"])) and od.masked_args(["--", "--hf-token", _HF])[-1] == "(hidden)", od.masked_args(["--", "--hf-token", _HF]))
+if os.path.exists(od.HF_TOKEN_FILE):
+    os.unlink(od.HF_TOKEN_FILE)
+r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT), "--remember-only", "--", "--hf-token", _HF, "--alias", "tok"],
+                   capture_output=True, text=True, timeout=60, env=dict(os.environ, LLAMA_SERVER=sys.executable))
+_raw = open(od.CHOICE_FILE, encoding="utf-8").read()
+check("TOOLS-1901: the command remembers the model; the token is in neither the file nor its output", r.returncode == 0 and _HF not in _raw and _HF not in r.stdout + r.stderr and "--hf-token" not in _raw, (r.returncode, r.stderr[-200:], r.stdout[-200:]))
+check("TOOLS-1901: the token is in its private file (mode 0600 on Linux), the other options stay", od.hf_token() == _HF and "--alias" in _raw and (mc.WINDOWS or oct(os.stat(od.HF_TOKEN_FILE).st_mode & 0o777) == "0o600"), od.hf_token())
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.status(od.load_choice())
+check("TOOLS-1901: --status does not show the token", _HF not in _buf.getvalue(), _buf.getvalue())
+_bk = od.Backend(od.load_choice(), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=lambda m: None)
+check("TOOLS-1901: the backend has the token for HF_TOKEN and its command line has none", _bk.hf_token == _HF and _HF not in " ".join(_bk.cmd(1234)) and "--hf-token" not in " ".join(_bk.cmd(1234)), _bk.cmd(1234))
+# an earlier version's file with the token in the options: moved at load, with one line that does not hold the token
+os.unlink(od.HF_TOKEN_FILE)
+open(od.CHOICE_FILE, "w").write(json.dumps({"model": choice["model"], "args": ["--", "--hf-token", _HF, "--alias", "tok"], "env": {}, "port": 8123, "idle": 15}))
+od._LOGGED_ONCE.clear()
+_lines = []
+_real_log = od.log
+od.log = lambda m, *a, **k: _lines.append(m)
+try:
+    _c = od.load_choice()
+finally:
+    od.log = _real_log
+_raw = open(od.CHOICE_FILE, encoding="utf-8").read()
+check("TOOLS-1901: an old choice with the token in its options is moved at load: not in the file, not in the line, in its own file",
+      _HF not in _raw and _HF not in str(_c) and od.hf_token() == _HF and any("Hugging Face token" in m and _HF not in m for m in _lines), (_raw, _lines))
+os.unlink(od.HF_TOKEN_FILE)
+open(od.CHOICE_FILE, "w").write(_keep_file)
 r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--remember-only"], capture_output=True, text=True, timeout=60)
 check("--remember-only without a model is refused", r.returncode != 0 and "needs the model" in (r.stderr + r.stdout), (r.stderr + r.stdout)[-200:])
 
