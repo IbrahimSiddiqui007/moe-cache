@@ -392,13 +392,19 @@ def main():
             check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in ee
                   and any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t and f"your --n-cpu-moe {n_floor}" in t for t in nn),
                   f"LAUNCHER-1892: your MOE_CACHE_GPU_MIN_TOKENS with a pin stands, with the cap and the warning (cap {ee.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
-            capped = None
-            for n in range(int(n_floor) + 1, int(n_floor) + 16):
+            capped, off_rooms, caps = None, [], []
+            for n in range(int(n_floor) - 1, int(n_floor) + 16):
                 pp, ee, nn = pinned(n)
+                for t in nn:
+                    m_ = re.search(r"long-prompt GPU block off: .*? (\d+) MiB is left", t)
+                    if m_:
+                        off_rooms.append(int(m_.group(1)))
                 line = next((t for t in nn if t.startswith("moe-cache: long-prompt GPU block capped at ")), None)
                 if line:
-                    capped = (n, ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB"), ee.get("MOE_CACHE_GPU_MIN_TOKENS"), line)
-                    break
+                    caps.append(int(ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or 0))
+                    capped = capped or (n, ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB"), ee.get("MOE_CACHE_GPU_MIN_TOKENS"), line)
+            check(all(r < 128 for r in off_rooms) and all(c >= 128 for c in caps),
+                  f"critic bcfaa275 F2: a pin's block goes off only under the 128 MiB headroom (not the floor's split share), else it is capped (off rooms {off_rooms}, caps {caps})")
             check(capped is not None and capped[1] and f"capped at {capped[1]} MiB" in capped[3] and capped[2] != "0",
                   f"LAUNCHER-1892: a pin with room between the off size and the block's full room caps the block there, with one line (--n-cpu-moe {capped and capped[0]}, cap {capped and capped[1]})")
             pp, ee, nn = pinned(0)
