@@ -854,8 +854,9 @@ def user_min_tokens_warn(env, slack, where, who, under=None):
     else:
         capped = f"it is capped at {max(64, slack)} MiB"
         env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
+    under = under or f"the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom"
     say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but {where} only "
-        f"{slack} MiB is left for it, under {under or f"the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom"}: its blocks will mostly run on the CPU, and on cards whose free figure "
+        f"{slack} MiB is left for it, under {under}: its blocks will mostly run on the CPU, and on cards whose free figure "
         f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let {who} switch the block off", err=True)
     return env
 
