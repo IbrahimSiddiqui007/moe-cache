@@ -62,7 +62,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     if build:
         calib = os.environ.get("MOE_CACHE_INGEST_CALIBRATION")
         if calib and not os.path.isfile(calib):
-            raise Refuse(f"MOE_CACHE_INGEST_CALIBRATION={calib} is not a file")
+            raise Refuse(f"NJAE_INGEST_CALIBRATION={calib} is not a file")
         text = _read_text(calib) if calib else calibration_text()
         if len(text) < CALIB_MIN_CHARS:
             raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "

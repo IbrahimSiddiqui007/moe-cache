@@ -113,7 +113,7 @@ a, ex, txt = stage()
 check(ex[-4:] == ["--ctx-checkpoints", "32", "--checkpoint-min-step", "0"] and a.deep_ckpt and a.deep_ckpt["n"] == 32, f"stage: the flags go in ({ex})")
 check("32 kept deep" in txt, "stage: one start line")
 check(a.deep_ckpt_row and a.deep_ckpt_row[0] == 32 and a.deep_ckpt_row[1] == "probe", f"stage: the plan-file row ({a.deep_ckpt_row})")
-for opts, env, word in (({"no_deep_ckpt": True}, None, "--no-deep-checkpoints"), (None, {"MOE_CACHE_DEEP_CKPT": "0"}, "MOE_CACHE_DEEP_CKPT=0"),
+for opts, env, word in (({"no_deep_ckpt": True}, None, "--no-deep-checkpoints"), (None, {"MOE_CACHE_DEEP_CKPT": "0"}, "NJAE_DEEP_CKPT=0"),
                         ({"exact": True}, None, "--exact")):
     a, ex, txt = stage(opts, env)
     check(ex == [] and a.deep_ckpt is None and f"deep checkpoints off ({word})" in txt, f"{word}: off, said in one line")

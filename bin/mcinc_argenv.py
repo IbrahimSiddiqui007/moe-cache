@@ -68,7 +68,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
     # critic d76e9601 N1 (main 12-23): the checkpoint reserve is for agent mode only (its 8 checkpoints per conversation); outside agent mode it would size the expert
     # cache about 2 GiB smaller from the first turn for llama-server's default 32 checkpoints, a default change that is the owner's (NEEDS_OWNER line by main)
     ck_env = os.environ.get("MOE_CACHE_CKPT_RESERVE", "").strip().lower()
-    ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "MOE_CACHE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
+    ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "NJAE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
     deep = getattr(a, "deep_ckpt", None)          # SERVER-1743: deep checkpoints are kept in every mode, so their RAM is kept free in every mode
     ck = ckpt[0] if (ckpt and (a.agent or deep) and not ck_off) else 0
     # critic 2eac1dfd C4: the plan file shows the reserve (setting ckpt_reserve_mib), on or off and why

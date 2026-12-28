@@ -53,7 +53,7 @@ base = dict(exact=False, stock=False, env="", user_spec=None, mtp_on=False, arch
 mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, dict(base))
 check(on and say and "--no-ngram" in why and "NJAE_NGRAM=0" in why and "forecast" in why, f"default on, everything holds: on, said, with the way out and the label ({why[:90]}...)")
-for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "MOE_CACHE_NGRAM=0"),
+for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "NJAE_NGRAM=0"),
                                 ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "runs as you gave it"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
                                 ("MoE", dict(dense=False), None, "mixture-of-experts"), ("recurrent", dict(recurrent=True), None, "recurrent"), 
                                 ("embeddings", dict(embeddings=True), None, "embeddings"), ("no server support", dict(server_has=False), None, "ngram-simple"),
@@ -143,7 +143,7 @@ mc.say, mc.mtp_will_run = _rs, _rw
 _streams = []; _rs = mc.say; _rw = mc.mtp_will_run
 mc.say = lambda m, err=False: _streams.append((m, err))
 mc.mtp_will_run = lambda *x, **k: True
-for _ng, _env, _src in ((True, {}, "--ngram"), (None, {"MOE_CACHE_NGRAM": "1"}, "MOE_CACHE_NGRAM=1")):
+for _ng, _env, _src in ((True, {}, "--ngram"), (None, {"MOE_CACHE_NGRAM": "1"}, "NJAE_NGRAM=1")):
     for _will, _needle, _want in ((True, f"MTP off because you asked for {_src}", [False]), (False, f"MTP stays on: your {_src} cannot run here", [True])):
         _streams.clear()
         mc.ngram_over_mtp(types.SimpleNamespace(ngram=_ng, mtp=None, exact=False, stock=False), [], env=_env, ls="ls", model="m.gguf", will_ngram=_will)
@@ -318,7 +318,7 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, ["--no-ngram"])
     check("--spec-type" not in c and "n-gram drafting off (--no-ngram)" in o, "--no-ngram on a default start: off, said")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "0"})
-    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "NJAE_NGRAM=0 on a default start: off, said")
+    check("--spec-type" not in c and "NJAE_NGRAM=0" in o, "NJAE_NGRAM=0 on a default start: off, said")
     o, c, r = go(q, ["--exact"])
     check("--spec-type" not in c, "--exact on a default start: off")
     o, c, r = go(q, free_mib=1500)
@@ -332,7 +332,7 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, ["--ngram", "--no-ngram"])
     check("--spec-type" not in c, "--no-ngram after --ngram: off")
     o, c, r = go(q, ["--ngram"], env={"MOE_CACHE_NGRAM": "0"})
-    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "the kill switch wins over --ngram")
+    check("--spec-type" not in c and "NJAE_NGRAM=0" in o, "the kill switch wins over --ngram")
     o, c, r = go(q, ["--ngram", "--exact"])
     check("--spec-type" not in c, "--exact: off")
     o, c, r = go(q, ["--ngram"], extra=["--spec-type", "draft-mtp"])
@@ -360,7 +360,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("n-gram drafting off: --cpu-only" in o, "DEFAULTS-1703 (compact-1 F2): --cpu-only: the n-gram line is printed")
     # TEST-1789 (DEFAULTS-1761 critic N2): the stream of the off line on the real launch path: stdout for a plain default, stderr when you asked (flag or env)
     check("n-gram drafting off: --cpu-only" in r["stdout"] and "n-gram drafting off" not in r["stderr"], "TEST-1789 (N2): a plain default under --cpu-only: the off line is information (stdout)")
-    for _opts, _env, _lab in ((["--cpu-only"], {"MOE_CACHE_NGRAM": "1"}, "MOE_CACHE_NGRAM=1"), (["--cpu-only", "--ngram"], None, "--ngram")):
+    for _opts, _env, _lab in ((["--cpu-only"], {"MOE_CACHE_NGRAM": "1"}, "NJAE_NGRAM=1"), (["--cpu-only", "--ngram"], None, "--ngram")):
         o, c, r = go(q, _opts, env=_env)
         check("n-gram drafting off: --cpu-only" in r["stderr"] and "n-gram drafting off" not in r["stdout"], f"TEST-1789 (N2): {_lab} that cannot run (--cpu-only): the off line is a warning (stderr)")
     o, c, r = go(q, ["--ngram"], flag="--plan-json")

@@ -107,7 +107,7 @@ for M in (lpt.FakeMachine, VK):
             check(v is None and not g, f"{nm} {label}: the engine went stock: no plugin variable, no line")
             continue
         check(v == "0" and len(g) == 1, f"{nm} {label}: MOE_CACHE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
-        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "MOE_CACHE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "NJAE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
         check(not any("still runs" in n and "GPU block" in n for n in notes), f"{nm} {label}: no line says the block still runs")
         check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in dict(plan.env), f"{nm} {label}: S4: no block room is capped for a block that is off")
     # B2: with your -ub the long-prompt line no longer says the block still runs
@@ -136,7 +136,7 @@ for M in (lpt.FakeMachine, VK):
     for ev, warn in (("1", True), ("2", True), ("0", False), ("-1", False), ("00", False), ("off", False), ("on", True)):
         v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
         wn = [l for l in g if "WARNING: your NJAE_EXEC" in l]
-        check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("njae: WARNING")][0],
+        check(len(wn) == (1 if warn else 0) and v == "0" and "NJAE_EXEC=0" not in [l for l in g if not l.startswith("njae: WARNING")][0],
               f"{nm} E2 NJAE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
     os.environ.pop("MOE_CACHE_EXEC", None)
     # E4: --fast on a scaled model: no routing env, and its line does not claim a skip
@@ -224,7 +224,7 @@ check(dict(load).get("MOE_CACHE_EXEC") == "0" and len(said) == 1 and said[0].sta
 os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
 os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your NJAE_EXEC=1" in x for x in said),
+check("MOE_CACHE_EXEC" not in dict(load) and "NJAE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your NJAE_EXEC=1" in x for x in said),
       f"plugin_load_env: a NJAE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
 os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
 said.clear()

@@ -145,7 +145,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
             except Exception:
                 off = False
             say_once("gap_nowatch", "njae: GPU overhead: not learned for this load (no GPU room watch on this start: "
-                     + ("MOE_CACHE_LEARN_ROOM=0" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
+                     + ("NJAE_LEARN_ROOM=0" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
         return None
     dev, done = real_room["device"], []
     def first_reading(ded, sha):

@@ -341,7 +341,7 @@ got128 = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None
 check(got128.get("buffers", {}).get(128, {}).get("compute_mib") == 153.3, f"launcher: a load recorded at the looped-model rule's -ub 128 is found (LAUNCHER-1303; got {got128.get('buffers')})")
 os.environ["MOE_CACHE_LOAD_RECORD"] = "0"
 _off = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
-check(set(_off) == {"miss"} and "MOE_CACHE_LOAD_RECORD=0" in _off["miss"], f"launcher: NJAE_LOAD_RECORD=0: no record used, and the plan says so ({_off})")
+check(set(_off) == {"miss"} and "NJAE_LOAD_RECORD=0" in _off["miss"], f"launcher: NJAE_LOAD_RECORD=0: no record used, and the plan says so ({_off})")
 del os.environ["MOE_CACHE_LOAD_RECORD"]
 check(mc.user_set_log_verbosity(["llama-server", "-lv", "3"], {}) and mc.user_set_log_verbosity(["x"], {"LLAMA_ARG_LOG_VERBOSITY": "2"}) and not mc.user_set_log_verbosity(["x"], {}),
       "the user's own log level is left alone")
@@ -691,7 +691,7 @@ try:
 finally:
     del os.environ["MOE_CACHE_ROOM_RESERVE"]
 check(i5["use_room"] and i5["kw"]["reserve_gb"] == mc.ROOM_RESERVE_SINGLE_GB == 0.25 and i5["desk_kw"] == 0.25, "NJAE_ROOM_RESERVE=single on the room figure: 0.25 GB reserve, passed on like a desk reserve")
-check(len(_said) == 1 and "MOE_CACHE_ROOM_RESERVE=single" in _said[0] and "your setting" in _said[0] and "forecast" in _said[0], "the plan line names the setting, its source and that the gain is a forecast (R19)")
+check(len(_said) == 1 and "NJAE_ROOM_RESERVE=single" in _said[0] and "your setting" in _said[0] and "forecast" in _said[0], "the plan line names the setting, its source and that the gain is a forecast (R19)")
 check(abs(i5m["kw"]["reserve_gb"] - 2**30 / 1e9) < 1e-6 and abs(i5l["kw"]["reserve_gb"] - (mc.LEAVE_ROOM_VRAM_GB - 300 * MIB / 1e9)) < 1e-6, "single: --gpu-margin and --leave-room still win")
 check("reserve_gb" not in i5n["kw"] or i5n["kw"]["reserve_gb"] >= 0.5, "single: no effect without the room figure (other paths keep their reserve)")
 check("reserve_gb" not in mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)["kw"], "unset: the default is unchanged (0.5 GB)")

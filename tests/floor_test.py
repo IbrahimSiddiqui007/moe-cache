@@ -634,7 +634,7 @@ def main():
                   f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers (stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
         # critic d76e9601 B2 (main 12-23): the floor cannot hold llama.cpp's placement (an old plugin build, MOE_CACHE_GPU_CHUNKS=0) on a model that nearly fits the GPU:
         # the plugin's own plan runs (LAUNCHER-1675; it was plain llama-server at llama.cpp's own placement), and the plan says why
-        for label, opts2, env2 in (("old plugin build", ["@oldplugin"], {}), ("MOE_CACHE_GPU_CHUNKS=0", [], {"MOE_CACHE_GPU_CHUNKS": "0"})):
+        for label, opts2, env2 in (("old plugin build", ["@oldplugin"], {}), ("NJAE_GPU_CHUNKS=0", [], {"MOE_CACHE_GPU_CHUNKS": "0"})):
             got = {}
             for arm, more in (("ours", []), ("stock", ["--stock"]), ("old", ["--no-floor"])):
                 def build_env(tmp=tmp, env2=env2):

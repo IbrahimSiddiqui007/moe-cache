@@ -660,7 +660,7 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
                             or (str(getattr(a, "ub", "auto")).isdigit() and int(a.ub) > LOOP_COMPACT_MAX_UB)):       # loop_ub_over: your -ub after -- (extra here may hold the launcher's own -ub)
             r = (False, None)          # their own rules (MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_COMPACT_SIZING=0), or your -ub above the largest measured (no compact figure there)
         else:
-            r = (True, ("MOE_CACHE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, NJAE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
+            r = (True, ("NJAE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, NJAE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
                        + f" and llama-server b{build}{ls_build_note(ls)} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
                        f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
         if not asked and not r[0]:
@@ -697,9 +697,9 @@ def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
     if not (build and build >= LOOP_COMPACT_BIAS_BUILD):
         return False, None
     mine = str(getattr(a, "ub", "auto"))
-    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
+    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "NJAE_LOOP_FIT=1"),
                       (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "NJAE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
-                      (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
+                      (not loop_compact_sizing_on(), "NJAE_LOOP_COMPACT_SIZING=0"),
                       ((not over_ok) and (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB)), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
         if cond:
             return False, why

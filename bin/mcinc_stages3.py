@@ -116,7 +116,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     if user_nopo:
         why = "your --no-op-offload"
     elif force:
-        opo, why = force.lower() not in ("0", "false", "no", "off"), f"MOE_CACHE_INKLING_OP_OFFLOAD={force}"
+        opo, why = force.lower() not in ("0", "false", "no", "off"), f"NJAE_INKLING_OP_OFFLOAD={force}"
     elif not on_cpu:
         why = None                                # nothing on the CPU: op-offload has nothing to do, llama.cpp's default stands
     elif a.loop_wide_ok:
@@ -921,7 +921,7 @@ def deep_ckpt_skip_why(extra, help_text):
 def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     """SERVER-1743: add the deep checkpoints (deep_ckpt_plan) to extra in place, before agent_stage (which then keeps them instead of its 8). Off with
     --no-deep-checkpoints, NJAE_DEEP_CKPT=0, --exact or --stock (the comparison arm); each says so in one line when the model has checkpoints."""
-    off = ("--no-deep-checkpoints" if getattr(a, "no_deep_ckpt", False) else "MOE_CACHE_DEEP_CKPT=0" if str(os.environ.get("MOE_CACHE_DEEP_CKPT", "")).strip().lower() in ("0", "off", "false", "no")
+    off = ("--no-deep-checkpoints" if getattr(a, "no_deep_ckpt", False) else "NJAE_DEEP_CKPT=0" if str(os.environ.get("MOE_CACHE_DEEP_CKPT", "")).strip().lower() in ("0", "off", "false", "no")
            else "--exact" if a.exact else "--stock" if getattr(a, "stock", False) else None)      # the --stock comparison arm, not the stock engine
     a.deep_ckpt = None
     a.deep_ckpt_row = None

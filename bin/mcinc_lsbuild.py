@@ -193,7 +193,7 @@ def ls_build_note(ls):
         return (f" (from --version, build {reported}, commit {commit[:9] if commit else 'not given'}: under b{LS_BUILD_TRUST_MIN}, the oldest pin we know, with a commit we do not know; "
                 f"a shallow clone or a source tarball counts only the commits it has; {hint})")
     if src:
-        return f" (build number from {src}; " + "; ".join(conflicts or [f"--version reports {rep}"]) + ")"
+        return f" (build number from {njae_env.canonical_name(src)}; " + "; ".join(conflicts or [f"--version reports {rep}"]) + ")"
     if ls in _LS_BUILD_SRC:
         return (f" (--version reports {rep}" + (f", commit {commit[:9]}" if commit else "") + ": not a usable build count (a shallow clone or a source tarball"
                 f" counts only the commits it has) and not a pin CI builds; {hint})")

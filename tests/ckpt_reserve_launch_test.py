@@ -56,7 +56,7 @@ row, hr, text = go(["--agent", "--no-ckpt-reserve"])
 check(row.get("value") == 0 and row.get("source") == "user" and "--no-ckpt-reserve" in row.get("why", ""), f"--no-ckpt-reserve: the row says off and why ({row})")
 check(hr is not None and hr < hr_on and "no host RAM kept free for them (--no-ckpt-reserve)" in text, f"--no-ckpt-reserve: the old reserve ({hr} MiB < {hr_on}), said")
 row, hr, text = go(["--agent"], env={"MOE_CACHE_CKPT_RESERVE": "0"})
-check(row.get("value") == 0 and "MOE_CACHE_CKPT_RESERVE=0" in row.get("why", "") and "(MOE_CACHE_CKPT_RESERVE=0)" in text and hr < hr_on,
+check(row.get("value") == 0 and "NJAE_CKPT_RESERVE=0" in row.get("why", "") and "(NJAE_CKPT_RESERVE=0)" in text and hr < hr_on,
       f"NJAE_CKPT_RESERVE=0: the same as the flag, and named as the switch ({row})")
 row, hr, text = go(["--agent", "--exact"])
 check(row.get("value") == CK[0] and hr is not None and hr >= CK[0], f"--exact keeps the reserve (a memory safety margin, not a speed feature) ({row}, {hr})")

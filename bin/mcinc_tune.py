@@ -542,7 +542,7 @@ def _ngram_decide(want, f):
     if f.get("exact"):
         return False, "njae: n-gram drafting off (--exact)", True
     if off_by_you:
-        return False, f"njae: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", True
+        return False, f"njae: n-gram drafting off ({'--no-ngram' if want is False else 'NJAE_NGRAM=0'})", True
     if f.get("user_spec") and not f.get("stock") and not f.get("mtp_on"):
         # DEFAULTS-1703 (engine-b2-1 12-25): your own --spec-type is not "off": it runs as you gave it; the launcher adds no n-gram flags of its own
         return False, (f"njae: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it"
@@ -585,7 +585,7 @@ def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=Non
     asked = getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
     if not asked or getattr(a, "exact", False) or getattr(a, "stock", False) or ngram_user_spec(extra, env):
         return
-    src = "--ngram" if getattr(a, "ngram", None) is True else "MOE_CACHE_NGRAM=1"          # compact-1 3956a2ca N2: name where it came from
+    src = "--ngram" if getattr(a, "ngram", None) is True else "NJAE_NGRAM=1"          # compact-1 3956a2ca N2: name where it came from
     if getattr(a, "mtp", None) is True:
         raise SystemExit(f"njae: --mtp and {src} both asked for: llama-server runs one speculative drafting at a time. Keep one: --mtp (the default on a model with an MTP "
                          "head) or --ngram (then MTP is turned off)")

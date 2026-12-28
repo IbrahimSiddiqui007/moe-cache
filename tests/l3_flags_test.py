@@ -41,7 +41,7 @@ check(get(["--l3-pf"]) == {} and "--l3-pf not used: it needs --l3-hot" in OUT[0]
 check(get(["--l3-hot", "--l3-pf"]) == {"MOE_CACHE_L3_HOT": "1", "MOE_CACHE_L3_PF": "1"}, "--l3-hot --l3-pf: both set")
 os.environ["MOE_CACHE_L3_HOT"] = "1"
 check(get(["--l3-nta"]) == {"MOE_CACHE_L3_NTA": "1"}, "--l3-nta with your NJAE_L3_HOT=1: set")
-check(get(["--l3-hot"]) == {} and "MOE_CACHE_L3_HOT=1 (" in OUT[0], "--l3-hot with your NJAE_L3_HOT=1: not added twice, said")
+check(get(["--l3-hot"]) == {} and "NJAE_L3_HOT=1 (" in OUT[0], "--l3-hot with your NJAE_L3_HOT=1: not added twice, said")
 os.environ.pop("MOE_CACHE_L3_HOT")
 check(get(["--exact", "--l3-hot", "--l3-cat"]) == {} and "--exact: --l3-hot not used" in OUT[0] and "--exact: --l3-cat not used" in OUT[0], "--exact refuses the flags, with a line each")
 check(get(["--exact"]) == {} and "MOE_CACHE_L3" not in OUT[0], "--exact with nothing set: nothing")

@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as t:
     mg = int(15408 - 13.52 * 1024)
     check(new.count("-np") == 1 and new[new.index("-np") + 1] == "1" and new.count("-fitt") == 1 and new[new.index("-fitt") + 1] == str(mg), f"applied: -np 1 once, -fitt {mg} once (llama free 15408 - room)")
     check(getattr(a, "margin_locked", False) and not getattr(a, "spill_locked", False), "the auto-tune is locked off -np / -ub under its own flag (not the 128k rule's)")
-    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "Same-meaning quality check passed" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
+    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "Same-meaning quality check passed" in txt and "NJAE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
     check("-np 1 alone" not in txt, "no claim from -np 1 alone")
     _mb = sum(os.path.getsize(p) for p in mc.model_parts(m))
     mc.mem_available_now = lambda: _mb + 2**30 + 3 * 2**30          # 3 GiB would be left: under the 4 GiB floor
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory() as t:
         unchanged(ev, env={ev: "1"})
     check(getattr(run()[2], "margin_locked", False), "margin_locked is set (the auto-tune keys its picks apart under moe_cache_dense_spill_margin)")
     unchanged("--exact: nothing", exact=True)
-    unchanged("MOE_CACHE_DENSE_SPILL_MARGIN=0", env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
+    unchanged("NJAE_DENSE_SPILL_MARGIN=0", env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
     unchanged("user -np", user=("--", "-np", "2"))
     unchanged("user --parallel=2", user=("--", "--parallel=2"))
     unchanged("LLAMA_ARG_N_PARALLEL", env={"LLAMA_ARG_N_PARALLEL": "2"})
