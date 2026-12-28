@@ -111,7 +111,10 @@ def take_choice_key(args):
     stop = args.index("--") if "--" in args else len(args)
     head, tail = args[:stop], args[stop:]
     k_head = mc.take_api_key_from_args(head, launcher_words=True)
+    n = len(tail)
     k_tail = mc.take_api_key_from_args(tail)
+    if tail == ["--"] and n > 1:
+        tail = []                                   # the key was all that followed the `--`
     args[:] = head + tail
     return k_tail or k_head
 
@@ -120,9 +123,10 @@ def masked_args(args):
     """args as --status prints them: shortened flags written out, every --api-key value hidden (a choice saved before the key moved to its own file can still hold one)."""
     out, i = [], 0
     args = saved_launcher_args(args)
+    stop = args.index("--") if "--" in args else len(args)
     while i < len(args):
         t = args[i]
-        if t == "--api-key" and i + 1 < len(args):
+        if t == "--api-key" and i + 1 < len(args) and not (i < stop and args[i + 1].startswith("--")):      # a launcher-side next option is no key (N1 of 41143620)
             out += [t, "(hidden)"]
             i += 2
             continue
@@ -208,6 +212,8 @@ def on_demand(argv):
             raise SystemExit(f"model file not found: {a.model}")
         args = rest + extra
         ukey = take_choice_key(args)       # AUD-029: the key goes to a 0600 file and the environment, never into on-demand.json or an argument list
+        if ukey and a.add:
+            raise SystemExit("--api-key cannot be given with --add: every model uses the default model's key. Give the key with the default model, not with an added one")
         env = {k: os.environ[k] for k in ("LLAMA_SERVER", "MOE_CACHE_LIB") if os.environ.get(k)}   # autostart has no shell environment
         # check the options now (the launcher's plan, --plan-json, reads the model's header and refuses what it would refuse at start) rather than on the first agent request
         r = subprocess.run(LAUNCHER + [model, "--agent", "--plan-json", "--port", "1"] + args, capture_output=True, text=True,

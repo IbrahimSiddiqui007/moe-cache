@@ -472,7 +472,7 @@ _a = ["--ram", "8", "--", "--api-key", "--x", "-c", "512"]
 check("F1: `-- --api-key --x` takes --x as the key and removes both words, a launcher-side `--api-key --x` is left alone",
       od.take_choice_key(_a) == "--x" and _a == ["--ram", "8", "--", "-c", "512"]
       and (lambda b: od.take_choice_key(b) is None and b == ["--api-key", "--x", "--ram", "8"])(["--api-key", "--x", "--ram", "8"])
-      and (lambda b: od.take_choice_key(b) == "z" and b == ["--api-key", "--mtp", "--"])(["--api-key", "--mtp", "--", "--api-key", "z"]))
+      and (lambda b: od.take_choice_key(b) == "z" and b == ["--api-key", "--mtp"])(["--api-key", "--mtp", "--", "--api-key", "z"]))
 od.on_demand([choice["model"], "--ram", "8", "--status", "--", "--api-key", "--x"])
 dump = json.load(open(DUMP)); saved = open(od.CHOICE_FILE).read()
 check("F1: through on_demand(): the key after -- is not on the launcher's argv or in on-demand.json", "--x" not in " ".join(dump["argv"]) and "--x" not in saved and dump["key"] == "--x", (dump, saved))
@@ -488,6 +488,47 @@ _loaded = od.load_choice()
 check("F4: loading an old choice moves its key out of on-demand.json into the 0600 key file", "old-key-9" not in open(od.CHOICE_FILE).read() and "old-key-9" not in " ".join(_loaded["args"]) and od.custom_key() == "old-key-9", open(od.CHOICE_FILE).read())
 _bk = od.Backend({"model": choice["model"], "args": ["--ram", "8", "--ct", "32768"], "env": {}})
 check("F3: Backend of a choice with a shortened --ct reads the context as --ctx", _bk.ctx == 32768, _bk.ctx)
+# TOOLS-1900 critic c147c111: N2 (--add with a key is refused), N1/N7 (an added model's key leaves the file), N3 (an existing different key file: one line and a warning, never silent),
+# N7 (a second load changes nothing), N9 (files that cannot be written: one line, the key stays)
+_refused_add = ""
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--api-key", "XK-add"])
+except SystemExit as e:
+    _refused_add = str(e)
+check("N2: --add with --api-key is refused with a plain message (the key used to be dropped silently)", "cannot be given with --add" in _refused_add and "XK-add" not in _refused_add, _refused_add)
+od.save_custom_key("K-existing")
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-new"], "env": {}, "port": 8123, "idle": 15,
+                "extra": [{"model": other["model"], "args": ["--ram", "9", "--api", "XK-dead"], "env": {}}]})
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _l = od.load_choice()
+_raw = open(od.CHOICE_FILE).read()
+check("N3: an existing different key file is replaced with a warning, one line, no key value printed",
+      od.custom_key() == "K-new" and "WARNING" in _buf.getvalue() and "K-new" not in _buf.getvalue() and "K-existing" not in _buf.getvalue(), _buf.getvalue())
+check("N1/N7: an added model's key is dropped from the file and the load says so; the other options are kept",
+      "XK-dead" not in _raw and "K-new" not in _raw and "removed the API key of an added model" in _buf.getvalue() and _l["extra"][0]["args"] == ["--ram", "9"], (_raw, _buf.getvalue()))
+_mt = os.stat(od.CHOICE_FILE).st_mtime_ns
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.load_choice()
+check("N7: a second load changes nothing and says nothing", _buf.getvalue() == "" and os.stat(od.CHOICE_FILE).st_mtime_ns == _mt, _buf.getvalue())
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-stuck"], "env": {}, "port": 8123, "idle": 15})
+_real_save = od.save_custom_key
+def _no_write(k):
+    raise OSError("read-only")
+od.save_custom_key = _no_write
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        _l = od.load_choice()
+finally:
+    od.save_custom_key = _real_save
+check("N9: when the key file cannot be written one line says so, the key stays in on-demand.json, and the load still works",
+      "could not move the API key" in _buf.getvalue() and "K-stuck" not in _buf.getvalue() and "K-stuck" in open(od.CHOICE_FILE).read() and _l["model"] == choice["model"], _buf.getvalue())
+_a = ["--ram", "8", "--", "--api-key", "T1"]
+od.take_choice_key(_a)
+check("N12: the key was all that followed the --, so no bare -- is left", _a == ["--ram", "8"], _a)
+check("N13: --status hides no launcher-side next option as a key", od.masked_args(["--api-key", "--mtp"]) == ["--api-key", "--mtp"] and od.masked_args(["--api-key", "k", "--", "--api-key", "--x"]) == ["--api-key", "(hidden)", "--", "--api-key", "(hidden)"], od.masked_args(["--api-key", "--mtp"]))
 # TOOLS-1900 F9: the launcher's real parser refuses `--api-key --mtp` (a known option is no value)
 _refused = False
 try:

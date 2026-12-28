@@ -537,7 +537,7 @@ def port_arg(s):
 def take_api_key_from_args(extra, launcher_words=False):
     """Remove every user-given `--api-key KEY` / `--api-key=KEY` from llama-server's arguments (it would show in the process list) and return the LAST KEY (the launcher
     uses the last one), else None. A shortened flag (--api) must be expanded by the caller first.
-    extra = the words after `--` (llama-server's own parser: it always takes the next word as the key, so so do we). launcher_words=True is for words the LAUNCHER reads
+    extra = the words after `--` (llama-server's own parser: it always takes the next word as the key, and so do we). launcher_words=True is for words the LAUNCHER reads
     (argparse): a next word that starts with -- is the next option, not a key (N1), so both stay for the launcher's dry run to refuse; a single-dash word (-x) is still taken
     as the key here, where argparse would refuse it (harmless: nothing is left on the command line)."""
     key = None
