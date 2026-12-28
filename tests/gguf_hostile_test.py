@@ -4,7 +4,7 @@ point past the file, nested arrays and odd alignments without allocating a model
 a profile file name. No model needed: the files are a few hundred bytes (one is made sparse to look large).
   python3 tests/gguf_hostile_test.py"""
 import os, resource, struct, subprocess, sys, tempfile
-import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
+from gguf_build import BIG as big, gguf, hostile, kv_str, kv_u32, s, write as _write      # the shared GGUF builders and this test's corpus
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "planner"))
@@ -19,34 +19,15 @@ def check(ok, what):
         fails.append(what)
 
 
-def s(x):
-    b = x.encode()
-    return struct.pack("<Q", len(b)) + b
-
-
-def kv_str(k, v):
-    return s(k) + struct.pack("<I", 8) + s(v)
-
-
-def kv_u32(k, v):
-    return s(k) + struct.pack("<I", 4) + struct.pack("<I", v)
-
-
-def gguf(kvs, n_tensors=0, tensors=b"", pad=0):
-    h = b"GGUF" + struct.pack("<IQQ", 3, n_tensors, len(kvs)) + b"".join(kvs) + tensors
-    return h + b"\0" * pad
-
-
 tmp = tempfile.mkdtemp(prefix="gguf-hostile-")
+CORPUS = hostile()
 
 
-def write(name, data, sparse_to=0):
-    p = os.path.join(tmp, name)
-    with open(p, "wb") as f:
-        f.write(data)
-        if sparse_to:
-            sparsefile.truncate(f, sparse_to)       # looks like a big model file, takes no disk space
-    return p
+def write(name, data=None, sparse_to=0):
+    """Writes tmp/name: the corpus entry of that name when data is not given."""
+    if data is None:
+        data, sparse_to = CORPUS[name]
+    return _write(tmp, name, data, sparse_to)
 
 
 def refused(fn, path):
@@ -61,40 +42,34 @@ def refused(fn, path):
 
 
 rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-big = 8 << 30   # 8 GiB sparse: an unbounded read of "the rest of the file" would need that much RAM
 
 # a key length of almost the whole (sparse) file
-p = write("bigstr.gguf", b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", big - 64), big)
+p = write("bigstr.gguf")
 check(refused(gguf_plan.read_tensors, p) and refused(gguf_plan.model_key, p),
       "a string length near the file size is refused (read_tensors, model_key)")
 
 # a uint8 array as long as the file, then a string array as long as the file
-arr = s("x.arr") + struct.pack("<I", 9) + struct.pack("<IQ", 0, big + 100)
-p = write("bigarr.gguf", gguf([arr]), big)
+p = write("bigarr.gguf")
 check(refused(gguf_plan.read_tensors, p), "a byte array that runs past the end of the file is refused")
-arr = s("x.arr") + struct.pack("<I", 9) + struct.pack("<IQ", 0, big - 200)
-p = write("inarr.gguf", gguf([arr]), big)
+p = write("inarr.gguf")
 check(gguf_plan.read_tensors(p) == [], "a byte array as long as the file (valid) is skipped, not read")
-arr = s("x.arr") + struct.pack("<I", 9) + struct.pack("<IQ", 8, 1 << 60)
-p = write("strarr.gguf", gguf([arr]))
+p = write("strarr.gguf")
 check(refused(gguf_plan.read_tensors, p), "a string array with 2^60 entries is refused at once")
 rss1 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 check(rss1 - rss0 < 200 * 1024, f"no big allocation while refusing them (max RSS grew {(rss1 - rss0) // 1024} MB)")
 
 # arrays of arrays: no writer makes them, the old reader recursed as deep as the file said
-nested = s("x.nest") + struct.pack("<I", 9) + b"".join(struct.pack("<IQ", 9, 1) for _ in range(5000)) + struct.pack("<IQ", 4, 0)
-p = write("nested.gguf", gguf([nested]))
+p = write("nested.gguf")
 check(refused(gguf_plan.read_tensors, p), "nested arrays are refused (no RecursionError)")
 
 # alignment 0 divided by zero
-p = write("align0.gguf", gguf([kv_u32("general.alignment", 0)]))
+p = write("align0.gguf")
 check(refused(gguf_plan.read_tensors, p), "general.alignment = 0 is refused")
-p = write("align3.gguf", gguf([kv_u32("general.alignment", 3)]))
+p = write("align3.gguf")
 check(refused(gguf_plan.read_tensors, p), "a non-power-of-two alignment is refused")
 
 # too many tensor dimensions
-t = s("blk.0.ffn_up_exps.weight") + struct.pack("<I", 1 << 30)
-p = write("dims.gguf", gguf([], 1, t))
+p = write("dims.gguf")
 check(refused(gguf_plan.read_tensors, p), "a tensor with 2^30 dimensions is refused")
 
 # the architecture becomes part of a profile file name

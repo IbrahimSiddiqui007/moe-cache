@@ -8,7 +8,10 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
    python3 tests/launch_plan_contract_test.py                 check
    python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
    python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a drift NOTE otherwise)
-   python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness"""
+   python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness,
+                                                              and DIR/_manifest.json with the run counts
+   python3 tests/launch_plan_contract_test.py --emit-gguf DIR also write the GGUF reader fixtures and DIR/oracle.json (what planner/gguf_plan.py's reader gives
+                                                              on each) for the Rust reader's parity test; the fixtures are checked on every run either way"""
 import io, json, os, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,8 +21,11 @@ SCHEMA = os.path.join(CONTRACT, "launch_plan.v1.schema.json")
 _argv, sys.argv = sys.argv, sys.argv[:1]          # launch_plan_test reads sys.argv at import time only in main(); keep ours apart anyway
 import launch_plan_test as lp                     # noqa: E402
 from twin35b import make_twin                     # noqa: E402
+import gguf_build                                 # noqa: E402
 sys.argv = _argv
 mc = lp.mc
+sys.path.insert(0, os.path.join(HERE, "planner"))
+import gguf_plan                                  # noqa: E402
 
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
@@ -180,10 +186,48 @@ def mask_test(plans_by_key, schema):
     return bad
 
 
+def reader_check(out_dir, models):
+    """The GGUF reader fixtures (tests/gguf_build.py) through planner/gguf_plan.py's reader, on every run: each function may raise only its allowed classes,
+    the named fixtures give their fixed outcome, and the synthetic and twin headers read clean. With out_dir (--emit-gguf) the fixtures and the oracle are kept
+    there for the Rust reader's parity test. -> number of failures."""
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        d = out_dir or tmp
+        os.makedirs(d, exist_ok=True)
+        entries = []
+        for name, data, sparse in gguf_build.fixtures():
+            if data is not None:
+                gguf_build.write(d, name, data, sparse)
+            entries.append((name, data is not None))
+        for mk, model in models.items():            # the two golden headers, made again in d so the oracle reads them from there
+            name = os.path.basename(model)
+            (lp.make_synthetic_model if mk == "synth" else make_twin)(os.path.join(d, name))
+            entries.append((name, True))
+        oracle = []
+        for name, exists in entries:
+            res = gguf_build.oracle(gguf_plan, d, name)
+            for fn, r in res.items():
+                if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
+                    bad += 1
+                    print("  FAIL reader", name, fn, "raised", r["err"], r["msg"][:120])
+            want = gguf_build.EXPECT.get(name, "ok" if name in (os.path.basename(m) for m in models.values()) else None)
+            got = "ok" if "ok" in res["read_tensors"] else res["read_tensors"]["err"]
+            if want is not None and got != want:
+                bad += 1
+                print("  FAIL reader", name, "read_tensors gave", got, "not", want)
+            oracle.append({"file": name, "exists": exists, "size": os.path.getsize(os.path.join(d, name)) if exists else None, **res})
+        if out_dir:
+            with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
+                json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": oracle}, f, indent=0, ensure_ascii=True)
+        print(f"  reader fixtures: {len(entries)} files through gguf_plan's reader, {bad} problem(s)" + (f"; written to {out_dir}" if out_dir else ""))
+    return bad
+
+
 def main():
     write_facts = "--write-facts" in sys.argv
     write_env = "--write-env" in sys.argv
     emit = sys.argv[sys.argv.index("--emit") + 1] if "--emit" in sys.argv else None
+    emit_gguf = sys.argv[sys.argv.index("--emit-gguf") + 1] if "--emit-gguf" in sys.argv else None
     schema = json.load(open(SCHEMA))
     lp.io = _TeeIO()              # record the interleaved stream of every case (F5b); run_case's own buffers keep working
     bad = 0
@@ -286,6 +330,10 @@ def main():
             bad += 1
             print("  FAIL sample", f, "is not the current plan of", k, "(copy it again from an --emit bundle)")
     bad += mask_test(plans_by_key, schema)
+    bad += reader_check(emit_gguf, models)
+    if emit:
+        with open(os.path.join(emit, "_manifest.json"), "w") as f:            # the Rust side reads the counts here, not from a number in its source
+            json.dump({"contract": 1, "runs": n, "plans": plans, "refusals": refusals}, f, indent=1)
     print(f"{n - bad} of {n} runs keep contract v1 ({plans} plans, {refusals} refusals, {tied} dry runs equal to the golden files); facts files {'written' if write_facts else 'checked'}")
     return 1 if bad else 0
 
