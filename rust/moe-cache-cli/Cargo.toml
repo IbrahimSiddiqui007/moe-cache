@@ -1,7 +1,7 @@
 # moe-cache CLI in Rust (LAUNCHER-1747, Track A). A.1: the launch-plan contract types and a scaffold binary; the Python launcher stays the source of truth.
 [workspace]
 resolver = "3"
-members = ["crates/mc-contract", "crates/moe-cache"]
+members = ["crates/mc-contract", "crates/mc-gguf", "crates/moe-cache"]
 
 [workspace.package]
 edition = "2024"
