@@ -20,7 +20,7 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 
 **Measured:** not yet. Kill test first: cache at its fair size vs the same plus the lent bytes, decode only, on the PC; under 3 % of the whole conversation = parks. `--exact`: the switch is off in the build and the launcher does not set it (the launcher's own `--gpu-cache` is off under `--exact` unless you ask for both: `default_gpu_cache_stage` in `bin/mcinc_stages3.py`, and the out-of-memory message in `bin/mcinc_warm.py` that names "--gpu-cache with --exact"); a later launcher change that turns the switch on keeps it off under `--exact`.
 
-## 0120-moe-cache-warm-profile (CACHE-1836 U3a; acts only when LLAMA_MOE_CACHE_WARM_PROFILE is set)
+## 0120-moe-cache-warm-profile (warm the GPU expert cache from a usage profile; acts only when LLAMA_MOE_CACHE_WARM_PROFILE is set)
 
 **What:** at start, upstream's GPU expert cache (`--moe-cache-mib`) fills every slot with whole layers, front to back (`warmup`, `src/llama-moe-cache.cpp`), so the first decode tokens miss on the experts the model really uses. With `LLAMA_MOE_CACHE_WARM_PROFILE=<file>` each cache group is filled with the experts that the usage profile counts most often among that group's layers (ties front to back, so a profile that covers fewer experts than slots still fills every slot); they enter the LRU least used first, so the most used are evicted last. The file is a moe-cache usage profile (`XUSE`: int32 layers, int32 experts, float counts per layer and expert, layer = the `blk.N` of the tensor names, as `profiles/*.usage` and the plugin's saved profiles; the optional trailer is ignored). A file that does not load, or a group whose expert count or layers it does not cover, is logged and that group is filled front to back. One log line per group says how much of the profile's use the filled experts hold.
 
@@ -28,7 +28,7 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 
 **Limits:** the profile is not checked against the model (the file's optional fingerprint is ignored): a profile of another model with the same expert count fills the cache with the wrong experts, a slower start only, never wrong output; the launcher must pass only the profile whose fingerprint matches. A file shorter than its header says is refused before anything is allocated. A group that lives in a lent compute buffer (borrow, see 0116) is not warmed at all, as upstream (its banks exist only in small-ubatch graphs), so the profile does not apply to it. Looped (repeated) layers use the counts of their physical layer. Per-expert uploads replace one upload per layer, so start-up can be slower: the first measurement records the `populated ... in X s` line.
 
-**Measured:** not yet. Ceiling (CACHE-1836): first-turn decode with a cold vs a profile-warmed cache on the PC; under 3 % of the whole conversation = parks. The launcher does not set the variable yet (U3 launcher part: pass the starter profile that fits the model).
+**Measured:** not yet. Ceiling test: first-turn decode with a cold vs a profile-warmed cache on the PC; under 3 % of the whole conversation = parks. The launcher does not set the variable yet (planned: pass the starter profile that fits the model).
 
 ## Rules
 
