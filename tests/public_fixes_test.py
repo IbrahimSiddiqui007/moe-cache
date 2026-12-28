@@ -14,6 +14,7 @@ sys.path[:0] = [os.path.join(HERE, "tests"), os.path.join(HERE, "planner"), os.p
 import sparsefile                      # noqa: E402
 import launch_plan_test as lp          # noqa: E402
 import moe_cache as mc                 # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 import launcher_src as _LS             # noqa: E402  (CLEANUP-1709: a split module's text with its include files)
 import moe_cache_pick as pk            # noqa: E402
 import moe_cache_ui as ui              # noqa: E402
