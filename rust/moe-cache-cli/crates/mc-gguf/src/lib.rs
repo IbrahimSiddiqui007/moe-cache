@@ -8,7 +8,13 @@
 //! - counts from the header are never used to allocate, and all arithmetic on them is done in u128 (Python's ints do not overflow);
 //! - a short read is a `struct.error` (class "error"), rewrapped as "truncated header" exactly where Python rewraps it.
 //!
-//! Not here yet (later slices): the per-process memo and the disk cache of `read_tensors`, the value readers (`read_meta` and the rest),
+//! Also the header value readers (`read_meta`, `sampling_meta`, `head_shape`, `ngram_header_facts`, `mtp_has_indexer`, `model_shape`, `kv_is_mla`), with
+//! Python's values (int, float, bool, str, list) as `Meta`, its truthiness, and its `str()` of the architecture where a key is built from it.
+//!
+//! Known differences, owed (no fixture or real header reaches them): Python's str() of a float or list architecture, Unicode digits in int(),
+//! and the float overflow inside _mla_kv_bytes for a nextn_predict_layers near 1e308.
+//!
+//! Not here yet (later slices): the per-process memo and the disk cache of `read_tensors` and the readers built on it,
 //! Windows' case-insensitive glob in `shards`, Unicode digits and a trailing newline in the `shards` pattern.
 
 use std::fs::File;
@@ -28,6 +34,8 @@ pub enum Error {
     NotFound(String),
     /// any other OSError
     Os(String),
+    /// IndexError: `shards(path)[0]` when the split-name glob finds no part
+    Index(String),
 }
 
 impl Error {
@@ -38,13 +46,14 @@ impl Error {
             Error::Struct(_) => "error",
             Error::NotFound(_) => "FileNotFoundError",
             Error::Os(_) => "OSError",
+            Error::Index(_) => "IndexError",
         }
     }
 
     /// The message, as Python's str(exception).
     pub fn msg(&self) -> &str {
         match self {
-            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) => m,
+            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) | Error::Index(m) => m,
         }
     }
 }
@@ -432,6 +441,275 @@ pub fn shards(path: &str) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// A header value as Python's read_meta gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Meta {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    List(Vec<Meta>),
+}
+
+/// One scalar of type t (struct.unpack(_FMT[t], ...)); t must be a scalar type.
+fn scalar(f: &mut Rd, t: u32) -> Result<Meta> {
+    Ok(match t {
+        0 => Meta::Int(f.arr::<1>()?[0] as i128),
+        1 => Meta::Int(i8::from_le_bytes(f.arr::<1>()?) as i128),
+        2 => Meta::Int(u16::from_le_bytes(f.arr::<2>()?) as i128),
+        3 => Meta::Int(i16::from_le_bytes(f.arr::<2>()?) as i128),
+        4 => Meta::Int(u32::from_le_bytes(f.arr::<4>()?) as i128),
+        5 => Meta::Int(i32::from_le_bytes(f.arr::<4>()?) as i128),
+        6 => Meta::Float(f32::from_le_bytes(f.arr::<4>()?) as f64),
+        7 => Meta::Bool(f.arr::<1>()?[0] != 0),
+        10 => Meta::Int(u64::from_le_bytes(f.arr::<8>()?) as i128),
+        11 => Meta::Int(i64::from_le_bytes(f.arr::<8>()?) as i128),
+        12 => Meta::Float(f64::from_le_bytes(f.arr::<8>()?)),
+        _ => return value(format!("unknown GGUF value type {t}")),
+    })
+}
+
+/// A dict assignment: a key seen again keeps its place and takes the new value.
+fn set(m: &mut Vec<(String, Meta)>, k: &str, v: Meta) {
+    match m.iter_mut().find(|e| e.0 == k) {
+        Some(e) => e.1 = v,
+        None => m.push((k.to_string(), v)),
+    }
+}
+
+/// dict.get
+pub fn get<'a>(m: &'a [(String, Meta)], k: &str) -> Option<&'a Meta> {
+    m.iter().find(|e| e.0 == k).map(|e| &e.1)
+}
+
+/// m.get(f"{arch}.{k}") with arch = m.get("general.architecture") put through Python's str().
+fn get_arch<'a>(m: &'a [(String, Meta)], k: &str) -> Option<&'a Meta> {
+    get(m, &format!("{}.{k}", py_str(get(m, "general.architecture"))))
+}
+
+/// Python's str() of a value in an f-string. Floats use Rust's shortest form (Python's differs for exponents, e.g. 1e+16) and lists are not
+/// spelled out: no fixture or real header has a float or list architecture.
+fn py_str(v: Option<&Meta>) -> String {
+    match v {
+        None => "None".to_string(),
+        Some(Meta::Str(s)) => s.clone(),
+        Some(Meta::Int(i)) => i.to_string(),
+        Some(Meta::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
+        Some(Meta::Float(x)) => format!("{x:?}"),
+        Some(Meta::List(_)) => "[...]".to_string(),
+    }
+}
+
+/// Python truthiness (NaN is true, as in Python).
+fn truthy(v: Option<&Meta>) -> bool {
+    match v {
+        None => false,
+        Some(Meta::Int(i)) => *i != 0,
+        Some(Meta::Float(x)) => *x != 0.0,
+        Some(Meta::Bool(b)) => *b,
+        Some(Meta::Str(s)) => !s.is_empty(),
+        Some(Meta::List(l)) => !l.is_empty(),
+    }
+}
+
+/// Whether Python's int(s) accepts s: surrounding whitespace, a sign, ASCII digits with single underscores between them.
+fn py_int_parses(s: &str) -> bool {
+    let t = s.trim();
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+    !t.is_empty() && !t.starts_with('_') && !t.ends_with('_') && !t.contains("__") && t.chars().all(|c| c.is_ascii_digit() || c == '_') && digits <= 4300
+}
+
+/// gguf_plan.read_meta: every key of a scalar or string type, and arrays of a scalar type with at most 4096 entries (longer arrays and arrays of
+/// strings are left out). Its errors are not rewrapped.
+pub fn read_meta(path: &str) -> Result<Vec<(String, Meta)>> {
+    let Some(idx) = kv_index(path)? else {
+        return value("not a GGUF file".to_string());
+    };
+    let mut f = Rd::open(path)?;
+    let mut out: Vec<(String, Meta)> = Vec::new();
+    for (key, t, off) in &idx.entries {
+        f.seek(*off);
+        let v = if calcsize(*t).is_some() {
+            Some(scalar(&mut f, *t)?)
+        } else if *t == 8 {
+            Some(Meta::Str(f.read_str()?))
+        } else if *t == 9 {
+            let it = f.u32()?;
+            let n = f.u64()?;
+            match calcsize(it) {
+                Some(sz) if n <= 4096 => {
+                    if n as u128 * sz as u128 > f.left() as u128 {
+                        return value("GGUF header: array past the end of the file".to_string());
+                    }
+                    let mut l = Vec::new();
+                    for _ in 0..n {
+                        l.push(scalar(&mut f, it)?);
+                    }
+                    Some(Meta::List(l))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(v) = v {
+            set(&mut out, key, v);
+        }
+    }
+    Ok(out)
+}
+
+/// shards(path)[0]
+fn first_shard(path: &str) -> Result<String> {
+    shards(path).into_iter().next().ok_or_else(|| Error::Index("list index out of range".to_string()))
+}
+
+/// gguf_plan.sampling_meta
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SamplingMeta {
+    pub arch: String,
+    pub name: String,
+    pub basename: String,
+    pub file_type: Option<Meta>,
+    pub sampling: Vec<(String, Meta)>,
+}
+
+pub fn sampling_meta(path: &str) -> Result<SamplingMeta> {
+    let mut out = SamplingMeta::default();
+    let first = first_shard(path)?;
+    let Some(idx) = kv_index(&first)? else {
+        return Ok(out);
+    };
+    let mut f = Rd::open(&first)?;
+    for (key, t, off) in &idx.entries {
+        f.seek(*off);
+        if matches!(key.as_str(), "general.architecture" | "general.name" | "general.basename") && *t == 8 {
+            let s = f.read_str()?;
+            match key.as_str() {
+                "general.architecture" => out.arch = s,
+                "general.name" => out.name = s,
+                _ => out.basename = s,
+            }
+        } else if (key == "general.file_type" || key.starts_with("general.sampling.")) && calcsize(*t).is_some() {
+            let v = scalar(&mut f, *t)?;
+            if key == "general.file_type" {
+                out.file_type = Some(v);
+            } else {
+                set(&mut out.sampling, &key["general.sampling.".len()..], v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// gguf_plan.head_shape: each field only when the first file's header has it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HeadShape {
+    pub width: Option<i128>,
+    pub hc: Option<i128>,
+    pub vocab: Option<u64>,
+}
+
+pub fn head_shape(path: &str) -> Result<HeadShape> {
+    let first = first_shard(path)?;
+    let mut out = HeadShape::default();
+    let Some(idx) = kv_index(&first)? else {
+        return Ok(out);
+    };
+    let mut f = Rd::open(&first)?;
+    for (key, t, off) in &idx.entries {
+        let which = if key.ends_with(".embedding_length") { 1 } else if key.ends_with(".hyper_connection.count") { 2 } else { 0 };
+        if which != 0 && matches!(*t, 4 | 5 | 10 | 11) {
+            f.seek(*off);
+            let v = match scalar(&mut f, *t)? {
+                Meta::Int(i) => i,
+                _ => 0,
+            };
+            if which == 1 {
+                out.width = Some(v);
+            } else {
+                out.hc = Some(v);
+            }
+        } else if key == "tokenizer.ggml.tokens" && *t == 9 {
+            f.seek(off + 4);
+            out.vocab = Some(f.u64()?);
+        }
+    }
+    Ok(out)
+}
+
+/// gguf_plan.ngram_header_facts: any error leaves the fields found before it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NgramFacts {
+    pub arch: String,
+    pub vocab: u64,
+    pub recurrent: bool,
+}
+
+pub fn ngram_header_facts(path: &str) -> NgramFacts {
+    let mut out = NgramFacts { arch: String::new(), vocab: 0, recurrent: false };
+    let mut fill = || -> Result<()> {
+        out.arch = sampling_meta(path)?.arch;
+        out.vocab = head_shape(path)?.vocab.unwrap_or(0);
+        if let Some(idx) = kv_index(&first_shard(path)?)? {
+            out.recurrent = idx.entries.iter().any(|(k, _, _)| {
+                k.contains(".ssm.") || k.ends_with(".full_attention_interval") || k.contains(".rwkv") || k.ends_with(".wkv.head_size")
+            });
+        }
+        Ok(())
+    };
+    let _ = fill();
+    out
+}
+
+/// gguf_plan.mtp_has_indexer: False on any error.
+pub fn mtp_has_indexer(path: &str) -> bool {
+    let Ok(first) = first_shard(path) else { return false };
+    let Ok(m) = read_meta(&first) else { return false };
+    truthy(get_arch(&m, "attention.indexer.key_length"))
+}
+
+/// gguf_plan.model_shape: [arch, block_count, embedding_length, expert_count, expert_used_count], None on any error.
+pub fn model_shape(path: &str) -> Option<Vec<Option<Meta>>> {
+    let first = first_shard(path).ok()?;
+    let m = read_meta(&first).ok()?;
+    let mut out = vec![get(&m, "general.architecture").cloned()];
+    for k in ["block_count", "embedding_length", "expert_count", "expert_used_count"] {
+        out.push(get_arch(&m, k).cloned());
+    }
+    Some(out)
+}
+
+/// gguf_plan.kv_is_mla: whether _mla_kv_bytes(g, block_count, 1) returns a number, False on any error. Only its type rules decide that:
+/// latent size, rope size and block count positive ints (a bool counts, as isinstance(True, int)); int() of nextn_predict_layers must not raise;
+/// a string or list indexer key length makes the arithmetic raise.
+pub fn kv_is_mla(path: &str) -> bool {
+    let Ok(first) = first_shard(path) else { return false };
+    let Ok(m) = read_meta(&first) else { return false };
+    let pos_int = |v: Option<&Meta>| match v {
+        Some(Meta::Int(i)) => *i > 0,
+        Some(Meta::Bool(b)) => *b,
+        _ => false,
+    };
+    if !(pos_int(get_arch(&m, "attention.kv_lora_rank")) && pos_int(get_arch(&m, "rope.dimension_count")) && pos_int(get_arch(&m, "block_count"))) {
+        return false;
+    }
+    let nextn = get_arch(&m, "nextn_predict_layers");
+    let nextn_ok = match nextn {
+        v if !truthy(v) => true,
+        Some(Meta::Int(_)) | Some(Meta::Bool(_)) => true,
+        Some(Meta::Float(x)) => x.is_finite(),
+        Some(Meta::Str(s)) => py_int_parses(s),
+        _ => false,
+    };
+    if !nextn_ok {
+        return false;
+    }
+    let kl = get_arch(&m, "attention.indexer.key_length");
+    !(truthy(kl) && matches!(kl, Some(Meta::Str(_)) | Some(Meta::List(_))))
 }
 
 #[cfg(test)]

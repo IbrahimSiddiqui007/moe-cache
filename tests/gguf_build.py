@@ -162,6 +162,9 @@ def fixtures():
     add("values_no_arch.gguf", gguf([kv_u32("None.block_count", 3), kv_u32("None.attention.indexer.key_length", 9)]))
     add("values_arrays.gguf", gguf([kv_arr("a.4096", 4, list(range(4096))), kv_arr("a.4097", 4, list(range(4097))), kv_arr("a.bool", 7, [True, False]),
                                     kv_arr("a.f32", 6, [0.1, -0.0, float("inf")]), kv(("x.nan"), 6, float("nan")), kv_arr("a.str", 8, ["s"])]))
+    add("values_bool_arch.gguf", gguf([kv("general.architecture", 7, True), kv_u32("True.block_count", 3), kv_u32("True.attention.indexer.key_length", 2)]))
+    add("zz-00001-of-00003.gguf", gguf([]))
+    add("zz-00001-of-00002.gguf", None)          # a split name with no part on disk: shards() gives [] and shards(path)[0] an IndexError
     add("values_dup_keys.gguf", gguf([kv_u32("k", 1), kv_str("k", "two"), kv("general.sampling.temp", 7, True)]))
     for name, (data, sparse) in hostile().items():
         add("hostile_" + name, data, sparse)
@@ -211,7 +214,7 @@ def enc(v):
     """A header value as JSON both sides read the same way: a float as {"f": its IEEE-754 double bits in hex} (json.dumps would write NaN, and a decimal
     float can round on parse), tuples as lists; ints, bools, strings and None as they are."""
     if isinstance(v, float):
-        return {"f": struct.pack(">d", v).hex()}
+        return {"f": "nan" if v != v else struct.pack(">d", v).hex()}       # NaN payloads differ by interpreter version: any NaN is "nan"
     if isinstance(v, dict):
         return {k: enc(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
