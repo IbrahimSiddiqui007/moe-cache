@@ -393,6 +393,24 @@ finally:
 _e = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
 check("on-demand saves a relative --llama-server as the absolute path, using the last of two flags (the first one need not exist)",
       _e["args"] == ["--ram", "9", "--llama-server", "no-such-first", "--llama-server", os.path.join(TMP, "fake-ls-rel")], _e["args"])
+# TOOLS-1875 L1: the launcher's parser reads --llama / --llama-s as --llama-server, so on-demand must resolve it the same way (it checked the default server and saved the relative path)
+os.chdir(TMP)
+try:
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama", "fake-ls-rel"])
+    _e2 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    od.on_demand([other["model"], "--ram", "9", "--add", "--llama-s=fake-ls-rel"])
+    _e3 = [e for e in od.load_choice()["extra"] if e["model"] == other["model"]][0]
+    _l1_miss = ""
+    try:
+        od.on_demand([other["model"], "--ram", "9", "--add", "--ll", "no-such-abbrev"])
+    except SystemExit as e:
+        _l1_miss = str(e)
+finally:
+    os.chdir(_old_cwd)
+check("on-demand resolves a shortened --llama flag: saved as the absolute path (the check runs on that program, not the default)",
+      _e2["args"] == ["--ram", "9", "--llama", os.path.join(TMP, "fake-ls-rel")]
+      and _e3["args"] == ["--ram", "9", "--llama-s=" + os.path.join(TMP, "fake-ls-rel")], (_e2, _e3))
+check("a shortened --llama naming a missing program is refused as llama-server not found", "llama-server not found: no-such-abbrev" in _l1_miss, _l1_miss)
 check("--remove forgets an added model", od.on_demand(["--remove", "Other-Coder"]) == 0 and od.load_choice()["extra"] == [], od.load_choice())
 # AUD-029: a user --api-key is not written to on-demand.json (0600, folder 0700), not put on the launcher's argv, and still the listener's key
 DUMP = os.path.join(TMP, "plan_dump.json")

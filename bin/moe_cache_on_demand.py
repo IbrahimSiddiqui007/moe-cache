@@ -42,27 +42,38 @@ exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_proxy.py"), "mcmod_on_dema
 exec(_code_of(os.path.join(_INC_DIR, "mcmod_on_demand_serve.py"), "mcmod_on_demand_serve"), globals())
 
 
+def _llama_server_flag(x):
+    """The launcher's parser reads a shortened flag (--llama, --llama-s) as --llama-server; every option starting --ll is that one, so a prefix of at least --ll counts (L1)."""
+    name = x.split("=", 1)[0]
+    return len(name) >= 4 and "--llama-server".startswith(name) and name.startswith("--ll")
+
+
 def last_llama_server_arg(args):
-    """The value of the last --llama-server (either spelling) in args, or None: the launcher uses the last one."""
+    """The value of the last --llama-server (either spelling, or a shortened flag the launcher accepts) in args, or None: the launcher uses the last one."""
     v = None
     for i, x in enumerate(args):
-        if x == "--llama-server" and i + 1 < len(args):
-            v = args[i + 1]
-        elif x.startswith("--llama-server="):
-            v = x.split("=", 1)[1]
+        if x == "--":
+            break
+        if _llama_server_flag(x):
+            if "=" in x:
+                v = x.split("=", 1)[1]
+            elif i + 1 < len(args):
+                v = args[i + 1]
     return v
 
 
 def absolute_llama_server(args, found):
-    """args with the LAST --llama-server (either spelling) given as the absolute path of the program found, so what is saved works from any folder; earlier ones are left as typed (the launcher ignores them)."""
+    """args with the LAST --llama-server (either spelling, shortened flags too) given as the absolute path of the program found, so what is saved works from any folder; earlier ones are left as typed (the launcher ignores them)."""
     out = list(args)
-    for i in range(len(out) - 1, -1, -1):
-        if out[i] == "--llama-server" and i + 1 < len(out):
-            out[i + 1] = os.path.abspath(found)
-            break
-        if out[i].startswith("--llama-server="):
-            out[i] = "--llama-server=" + os.path.abspath(found)
-            break
+    stop = out.index("--") if "--" in out else len(out)
+    for i in range(stop - 1, -1, -1):
+        if _llama_server_flag(out[i]):
+            if "=" in out[i]:
+                out[i] = out[i].split("=", 1)[0] + "=" + os.path.abspath(found)
+                break
+            if i + 1 < len(out):
+                out[i + 1] = os.path.abspath(found)
+                break
     return out
 
 
@@ -155,7 +166,7 @@ def on_demand(argv):
         if not found:
             raise SystemExit(f"llama-server not found: {ls} (looked: {mc.ls_looked()}). Pass --llama-server PATH (after the model)" +
                              (r' or set it once: setx LLAMA_SERVER "C:\path\to\llama-server.exe" and open a new window' if mc.WINDOWS else " or set LLAMA_SERVER"))
-        if "--llama-server" not in " ".join(args):
+        if last_llama_server_arg(args) is None:
             env["LLAMA_SERVER"] = os.path.abspath(found)
         else:
             args = absolute_llama_server(args, found)       # the login autostart has another working folder: a relative path typed here would not be found there
