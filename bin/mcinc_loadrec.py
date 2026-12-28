@@ -2,6 +2,9 @@
 _LOAD_RECORDER = [None]         # planner map fix 1: a function cmd -> planner/load_record.Recorder (or None) for the launch running now; set by run_launch_plan
 
 
+from moe_cache_cwdguard import cwd_backend_libs, refuse_cwd_backends, tool_dir, probe_prog  # noqa: E402  (bin/: the current-folder guard for llama.cpp children, critic N1)
+
+
 def user_set_log_verbosity(cmd, env):
     """The user chose llama-server's log level (flag after -- or LLAMA_ARG_LOG_VERBOSITY): the launcher then neither raises it nor hides lines."""
     return any(x in ("-lv", "--verbosity", "--log-verbosity", "-v", "--verbose", "--log-verbose") or x.startswith(("--verbosity=", "--log-verbosity="))
@@ -586,6 +589,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 rec.ctx["free_before_raw"] = rec.ctx["read_free_mib"]()      # LAUNCHER-1690 critic O4: the free figure read just before the server starts
             except Exception:
                 pass
+        refuse_cwd_backends(cmd[0])
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:

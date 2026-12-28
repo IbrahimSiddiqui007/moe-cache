@@ -67,6 +67,7 @@ jobs:
           if grep -v -i -E "KERNEL32|api-ms-win-crt|msvcrt|ggml-base.dll|ggml.dll|USER32|ADVAPI32" build/win/imports_dlls.txt; then
             echo "FAIL: the DLL imports a DLL that is not a system or ggml DLL"; exit 1; fi
           $MINGW_CXX -std=c++17 -O2 -Isrc tests/platform_test.cpp -o build/win/platform_test.exe -static
+          $MINGW_CXX -std=c++17 -O2 -Wall -Isrc -fsyntax-only tests/kernel_variants.cpp      # Codex review cfc5c2fa #4 (critic F5): the Windows branch of the k512 harness (private folder, exclusive copy) is compiled; it is run on Linux by identity.yml
           $MINGW_CXX -std=c++17 -O2 -Isrc tests/open_hint_test.cpp -o build/win/open_hint_test.exe -static      # WINDOWS-672: the file-open hint flags, natively
           $MINGW_CXX -std=c++17 -O2 -Wall -Werror -Wno-unused-function -DMOE_CACHE_TEST_INPAGE_ERROR -Isrc tests/file_view_load_test.cpp -o build/win/file_view_load_test.exe -static      # CACHE-685: an in-page read error under the view is a false return, not a crash
           $MINGW_CXX -std=c++17 -O2 -Wall -Werror -Isrc tests/win_read_bench.cpp -o build/win/win_read_bench.exe -static

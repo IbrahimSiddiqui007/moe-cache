@@ -668,6 +668,19 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         else:
             say("moe-cache: idle slots: a conversation too big for --cache-ram stays in the KV cache while another request runs, and is cleared only when the cells are needed "
                 "(patch 0111, default on; LLAMA_IDLE_KEEP_UNCACHED=0 or --exact clears it as llama.cpp does)")
+    # SERVER-1743 (patch 0119, on in the kit's llama.cpp): context checkpoints also at tool turns, so an agent history sent in one request (a resumed session, a new
+    # server) is not read again from the start after an edit back. Rule 6: one start line, its own off switch (LLAMA_CKPT_TOOL_TURNS=0), and --exact sets it to 0
+    # unless you set it yourself. Only where the server carries patch 0119; an official llama.cpp ignores the variable.
+    if _pm and "0119" in _pm.group(1).split(","):
+        _ct_user = os.environ.get("LLAMA_CKPT_TOOL_TURNS")
+        if _ct_user is not None:
+            say(f"moe-cache: checkpoints at tool turns: your LLAMA_CKPT_TOOL_TURNS={_ct_user!r} is kept (0 = llama.cpp's own: checkpoints only where a user message starts)")
+        elif getattr(a, "exact", False):
+            env.append(("LLAMA_CKPT_TOOL_TURNS", "0"))
+            say("moe-cache: --exact: checkpoints as in llama.cpp (LLAMA_CKPT_TOOL_TURNS=0): only where a user message starts")
+        else:
+            say("moe-cache: checkpoints at tool turns: an agent conversation sent in one request (a resumed session, a new server) keeps checkpoints between its tool "
+                "results, so an edit back is not read again from the start (patch 0119, default on; LLAMA_CKPT_TOOL_TURNS=0 or --exact turns it off)")
     # LAUNCHER-1396 (owner 2026-12-06, "Preload in background"): patch 0097 leaves the model file cold, so the plugin's warm start read about 12.6 GiB from disk inside turn 1
     # (35B at 128k, Windows: prompt -12 %). The plugin now asks the system to read exactly the warm start's file ranges in the background while llama.cpp loads
     # (MOE_CACHE_PREFETCH_EXPERTS; default on Windows, off on Linux, where llama.cpp keeps its own read-ahead; needs a plugin newer than v0.3.9.2, an older one ignores it).

@@ -114,7 +114,7 @@ def ls_version_text(ls):
         except (OSError, ValueError, AttributeError):
             pass
     try:
-        r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        r = subprocess.run([probe_prog(ls), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, cwd=tool_dir(ls))
         text = (r.stdout or "") + (r.stderr or "")
     except Exception:
         return ""
@@ -479,7 +479,7 @@ def ls_help(ls, run=None):
         hit = data.get(fp[0][0])
         if isinstance(hit, dict) and hit.get("fp") == fp and help_cacheable(hit.get("help")):
             return hit["help"]
-    res = (run or subprocess.run)([ls, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    res = (run or subprocess.run)([probe_prog(ls), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=tool_dir(ls))
     text = res.stdout
     ok = getattr(res, "returncode", 0) in (0, None)      # critic 0c0c8e32: a failed run (crash, missing library) may print part of the help: used now, never remembered
     if fp and ok and can_use_disk and help_cacheable(text):

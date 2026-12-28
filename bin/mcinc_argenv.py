@@ -824,6 +824,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
     if sys.platform.startswith("linux"):
         kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
+        refuse_cwd_backends(cmd[0])
         p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)
     except OSError as e:
