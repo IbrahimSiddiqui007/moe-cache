@@ -497,8 +497,10 @@ class Backend:
         env = dict(os.environ)
         env.update(self.c.get("env") or {})
         env["LLAMA_API_KEY"] = self.key          # the same key the listener checks
-        if self.hf_token and not env.get("HF_TOKEN"):
-            env["HF_TOKEN"] = self.hf_token      # TOOLS-1901: the model server reads it from here
+        if self.hf_token:                        # TOOLS-1901: the model server reads it from HF_TOKEN. The token the user gave wins, as in the dry run of the command
+            if env.get("HF_TOKEN") and env["HF_TOKEN"] != self.hf_token:
+                self.log("the Hugging Face token given with --hf-token replaces a different HF_TOKEN from the environment")
+            env["HF_TOKEN"] = self.hf_token
         kw = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "env": env, "stdin": subprocess.DEVNULL}
         if sys.platform.startswith("linux"):
             kw["preexec_fn"] = mc._die_with_parent_linux

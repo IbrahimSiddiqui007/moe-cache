@@ -909,6 +909,33 @@ r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choic
 check("--forget-key: removes the custom key file AND the Hugging Face token file, and keeps the saved idle time (7)",
       r.returncode == 0 and not os.path.exists(od.CUSTOM_KEY_FILE) and not os.path.exists(od.HF_TOKEN_FILE) and (od.load_choice() or {}).get("idle") == 7,
       (r.returncode, r.stderr[-200:], os.path.exists(od.CUSTOM_KEY_FILE), os.path.exists(od.HF_TOKEN_FILE), od.load_choice()))
+# critic a7597301 F1: the token the user gave wins over an HF_TOKEN already in the environment, with one line that names no value
+od.save_hf_token("b-given-token")
+_seen_env, _lines = [], []
+_real_popen, _real_hf = od.subprocess.Popen, os.environ.get("HF_TOKEN")
+def _grab(cmd, **kw):
+    _seen_env.append(kw["env"].get("HF_TOKEN"))
+    raise OSError("test: no process")
+os.environ["HF_TOKEN"] = "a-env-token"
+od.subprocess.Popen = _grab
+try:
+    _bk = od.Backend(dict(choice, args=[]), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=_lines.append)
+    _bk._life(1234, {}, threading.Event())
+    od.save_hf_token("a-env-token")      # the same token in both: no line
+    _bk2 = od.Backend(dict(choice, args=[]), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=_lines.append)
+    _n = len(_lines)
+    _bk2._life(1234, {}, threading.Event())
+finally:
+    od.subprocess.Popen = _real_popen
+    if _real_hf is None:
+        os.environ.pop("HF_TOKEN", None)
+    else:
+        os.environ["HF_TOKEN"] = _real_hf
+    if os.path.exists(od.HF_TOKEN_FILE):
+        os.unlink(od.HF_TOKEN_FILE)
+check("TOOLS-1901 F1: the given token (b) beats the environment's HF_TOKEN (a) in the server's environment, with one line naming no token",
+      _seen_env[:1] == ["b-given-token"] and len([m for m in _lines[:_n] if "HF_TOKEN" in m]) == 1 and not any("a-env-token" in m or "b-given-token" in m for m in _lines), (_seen_env, _lines))
+check("TOOLS-1901 F1: the same token in the environment and the file prints no line", _seen_env[1:] == ["a-env-token"] and not [m for m in _lines[_n:] if "HF_TOKEN" in m], (_seen_env, _lines))
 open(od.CHOICE_FILE, "w").write(_keep_file)
 r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "--remember-only"], capture_output=True, text=True, timeout=60)
 check("--remember-only without a model is refused", r.returncode != 0 and "needs the model" in (r.stderr + r.stdout), (r.stderr + r.stdout)[-200:])
