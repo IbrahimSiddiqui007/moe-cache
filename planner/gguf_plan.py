@@ -2824,8 +2824,20 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
             floor_slack = slack_mib
+    # LAUNCHER-1892: the room the long-prompt block keeps at ANY count of CPU expert layers (index = --n-cpu-moe, value = MiB left after the GPU expert layers), and the size
+    # under which a block is switched off (the plugin's headroom: a block there never runs on the GPU). The launcher reads it for a
+    # --n-cpu-moe you pinned: before, the floor's block-off and the block cap followed only the planner's own count, and a pin put the block back on silently.
+    pin_room = {}
+    if plugin and not want_cache and block > 0 and n_cpu_moe != 999:          # also the full-room plan (cut_block False): the launcher gates --exact, MOE_CACHE_GPU_CHUNKS=0 and a plugin without the cap
+        lay_b = fit_lay.get("expert_bytes_by_layer") or {}
+        nl = fit_lay["n_layers"]
+        tot = room + block
+        pin_room = {"block_room_by_cpu_layers": [int((tot - sum(lay_b.get(i, fit_lay["expert_bytes_per_layer"]) for i in range(n, nl))) // MiB) for n in range(nl + 1)],
+                    "block_mib": int(block // MiB),
+                    "block_off_under_mib": BLOCK_HEADROOM_MIN_MIB}     # critic bcfaa275 F2: a pin's block goes off only where it cannot run (the headroom); the floor's split share
+                                                                          # (FLOOR_BLOCK_PAYS_SHARE, a forecast) stays the floor's own rule: above the headroom a pin's block is capped, not switched off
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
-    return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
