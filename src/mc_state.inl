@@ -924,9 +924,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 // The state lives on the heap; a static guard ends it at exit. Normally (threads alive) it is deleted: threads joined, profile saved. When the
 // process is exiting on Windows, the other threads are already gone, or (both systems) exit came while a graph held the cache lock, the state is
 // only asked to report (see exit_without_threads).
+// ENGINE-1863 round 2: the start-main wrap runs end() itself before it leaves with _exit, so the destructor must not repeat the teardown.
 struct state_exit_t {
     state_t * s;
-    ~state_exit_t() {
+    std::atomic<bool> done{false};
+    ~state_exit_t() { end(); }
+    void end() {
+        if (done.exchange(true)) { return; }
         if (plat::process_exiting()) {
             s->exit_without_threads();
             return;
@@ -951,10 +955,39 @@ struct state_exit_t {
     }
 };
 
-#ifdef __linux__
-// ENGINE-1863: registered BEFORE the exit guard below, so at exit (handlers run last-registered first) the guard's teardown and patch 0101's
-// hand-over line (registered at the first counted graph, later) run first; then this one flushes and leaves with _exit, which skips what was
-// registered before the plugin state and the libraries' destructors (the NVIDIA driver's teardown, where the ENGINE-1852 race is).
+#if defined(__linux__) && defined(__GLIBC__)
+// ENGINE-1863 round 2 (see the design note). Round 1 registered on_exit(fast_exit_handler) BEFORE the exit guard below, so at exit (handlers run
+// last-registered first) the guard's teardown and patch 0101's hand-over line ran first and then this one flushed and left with _exit. That was
+// too late: everything registered after the plugin state had already run, among it the Vulkan backend's function-local statics, whose destructors
+// are the NVIDIA driver's teardown, where the ENGINE-1852 race is (a partial gate run on 12-28 aborted 1 of 2). So when the plugin is LD_PRELOADed
+// the executable's main comes through __libc_start_main (the end of this file) and the wrapper leaves right after main returns: the guard's
+// teardown runs explicitly (end(), once), llama.cpp's logger is drained, stdio is flushed, then _exit. The on_exit handler stays registered
+// whenever the fast exit is wanted: it is the net for exit() called directly (llama-server's second Ctrl+C calls exit(1)) and the only path when
+// the plugin is dlopen'ed, where __libc_start_main is never called.
+std::atomic<bool> main_wrapped{false};      // the plugin's __libc_start_main ran: this process was started with the plugin preloaded
+std::atomic<bool> state_made{false};        // S() made the plugin state in this process
+std::atomic<bool> fast_wanted{false};       // fast_exit_wanted() at the first S() call
+state_exit_t * exit_guard = nullptr;        // the state's exit guard, once it is made
+
+// The wrapped main's after_main hook: false leaves the exit to libc (no plugin state in this process, or the fast exit is off).
+bool after_main_hook(int) {
+    if (!mcexit::leave_after_main(state_made, fast_wanted)) { return false; }
+    if (exit_guard) { exit_guard->end(); }
+    // llama.cpp leaks its logger singleton on purpose (issue 22142), so a normal exit does not drain its queue either; drain it here, so that
+    // nothing written before main returned is lost. The symbols are missing in a static build: the start line says so.
+    using log_main_fn = void * (*)(void);                 // common_log * common_log_main()
+    using log_pause_fn = void (*)(void *);                // void common_log_pause(common_log *)
+    void * log_main = dlsym(RTLD_DEFAULT, "_Z15common_log_mainv");
+    void * log_pause = dlsym(RTLD_DEFAULT, "_Z16common_log_pauseP10common_log");
+    if (log_main && log_pause) {
+        ((log_pause_fn) log_pause)(((log_main_fn) log_main)());
+    }
+    return true;
+}
+
+static mcexit::main_fn real_main;
+static int wrapped_main(int a, char ** v, char ** e) { return mcexit::run_main_then_leave(real_main, a, v, e, after_main_hook); }
+
 void fast_exit_handler(int status, void *) {
     fflush(nullptr);
     _exit(status);
@@ -962,23 +995,31 @@ void fast_exit_handler(int status, void *) {
 
 bool fast_exit_register() {
     const bool nvidia = access("/proc/driver/nvidia/version", R_OK) == 0;
-    if (!mcexit::fast_exit_wanted(getenv("MOE_CACHE_FAST_EXIT"), nvidia)) { return false; }
+    const bool wanted = mcexit::fast_exit_wanted(getenv("MOE_CACHE_FAST_EXIT"), nvidia);
+    fast_wanted = wanted;
+    if (!wanted) { return false; }
     if (on_exit(fast_exit_handler, nullptr) != 0) { return false; }
-    fputs("moe-cache: fast exit on (an NVIDIA driver race can abort the process at exit: it leaves with _exit after the plugin's own teardown; "
-          "MOE_CACHE_FAST_EXIT=0 turns it off)\n", stderr);
+    const bool drain = dlsym(RTLD_DEFAULT, "_Z15common_log_mainv") != nullptr && dlsym(RTLD_DEFAULT, "_Z16common_log_pauseP10common_log") != nullptr;
+    fputs(mcexit::fast_exit_line(mcexit::choose_fast_path(wanted, main_wrapped), drain), stderr);
     return true;
 }
 #endif
 
 state_t & S() {
     static state_t * s = new state_t;
-#ifdef __linux__
-    static const bool fast_exit = fast_exit_register();      // ENGINE-1863: before the guard (see fast_exit_handler)
+#if defined(__linux__) && defined(__GLIBC__)
+    static const bool fast_exit = fast_exit_register();      // ENGINE-1863: before the guard (see the block above: the on_exit net runs after the guard's teardown)
     (void) fast_exit;
 #endif
     static state_exit_t guard{ s };
     static const bool pinned = plat::pin_module((const void *) &S);        // PLUGIN-1416: no unload by FreeLibrary (Windows); the exit path is the only teardown
     (void) pinned;
+#if defined(__linux__) && defined(__GLIBC__)
+    // ENGINE-1863 round 2: the state and its guard now exist in this process, so the wrapped main may leave with _exit (after_main_hook runs the
+    // guard's teardown itself first). Set once, in a static's initializer: S() is called on hot paths and from many threads.
+    static const bool exit_wired = [] { exit_guard = &guard; state_made = true; return true; }();
+    (void) exit_wired;
+#endif
     return *s;
 }
 
@@ -1143,3 +1184,22 @@ void remove_crash_report() {
 #endif
 
 }  // namespace
+
+#if defined(__linux__) && defined(__GLIBC__)
+// ENGINE-1863 round 2: outside the anonymous namespace on purpose: this must be an exported symbol of the plugin, so that when the plugin is
+// LD_PRELOADed (the launcher's Linux path) the executable's own call lands here; it looks up the real one behind it and starts a wrapper main,
+// which leaves with _exit after main returns when this process made the plugin state and the fast exit is wanted. When the plugin is dlopen'ed
+// (GGML_BACKEND_PATH) nothing calls this and the on_exit fallback stays. The tests that #include moe_cache_plugin.cpp define it in their own
+// executable, so their main is wrapped too: on a machine with the NVIDIA driver they end with the guard's teardown and _exit(their status).
+extern "C" __attribute__((visibility("default"))) int __libc_start_main(mcexit::main_fn main, int argc, char ** argv, void (*init)(void), void (*fini)(void), void (*rtld_fini)(void), void * stack_end) {
+    using start_fn = int (*)(mcexit::main_fn, int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
+    start_fn real = (start_fn) dlsym(RTLD_NEXT, "__libc_start_main");
+    if (!real) {
+        fputs("moe-cache: cannot find the real __libc_start_main: leaving\n", stderr);
+        _exit(127);
+    }
+    real_main = main;
+    main_wrapped = true;
+    return real(wrapped_main, argc, argv, init, fini, rtld_fini, stack_end);
+}
+#endif
