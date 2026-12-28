@@ -7,7 +7,7 @@ import os
 
 NEW = "NJAE_"
 OLD = "MOE_CACHE_"
-# NJAE_QUIET_COMPAT, NJAE_PYTHON ... need no special case: every NJAE_ name maps to its MOE_CACHE_ twin the same way.
+# No name needs a special case: every NJAE_ name maps to its MOE_CACHE_ twin the same way.
 
 
 def legacy_name(name):

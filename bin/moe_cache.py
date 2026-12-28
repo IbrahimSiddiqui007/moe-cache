@@ -93,7 +93,7 @@ def preload_lazy():
     _http_opener(True)
 
 sys.path[:] = [os.path.dirname(os.path.abspath(__file__))] + [_e for _e in sys.path if _e != os.path.dirname(os.path.abspath(__file__))]   # tests load this file by path; own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
-import njae_env  # noqa: E402  (RELEASE-1853: NJAE_X -> MOE_CACHE_X before anything reads the environment)
+import njae_env  # noqa: E402  (RELEASE-1853: an NJAE_ name is mapped to its MOE_CACHE_ twin before anything reads the environment)
 njae_env.apply_aliases()
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
 from moe_cache_syspath import path_first  # noqa: E402  (LAUNCHER-1906: a folder of ours FIRST on sys.path, no duplicate; used by the includes and _mc.path_first)
@@ -118,6 +118,7 @@ from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic
     server_missing_model_features,
 )
 
+VERSION_LINE_NAME = "moe-cache"        # RELEASE-1853: line 1 of --version keeps the old name (installed updaters compare it exactly); a bare word, so the rename tool leaves it
 VERSION = "0.3.10.6"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
@@ -505,7 +506,7 @@ def main():
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0
     if sys.argv[1:2] in (["--version"], ["-V"], ["version"]):
-        say(f"njae {VERSION}")      # RELEASE-1381 / RELEASE-1853: line 1 stays `moe-cache X`: installed updaters (0.3.8 - 0.3.9.2, and every 0.4.x before this one) compare it exactly; the commit has its own line
+        say(f"{VERSION_LINE_NAME} {VERSION}")      # RELEASE-1381 / RELEASE-1853: line 1 stays `moe-cache X`: installed updaters (0.3.8 - 0.3.9.2, and every 0.4.x before this one) compare it exactly; the commit has its own line
         commit = build_commit()
         if commit:
             say(f"commit {commit}")

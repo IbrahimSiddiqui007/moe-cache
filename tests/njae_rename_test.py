@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""RELEASE-1853 (NJAE rename, Tier 1): the rename tool's rules, the NJAE_* <-> MOE_CACHE_* alias, the `njae` command, and that the OLD spellings still work. No model, no network.
+   python3 tests/njae_rename_test.py"""
+import importlib.util
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+spec = importlib.util.spec_from_file_location("njae_rename", os.path.join(HERE, "tools", "njae_rename.py"))
+nr = importlib.util.module_from_spec(spec)
+sys.modules["njae_rename"] = nr
+spec.loader.exec_module(nr)
+import njae_env  # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+# ---- the tool: prose
+t = nr.rewrite_text
+check(t("run moe-cache launch, then moe-cache-server") == "run njae launch, then njae-server", "docs: command words")
+check(t("set MOE_CACHE_SIZE_GIB=8 and $MOE_CACHE_X") == "set NJAE_SIZE_GIB=8 and $NJAE_X", "docs: env names (incl. $VAR) are renamed")
+check(t("moe_cache.py launch --yes") == "njae launch --yes", "docs: moe_cache.py <sub> is the njae command")
+for keep in ("github.com/IbrahimSiddiqui007/moe-cache/releases", "moe-cache-v0.4.0-linux.tar.gz", "ggml-moe-cache-api4.dll", "bin/moe-cache-server", "~/.cache/moe-cache",
+             "--moe-cache-mib 512", "moe_cache_launch.py", "moe-cache.exe", "LLAMA_MOE_CACHE_WARMUP", "MOE_CACHE_WARM_PROFILE=1", "MOE_CACHE_DECODE_STATS=1"):
+    check(t(keep) == keep, "kept: " + keep)
+# ---- the tool: code literals
+L = nr.rewrite_literal
+check(L("moe-cache") == "moe-cache" and L("MOE_CACHE_X") == "MOE_CACHE_X", "code: a bare single-word string (key, folder, arm, env name) is data and stays")
+check(L("moe-cache: plugin v1") == "njae: plugin v1" and L("\nmoe-cache: x") == "\nnjae: x", "code: a printed line prefix changes")
+check(L("see MOE_CACHE_X for $MOE_CACHE_Y") == "see NJAE_X for $MOE_CACHE_Y", "code: a message names NJAE_ but a $variable it reads stays")
+check(L("moe-cache: active:", raw=True) == "(?:moe-cache|njae): active:" and L("(?:moe-cache|njae): a", raw=True) == "(?:moe-cache|njae): a", "code: a parsing regex learns the new prefix once")
+check(L("# >>> moe-cache block") == "# >>> moe-cache block" and L("moe-cache command written by install.sh") == "moe-cache command written by install.sh", "code: markers written to disk stay")
+check(L("moe-cache 0.4.0 version") == "moe-cache 0.4.0 version", "code: the --version first line stays")
+src = 'x = "moe-cache"\nprint("moe-cache: hi")\nf = f"moe-cache {v} ready"\nr = re.compile(r"moe-cache: active:")\n# moe-cache comment\n'
+out = nr.py_transform(src)
+check(out == 'x = "moe-cache"\nprint("njae: hi")\nf = f"njae {v} ready"\nr = re.compile(r"(?:moe-cache|njae): active:")\n# moe-cache comment\n', "python source: only message literals change, comments and bare strings do not")
+check(nr.py_transform(nr.py_transform(src)) == out, "python source: a second run changes nothing")
+# ---- the alias
+env = {"NJAE_A": "1", "MOE_CACHE_B": "2", "NJAE_C": "new", "MOE_CACHE_C": "old"}
+moved = njae_env.apply_aliases(env)
+check(env == {"MOE_CACHE_A": "1", "MOE_CACHE_B": "2", "MOE_CACHE_C": "new"} and moved == ["NJAE_A", "NJAE_C"], "alias: NJAE_X moves to MOE_CACHE_X, NJAE wins when both are set, old names stay")
+env.pop("MOE_CACHE_A")
+check("NJAE_A" not in env and "MOE_CACHE_A" not in env, "alias: removing the setting removes it (no twin is left behind)")
+check(njae_env.getenv("NJAE_B", environ={"MOE_CACHE_B": "2"}) == "2" and njae_env.getenv("MOE_CACHE_B", environ={"NJAE_B": "3", "MOE_CACHE_B": "2"}) == "3", "alias: getenv reads either name, NJAE first")
+# ---- the commands: the old and the new name both run, and the old --version line is kept
+def run(cmd, env_extra=None):
+    e = dict(os.environ); e.update(env_extra or {})
+    return subprocess.run(cmd, capture_output=True, text=True, env=e, cwd=HERE)
+
+
+a = run([sys.executable, "bin/moe_cache_entry.py", "--version"])
+check(a.returncode == 0 and a.stdout.splitlines()[0].startswith("moe-cache "), "old updaters: `--version` line 1 is still 'moe-cache X.Y.Z'")
+if os.name == "posix":
+    b = run(["sh", "bin/njae", "--version"], {"NJAE_PYTHON": sys.executable})
+    check(b.returncode == 0 and b.stdout == a.stdout, "the `njae` command runs (NJAE_PYTHON picks the Python) and prints the same")
+    c = run(["sh", "bin/moe-cache-server", "--help"], {"MOE_CACHE_PYTHON": sys.executable})
+    d = run(["sh", "bin/njae-server", "--help"], {"NJAE_PYTHON": sys.executable})
+    check(c.returncode == 0 and c.stdout and c.stdout == d.stdout, "the old moe-cache-server (MOE_CACHE_PYTHON) and the new njae-server (NJAE_PYTHON) print the same help")
+import moe_cache_update  # noqa: E402
+res = [moe_cache_update.verify_new({"kind": "linux", "prefix": "/nonexistent"}, "v0.4.0", "cmd", run=(lambda f: lambda *x, **k: type("R", (), {"returncode": 0, "stdout": f + "\n", "stderr": ""})())(f)) for f in ("moe-cache 0.4.0", "njae 0.4.0", "other 0.4.0")]
+check("--version" not in res[0] and "--version" not in res[1] and "--version" in res[2], "update: verify_new accepts 'moe-cache X' and 'njae X' as line 1 and refuses another name")
+# ---- the tool refuses where it must
+r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
+check(r.returncode != 0 or "changed: 0 files" in r.stdout, "apply on the finished tree changes nothing (or refuses on a protected branch / dirty tree)")
+print("FAIL: %d" % len(fails) if fails else "all ok")
+sys.exit(1 if fails else 0)
