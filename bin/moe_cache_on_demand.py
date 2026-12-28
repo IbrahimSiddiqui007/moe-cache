@@ -113,7 +113,7 @@ def take_choice_key(args):
     k_head = mc.take_api_key_from_args(head, launcher_words=True)
     n = len(tail)
     k_tail = mc.take_api_key_from_args(tail)
-    if tail == ["--"] and n > 1:
+    if tail and all(t == "--" for t in tail) and len(tail) < n:
         tail = []                                   # the key was all that followed the `--`
     args[:] = head + tail
     return k_tail or k_head

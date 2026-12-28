@@ -524,7 +524,38 @@ try:
 finally:
     od.save_custom_key = _real_save
 check("N9: when the key file cannot be written one line says so, the key stays in on-demand.json, and the load still works",
-      "could not move the API key" in _buf.getvalue() and "K-stuck" not in _buf.getvalue() and "K-stuck" in open(od.CHOICE_FILE).read() and _l["model"] == choice["model"], _buf.getvalue())
+      "could not rewrite" in _buf.getvalue() and "K-stuck" not in _buf.getvalue() and "K-stuck" in open(od.CHOICE_FILE).read() and _l["model"] == choice["model"], _buf.getvalue())
+# critic 27d098d5: C1/C9 (the key file was replaced, then the choice write failed: the warning comes at once, not at the end), C4 (a junk `extra` entry), C7 (the failure line once per process), C8
+od.save_custom_key("K-old")
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-new2"], "env": {}, "port": 8123, "idle": 15})
+_real_sc = od.save_choice
+def _no_choice_write(c):
+    raise OSError("disk full")
+od.save_choice = _no_choice_write
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        od.load_choice()
+        od.load_choice()
+finally:
+    od.save_choice = _real_sc
+check("C1/C9: key file replaced and the choice write failed: the WARNING is printed at once, no key value in any line", od.custom_key() == "K-new2" and "WARNING" in _buf.getvalue()
+      and "K-old" not in _buf.getvalue() and "K-new2" not in _buf.getvalue(), _buf.getvalue())
+check("C7: the failure line is printed once per process, not at every load", _buf.getvalue().count("could not rewrite") == 1, _buf.getvalue())
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--api", "K-def"], "env": {}, "port": 8123, "idle": 15, "extra": ["junk"]})
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _l = od.load_choice()
+check("C4: a junk entry in extra is skipped with one line and the default model's key is still moved", "not an added model" in _buf.getvalue() and "K-def" not in open(od.CHOICE_FILE).read() and od.custom_key() == "K-def", (_buf.getvalue(), open(od.CHOICE_FILE).read()))
+od.save_choice({"model": choice["model"], "args": ["--ram", "8", "--por", "9"], "env": {}, "port": 8123, "idle": 15,
+                "extra": [{"model": other["model"], "args": ["--api", "XK2"], "env": {}}]})
+with contextlib.redirect_stdout(io.StringIO()):
+    od.load_choice()
+check("C5: when the file is rewritten the default's shortened flags are written out too", json.load(open(od.CHOICE_FILE))["args"] == ["--ram", "8"], open(od.CHOICE_FILE).read())
+_a = ["--", "--api-key", "K", "--"]
+od.take_choice_key(_a)
+check("C8: no run of bare -- is left when the key was all that followed", _a == [], _a)
 _a = ["--ram", "8", "--", "--api-key", "T1"]
 od.take_choice_key(_a)
 check("N12: the key was all that followed the --, so no bare -- is left", _a == ["--ram", "8"], _a)
