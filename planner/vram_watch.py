@@ -237,7 +237,7 @@ def warning_line(ev, others_mib=None, ncmoe=None):
                  f"in host-visible memory, and llama-server's shared system memory beyond its pinned host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
                  f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
         return (f"moe-cache: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
-                "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, MOE_CACHE_GPU_DEVICE_LOCAL=0 is set, or the card is full"
+                "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
     head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
             if ev["kind"] == "at_start" else
