@@ -1,5 +1,4 @@
-// CACHE-1874: the trace loader and the plugin RAM cache port (lru / classlru, src/mc_state_lru.inl) shared by tools/policy_replay.cpp and
-// tools/modeb_probe.cpp.
+// CACHE-1874: the trace loader and the plugin RAM cache port (lru / classlru, src/mc_state_lru.inl) used by tools/policy_replay.cpp.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -62,18 +61,17 @@ struct pool_t {
     size_t slots;
     double hl = 128.0;
     std::vector<char> res;
-    std::vector<int32_t> prev, next, rpos;
+    std::vector<int32_t> prev, next;
     std::vector<uint32_t> last_tok, crf_tok;
     std::vector<float> crf, decay_tab;
     std::vector<uint8_t> cls;
     std::vector<int32_t> mruc, lruc;
-    std::vector<int64_t> rv;          // resident keys, dense (O(1) random draws)
     size_t n_res = 0;
     uint32_t tok = 0;
 
     pool_t(int L_, int E_, int nclass_, size_t slots_) : L(L_), E(E_), nclass(nclass_), slots(slots_) {
         const size_t K = (size_t) L * E;
-        res.assign(K, 0); prev.assign(K, -1); next.assign(K, -1); rpos.assign(K, -1);
+        res.assign(K, 0); prev.assign(K, -1); next.assign(K, -1);
         last_tok.assign(K, 0); crf_tok.assign(K, 0); crf.assign(K, 0.0f); cls.assign(K, 0);
         mruc.assign(nclass, -1); lruc.assign(nclass, -1);
         const size_t n = (size_t) std::min(65536.0, hl * 24.0 + 1.0);
@@ -149,18 +147,15 @@ struct pool_t {
             if (res[k]) { if (!scan) touch_prefill(k, true); continue; }
             if (n_res >= slots) { const int v = victim(in_use); if (v < 0) continue; evict(v); ev++; }
             res[k] = 1; n_res++;
-            rpos[k] = (int32_t) rv.size(); rv.push_back(k);
             if (scan) push_lru(k); else touch_prefill(k, false);
         }
         return ev;
     }
     void evict(int s) {
         unlink(s); res[s] = 0; n_res--;
-        const int32_t at = rpos[s]; rv[at] = rv.back(); rpos[rv.back()] = at; rv.pop_back(); rpos[s] = -1;
     }
     void insert(int s) {
         res[s] = 1; n_res++;
-        rpos[s] = (int32_t) rv.size(); rv.push_back(s);
         use(s, false);
     }
 };
