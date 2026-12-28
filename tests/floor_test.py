@@ -370,6 +370,50 @@ def main():
         check(p is not None and (p.get("floor") or {}).get("block_off") and env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in env
               and any("long-prompt GPU block off" in t and "under the plugin's 128 MiB block headroom" in t for t, _ in p["notes"]),
               f"B1: a floor trim that leaves under 128 MiB (win, --ram 12) turns the block off and says so; no cap under the headroom (MOE_CACHE_GPU_MIN_TOKENS={env.get('MOE_CACHE_GPU_MIN_TOKENS')})")
+        # LAUNCHER-1892 (rule 8, found by mtp-fit-1): a --n-cpu-moe of yours gets the same room check: pinned to the floor's own count, pinned to fewer CPU layers (less room),
+        # pinned to many more (the full room: nothing changes), and your MOE_CACHE_GPU_MIN_TOKENS with a pin (the warning and the cap)
+        n_floor = num(p["argv"], "--n-cpu-moe") if p else None
+        def pinned(n, env_set=()):
+            def call():
+                os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
+                for k_, v_ in env_set:
+                    os.environ[k_] = v_
+            rp = lpt.run_case("win", ["--ram", "12", "--n-cpu-moe", str(n)], [], model, tmp, flag="--plan-json", call=call)
+            pp = json.loads(rp["stdout"]) if rp["rc"] in (0, None) else None
+            return pp, dict((k_, v_) for k_, v_ in (pp or {}).get("env") or []), [t for t, _ in (pp or {}).get("notes") or []]
+        check(n_floor is not None, f"LAUNCHER-1892: the floor plan's --n-cpu-moe is read ({n_floor})")
+        if n_floor is not None:
+            for n, what in ((int(n_floor), "pinned to the floor's own count"), (max(int(n_floor) - 2, 0), "pinned to 2 CPU layers fewer")):
+                pp, ee, nn = pinned(n)
+                check(pp is not None and num(pp["argv"], "--n-cpu-moe") == n and ee.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+                      and any(t.startswith("moe-cache: long-prompt GPU block off:") and f"your --n-cpu-moe {n}" in t for t in nn),
+                      f"LAUNCHER-1892: {what} (--n-cpu-moe {n}): your count stands, the block is off and one line says why (MIN_TOKENS {ee.get('MOE_CACHE_GPU_MIN_TOKENS')!r})")
+            pp, ee, nn = pinned(int(n_floor), (("MOE_CACHE_GPU_MIN_TOKENS", "32"),))
+            check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in ee
+                  and any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t and f"your --n-cpu-moe {n_floor}" in t for t in nn),
+                  f"LAUNCHER-1892: your MOE_CACHE_GPU_MIN_TOKENS with a pin stands, with the cap and the warning (cap {ee.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
+            capped, off_rooms, caps = None, [], []
+            for n in range(int(n_floor) - 1, int(n_floor) + 16):
+                pp, ee, nn = pinned(n)
+                for t in nn:
+                    m_ = re.search(r"long-prompt GPU block off: .*? (\d+) MiB is left", t)
+                    if m_:
+                        off_rooms.append(int(m_.group(1)))
+                line = next((t for t in nn if t.startswith("moe-cache: long-prompt GPU block capped at ")), None)
+                if line:
+                    caps.append(int(ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or 0))
+                    capped = capped or (n, ee.get("MOE_CACHE_GPU_BLOCK_CAP_MIB"), ee.get("MOE_CACHE_GPU_MIN_TOKENS"), line)
+            check(all(r < 128 for r in off_rooms) and all(c >= 128 for c in caps),
+                  f"critic bcfaa275 F2: a pin's block goes off only under the 128 MiB headroom (not the floor's split share), else it is capped (off rooms {off_rooms}, caps {caps})")
+            check(capped is not None and capped[1] and f"capped at {capped[1]} MiB" in capped[3] and capped[2] != "0",
+                  f"LAUNCHER-1892: a pin with room between the off size and the block's full room caps the block there, with one line (--n-cpu-moe {capped and capped[0]}, cap {capped and capped[1]})")
+            pp, ee, nn = pinned(0)
+            check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+                  and "moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on" in nn,
+                  "LAUNCHER-1892 (main 12-28): --n-cpu-moe 0: the block is off with a plain line (no CPU expert layers), not a warning")
+            pp, ee, nn = pinned(999)
+            check(pp is not None and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in ee and not any("long-prompt GPU block off:" in t or "long-prompt GPU block capped" in t for t in nn),
+                  f"LAUNCHER-1892: every expert layer on the CPU (--n-cpu-moe 999) leaves the block its full room: no cap, no block line")
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): the plugin keeps the block's layers; its off flag and your MOE_CACHE_GPU_MIN_TOKENS=0 give the old rule (critic plan review F7)
         def fix1(env):
             def c(e=env):
