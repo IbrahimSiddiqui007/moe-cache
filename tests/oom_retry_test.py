@@ -120,9 +120,9 @@ def run_guard(stopped, kind="oom"):
     finally:
         mc.run_child_once = saved
     return rc, asked, len(starts)
-rc, asked, n = run_guard("moe-cache: WARNING: free commit fell to 1.8 GB")
+rc, asked, n = run_guard("njae: WARNING: free commit fell to 1.8 GB")
 check(rc == 1 and asked == [] and n == 1, f"the commit guard stopped the server (exit 1, out-of-memory line in the log): no retry, one start (rc {rc}, retries asked {asked}, started {n}x)")
-rc, asked, n = run_guard("moe-cache: WARNING: free commit fell to 1.8 GB", kind="kv")
+rc, asked, n = run_guard("njae: WARNING: free commit fell to 1.8 GB", kind="kv")
 check(rc == 1 and asked == [] and n == 1, f"...and no f16 KV retry either (rc {rc}, retries asked {asked}, started {n}x)")
 rc, asked, n = run_guard(None)
 check(rc == 0 and asked == ["oom"] and n == 2, f"control: the same failure with no guard stop is retried once, as before (rc {rc}, asked {asked}, started {n}x)")

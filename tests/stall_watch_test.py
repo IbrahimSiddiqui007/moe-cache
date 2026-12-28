@@ -147,7 +147,7 @@ w.feed_log(1, "srv  update_slots: decode() failed: some other error")
 check(w.tick(1) == [], "a decode() failure without a device-lost line is not called a device lost")
 
 print("lines, flags")
-check(sw.start_line(True).startswith("moe-cache: stall heartbeat: on") and "--no-stall-watch" in sw.start_line(True) and "never stops" in sw.start_line(True), "start line names the off flag and that it takes no action")
+check(sw.start_line(True).startswith("njae: stall heartbeat: on") and "--no-stall-watch" in sw.start_line(True) and "never stops" in sw.start_line(True), "start line names the off flag and that it takes no action")
 check("off" in sw.start_line(False) and sw.plan_line(True).startswith("stall heartbeat: on"), "off line, plan line")
 check(sw.enabled([], {}) and not sw.enabled(["--no-stall-watch"], {}) and not sw.enabled([], {"MOE_CACHE_STALL_WATCH": "0"}) and sw.enabled(["--exact", "--stock"], {}), "off flag and env; --exact / --stock keep it")
 
@@ -161,7 +161,7 @@ def sleep(s):
     slept.append(s); t["v"] += s
 w = sw.StallWatch(ub=512)
 sw.run(w, get_slots, said.append, lambda: t["v"] < 200, lambda: True, sleep=sleep, clock=lambda: t["v"])
-check(said and said[0].startswith("moe-cache: stall heartbeat: on"), "start line first")
+check(said and said[0].startswith("njae: stall heartbeat: on"), "start line first")
 check(any("no progress for at least" in m for m in said), f"the flat decode was said ({said[1:3]})")
 check(any("not available here (HTTP 404)" in m for m in said), "404: log-only, said")
 check(len(calls) == 22, f"no /slots poll after log-only ({len(calls)})")

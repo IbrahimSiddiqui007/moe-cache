@@ -30,7 +30,7 @@ check(mb.backend_of("ggml_vulkan: Found 1 devices:\nAvailable devices:\n  CPU: x
 check(mb.backend_of("") == "UNKNOWN - please state it" and mb.backend_of("error: unknown option") == "UNKNOWN - please state it", "backend: unreadable -> UNKNOWN")
 
 # 2. order and plan summary
-check(mb.order(2) == ["stock", "moe-cache", "moe-cache", "stock"] * 2, "order: stock, moe-cache, moe-cache, stock per pair")
+check(mb.order(2) == ["stock", "moe-cache", "moe-cache", "stock"] * 2, "order: stock, njae, njae, stock per pair")
 line = "env MOE_CACHE_SIZE_GIB=auto llama-server -m x.gguf -c 8192 -ngl 99 --n-cpu-moe 30 -ub 512 -ctk q8_0"
 check(mb.plan_summary(line) == "--n-cpu-moe 30, -ngl 99, -c 8192, -ub 512, -ctk q8_0, cache size: auto", "plan summary from the launcher's command line")
 
@@ -48,7 +48,7 @@ check(mb.summarize([run("stock", "log log log log.: log log log log.:"), run("mo
 check(mb.summarize([run("stock", ""), run("moe-cache", "")], exact=True)["readable"] is False, "TOOLS-1629: empty answers are not readable")
 # TOOLS-1636: L1 stock differing from itself is not judged; L3 an answer that starts well and then loops is not readable; M1 both arms get the same exact flags
 sN = mb.summarize([run("stock", "a"), run("moe-cache", "c"), run("moe-cache", "c"), run("stock", "b")], exact=True)["identity"]
-check(sN.startswith("not judged: stock itself gave 2 different texts"), f"TOOLS-1636 L1: stock differs from itself and moe-cache differs: not judged ({sN[:70]})")
+check(sN.startswith("not judged: stock itself gave 2 different texts"), f"TOOLS-1636 L1: stock differs from itself and njae differs: not judged ({sN[:70]})")
 good_then_loop = "The water cycle starts when the sun heats the ocean and water rises as vapour into the air, " + "and then then then then then then then then then then then then then then then"
 check(mb.summarize([run("stock", good_then_loop), run("moe-cache", good_then_loop)], exact=True)["readable"] is False, "TOOLS-1636 L3: a good start followed by a loop is not readable")
 check(mb.summarize([run("stock", "The water cycle starts when the sun heats the ocean and water rises as vapour; clouds form, rain falls, rivers return it to the sea."), run("moe-cache", "x y")], exact=True)["readable"] is True, "TOOLS-1636 L3: normal text stays readable")
@@ -164,12 +164,12 @@ try:
     check(rc == 0 and len(files) == 2 and files[0].endswith(".json") and files[1].endswith(".md"), f"exit 0, .md and .json written ({files})")
     md = open(os.path.join(out, files[1]), encoding="utf-8").read()
     js = open(os.path.join(out, files[0]), encoding="utf-8").read()
-    order_ = ["moe-cache benchmark report", "**Result:**", "| OS |", "| **Backend** | **Vulkan** |", "| llama.cpp |", "| File |", "| Launcher plan |",
+    order_ = ["njae benchmark report", "**Result:**", "| OS |", "| **Backend** | **Vulkan** |", "| llama.cpp |", "| File |", "| Launcher plan |",
               "| decode tok/s", "| prompt tok/s", "Checks: tokens IDENTICAL", "No prompts, answers"]
     check("**Verdict:** moe-cache vs stock" in md and md.find("**Verdict:**") < md.find("| Machine |"), "the report carries the noise verdict above the tables")
     pos = [md.find(x) for x in order_]
     check(all(p >= 0 for p in pos) and pos == sorted(pos), "report sections present and in order")
-    check("**COLD**" in md and calls == ["stock", "moe-cache", "moe-cache", "stock"], "COLD, and the runs went stock, moe-cache, moe-cache, stock")
+    check("**COLD**" in md and calls == ["stock", "moe-cache", "moe-cache", "stock"], "COLD, and the runs went stock, njae, njae, stock")
     for bad, what in ((user, "user name"), (host, "host name"), (os.path.expanduser("~"), "home folder"), (model_dir, "model folder"), ("same", "answer text"),
                       ("Private Stuff", "another folder (Windows path)")):
         check(bad not in md and bad not in js, f"privacy: no {what} in the report or the .json")
@@ -298,7 +298,7 @@ try:
 
     rc = mb.bench_report([model, "--out", out, "--warm", "--scenario", "agent", "--gap", "0"])
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
-    check(rc == 0 and "agent turns: time to first token" in md and "9.0 / 1.0 / 0.5" in md and "4.0 / 0.8 / 0.4" in md, "--scenario agent: per-turn time to first token, stock and moe-cache")
+    check(rc == 0 and "agent turns: time to first token" in md and "9.0 / 1.0 / 0.5" in md and "4.0 / 0.8 / 0.4" in md, "--scenario agent: per-turn time to first token, stock and njae")
     rc = mb.bench_report([model, "--out", out, "--warm"])
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
     check("agent turns" not in md, "default scenario: no agent row")

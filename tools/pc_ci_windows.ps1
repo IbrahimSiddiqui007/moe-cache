@@ -199,7 +199,7 @@ Invoke-CiStep "bench report tests (no server)" "tests" {
   Assert-ExitCode "bench_record_test"
 }
 
-Invoke-CiStep "one-click start (moe-cache-ui.bat finds Python, DLL and llama-server; page answers)" "tests" {
+Invoke-CiStep "one-click start (njae-ui.bat finds Python, DLL and llama-server; page answers)" "tests" {
   $dll4 = Join-Path $Work "build\win-api4"
   New-Item -ItemType Directory -Force $dll4 | Out-Null
   Copy-Item $PluginDll (Join-Path $dll4 "ggml-moe-cache.dll") -Force
@@ -282,7 +282,7 @@ Invoke-CiStep "launcher check --run and real start with --ram and --agent (port 
   for ($n = 0; $n -lt 300; $n++) { try { if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8090/health).StatusCode -eq 200) { $ok = $true; break } } catch {} ; Start-Sleep 1 }
   $chatBody = '{"model":"granite","messages":[{"role":"user","content":"Say hi"}],"max_tokens":8,"temperature":0}'
   $key = (python bin/moe_cache.py key | Out-String).Trim()
-  if (-not $key) { throw "agent mode server but moe_cache.py key printed nothing" }
+  if (-not $key) { throw "agent mode server but njae key printed nothing" }
   if ($ok) { (Invoke-WebRequest -UseBasicParsing -Method Post -ContentType application/json -Headers @{ Authorization = "Bearer $key" } -Body $chatBody http://127.0.0.1:8090/v1/chat/completions).Content }
   python bin/moe_cache.py connect opencode --url http://127.0.0.1:8090 --write --config (Join-Path $RunTemp "opencode.json")
   & taskkill /T /F /PID $p.Id | Out-Null
@@ -291,7 +291,7 @@ Invoke-CiStep "launcher check --run and real start with --ram and --agent (port 
   if (Select-String $errFile -Pattern "Windows job memory limit" -SimpleMatch -Quiet) { throw "--ram set a job memory limit although the file-view cache is on" }
   $env:MOE_CACHE_WIN_VIEW = "0"
   python bin/moe_cache.py server $Granite --llama-server $LlamaServer --ram 3 --always-plugin --dry-run 2>&1 | Out-File (Join-Path $RunTemp "launcher_joblimit.txt")
-  if (-not (Select-String (Join-Path $RunTemp "launcher_joblimit.txt") -Pattern "would set a Windows job memory limit of 3.0 GB" -SimpleMatch -Quiet)) { throw "MOE_CACHE_WIN_VIEW=0 --ram did not plan a job memory limit" }
+  if (-not (Select-String (Join-Path $RunTemp "launcher_joblimit.txt") -Pattern "would set a Windows job memory limit of 3.0 GB" -SimpleMatch -Quiet)) { throw "NJAE_WIN_VIEW=0 --ram did not plan a job memory limit" }
   if (-not (Select-String $errFile -Pattern "cache mode" -SimpleMatch -Quiet)) { throw "the plugin's cache was not on" }
   if (-not (Select-String $errFile, $outFile -Pattern "Windows memory: RAM .* GB free; commit .* GB free of" -Quiet)) { throw "the launcher did not report Windows commit headroom (XA-3)" }
   if (-not (Select-String (Join-Path $RunTemp "opencode.json") -Pattern '"tool_call": true' -SimpleMatch -Quiet)) { throw "connect opencode wrote no model entry" }
@@ -322,11 +322,11 @@ Invoke-CiStep "identity: cache on, forced to evict (0.2 GiB)" "model" {
   if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 failed ($LASTEXITCODE)" }
 }
 
-Invoke-CiStep "identity: private-memory cache (MOE_CACHE_WIN_VIEW=0)" "model" {
+Invoke-CiStep "identity: private-memory cache (NJAE_WIN_VIEW=0)" "model" {
   $env:MOE_CACHE_WIN_VIEW = "0"
   Invoke-WindowsTestScript "24" ""
   if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (private memory) failed ($LASTEXITCODE)" }
-  if (Select-String (Join-Path $env:TEMP "moe-cache-test\plugin.err.txt") -Pattern "read-only views of the model file" -Quiet) { throw "MOE_CACHE_WIN_VIEW=0 did not turn the file view off" }
+  if (Select-String (Join-Path $env:TEMP "moe-cache-test\plugin.err.txt") -Pattern "read-only views of the model file" -Quiet) { throw "NJAE_WIN_VIEW=0 did not turn the file view off" }
 }
 
 Invoke-CiStep "identity: file-view cache, executor byte-checked" "model" {
@@ -347,7 +347,7 @@ Invoke-CiStep "identity: executor forced on and byte-checked" "model" {
   if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (executor) failed ($LASTEXITCODE)" }
   $log = Join-Path $env:TEMP "moe-cache-test\plugin.err.txt"
   if (Select-String $log -Pattern "CPU weight repacking on" -SimpleMatch -Quiet) { throw "the plugin repacked although llama-server had --no-repack" }
-  if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) { throw "the plugin calls a ggml that is untested (MOE_CACHE_TESTED_GGML)" }
+  if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) { throw "the plugin calls a ggml that is untested (NJAE_TESTED_GGML)" }
   if (-not (Select-String $log -Pattern "executor=on" -Quiet)) { throw "the executor did not run" }
   $m = Select-String $log -Pattern '"exec_checked":(\d+),"exec_mismatch":(\d+)' | Select-Object -Last 1
   if (-not $m -or [int64]$m.Matches[0].Groups[1].Value -eq 0 -or [int64]$m.Matches[0].Groups[2].Value -ne 0) { throw "executor byte check: none checked or mismatches ($($m.Line))" }

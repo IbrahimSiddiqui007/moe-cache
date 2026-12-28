@@ -36,7 +36,7 @@ check(rr.demand_room(d, DEV, 13993, 1127, CFG, now=T0) is None, "nothing learned
 check(rr.demand_learn(d, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0) is True, "a paging start is learned (bad: room 13998, demand 12966, layer 280, spilled 1100)")
 r1 = rr.demand_room(d, DEV, 13993, 1127, CFG, now=T0 + 60)
 check(r1 is not None and r1[0] == 13718 and "one layer under it" in r1[1] and "planning with 13.40 GiB, not 13.67 GiB" in r1[1] and "moved 1100 MiB" in r1[1]
-      and "planning for 12686 MiB" in r1[1] and "learned 1 min ago" in r1[1] and "MOE_CACHE_LEARN_ROOM=0 turns the learning off" in r1[1] and "between what ran clean" not in r1[1],
+      and "planning for 12686 MiB" in r1[1] and "learned 1 min ago" in r1[1] and "NJAE_LEARN_ROOM=0 turns the learning off" in r1[1] and "between what ran clean" not in r1[1],
       f"no clean start known: one layer under the bad record's demand (target 12686, room 13718): {r1}")
 check(rr.demand_learn(d, DEV, 13718, 12420, 0, 280, 1127, CFG, now=T0 + 3600) is True, "a clean start is learned (ok: demand 12420 at 8 CPU layers)")
 r2 = rr.demand_room(d, DEV, 13993, 1127, CFG, now=T0 + 3660)
@@ -92,7 +92,7 @@ check(rr.demand_learn(dov, DEV, 10000, 9500, 400, 250, 900, rr.demand_config("Ot
       and rr._read_json(rr._store_file(dov))[DEV]["demand"]["bad"]["demand"] == 9500 and rr.demand_overhead(dov, DEV, now=T0 + 14460) == 300.0,
       "overhead: another plan shape replaces the bracket but not the card's own overhead figure (per device, not per config)")
 os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
-check(rr.demand_overhead_learn(dov2, "GPU O3", 100.0, now=T0) is False, "overhead: MOE_CACHE_LEARN_ROOM=0 writes nothing")
+check(rr.demand_overhead_learn(dov2, "GPU O3", 100.0, now=T0) is False, "overhead: NJAE_LEARN_ROOM=0 writes nothing")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
 
 # --- the guard floor and the cap ---
@@ -130,10 +130,10 @@ dof = os.path.join(TMP, "off")
 rr.demand_learn(dof, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0)
 os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
 check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None and rr.demand_learn(dof, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0 + 120) is False,
-      "MOE_CACHE_LEARN_ROOM=0: nothing is read or written")
+      "NJAE_LEARN_ROOM=0: nothing is read or written")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
 del os.environ["MOE_CACHE_REAL_ROOM"]
-check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None, "without MOE_CACHE_REAL_ROOM=1 (the default): not used")
+check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None, "without NJAE_REAL_ROOM=1 (the default): not used")
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"
 
 # --- a damaged store is ignored and replaced ---
@@ -187,12 +187,12 @@ check(abs(a1.room_gib - 12420 / 1024) < 0.01 and len(rline) == 2 and "the card's
       and mc.REAL_ROOM.get("room_mib") == 12700 and mc.REAL_ROOM.get("demand_room_mib") == 12420,
       f"a stored record: the room is the bracket's (12.13 GiB), the pre-load room line then the demand line (critic F6), and the watcher keeps the pre-load room: {[x[:90] for x in rline]}")
 a2, s2 = stage(dw, learn_room="0")
-check(abs(a2.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not any("an earlier start" in x for x in s2), "MOE_CACHE_LEARN_ROOM=0: the record is ignored, the pre-load room stays")
+check(abs(a2.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not any("an earlier start" in x for x in s2), "NJAE_LEARN_ROOM=0: the record is ignored, the pre-load room stays")
 dwg = os.path.join(TMP, "wire_guard")
 check(rr.demand_learn(dwg, DEV, 9000, 12600, 1100, 280, 2400, rr.demand_config(MDL, 8192, "f16", "f16", 512)) is True, "the guard-case record is stored")
 a3, s3 = stage(dwg)
 glines = [x for x in s3 if "GPU room" in x]
-check(abs(a3.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len(glines) == 2 and "guard floor" in glines[1] and glines[1].startswith("moe-cache: GPU room: an earlier start"),
+check(abs(a3.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len(glines) == 2 and "guard floor" in glines[1] and glines[1].startswith("njae: GPU room: an earlier start"),
       f"the guard floor through the stage: today's room and its own line after the pre-load room line: {[x[:80] for x in glines]}")
 
 # --- ENGINE-1876 (review item 11): the card's adapter is told apart, or the start learns nothing ---
@@ -245,7 +245,7 @@ m = re.search(r"--n-cpu-moe (\d+)", rg["stdout"])
 d4 = [l for l in txt.splitlines() if "an earlier start on this card" in l]
 floor_on = "floor: placement" in txt and "--no-floor" in txt
 check(m is not None and int(m.group(1)) >= 7, f"golden: with the stored bad record and the never-slower floor on, the plan keeps at least 7 CPU expert layers (--n-cpu-moe {m and m.group(1)})")
-check(len(d4) == 1 and "planning with 13.40 GiB, not 13.67 GiB" in d4[0] and "planning for 12686 MiB" in d4[0] and "MOE_CACHE_LEARN_ROOM=0 turns the learning off" in d4[0],
+check(len(d4) == 1 and "planning with 13.40 GiB, not 13.67 GiB" in d4[0] and "planning for 12686 MiB" in d4[0] and "NJAE_LEARN_ROOM=0 turns the learning off" in d4[0],
       f"golden: one start line says the learned room and the off flag: {d4[:1]}")
 check(floor_on, "golden: the never-slower floor ran (the line the ledger row's both slow results went through)")
 lp.MACHINES.pop("win_pc", None)

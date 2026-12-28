@@ -29,7 +29,7 @@ def main():
     tensors = dict(gguf_plan.read_tensors(a.model))
     head = tensors.get("output.weight") or tensors.get("token_embd.weight")
     if head is None:
-        print("moe-cache: no output.weight in the header, nothing to compute")
+        print("njae: no output.weight in the header, nothing to compute")
         return 1
     tied = "output.weight" not in tensors
     # one GPU layer = the expert tensors of one block (what --n-cpu-moe moves), averaged
@@ -55,7 +55,7 @@ def main():
     for r in rows:
         print("| " + " | ".join(r[i].ljust(w[i]) for i in range(3)) + " |")
     if layer and head / layer * a.layer_pct < cpu_ms / tok_ms * 100:
-        print("moe-cache: the head on the CPU costs more decode than the room gains; only a lend that is back on the GPU before decode could pay.")
+        print("njae: the head on the CPU costs more decode than the room gains; only a lend that is back on the GPU before decode could pay.")
     return 0
 
 

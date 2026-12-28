@@ -69,7 +69,7 @@ try:
 finally:
     lp.mc.floor_fixed_ub_guard, lp.mc._loop_switch_plan = _real_guard, _real_switch
 _out = _r["stdout"] + _r["stderr"]
-_fl = next((l for l in _out.splitlines() if "moe-cache: floor:" in l and "took " in l), "")
+_fl = next((l for l in _out.splitlines() if "njae: floor:" in l and "took " in l), "")
 _rec = getattr(_got.get("plan"), "floor", None) or {}
 check(_got.get("old_nearly") and getattr(_got.get("plan"), "engine", None) == "plugin" and _rec.get("adopted") == "the plugin's own plan"
       and "took the plugin's own plan instead" in _fl and "plain llama-server" not in _fl and "keeps running" not in _fl,

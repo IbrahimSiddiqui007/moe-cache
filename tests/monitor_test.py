@@ -25,9 +25,9 @@ check(p == {"prompt_tokens_total": 120.0, "prompt_seconds_total": 2.5, "tokens_p
 
 # ---- log classification ----
 c = mm.classify
-check(c("moe-cache: planning", True) == ("launcher", "info") and c("moe-cache: cache 6 GB", False) == ("plugin", "info"), "classify: moe-cache lines are launcher before the URL line, plugin after")
+check(c("njae: planning", True) == ("launcher", "info") and c("njae: cache 6 GB", False) == ("plugin", "info"), "classify: njae lines are launcher before the URL line, plugin after")
 check(c("ui: the server ended (exit code 1)", False)[0] == "ui" and c("srv  update_slots: all slots are idle", False)[0] == "llama", "classify: ui and llama-server lines")
-check(c("moe-cache: warning: low RAM", False)[1] == "warn" and c("llama_model_load: error: failed to load", False)[1] == "error", "classify: warning and error levels")
+check(c("njae: warning: low RAM", False)[1] == "warn" and c("llama_model_load: error: failed to load", False)[1] == "error", "classify: warning and error levels")
 check(c("slot release: id 0 | task 0 | stop processing", False)[1] == "info", "classify: ordinary llama-server lines are info")
 
 # ---- plan from the real llama-server arguments ----
@@ -42,16 +42,16 @@ check(mm.split_command('a "b c" d') == ["a", "b c", "d"] or os.name == "nt", "sp
 
 # ---- the Monitor: lines ----
 m = mm.Monitor()
-m.add_line(1, 100.0, "moe-cache: MTP on: 3 drafts")
-m.add_line(2, 101.0, "moe-cache: web UI and API will be at http://127.0.0.1:8080")
+m.add_line(1, 100.0, "njae: MTP on: 3 drafts")
+m.add_line(2, 101.0, "njae: web UI and API will be at http://127.0.0.1:8080")
 m.add_line(3, 102.0, "slot update_slots: id 0 | task 5 | prompt processing done, n_tokens = 812, batch.n_tokens = 812")
 m.add_line(4, 103.0, "prompt eval time =     400.00 ms /   812 tokens (    0.49 ms per token,  2030.00 tokens per second)")
 m.add_line(5, 104.0, "slot print_timing: draft acceptance rate = 0.75000 (   30 accepted /    40 generated)")
 m.add_line(6, 105.0, "       eval time =    2000.00 ms /    40 tokens (   50.00 ms per token,    20.00 tokens per second)")
-m.add_line(7, 106.0, "moe-cache: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up")
+m.add_line(7, 106.0, "njae: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up")
 check(m.starting is False and [x[2] for x in m.log][:2] == ["launcher", "launcher"], "lines up to the URL line are launcher")
-m.add_line(8, 107.0, "moe-cache: executor by type q4_k ops=5")
-check(m.log[-1][2] == "plugin", "a moe-cache line after the URL line is plugin")
+m.add_line(8, 107.0, "njae: executor by type q4_k ops=5")
+check(m.log[-1][2] == "plugin", "a njae line after the URL line is plugin")
 check(m.ctx_depth == 812, "context depth from 'n_tokens ='")
 check(len(m.requests) == 1 and m.requests[0]["prefill_tps"] == 2030.0 and m.requests[0]["decode_tps"] == 20.0 and m.requests[0]["decode_tokens"] == 40 and m.requests[0]["mtp"] == 0.75, f"one request row from the timing lines ({list(m.requests)})")
 check(m.mtp["accepted"] == 30 and m.mtp["generated"] == 40, "MTP acceptance counted")
@@ -124,9 +124,9 @@ check(pa["approx"]["mode"] == "skip" and pa["approx"]["live"] is True and pa["ap
 check(abs(pa["samples"][-1]["alt"] - ((400 + 80 + 900) - (100 + 20 + 300)) / 2) < 1e-6, f"picks changed per second between two snapshots ({pa['samples'][-1]['alt']})")
 mb = mm.Monitor(); mb.add_snapshot(1.0, {"hits": 1}); mb.add_snapshot(3.0, {"hits": 2}); mb.tick(4.0, None, None, None, None, None, False)
 check(mb.payload()["approx"] == {} and mb.payload()["samples"][-1]["alt"] is None, "no approximate mode: no counters and no rate (nothing invented)")
-mc_ = mm.Monitor(); mc_.add_line(1, 1.0, "moe-cache: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up")
+mc_ = mm.Monitor(); mc_.add_line(1, 1.0, "njae: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up")
 check(mc_.payload()["approx"]["mode"] == "skip" and "live" not in mc_.payload()["approx"], "an older plugin: the counters still come from its stop-time line")
-md_ = mm.Monitor(); md_.add_line(1, 1.0, "moe-cache: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up, 0 replaced by a resident expert")
+md_ = mm.Monitor(); md_.add_line(1, 1.0, "njae: approximate routing (skip): 1000 low-ranked picks looked at, 300 given up, 0 replaced by a resident expert")
 check(md_.payload()["approx"]["given_up"] == 300 and md_.payload()["approx"]["replaced"] == 0, "a plugin from before 2026-11-20 (its line names 'replaced'): still read")
 me_ = mm.Monitor(); me_.add_snapshot(1.0, {"hits": 1, "approx": {"route": 1, "considered": 10, "skipped": 4, "fewer": 0}}); me_.tick(2.0, None, None, None, None, None, True)
 check(me_.payload()["approx"]["mode"] == "skip" and me_.payload()["approx"]["replaced"] == 0, "today's snapshot (no 'substituted' field, subst removed): replaced 0")
@@ -172,7 +172,7 @@ check(len(m.log) == mm.MAX_LOG, f"the log ring holds {mm.MAX_LOG} lines")
 os.environ["MOE_CACHE_MONITOR"] = "0"
 off = mm.Monitor()
 off.add_snapshot(1.0, s1); off.add_snapshot(3.0, s2); off.tick(3.0, 1, 1, None, None, None, False)
-check(not off.samples and not off.layer_cols and off.payload()["enabled"] is False, "MOE_CACHE_MONITOR=0: no samples, no layer columns")
+check(not off.samples and not off.layer_cols and off.payload()["enabled"] is False, "NJAE_MONITOR=0: no samples, no layer columns")
 del os.environ["MOE_CACHE_MONITOR"]
 
 # ---- export ----
@@ -181,12 +181,12 @@ check(json.loads(ex)["text"] == "hello" and "[plugin/warn] hello" in mm.export_t
 
 # ---- the Runner's hooks ----
 rn = ui.Runner()
-rn.add_line("moe-cache: planning")
+rn.add_line("njae: planning")
 rn.take_snapshot(s1); rn.take_snapshot(dict(s2))
 rn.mon.add_snapshot(time.time() + 2, dict(s2, hits=300))       # a second interval for the monitor
 rn.monitor_tick(1, None, False)       # nothing listens on port 1: /metrics fails, memory still sampled
 pay = rn.monitor_payload(0, 0)
-check(pay["log"] and pay["log"][0][4] == "moe-cache: planning" and "plan" in pay and "totals" in pay and pay["samples"], f"Runner: the payload has log, plan, totals and a sample ({list(pay)})")
+check(pay["log"] and pay["log"][0][4] == "njae: planning" and "plan" in pay and "totals" in pay and pay["samples"], f"Runner: the payload has log, plan, totals and a sample ({list(pay)})")
 check(rn.monitor_payload(1e12, 10 ** 9)["log"] == [] and rn.monitor_payload(1e12, 10 ** 9)["samples"] == [], "Runner: nothing newer than what the page has")
 # R15-01: the payload's schema, request ids, the delta parameters and the reset flag
 check(isinstance(pay["schema"], int) and not isinstance(pay["schema"], bool) and pay["schema"] == mm.MONITOR_SCHEMA == 1, f"the payload carries an integer schema ({pay.get('schema')!r})")

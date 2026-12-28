@@ -51,7 +51,7 @@ META["general.architecture"] = "inkling2_loop"
 extra = ["-ub", "2048"]
 r0 = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "0", None, False)
 check(r0 == ("2048", "0") and extra == ["-ub", "2048"],
-      f"all on the GPU (0), default (no MOE_CACHE_LOOP_FIT): untouched, exactly 9114606's plan (main24 2026-11-23) [got {r0}]")
+      f"all on the GPU (0), default (no NJAE_LOOP_FIT): untouched, exactly 9114606's plan (main24 2026-11-23) [got {r0}]")
 extra = ["-ub", "2048"]
 r9 = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "999", None, False)
 check(r9 == ("2048", "999") and extra == ["-ub", "2048"], f"GPU-cache plan (999): placeholder, the GPU-cache stage resolves it later: untouched (loop-speed-2 critic) [got {r9}, {extra}]")
@@ -107,12 +107,12 @@ mc.ls_build = lambda ls: 12651; mc._LS_BUILD.clear()
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "0"
 extra = ["-ub", "4096"]
 mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned=T64, ls="ls")
-check("--no-op-offload" in extra, "MOE_CACHE_INKLING_OP_OFFLOAD=0 forces it off")
+check("--no-op-offload" in extra, "NJAE_INKLING_OP_OFFLOAD=0 forces it off")
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "1"
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 extra = ["-ub", "4096"]
 mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned=T64, ls="ls")
-check("--no-op-offload" not in extra, "MOE_CACHE_INKLING_OP_OFFLOAD=1 forces it on (unknown build)")
+check("--no-op-offload" not in extra, "NJAE_INKLING_OP_OFFLOAD=1 forces it on (unknown build)")
 del os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"]
 mc.ls_build = lambda ls: 12651; mc._LS_BUILD.clear()
 extra = ["-ub", "4096", "--no-op-offload"]
@@ -128,7 +128,7 @@ ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "0", None, False, ct
 check(ub == "512" and "--no-op-offload" not in extra, f"all on the GPU at 32k, budget 4660: -ub 512 (3072 + 770) [got {ub}]")
 extra = ["-ub", "2048"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "999", None, False, ctx=65536, tuned=T64, ls="ls")
-check(ub == "2048" and extra == ["-ub", "2048"], f"cache plan (999) at 64k on b12651, even with MOE_CACHE_LOOP_FIT=1: untouched, not decided before gpu_cache_stage [got {ub}]")
+check(ub == "2048" and extra == ["-ub", "2048"], f"cache plan (999) at 64k on b12651, even with NJAE_LOOP_FIT=1: untouched, not decided before gpu_cache_stage [got {ub}]")
 extra = ["-ub", "2048"]
 ub, nc = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "", None, False, ctx=65536, tuned=T64, ls="ls", dense=True)
 check(ub == "256" and "--no-op-offload" not in extra and "-ot" not in extra, f"dense looped on b12651: no expert placement, op-offload on, -ub fit without staging [got {ub}]")
@@ -157,7 +157,7 @@ for v in ("false", "off", " 0"):
 del os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"]
 os.environ["MOE_CACHE_LOOP_FIT"] = "true"; extra = ["-ub", "4096"]
 mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned=T64, ls="ls")
-check("--no-op-offload" not in extra, "MOE_CACHE_LOOP_FIT=true = on")
+check("--no-op-offload" not in extra, "NJAE_LOOP_FIT=true = on")
 # default path (LOOP_FIT off): all on the GPU keeps the planner's -ub when its bias fits, drops to 128 when not
 del os.environ["MOE_CACHE_LOOP_FIT"]
 extra = ["-ub", "2048"]
@@ -165,14 +165,14 @@ ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "0", None, False, ct
 check(ub == "2048" and extra == ["-ub", "2048"], f"default, all on the GPU, bias fits the budget: planner -ub kept [got {ub}]")
 extra = ["-ub", "2048"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "0", None, False, ctx=32768, tuned={"compute_mib": 4660}, ls="ls")
-check(ub == "2048", f"default, all on the GPU, 12 GiB bias over the budget: still untouched without MOE_CACHE_LOOP_FIT [got {ub}]")
+check(ub == "2048", f"default, all on the GPU, 12 GiB bias over the budget: still untouched without NJAE_LOOP_FIT [got {ub}]")
 extra = ["-ub", "2048"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "", None, False, ctx=65536, tuned=T64, ls="ls", dense=True)
 check(ub == "2048" and extra == ["-ub", "2048"], "default, dense looped: untouched")
 os.environ["MOE_CACHE_LOOP_FIT"] = "1"
 extra = ["-ub", "2048"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "0", None, False, ctx=32768, tuned={"compute_mib": 4660}, ls="ls")
-check(ub == "512", f"MOE_CACHE_LOOP_FIT=1, all on the GPU at 32k, budget 4660: -ub 512 fit [got {ub}]")
+check(ub == "512", f"NJAE_LOOP_FIT=1, all on the GPU at 32k, budget 4660: -ub 512 fit [got {ub}]")
 del os.environ["MOE_CACHE_LOOP_FIT"]
 extra = ["-ub", "2048"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "13", None, False, ctx=65536, tuned=T64, ls="ls")
@@ -187,7 +187,7 @@ env, _m = mc.stock_env_stage(types.SimpleNamespace(stock=False, api_stock=None),
 check(not any(k == "GGML_OP_OFFLOAD_MIN_BATCH" for k, v in env), "stock_env_stage, other models at ncmoe 0: unchanged (no threshold)")
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "0"; extra = ["-ub", "2048"]
 mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "999", None, False, ctx=65536, tuned=T64, ls="ls")
-check(extra == ["-ub", "2048", "--no-op-offload"], f"999 with a forced MOE_CACHE_INKLING_OP_OFFLOAD=0: --no-op-offload only [{extra}]")
+check(extra == ["-ub", "2048", "--no-op-offload"], f"999 with a forced NJAE_INKLING_OP_OFFLOAD=0: --no-op-offload only [{extra}]")
 del os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"]
 # model_type: one line, read once; dense looped header (synthetic)
 LAYOUT = {"n_layers": 24, "expert_bytes_per_layer": 0, "mtp_blocks": 0, "expert_bytes_by_layer": {}}
@@ -245,9 +245,9 @@ check(r[0] == "128", f"compact asked, build unknown: dense rule, -ub 128 [got {r
 (r, x) = compact(12931, vulkan_listing=False, cuda_listing=False)
 check(r[0] == "128", f"compact asked, no Vulkan listed (Metal, SYCL, ...): dense rule, -ub 128 [got {r}]")
 (r, x) = compact(12931, env=None)
-check(r[0] == "1024", f"DEFAULTS-1613: default (no MOE_CACHE_LOOP_UB) on b12931, Vulkan: the compact-bias micro-batch, -ub 1024 (cap) [got {r}]")
+check(r[0] == "1024", f"DEFAULTS-1613: default (no NJAE_LOOP_UB) on b12931, Vulkan: the compact-bias micro-batch, -ub 1024 (cap) [got {r}]")
 (r, x) = compact(12931, env="dense")
-check(r[0] == "128", f"MOE_CACHE_LOOP_UB=dense on b12931: the old rule, -ub 128 [got {r}]")
+check(r[0] == "128", f"NJAE_LOOP_UB=dense on b12931: the old rule, -ub 128 [got {r}]")
 os.environ["MOE_CACHE_LOOP_UB"] = "compact"; mc.ls_build = lambda ls: 12931; mc._LS_BUILD.clear()
 ex = ["-ub", "256"]; r = mc.inkling_loop_stage(A(ub="256", vulkan_listing=True), ex, "m.gguf", "256", "12", None, False, ctx=65536, tuned={"compute_mib": 4660}, ls="ls")
 check(r[0] == "256" and ex[1] == "256", f"compact: your --ub stands [got {r}]")
@@ -354,7 +354,7 @@ check("--no-op-offload" in _x, f"a plan without room for the copies keeps op-off
 (r, x, a) = dflt(user=("--no-op-offload",))
 check(x.count("--no-op-offload") == 1 and r[0] == "512", f"your --no-op-offload stands under the default [got {r}, {x}]")
 (r, x, a) = dflt(env={"MOE_CACHE_INKLING_OP_OFFLOAD": "0"})
-check("--no-op-offload" in x and r[0] == "512", f"MOE_CACHE_INKLING_OP_OFFLOAD=0 stands under the default [got {r}, {x}]")
+check("--no-op-offload" in x and r[0] == "512", f"NJAE_INKLING_OP_OFFLOAD=0 stands under the default [got {r}, {x}]")
 (r, x, a) = dflt(exact=True)
 check(r == ("2048", "10") and x == ["-ub", "2048"], f"default: --exact untouched [got {r}, {x}]")
 rename("future_looped")
@@ -377,7 +377,7 @@ check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M("  CUDA0: NVIDIA"), 
 check(mc.loop_keeps_stock(A(exact=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "--exact: the old engine choice")
 check(mc.loop_keeps_stock(A(), ["-fa", "off"], "m.gguf", "ls", None, _M(), 65536) is False, "flash attention off: the old engine choice")
 os.environ["MOE_CACHE_LOOP_UB"] = "dense"
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_LOOP_UB=dense: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "NJAE_LOOP_UB=dense: the old engine choice")
 del os.environ["MOE_CACHE_LOOP_UB"]
 check(mc.loop_keeps_stock(A(), ["-ub", "2048"], "m.gguf", "ls", None, _M(), 65536) is False, "your -ub 2048 after --: above the compact range, the old engine choice")
 check(mc.loop_keeps_stock(A(ub="2048"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --ub 2048: the old engine choice")
@@ -395,7 +395,7 @@ check(getattr(_a, "loop_switched", False) is True, "a switch is flagged for _loo
 check(mc.loop_keeps_stock(A(loop_armed=False), [], "m.gguf", "ls", None, _M(), 65536) is False, "not armed by _loop_switch_plan: the old engine choice (fails closed)")
 check(mc.loop_keeps_stock(A(long_prompt=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --long-prompt: the old engine choice")
 os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_PROMPT_OFFLOAD set: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "NJAE_PROMPT_OFFLOAD set: the old engine choice")
 for _off in ("0", "off", "No", " "):
     os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = _off
     check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is True, f"MOE_CACHE_PROMPT_OFFLOAD={_off!r} asks for nothing: stays on the stock engine")
@@ -427,7 +427,7 @@ def _fake(opo, loop_cpu, ub, switch=True):
     calls = []
     def lp(a, extra, argv, machine):
         calls.append((dict(a.__dict__), list(extra)))
-        mc.say("moe-cache: plan line " + str(len(calls)))
+        mc.say("njae: plan line " + str(len(calls)))
         extra.append("--mutated")
         a.mutated = True
         sw = switch and getattr(a, "loop_armed", False) and not getattr(a, "loop_no_switch", False)
@@ -566,7 +566,7 @@ for _kw, _l in (({"free": 13851}, "1144 MiB left is under 668 + 477"), ({"free":
         check(a.loop_cpu_loop == _n - 12, f"old choice keeps the planner's own layer count [{a.loop_cpu_loop} for n {_n}]")
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "1"
 a, ex, r = _stage(free=14080, n="13")
-check(not a.loop_wide_ok and a.loop_cpu_loop == 1, "a forced MOE_CACHE_INKLING_OP_OFFLOAD: the planner's own layout, not the switch")
+check(not a.loop_wide_ok and a.loop_cpu_loop == 1, "a forced NJAE_INKLING_OP_OFFLOAD: the planner's own layout, not the switch")
 del os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"]
 a, ex, r = _stage(user_n="13", extra=["-ub", "512"])
 check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: your own --n-cpu-moe")
@@ -672,7 +672,7 @@ plan, calls, out, a_ = _run_step(13763, a_kw={}, ex0=["-c", "131072", "-ub", "25
 check(calls == [None, None] and plan.engine == "plugin" and "headroom check failed" in out, "your -ub after --: no step, the failure printed")
 os.environ["MOE_CACHE_LOOP_UB_STEP"] = "0"
 plan, calls, out, a_ = _run_step(13763)
-check(calls == [None, None] and plan.engine == "plugin" and "step is off" in out, "MOE_CACHE_LOOP_UB_STEP=0: no step, said")
+check(calls == [None, None] and plan.engine == "plugin" and "step is off" in out, "NJAE_LOOP_UB_STEP=0: no step, said")
 del os.environ["MOE_CACHE_LOOP_UB_STEP"]
 os.unlink(_mf2.name)
 
@@ -684,10 +684,10 @@ check(mc.loop_rule_compact(_lrc, ["-fa", "off"], "ls", _lm2) is False and mc.loo
       and mc.loop_rule_compact(types.SimpleNamespace(**dict(_lrc.__dict__, exact=True)), [], "ls", _lm2) is False and mc.loop_rule_compact(_lrc, [], "ls", ("future_looped",) + _lm2[1:]) is False,
       "not with -fa off, a non-Vulkan listing, --exact or an unknown architecture")
 os.environ["MOE_CACHE_LOOP_UB"] = "dense"
-check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "MOE_CACHE_LOOP_UB=dense keeps the old sizing")
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "NJAE_LOOP_UB=dense keeps the old sizing")
 del os.environ["MOE_CACHE_LOOP_UB"]
 os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = "0"
-check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False and not mc.loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0: the old sizing")
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False and not mc.loop_compact_sizing_on(), "NJAE_LOOP_COMPACT_SIZING=0: the old sizing")
 _said2 = []; mc.say = lambda m, *a, **k: _said2.append(str(m)); _ldo = mc.loop_default_on; mc.loop_default_on = lambda *a, **k: False      # the plugin path
 _ex = ["-ub", "2048", "-b", "2048"]
 mc.inkling_loop_stage(A(vulkan_listing=True), _ex, "m.gguf", "2048", "14", None, False, ctx=131072, ls="ls")
@@ -696,16 +696,16 @@ for _v in ("false", "off", "no"):
     os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = _v
     check(not mc.loop_compact_sizing_on(), f"MOE_CACHE_LOOP_COMPACT_SIZING={_v}: off")
 os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = "1"
-check(mc.loop_compact_sizing_on() and mc.loop_rule_compact(_lrc, [], "ls", _lm2) is True, "MOE_CACHE_LOOP_COMPACT_SIZING=1: on")
+check(mc.loop_compact_sizing_on() and mc.loop_rule_compact(_lrc, [], "ls", _lm2) is True, "NJAE_LOOP_COMPACT_SIZING=1: on")
 del os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"]
 _said2.clear(); _ex = ["-ub", "2048", "-b", "2048"]
 mc.inkling_loop_stage(A(vulkan_listing=True), _ex, "m.gguf", "2048", "14", None, False, ctx=131072, ls="ls")
-check(_ex[1] == "1024" and any("on by default, MOE_CACHE_LOOP_UB=dense turns it off" in x and "-ub 1024" in x for x in _said2),
+check(_ex[1] == "1024" and any("on by default, NJAE_LOOP_UB=dense turns it off" in x and "-ub 1024" in x for x in _said2),
       f"DEFAULTS-1613: the plugin path gets the compact-bias micro-batch by default (-ub up to 1024), said with its off switch [{[x for x in _said2 if 'micro-batch' in x]}]")
 mc.LOOP_COMPACT_DEFAULT_ON = False          # the older rule below is what runs where the compact default is off
 _a3 = A(vulkan_listing=True, loop_rule_compact=True); _said2.clear(); _ex = ["-ub", "128", "-b", "2048"]
 mc.inkling_loop_stage(_a3, _ex, "m.gguf", "128", "14", None, False, ctx=131072, ls="ls")
-check(any("MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing" in x for x in _said2), "compact sizing on: the -ub line names the switch")
+check(any("NJAE_LOOP_COMPACT_SIZING=0 for the old sizing" in x for x in _said2), "compact sizing on: the -ub line names the switch")
 mc.LOOP_COMPACT_DEFAULT_ON = True
 # critic d14a8412 R22: the skip reason of the compact sizing is named (scope holds), None out of scope
 for _env, _kw2, _want in (((("MOE_CACHE_LOOP_COMPACT_SIZING", "0"),), {}, "MOE_CACHE_LOOP_COMPACT_SIZING=0"), ((("MOE_CACHE_LOOP_FIT", "1"),), {}, "MOE_CACHE_LOOP_FIT=1"),

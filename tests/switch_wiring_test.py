@@ -40,16 +40,16 @@ def check_switches(srcs, doc):
             line = srcs[f][srcs[f].rfind("\n", 0, i) + 1: srcs[f].find("\n", i)]
             if "env_on(" not in line and "{ \"%s\"" % name not in line:          # the table row in mc_exec.inl lists the name with its default (false)
                 p.append(f"{name} in {f} is not read through mcenv::env_on: {line.strip()[:100]}")
-        if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name, doc):
+        if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name.replace("MOE_CACHE_", "NJAE_"), doc):      # the doc names it NJAE_X (RELEASE-1853); the code still reads MOE_CACHE_X
             p.append(f"{name}: docs/reference/configuration.md does not list it as off by default")
     return p
 
 def check_fault_every(state, io):
     p = []
     if not re.search(r'if \(plat::env_utf8\("MOE_CACHE_TRACE_IDS", trace_path\)\)', state):
-        p.append("MOE_CACHE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
+        p.append("NJAE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
     if not re.search(r'getenv\("MOE_CACHE_FAULT_EVERY"\)\)\s*\{\s*fault_every = atoi\(v\);', state):
-        p.append("MOE_CACHE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
+        p.append("NJAE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
     if "fault_every > 0 &&" not in io or "% (uint64_t) fault_every" not in io:
         p.append("the read path no longer fires only for fault_every > 0, every Nth read")
     return p
@@ -69,7 +69,7 @@ def check_crash(state):
     if not rem or "g_crash_state = nullptr" not in rem.group(0) or "RemoveVectoredExceptionHandler" not in rem.group(0) or "SetUnhandledExceptionFilter(g_prev_filter)" not in rem.group(0):
         p.append("remove_crash_report no longer takes the handlers down with the state (WINDOWS-081)")
     rep = re.search(r"bool crash_report\(.*?\n\}", c, re.S)
-    if not rep or "g_crash_said.exchange(1)" not in rep.group(0) or "WriteFile(GetStdHandle(STD_ERROR_HANDLE)" not in rep.group(0) or "moe-cache: crash: access violation" not in rep.group(0):
+    if not rep or "g_crash_said.exchange(1)" not in rep.group(0) or "WriteFile(GetStdHandle(STD_ERROR_HANDLE)" not in rep.group(0) or "njae: crash: access violation" not in rep.group(0):
         p.append("crash_report no longer says only the first crash, with WriteFile, in the documented words")
     if "remove_crash_report();" not in c:
         p.append("remove_crash_report is never called")
@@ -83,7 +83,7 @@ def check_classlru(state_all):
     if "if (classlru) {" not in lru:
         p.append("the class lists are no longer used only when classlru is on")
     if not any('"MOE_CACHE_POLICY"' in t for t in state_all.values()):
-        p.append("MOE_CACHE_POLICY is not read any more")
+        p.append("NJAE_POLICY is not read any more")
     return p
 
 srcs = src_all()

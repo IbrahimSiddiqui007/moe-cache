@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CACHE-1421 hand-over as a launcher default (owner box E-169 12-20; plan v2 (kept outside this repository), R21 review F1-F14).
 The REAL launch path (lp.run_case = launch_plan with its real stage chain, the real device probe code and the real room / fit stages); only the machine probes are fake: the Windows PC of launch_plan_test with
-an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
+an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears NJAE_* from the environment).
 Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
 import hashlib, io, json, types, os, re, sys, tempfile, contextlib
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LINUX-018: moe_cache.py check says the hipblas / rocblas libraries are probably missing when ggml-hip is next to llama-server but no AMD device is listed.
+"""LINUX-018: njae check says the hipblas / rocblas libraries are probably missing when ggml-hip is next to llama-server but no AMD device is listed.
 Model-free (hip_missing_hint takes the file names and a finder). Also WINDOWS-082's pure parts live in tests/job_limit_test.py.
    python3 tests/hip_hint_test.py"""
 import os, sys

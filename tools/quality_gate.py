@@ -187,7 +187,7 @@ def child_env(env, drop=()):
 
 def stock_sanitize(environ, lib):
     """For an arm that must run stock llama.cpp (the stock base, --no-plugin): (keys to drop, settings to add) so that no inherited loader or plugin setting
-    brings the plugin in (critic 3bb9331f finding 1): every MOE_CACHE_* key, GGML_BACKEND_PATH, and the plugin's own LD_PRELOAD entries (other entries stay)."""
+    brings the plugin in (critic 3bb9331f finding 1): every NJAE_* key, GGML_BACKEND_PATH, and the plugin's own LD_PRELOAD entries (other entries stay)."""
     drop = {k for k in environ if k.startswith("MOE_CACHE_") or k == "GGML_BACKEND_PATH"}
     add = {}
     pre = environ.get("LD_PRELOAD")
@@ -451,7 +451,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     return out, log
 
 
-PLUGIN_SEEN = r"moe-cache: (cache mode|pass-through mode)"
+PLUGIN_SEEN = r"(?:moe-cache|njae): (cache mode|pass-through mode)"
 WANT_MODE = "cache mode"     # TOOLS-1738: the mode every plugin arm must print ("pass-through mode" under --passthrough)
 
 
@@ -484,7 +484,7 @@ def main():
                          "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
                          "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
     ap.add_argument("--passthrough", action="store_true",
-                    help="every plugin run in pass-through mode (MOE_CACHE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
+                    help="every plugin run in pass-through mode (NJAE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
                          "and claims its ops but keeps no expert cache; each plugin arm must print the pass-through line")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
@@ -504,7 +504,7 @@ def main():
     ap.add_argument("--cache-dir", default="", help="keeps the stock base logits (base.kld) and the stock task run (tasks_stock.json) for the next level; one dir per model/settings")
     ap.add_argument("--out", default=""); ap.add_argument("--env", action="append", default=[]); ap.add_argument("--args", default="")
     ap.add_argument("--common-args", default="", help="llama.cpp arguments for stock AND candidate (e.g. --no-repack)")
-    ap.add_argument("--ram-env", action="append", default=[], help="K=V for BOTH plugin runs (e.g. MOE_CACHE_SIZE_GIB=0.2)")
+    ap.add_argument("--ram-env", action="append", default=[], help="K=V for BOTH plugin runs (e.g. NJAE_SIZE_GIB=0.2)")
     a = ap.parse_args()
     global EXIT_CRASH_MAX
     EXIT_CRASH_MAX = max(0, int(a.exit_crash_max))
@@ -532,7 +532,7 @@ def main():
     cand_args = ([] if a.no_kv else list(largs)) + a.args.split()
     both_env = dict(kv.split("=", 1) for kv in a.ram_env)
     if a.passthrough and ("MOE_CACHE_SIZE_GIB" in cand_env or "MOE_CACHE_SIZE_GIB" in both_env):
-        sys.exit("--passthrough runs the plugin with MOE_CACHE_SIZE_GIB unset; drop MOE_CACHE_SIZE_GIB from --env / --ram-env (or drop --passthrough)")
+        sys.exit("--passthrough runs the plugin with NJAE_SIZE_GIB unset; drop NJAE_SIZE_GIB from --env / --ram-env (or drop --passthrough)")
     # shared settings are resolved once (critic 46a103a7 finding 2): a key given by --env and --ram-env with different values is refused, and the
     # candidate's own env never overrides a shared one
     clash = sorted(k for k in set(cand_env) & set(both_env) if cand_env[k] != both_env[k])
@@ -568,7 +568,7 @@ def main():
             lim = machine_limit_gb(ann)
             if lim is not None:
                 plug["MOE_CACHE_MAX_RAM_GB"] = f"{lim:.3f}"
-                print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; MOE_CACHE_MAX_RAM_GB or --ram-env changes it)")
+                print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; NJAE_MAX_RAM_GB or --ram-env changes it)")
     print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= {'base' if a.plugin_base else 'stock'} - {tol}; out {a.out}")
     print(f"candidate: env {redact_env(cand_own)} (shared by every plugin run: {redact_env(plug) if not a.no_plugin else {}}), args {redact_cmd(cand_args)}")
     base_env = dict(plug) if a.plugin_base else dict(st_add)
@@ -578,7 +578,7 @@ def main():
     if a.passthrough:        # TOOLS-1738: an exported MOE_CACHE_SIZE_GIB would turn the cache on in a plugin arm: every plugin arm drops it
         pt_drop = ["MOE_CACHE_SIZE_GIB"] if "MOE_CACHE_SIZE_GIB" in os.environ else []
         if pt_drop:
-            print("plugin arms: inherited MOE_CACHE_SIZE_GIB removed (--passthrough)")
+            print("plugin arms: inherited NJAE_SIZE_GIB removed (--passthrough)")
         cand_drop = sorted(set(cand_drop) | set(pt_drop))
         if a.plugin_base:
             base_drop = sorted(set(base_drop) | set(pt_drop))
@@ -620,7 +620,7 @@ def main():
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
                 print(f"FAIL: the plugin was not active in the base run (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(btxt)}); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
-            if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
+            if not a.plugin_base and re.search(r"(?:moe-cache|njae): (cache mode|pass-through mode)", btxt or ""):
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
                 print(f"FAIL: the plugin was active in the STOCK base run; its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
@@ -677,7 +677,7 @@ def main():
             if a.plugin_base and plugin_mode(blog) != WANT_MODE:
                 os.replace(s_out, s_out + ".VOID")
                 print(f"FAIL: the plugin was not active in the base server (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(blog)}); its answers were moved to .VOID"); sys.exit(2)
-            if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
+            if not a.plugin_base and re.search(r"(?:moe-cache|njae): (cache mode|pass-through mode)", blog or ""):
                 os.replace(s_out, s_out + ".VOID")
                 print("FAIL: the plugin was active in the STOCK base server; its answers were moved to .VOID"); sys.exit(2)
             if a.cache_dir:

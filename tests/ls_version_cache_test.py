@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1752: `llama-server --version` is kept on disk per (path, size, mtime_ns) (bin/moe_cache.py ls_version_text), so a launch does not spawn
 llama-server for it when the binary has not changed. Checks: the second ask reads the file (no spawn); a changed binary (size or mtime) is asked
-again; a failed or empty run is not kept; MOE_CACHE_LS_VERSION_CACHE=0 always asks; a broken cache file is ignored; ls_build gives the same answer
+again; a failed or empty run is not kept; NJAE_LS_VERSION_CACHE=0 always asks; a broken cache file is ignored; ls_build gives the same answer
 from the cache as from the spawn. No llama-server needed.   python3 tests/ls_version_cache_test.py"""
 import os, sys, tempfile, types
 
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as d:
         b_spawn = mc.ls_build(ls)
         check(len(calls) == n + 1 and b_cached == b_spawn == 13565, f"ls_build from the cache = from a spawn ({b_cached} / {b_spawn})")
         mc.ls_version_text(ls)
-        check(len(calls) == n + 2, "MOE_CACHE_LS_VERSION_CACHE=0 asks every time")
+        check(len(calls) == n + 2, "NJAE_LS_VERSION_CACHE=0 asks every time")
         del os.environ["MOE_CACHE_LS_VERSION_CACHE"]
         open(ls, "a").write("y")                      # rebuilt: new size
         n = len(calls)
