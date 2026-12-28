@@ -49,6 +49,7 @@ ns["write_gguf"] = write_gguf
 with contextlib.redirect_stdout(io.StringIO()):
     import launch_plan_test as lpt  # noqa: E402
 import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
 
 tmp = tempfile.mkdtemp(prefix="scale-guard-")
 SCALES[0] = True
@@ -58,6 +59,7 @@ SCALES[0] = False
 LOOPNS = os.path.join(tmp, "loop-noscale.gguf"); ns["inkling"](LOOPNS)
 PLAIN = os.path.join(tmp, "plain.gguf"); ns["inkling"](PLAIN, looped=False)
 LIB = os.path.join(tmp, "libggml-moe-cache.so"); open(LIB, "w").close()
+open(os.path.join(tmp, "libmoe-cache-exit.so"), "w").close()      # ENGINE-1863 round 3: a kit ships the exit library next to the plugin, so exit_preload adds no line here (it would on a machine with the NVIDIA driver)
 mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key"); mc.WINDOWS = False
 LS = os.path.join(tmp, "ls"); open(LS, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\n"); os.chmod(LS, 0o755)
 
