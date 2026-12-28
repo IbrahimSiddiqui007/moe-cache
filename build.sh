@@ -12,7 +12,7 @@
 #   --pgo-gen=DIR  instrument build for Profile-Guided Optimization (run a short decode workload, then rebuild with --pgo-use=DIR)
 #   --pgo-use=DIR  optimize build using PGO profiles collected in DIR
 #   BUILD_DIR      output directory (default build; use another one to keep an API 2 and an API 3 build side by side)
-for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export MOE_CACHE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
+for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export NJAE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 set -e
 cd "$(dirname "$0")"
 MODE=""

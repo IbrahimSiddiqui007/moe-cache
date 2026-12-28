@@ -20,7 +20,7 @@
 #     --yes-unverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
-for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export MOE_CACHE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
+for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export NJAE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 # The llama.cpp commit moe-cache was built and tested against. Default: b13565 (223a76a1f, ggml 1.3.0, our API 4 tag; PATCH-1336).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build

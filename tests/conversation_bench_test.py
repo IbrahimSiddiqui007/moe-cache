@@ -265,7 +265,7 @@ no2 = cb.run_conversation(ua, "stock", 4096, 32, 42, "", "m", 30, None, 2, None,
 check("gpu_blocks" not in no2 and all(t["gpu_blocks"] is None for t in no2["turns"]), "without the plugin's counters gpu_blocks is absent, so the record says not recorded")
 out7 = tempfile.mkdtemp()
 so_log, se_log = os.path.join(out7, "o.log"), os.path.join(out7, "e.log")
-open(so_log, "w").write("njae: profile x loaded (48 layers x 512 experts)\nmoe-cache: experts of 42 layers stay on the CPU and are managed by the cache\n")
+open(so_log, "w").write("njae: profile x loaded (48 layers x 512 experts)\nnjae: experts of 42 layers stay on the CPU and are managed by the cache\n")
 open(se_log, "w").write("0.12.691.866 I cmn          init: llama threadpool init, n_threads = 16\n")
 H, uh = start("H", 4096, 100.0, 10.0)
 rc = cb.main(["run", "--url", uh, "--arm", "stock", "--ctx", "4096", "--max-tokens", "16", "--max-turns", "2", "--command-line", "llama-server -m x.gguf -c 4096 --n-cpu-moe 42 -ngl 99",

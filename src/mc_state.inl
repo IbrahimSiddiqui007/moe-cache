@@ -1099,7 +1099,7 @@ bool crash_report(EXCEPTION_POINTERS * ep, bool experts_only) {
     if (ggml_cgraph * g = g_cpu_graph.load()) {
         const int nn = ggml_graph_n_nodes(g);
         int nulls = 0;
-        n = mccat::cat(buf, sizeof(buf), n, "\nmoe-cache: crash: inside a plugin graph handed to the CPU backend (%d nodes)", nn);
+        n = mccat::cat(buf, sizeof(buf), n, "\nnjae: crash: inside a plugin graph handed to the CPU backend (%d nodes)", nn);
         for (int i = 0; i < nn && n < (int) sizeof(buf) - 200; i++) {
             const ggml_tensor * t = ggml_graph_node(g, i);
             const bool null_src = (t->src[0] && !t->src[0]->data) || (t->src[1] && !t->src[1]->data);
@@ -1113,11 +1113,11 @@ bool crash_report(EXCEPTION_POINTERS * ep, bool experts_only) {
             n = mccat::cat(buf, sizeof(buf), n, "; no node or source without data");
         }
     } else {
-        n = mccat::cat(buf, sizeof(buf), n, "\nmoe-cache: crash: not inside a graph the plugin handed to the CPU backend");
+        n = mccat::cat(buf, sizeof(buf), n, "\nnjae: crash: not inside a graph the plugin handed to the CPU backend");
     }
     // inside executor work (a pool worker or the compute thread's share): which op, task, row, column and output it was computing
     if (const exec_where_t & wh = g_exec_where; wh.op) {
-        n = mccat::cat(buf, sizeof(buf), n, "\nmoe-cache: crash: inside the executor: op %s, task %p", wh.op, (const void *) wh.task);
+        n = mccat::cat(buf, sizeof(buf), n, "\nnjae: crash: inside the executor: op %s, task %p", wh.op, (const void *) wh.task);
         if (wh.task) {
             n = std::min<int>(n, (int) sizeof(buf) - 2);
             n = mccat::cat(buf, sizeof(buf), n, " (weights %p, %d columns, %lld rows), row %lld, column %d, dst %p",
