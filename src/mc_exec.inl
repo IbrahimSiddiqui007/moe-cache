@@ -813,6 +813,9 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                 nt.dot = dot;
                 nt.mdot = mdot;
                 nt.nb01 = w->nb[1];
+                if (s.pool && s.pool->l3hot_on) {         // ENGINE-1873 P3b: a hot expert's group (caller thread; the table changes only after an op, in exec_run_prepared)
+                    nt.home = s.pool->l3hot.home(s.by_tensor.at(w), e);
+                }
                 if (ti_ < 0) {
                     used_e.push_back(e);
                 }
@@ -909,6 +912,32 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
         mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
     }
+    if (s.pool->l3hot_on && !mcabort::stop_requested(mcabort::global())) {     // ENGINE-1873 P3b: the hot set learns from completed ops only (review F27c)
+        mcl3hot::hot_t & h = s.pool->l3hot;
+        for (int k = 0; k < n; k++) {
+            const ggml_tensor * wk = p[k].w;
+            const int tidx = s.by_tensor.at(wk);
+            if (s.pool->l3hot_first < 0) { s.pool->l3hot_first = tidx; }
+            if (tidx == s.pool->l3hot_first) {        // the token clock: once per forward pass, by the op's tokens
+                h.advance((int) p[k].nd->src[2]->ne[1]);
+                if (h.due()) {
+                    if (h.refresh(s.pool->l3budget)) {      // ENGINE-1873 P9b: the stats JSON's copy, only when the set changed
+                        uint64_t b = 0;
+                        for (int g = 0; g < (int) s.pool->l3budget.bytes.size(); g++) { b += h.hot_bytes(g); }
+                        s.pool->l3_hot_n.store(h.hot_count(), std::memory_order_relaxed);
+                        s.pool->l3_hot_b.store(b, std::memory_order_relaxed);
+                        s.pool->l3_changes.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    s.pool->l3_refreshes.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            for (const exec_task_t & t : p[k].tasks) {
+                const int e = (int) ((t.w - (const char *) wk->data) / (ptrdiff_t) wk->nb[2]);
+                h.set_bytes(tidx, e, (uint64_t) wk->nb[2]);
+                h.observe(tidx, &e, 1, t.ncol);
+            }
+        }
+    }
     const uint64_t rn = etimes ? exec_now_ns() - tp0 : 0;
     if (etimes && s.stats) {     // the summary used to print only at a clean shutdown, which a stopped server (PC runs) never reaches: print it as the run goes
         static std::atomic<uint64_t> et_runs{0};
@@ -931,6 +960,16 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
             }
             s.exec_type_ops[w->type]++;
             s.exec_type_bytes[w->type] += bytes;
+        }
+        if (s.stats) {      // ENGINE-1873 P6a
+            const tinfo_t & tk = *s.tensors[s.by_tensor.at(w)];
+            const uint64_t eb = (uint64_t) w->nb[1] * (uint64_t) w->ne[1];
+            for (const exec_task_t & t : p[k].tasks) {
+                const int64_t e = (int64_t) ((t.w - (const char *) w->data) / (ptrdiff_t) w->nb[2]);
+                const node_t & nd = s.nodes[(size_t) (tk.node0 + e)];
+                (nd.resident ? s.exec_bytes_resident : s.exec_bytes_mapped).fetch_add(eb, std::memory_order_relaxed);
+                if (t.home >= 0) { s.exec_bytes_hot.fetch_add(eb, std::memory_order_relaxed); }
+            }
         }
         s.exec_ops++;
         if (p[k].nd->src[3]) {

@@ -14,6 +14,8 @@ sys.path[:0] = [os.path.join(HERE, "tests"), os.path.join(HERE, "planner"), os.p
 import sparsefile                      # noqa: E402
 import launch_plan_test as lp          # noqa: E402
 import moe_cache as mc                 # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+import launcher_src as _LS             # noqa: E402  (CLEANUP-1709: a split module's text with its include files)
 import moe_cache_pick as pk            # noqa: E402
 import moe_cache_ui as ui              # noqa: E402
 import commit_guard as cg              # noqa: E402
@@ -373,7 +375,7 @@ with tempfile.TemporaryDirectory() as t6:
     sm = os.path.join(f6, "x"); os.makedirs(sm); small = os.path.join(sm, "Qwen3.6-35B-A3B-Q4_K_M.gguf"); make_gguf(small, arch="qwen35moe", moe=True); sparsefile.truncate_path(small, int(sz * 0.7))
     check(any("not within 10 %" in x[4] for x in pk.catalogue_skips([sm])), "m-e: a size mismatch is reported with the sizes")
     import moe_cache_launch as ml
-    check("download_precheck" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in open(os.path.join(HERE, "bin", "moe_cache_pick.py")).read(),
+    check("download_precheck" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in _LS.read_bin("moe_cache_pick.py"),
           "m-e: launch prints why a same-named file was skipped and never downloads over an existing file (source check)")
 
 # ---- critic 69bb214d: m3, m6, m7, m8 ----
@@ -517,7 +519,7 @@ check("not applied: dense model" in src and "approx=applied" in src, "mi4: the m
 # pe1 / pe2
 check(all("*" not in st_ for st_ in [pk.download_cmd(k_)["steps"][0] for k_ in pk.MODELS if pk.catalogue_files(k_)]) and pk.download_cmd("qwen4-35b")["steps"][0].count("--include") == 2 and pk.download_cmd("qwen4-35b")["own_fetch"],
       "pe2: every download step lists exactly the catalogue files (no glob) and the row is fetched by moe-cache itself")
-check("fetch_catalogue_files(r[\"id\"], d[\"folder\"]" in open(os.path.join(HERE, "bin", "moe_cache_pick.py"), encoding="utf-8").read() and callable(pk.fetch_catalogue_files), "pe1: pick's download path uses the same resumable fetch (the wrong-sha256 case is in picker_test)")
+check("fetch_catalogue_files(r[\"id\"], d[\"folder\"]" in _LS.read_bin("moe_cache_pick.py") and callable(pk.fetch_catalogue_files), "pe1: pick's download path uses the same resumable fetch (the wrong-sha256 case is in picker_test)")
 
 # MA3: catalogue_skips judges a shard set exactly once, whatever order the folder is listed in
 import glob as _glob
@@ -611,7 +613,7 @@ r3 = pk.recommend(sp3, "agents", "qwen3.6-35b")
 w3 = [w for w in r3["warnings"] if "free at" in w or "disk missing" in w]
 check(w3 and all("/some/dl/folder" in w for w in w3) and len(set(w3)) == len(w3) and any("2 GB margin" in w for w in w3 + r3["why"]) or "/some/dl/folder" in r3["why"][0], f"m3: the disk warning names the folder measured and the margin, printed once ({w3[:2]})")
 # m5 wording; m7 hf guard; pre-existing: no --model PATH advice for a partial set that is continued
-src_l = open(os.path.join(HERE, "bin", "moe_cache_launch.py"), encoding="utf-8").read(); src_p = open(os.path.join(HERE, "bin", "moe_cache_pick.py"), encoding="utf-8").read()
+src_l = open(os.path.join(HERE, "bin", "moe_cache_launch.py"), encoding="utf-8").read(); src_p = _LS.read_bin("moe_cache_pick.py")
 check("Delete the file" not in src_l + src_p and "Move the file(s) away" in src_p, "m5: no 'Delete the file(s)' advice; a pre-existing file is not called 'the downloaded file'")
 check(src_l.count("download_conflicts") >= 1 and "conf_ = download_conflicts" in src_p, "m7: the hf branches use the same conflict guard (source check)")
 with tempfile.TemporaryDirectory() as tI:

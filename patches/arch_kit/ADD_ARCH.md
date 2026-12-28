@@ -11,7 +11,7 @@ In b13565 an architecture is a class `llama_model_<arch>` declared in `src/model
 | 5 | Parity on a small checkpoint of the new family. If there is none, make one: shrink `config.json` (layers 3, hidden 256), save random weights with `make_tiny.py` or with the family's own model class, then run `parity.py --dummy-vocab`. | PASS with no warnings. On FAIL, fix the first divergence it names and run again. A warning is read and either explained or fixed. |
 | 6 | Parity on the real checkpoint (the smallest size of the family) when its F32 copy fits in RAM (about 4 bytes per parameter, twice: reference plus GGUF). | PASS with no warnings at 64 and 512 tokens, once with random ids and once with the ids of a real text (`--tokens`). Use 2x the sliding window for a model that has one. |
 | 7 | `tests/test-llama-archs` in the tree: add the arch to its per-arch cases (a DECIDE line of step 2). It checks CPU against the other backends on random weights. | `build-cpu/bin/test-llama-archs` passes for it. |
-| 8 | The usual patch rules (`patches/llama.cpp/README.md`): one patch file `01xx-arch-<arch>.patch` made with `git diff` in the tree, its README section, the identity CI, and the critic. | CI green, critic file for the SHA. |
+| 8 | The usual patch rules (`patches/llama.cpp/README.md`): one patch file `01xx-arch-<arch>.patch` made with `git diff` in the tree, its README section, the identity CI, and a review by a second reader. | CI green, review passed for the commit. |
 
 ## What a first divergence usually means
 

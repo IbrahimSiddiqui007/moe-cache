@@ -56,6 +56,7 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
     if seen.get("probe_bad") and not STOP_ASKED:
         # ENGINE-1617: the server answered the start check with garbage and was stopped. One restart at -ub 2048 when the long-prompt mode was the launcher's choice
         # (probe_retry gives the new command and says why); otherwise, or when the second start is garbage too, refuse with the fix to try.
+        say(block_path_note(seen.get("blocklines")), err=True)       # ENGINE-1616 (issue 4): which long-prompt block path the failed start took, before any restart
         new = probe_retry(seen["probe_bad"]) if probe_retry else None
         if new:
             second = dict(probe, run=probe["run_again"], retry_done=True) if probe.get("run_again") else None
@@ -65,14 +66,14 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
                 if rc3 is not None:
                     return rc3
                 START_CHECK_DONE.set()
-                say(probe_refusal(probe, seen2["probe_bad"], retried=True), err=True)
+                say(probe_refusal(probe, seen2["probe_bad"], retried=True, blocks=seen2.get("blocklines")), err=True)
                 return 3
             return rc2
         rc3 = _start_without_mtp(probe, cmd, env, seen["probe_bad"], port, expect_plugin, mem_limit, allow_sleep)
         if rc3 is not None:
             return rc3
         START_CHECK_DONE.set()
-        say(probe_refusal(probe, seen["probe_bad"], retried=False), err=True)
+        say(probe_refusal(probe, seen["probe_bad"], retried=False, blocks=seen.get("blocklines")), err=True)
         return 3
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
     quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
@@ -121,18 +122,26 @@ def _start_without_mtp(probe, cmd, env, why, port, expect_plugin, mem_limit, all
     rc3, seen3 = run_child_once(new_cmd, env, port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=False, probe=third)
     if seen3.get("probe_bad") and not STOP_ASKED:
         START_CHECK_DONE.set()
-        say(probe_refusal(probe, seen3["probe_bad"], retried=True, without_mtp=True), err=True)
+        say(probe_refusal(probe, seen3["probe_bad"], retried=True, without_mtp=True, blocks=seen3.get("blocklines")), err=True)
         return 3
     return rc3
 
 
-def probe_refusal(probe, why, retried, without_mtp=False):
-    """The text of a refused start (ENGINE-1617): what happened, with which settings, what to try."""
+def block_path_note(blocks):
+    """ENGINE-1616 (issue 4): one line naming the plugin's long-prompt block lines of a start whose start check failed, so a report shows which path ran."""
+    if blocks:
+        return "moe-cache: the plugin's long-prompt block lines in that start: " + " | ".join(b.replace("moe-cache: ", "", 1) for b in blocks)
+    return ("moe-cache: the plugin printed no long-prompt block line in that start (no prompt block of the check uploaded experts to the GPU, "
+            "or the plugin was not loaded)")
+
+
+def probe_refusal(probe, why, retried, without_mtp=False, blocks=None):
+    """The text of a refused start (ENGINE-1617): what happened, with which settings, what to try; with the last start's block lines (ENGINE-1616)."""
     first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart without MTP" if without_mtp else " again, after the restart at -ub 2048" if retried else "") + \
             f" (settings: {probe.get('settings', 'as planned')}). Its answers would be garbage, so it was stopped. "
     tries = ("Try: --exact (plain llama.cpp settings), a smaller --ub, --no-long-prompt, -- -fa off, or a different --n-cpu-moe; if --exact fails too the cause is the model file or "
              "this llama.cpp build: report it with the model name, the build and the first lines above (the project's GitHub issues). --no-start-check (or MOE_CACHE_START_CHECK=0) starts without the check.")
-    return first + tries
+    return first + block_path_note(blocks).replace("moe-cache: ", "", 1).rstrip(".") + ". " + tries
 
 
 # Game launchers that keep an embedded browser running. Only the EA app is measured (2026-11-01, paired, Flash-Next 34k: prompts 249 -> 192 tok/s, decode 28 -> 24);

@@ -87,7 +87,11 @@ def parse_plan(text, env_words=()):
     fl = parse_flags(re.sub(r"^.*llama-server(\.exe)?\"?", "", srv[-1])) if srv else {}
     pairs = re.findall(r"(?:^|\s)([A-Z][A-Z0-9_]+)=(\S+)", srv[-1].split("llama-server")[0]) if srv else []
     plugin = any(k in ("GGML_BACKEND_PATH", "LD_PRELOAD", "MOE_CACHE_LIB") for k, _ in pairs) or "MOE_CACHE_SIZE_GIB=" in text
-    method = "preload" if any(k == "LD_PRELOAD" for k, _ in pairs) else ("path" if plugin else None)
+    # ENGINE-1863 round 3 (critic de6b9feb F1): LD_PRELOAD alone no longer means preload loading: in path mode on an NVIDIA machine it carries only
+    # libmoe-cache-exit.so. Preload = MOE_CACHE_PRELOAD is set, or an LD_PRELOAD entry other than the exit library names the plugin with no backend path.
+    own = [x for k, v in pairs if k == "LD_PRELOAD" for x in v.strip('"').split(":") if x and not os.path.basename(x).startswith("libmoe-cache-exit")]
+    preload = any(k == "MOE_CACHE_PRELOAD" for k, _ in pairs) or (not any(k == "GGML_BACKEND_PATH" for k, _ in pairs) and any("moe-cache" in os.path.basename(x) or "moe_cache" in os.path.basename(x) for x in own))
+    method = "preload" if preload else ("path" if plugin else None)
     if "ub" not in fl:
         m = re.search(r"(?:micro-batch -ub|n_ubatch\s*=)\s*(\d+)", text)
         if m:

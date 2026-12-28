@@ -26,6 +26,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     if not lm:
         return ub, ncmoe
     a.loop_min_batch = None                       # reset: this stage may run again for the same `a`
+    a.loop_ot = None                              # LAUNCHER-1866: the -ot rule this stage adds (read by the --hybrid stage to name the looped-model placement)
     if (ncmoe or "") == "999":
         if os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() in ("0", "false", "no", "off") and not any(x in ("--no-op-offload", "-nopo") for x in extra):
             extra.append("--no-op-offload")       # a forced off is honoured here too (documented: 0 = always add it)
@@ -93,7 +94,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                                       + ("too little GPU room" if n > len(measured) else "more GPU room than the measured case (not measured)"))
                 a.loop_wide_room_fail = n > len(measured)
         rx = "blk\\.(" + "|".join(str(i) for i in cpu) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
-        extra += ["-ot", rx]
+        extra += ["-ot", rx]; a.loop_ot = rx
         say(f"moe-cache: expert placement by use count (source: {src}): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
             f"the loop layers' experts stay on the GPU as long as they fit (a loop layer is read {cnt}x per token; --n-cpu-moe N or -ot after -- overrides)")
         ncmoe = "0"
@@ -287,6 +288,13 @@ def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     --n-cpu-moe. An -ot of yours (any shape, expert ones too) is left out: the planner's cap stays, the safe side. ncmoe None = no stage changed it."""
     if ncmoe is None:
         return True
+    n = running_cpu_layers(ncmoe, extra, user_extra)
+    return n is not None and str(n) == str((tuned or {}).get("n_cpu_moe"))
+
+
+def running_cpu_layers(ncmoe, extra=(), user_extra=()):
+    """The count of CPU expert layers the launcher's own placement runs: --n-cpu-moe ncmoe plus the expert layers of a launcher-made -ot (planner_layers_run).
+    None when it cannot be read (an -ot of yours is left out, as there)."""
     ots = lambda xs: [str(xs[i + 1]) for i, x in enumerate(list(xs)[:-1]) if str(x) in ("-ot", "--override-tensor")]
     mine = ots(extra)
     for o in ots(user_extra or ()):
@@ -295,8 +303,7 @@ def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     cmd = ["--n-cpu-moe", str(ncmoe)]
     for o in mine:
         cmd += ["-ot", o]
-    n = floor_facts(type("P", (), {"cmd": cmd})())[0]
-    return n is not None and str(n) == str((tuned or {}).get("n_cpu_moe"))
+    return floor_facts(type("P", (), {"cmd": cmd})())[0]
 
 
 def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra=()):
@@ -311,17 +318,7 @@ def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra
         return env
     if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():       # a blank one is unset for the plugin too (src/mc_env.h)
         # critic b29399c1 R2 (main 12-23): your MOE_CACHE_GPU_MIN_TOKENS keeps the block on; it is capped to the room left (unless your own cap stands), and the start says the risk
-        slack = int((tuned or {}).get("floor_block_mib") or 0)
-        user_cap = (os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or "").strip()
-        if user_cap or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
-            capped = f"your MOE_CACHE_GPU_BLOCK_CAP_MIB={user_cap} stands" if user_cap else f"it is capped at {dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')} MiB"
-        else:
-            capped = f"it is capped at {max(64, slack)} MiB"
-            env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
-        say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but after llama.cpp's GPU layers only "
-            f"{slack} MiB is left for it, under the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom: its blocks will mostly run on the CPU, and on cards whose free figure "
-            f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let the floor switch the block off", err=True)
-        return env
+        return user_min_tokens_warn(env, int((tuned or {}).get("floor_block_mib") or 0), "after llama.cpp's GPU layers", "the floor")
     a.floor_block_off = True
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
@@ -550,11 +547,18 @@ def guard_pairs(env, block=True, exe=True):
     return out
 
 
-def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None):
+def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None, exact=False):
     """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (block and executor, each decided apart)
     and its lines. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/scale_guard_plan_test.py fails
-    when bin/ calls load_env anywhere else. Returns (load, method)."""
+    when bin/ calls load_env anywhere else. ENGINE-1863 round 3: libmoe-cache-exit.so on LD_PRELOAD (exit_preload) and its line, in both load modes.
+    Returns (load, method)."""
     load, method = (machine.load_env if machine is not None else load_env)(ls, lib, method)
+    load, exit_line = exit_preload(load, lib, exact=exact, nvidia=machine.nvidia_driver() if machine is not None else None)      # ENGINE-1863 round 3: the wrapper that leaves right after main returns; the driver fact through the Machine (fixed in tests)
+    if exit_line is not None:
+        if notes is not None:
+            notes.append(exit_line)
+        else:
+            say(exit_line)          # also with say_line=False (a server start): main's condition, one line when the exit library is missing
     if not model:                  # no model (a device probe): nothing to guard
         return load, method
     block, exe, lines = scale_guard_note(model, lib, stock)
@@ -749,6 +753,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             ncmoe = "999"; extra += ["--moe-cache-mib", gcmib]; env.append(("MOE_CACHE_GPU_CACHE", "1")); LAUNCHER_CACHE[0] = True
             say(f"moe-cache: GPU expert cache of {gcmib} MiB; " + ("llama.cpp keeps the hottest experts on the GPU" if stock else "all experts are managed by the plugin (RAM) and the hottest ones are computed on the GPU"))
     a.hybrid_applied = None if not a.hybrid else ncmoe != "0"          # LAUNCHER-1790: read by the tests and the plan record
+    a.hybrid_not_applied_why = None                                    # LAUNCHER-1866: set below when --hybrid is not applied (reset: a plan pass may run again)
     if a.hybrid and ncmoe != "0":
         ncmoe = "999"; env.append(("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")))
         say("moe-cache: --hybrid (experimental): ON: every expert goes to the CPU side and the most used ones are computed on the GPU from a bank, the rest on the CPU in parallel "
@@ -757,10 +762,30 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             say(f"moe-cache: --hybrid: no usage profile yet ({profile}): the bank is chosen from it, so this first session runs without one")
     elif a.hybrid:
         # LAUNCHER-1790 (rule 8, PC 12-26 Inkling-2-Mini UD-IQ4_XS): the placement left no expert layer to --n-cpu-moe, so the bank was never asked for, and nothing said so
-        why = (hybrid_not_applied_ot if cpu_side_experts(ncmoe, extra) else
+        loop_ot = getattr(a, "loop_ot", None)
+        why = (hybrid_not_applied_loop if loop_ot and loop_ot in extra else       # LAUNCHER-1866 (rule 8, PC 12-27 Inkling-2-Mini UD-IQ4_XS 050): name the looped-model rule
+               hybrid_not_applied_ot if cpu_side_experts(ncmoe, extra) else
                "every expert fits in GPU memory (--n-cpu-moe 0), so a GPU bank has nothing to add")
+        a.hybrid_not_applied_why = why                                     # LAUNCHER-1866: the floor line repeats it next to the plan
         say(f"moe-cache: --hybrid not applied: {why}; this start runs without it", err=True)
     return ncmoe
+
+
+def hybrid_only_skip(a, extra, skip):
+    """LAUNCHER-1866 critic a79f1645 F1/F2: True when the floor's skip is the --hybrid one and nothing else would skip it: --no-floor, --multi-gpu, --gpu-cache and
+    the rest keep their own skip (the options are judged again with --hybrid left out)."""
+    if not getattr(a, "hybrid", False) or not skip[0].startswith("not checked: you asked for --hybrid"):
+        return False
+    import copy
+    b = copy.copy(a)
+    b.hybrid = False
+    return floor_skip_why(b, extra) is None
+
+
+hybrid_not_applied_loop = ("this is a looped model, and the launcher's looped-model rule placed the experts with an -ot rule (the loop layers' experts kept on the GPU, "
+                           "since each is read several times per token), while the GPU bank is built only for a plan that puts every expert on the CPU side; "
+                           "--hybrid --n-cpu-moe 999 asks for that plan (the bank on a looped model is not tested, and every expert on the CPU side ran this model "
+                           "at about half the decode speed on our test PC, a forecast, unless the bank makes it up)")
 
 
 hybrid_not_applied_ot = ("the expert placement here is an -ot rule (experts of some layers on the CPU, the rest kept on the GPU; the launcher's own or yours), and the GPU bank "
@@ -804,17 +829,45 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     --checkpoint-min-step (8192), so in a conversation of short requests no checkpoint survives behind the last ~8k tokens and an edit further back reads the
     whole prompt again (server-context.cpp 2983-3018). --checkpoint-min-step 0 with 32 checkpoints kept them: an edit 12 requests back re-read 15,239 instead
     of 53,119 tokens (Qwen3.8-27B, 64k) and 29,519 instead of 102,393 (Qwen3.6-35B-A3B, 128k); the requests in between read the same tokens in every arm.
-    -> dict(n, each, mib, source, line, args) or None when it does not apply (not a model with checkpoints, a server without the flag, your own
-    --ctx-checkpoints / --checkpoint-min-step / MOE_CACHE_CKPT, or off). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
+    -> dict(n, each, mib, source, line, args[, user]) or None when it does not apply (not a model with checkpoints, a server without the flag, BOTH
+    your own count (--ctx-checkpoints / MOE_CACHE_CKPT) and your own --checkpoint-min-step, or off). LAUNCHER-1848: your count alone keeps ours min
+    step 0 (user="count"); your min step alone keeps our fitted count (user="step"). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
     model file and STOCK_HEADROOM (half of avail - size - STOCK_HEADROOM), or in 1/DEEP_CKPT_SHARE of avail when that is less; at most DEEP_CKPT_MAX; under DEEP_CKPT_MIN = None."""
     if off:
         return None
-    if arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is not None or arg_after(list(extra), "--checkpoint-min-step") is not None:
-        return None
-    if str(os.environ.get("MOE_CACHE_CKPT", "")).isdigit():
+    # LAUNCHER-1848 (rule 8, main 12-27): a user who sets only the count asked only for the count, and one who sets only the spacing only for the
+    # spacing; the other value stays ours. Before, either flag (or MOE_CACHE_CKPT) dropped the whole pair, so a user's --ctx-checkpoints 8 silently
+    # ran llama.cpp's min step 8192 (PC n1228ckpt1848: 'max = 8, min spacing = 8192').
+    user_n = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    env_n = str(os.environ.get("MOE_CACHE_CKPT", "")).strip()
+    n_src = "--ctx-checkpoints" if user_n is not None else ("MOE_CACHE_CKPT" if env_n.isdigit() else None)
+    user_n = user_n if user_n is not None else (env_n if env_n.isdigit() else None)
+    user_step = arg_after(list(extra), "--checkpoint-min-step")
+    if user_n is not None and user_step is not None:
         return None
     if not help_text or "--checkpoint-min-step" not in str(help_text):
         return None
+    if user_n is not None:
+        if not re.fullmatch(r"[0-9]+", str(user_n)) or int(user_n) <= 0:
+            return None
+        n = int(user_n)
+        try:
+            planner_path()
+            import gguf_plan
+            one = gguf_plan.ckpt_bytes(model, kv_q8=False, tokens=int(ctx) if ctx else None)
+        except Exception:
+            one = None
+        each = one / 2**20 if one else 0.0           # f16 KV: the larger size (the reserve stage sizes it by the plan's KV and says the RAM it keeps)
+        mib = int(n * each + 0.999) if each else 0
+        # critic 653f5b14 N2: your count is not clamped (it is yours), but a count whose checkpoints could take over half the server's memory says so
+        big = (f"; WARNING: {n} checkpoints could take up to {mib / 1024:.1f} GiB when they fill, over half of the {avail / 2**30:.1f} GiB this server may use"
+               if each and avail and mib * 2**20 > avail / 2 else "")
+        # critic 653f5b14 F2/N1/N3: no RAM claim here (the reserve stage says what it keeps, by the plan's KV type), and the depth benefit is measured at 32, not at your count
+        line = (f"moe-cache: context checkpoints: {n} (yours, {n_src}), min step 0 (ours: llama.cpp's own 8192 thins them, so an edit far back may be read "
+                f"again from the start; --checkpoint-min-step after -- sets yours){big}; --no-deep-checkpoints turns ours off")
+        return {"n": n, "each": each, "mib": mib, "source": f"your {n_src}", "line": line, "user": "count",
+                # MOE_CACHE_CKPT is a count no flag carries yet (agent_stage reads it only in agent mode): pass it here so it holds in every mode
+                "args": (["--ctx-checkpoints", str(n)] if n_src == "MOE_CACHE_CKPT" else []) + ["--checkpoint-min-step", "0"]}
     try:
         planner_path()
         import gguf_plan
@@ -834,10 +887,31 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     if n < DEEP_CKPT_MIN:
         return None
     mib = int(n * each + 0.999)
+    if user_step is not None:
+        line = (f"moe-cache: context checkpoints: {n} (ours, fitted to {room / 1024:.1f} GiB = {source}), min step {user_step} (yours, --checkpoint-min-step), "
+                f"about {each:.0f} MiB each = {mib / 1024:.2f} GiB; --ctx-checkpoints after -- sets yours, --no-deep-checkpoints turns ours off")
+        return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n)], "user": "step"}
     line = (f"moe-cache: context checkpoints: {n} kept deep (--ctx-checkpoints {n} --checkpoint-min-step 0, so an edit far back in a conversation is not "
             f"read again from the start), about {each:.0f} MiB each = {mib / 1024:.2f} GiB, fitted to {room / 1024:.1f} GiB = {source} "
             f"(the server's memory {avail / 2**30:.1f} GiB, measured at start); --no-deep-checkpoints turns it off")
     return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n), "--checkpoint-min-step", "0"]}
+
+
+def deep_ckpt_skip_why(extra, help_text):
+    """critic 653f5b14 F1: the plan-file row's reason when deep_ckpt_plan added nothing, one text per cause (checked in deep_ckpt_plan's order)."""
+    n = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    env_n = str(os.environ.get("MOE_CACHE_CKPT", "")).strip()
+    step = arg_after(list(extra), "--checkpoint-min-step")
+    if n is not None and step is not None:
+        return "not applied: your own checkpoint count and spacing (both yours)"
+    if not help_text or "--checkpoint-min-step" not in str(help_text):
+        return "not applied: this llama-server has no --checkpoint-min-step"
+    if n is not None:
+        return (f"not applied: your --ctx-checkpoints {n} is not a whole number (passed to llama-server as given)" if not re.fullmatch(r"[0-9]+", str(n))
+                else "not applied: your --ctx-checkpoints (no size for this model's checkpoints)")
+    if env_n and not env_n.isdigit():
+        return f"not applied: MOE_CACHE_CKPT={env_n} is not a whole number"
+    return f"not applied: fewer than {DEEP_CKPT_MIN} fit in the RAM left"
 
 
 def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
@@ -848,6 +922,13 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     a.deep_ckpt = None
     a.deep_ckpt_row = None
     has = bool(ckpt_reserve_mib(model, ctx, False, extra))
+    # critic 054600422438 G1 and critic 3d0b951a: MOE_CACHE_CKPT=0 turns checkpoints off in every mode, --exact, --stock and --no-deep-checkpoints
+    # included (your own setting; before, only agent_stage passed it, and the off switches below returned first, so llama-server silently kept its own 32)
+    if has and str(os.environ.get("MOE_CACHE_CKPT", "")).strip() == "0" and arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
+        extra += ["--ctx-checkpoints", "0"]
+        a.deep_ckpt_row = (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
+        say("moe-cache: context checkpoints: off (MOE_CACHE_CKPT=0): an edit back in a conversation is read again from the start")
+        return None
     if off:
         if not getattr(a, "stock", False) and has:
             say(f"moe-cache: context checkpoints: deep checkpoints off ({off}): llama-server's own spacing (one per 8192 tokens at most) is kept")
@@ -863,11 +944,11 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     if plan:
         extra += plan["args"]
         a.deep_ckpt = plan
-        a.deep_ckpt_row = (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)")
+        a.deep_ckpt_row = ((plan["n"], "user", f"{plan['n']} (yours), min step 0 (ours)") if plan.get("user") == "count" else
+                           (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)"))
         say(plan["line"])
     elif has:
-        a.deep_ckpt_row = (0, "probe", "not applied: your own checkpoint flags, a llama-server without --checkpoint-min-step, or fewer than "
-                           f"{DEEP_CKPT_MIN} fit in the RAM left")
+        a.deep_ckpt_row = (0, "probe", deep_ckpt_skip_why(extra, help_text))
     return plan
 
 

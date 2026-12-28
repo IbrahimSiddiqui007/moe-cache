@@ -1,0 +1,464 @@
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 8e2db4c48..1a3cd1f5a 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -71,6 +71,8 @@ extern "C" {
+     GGML_API bool                           ggml_backend_buffer_is_host       (ggml_backend_buffer_t buffer);
+     GGML_API void                           ggml_backend_buffer_set_usage     (ggml_backend_buffer_t buffer, enum ggml_backend_buffer_usage usage);
+     GGML_API enum ggml_backend_buffer_usage ggml_backend_buffer_get_usage     (ggml_backend_buffer_t buffer);
++    // moe-cache 0116: unique per buffer in the process, never reused (the address can be): tells a reallocated buffer from the old one
++    GGML_API uint64_t                       ggml_backend_buffer_get_id        (ggml_backend_buffer_t buffer);
+     GGML_API ggml_backend_buffer_type_t     ggml_backend_buffer_get_type      (ggml_backend_buffer_t buffer);
+     GGML_API void                           ggml_backend_buffer_reset         (ggml_backend_buffer_t buffer);
+ 
+diff --git a/ggml/src/ggml-backend-impl.h b/ggml/src/ggml-backend-impl.h
+index 482d6b33c..2db034c75 100644
+--- a/ggml/src/ggml-backend-impl.h
++++ b/ggml/src/ggml-backend-impl.h
+@@ -85,6 +85,9 @@ extern "C" {
+         void * context;
+         size_t size;
+         enum ggml_backend_buffer_usage usage;
++        // moe-cache 0116: unique per buffer in the process (never reused, unlike the address), set by ggml_backend_buffer_init
++        // last, so the offsets of the fields above stay the same
++        uint64_t id;
+     };
+ 
+     GGML_API ggml_backend_buffer_t ggml_backend_buffer_init(
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index d687c68fb..938c0228c 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -301,12 +301,21 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
+         /* .buft      = */ buft,
+         /* .context   = */ context,
+         /* .size      = */ size,
+-        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY
++        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY,
++        /* .id        = */ 0,
+     };
+ 
++    // moe-cache 0116: a reallocated buffer can come back at the same address, its id never does
++    static std::atomic<uint64_t> next_id{1};
++    buffer->id = next_id.fetch_add(1, std::memory_order_relaxed);
++
+     return buffer;
+ }
+ 
++uint64_t ggml_backend_buffer_get_id(ggml_backend_buffer_t buffer) {
++    return buffer->id;
++}
++
+ const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
+     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
+ }
+diff --git a/src/llama-moe-cache-where.h b/src/llama-moe-cache-where.h
+new file mode 100644
+index 000000000..863bc6dba
+--- /dev/null
++++ b/src/llama-moe-cache-where.h
+@@ -0,0 +1,45 @@
++#pragma once
++
++// moe-cache 0116: where the banks of a lent compute buffer were when last filled (buffer id and address of every bank, in order)
++// compared in place before each compute: a hit writes nothing and allocates nothing; a miss rewrites the list from the first
++// difference, reusing its storage (Codex review cfc5c2fa #14)
++
++#include <cstddef>
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++struct llama_moe_cache_where {
++    std::vector<std::pair<uint64_t, const void *>> v;
++
++    // begin(), then add() each bank and scale bank in order, then end(): true if the list is the same as last time
++    void begin() {
++        n    = 0;
++        same = true;
++    }
++
++    void add(uint64_t id, const void * data) {
++        if (same && n < v.size() && v[n].first == id && v[n].second == data) {
++            ++n;
++            return;
++        }
++        if (same) {
++            same = false;
++            v.resize(n); // keeps the capacity
++        }
++        v.emplace_back(id, data);
++        ++n;
++    }
++
++    bool end() {
++        if (same && n != v.size()) {
++            same = false;
++            v.resize(n);
++        }
++        return same;
++    }
++
++private:
++    size_t n    = 0;
++    bool   same = true;
++};
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 8f9279f6c..de3ce1519 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1,4 +1,5 @@
+ #include "llama-moe-cache.h"
++#include "llama-moe-cache-where.h"
+ 
+ #include "llama-ext.h"
+ #include "llama-graph.h"
+@@ -1008,10 +1009,14 @@ struct llama_moe_cache::impl {
+     struct borrowed {
+         int32_t ig = -1; // -1 if none
+ 
+-        // where the banks were when last filled, no buffer if they must be filled again
+-        ggml_backend_buffer_t buf      = nullptr;
+-        const void *          data     = nullptr;
+-        size_t                buf_size = 0;
++        // where the banks were when last filled, buf_id 0 if they must be filled again
++        // moe-cache 0116: the buffer is known by its id, not its address: a reallocated buffer can come back at the same address
++        // (a size-limited compute buffer reallocates all its chunks when one grows, and Vulkan gives every buffer the same base)
++        // with several chunks the banks can sit in different buffers, so each bank and scale bank is recorded
++        uint64_t     buf_id   = 0;
++        const void * data     = nullptr;
++        size_t       buf_size = 0;
++        llama_moe_cache_where where; // buffer id and address of every bank, in order
+ 
+         // size of the experts that the banks hold, without allocations: of those that a load would hold (see borrow)
+         size_t n_bytes = 0;
+@@ -2456,7 +2461,7 @@ struct llama_moe_cache::impl {
+         group & g = groups[l.ig];
+ 
+         GGML_ASSERT(backend == devices[g.id].backend);
+-        GGML_ASSERT(!is_borrowed(l.ig) || devices[g.id].borrow.buf != nullptr);
++        GGML_ASSERT(!is_borrowed(l.ig) || devices[g.id].borrow.buf_id != 0);
+ 
+         // no layer of the group is looked up on the device in this graph (see lookup_in_graph), and the host has the state of the cache (see input)
+         GGML_ASSERT(!g.dev.dev_newer);
+@@ -2585,16 +2590,31 @@ struct llama_moe_cache::impl {
+         }
+     }
+ 
+-    // the devices that cache host experts, if their compute buffer has no size limit
+-    // with a limit, all chunks are reallocated when one grows, and some backends give all buffers the same address, so borrow_prepare would not see that the banks are lost
++    // the devices that cache host experts
++    // moe-cache 0116: also with a size limit (Vulkan), behind its switch. There the compute buffer is several chunks, all reallocated when one grows,
++    // and Vulkan gives every buffer the same address: borrow_prepare tells the new chunks from the old by their buffer id,
++    // and borrow_create keeps each bank within one chunk
++    // its switch: LLAMA_MOE_CACHE_BORROW_LIMITED=1 (off in the build, as upstream: a device with a size limit does not lend)
++    static bool borrow_limited() {
++        static const bool on = [] {
++            const char * env = getenv("LLAMA_MOE_CACHE_BORROW_LIMITED");
++            const bool res = env != nullptr && atoi(env) != 0;
++            if (res) {
++                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_BORROW_LIMITED=1: a compute buffer with a size limit is lent to the MoE cache (moe-cache 0116)\n", __func__);
++            }
++            return res;
++        }();
++        return on;
++    }
++
+     std::vector<ggml_backend_t> borrow_backends() const {
+         std::vector<ggml_backend_t> res;
+         for (size_t id = 0; id < devices.size(); ++id) {
+             if (std::none_of(groups.begin(), groups.end(), [&](const group & g) { return g.id == (int32_t) id && g.host && g.n_slots > 0; })) {
+                 continue;
+             }
+-            if (ggml_backend_buft_get_max_size(devices[id].buft) != SIZE_MAX) {
+-                LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: it has a size limit\n", __func__, ggml_backend_buft_name(devices[id].buft));
++            if (ggml_backend_buft_get_max_size(devices[id].buft) != SIZE_MAX && !borrow_limited()) {
++                LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: it has a size limit (LLAMA_MOE_CACHE_BORROW_LIMITED=1 lends it)\n", __func__, ggml_backend_buft_name(devices[id].buft));
+                 continue;
+             }
+             res.push_back(devices[id].backend);
+@@ -2675,7 +2695,26 @@ struct llama_moe_cache::impl {
+             LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: no layer to move (%d slots for %d layers)\n", __func__, name, gs.n_slots, n_layers);
+             return;
+         }
+-        const int32_t n_fit  = (int32_t) std::clamp<int64_t>((int64_t) (size/slot_bytes) - n_zero - 1, 0, (int64_t) n_layers*n_expert);
++        int32_t n_fit = (int32_t) std::clamp<int64_t>((int64_t) (size/slot_bytes) - n_zero - 1, 0, (int64_t) n_layers*n_expert);
++        // moe-cache 0116: with a size limit, a bank larger than one chunk would get a chunk of its own, which the backend may fail to
++        // allocate, so each bank (one tensor per expert weight, and its scale banks) stays within the limit
++        const size_t max_size = ggml_backend_buft_get_max_size(devices[id].buft);
++        if (max_size != SIZE_MAX) {
++            const size_t align = ggml_backend_buft_get_alignment(devices[id].buft);
++            size_t nb_max = 0;
++            for (size_t ip = 0; ip < gs.ref.size(); ++ip) {
++                nb_max = std::max<size_t>(nb_max, gs.ref[ip]->nb[2]);
++                for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
++                    nb_max = std::max<size_t>(nb_max, gs.scale_rows[ip][k]*sizeof(float));
++                }
++            }
++            const int64_t n_cap = max_size > 2*align && nb_max > 0 ? (int64_t) ((max_size - 2*align)/nb_max) - n_zero - 1 : 0;
++            if (n_cap < n_fit) {
++                LLAMA_LOG_INFO("%s: %s: the compute buffer has a size limit of %.2f MiB, so a bank holds at most %lld experts\n", __func__, name,
++                        max_size/1024.0/1024.0, (long long) std::max<int64_t>(n_cap, 0));
++                n_fit = (int32_t) std::max<int64_t>(n_cap, 0);
++            }
++        }
+         const int32_t n_move = std::min<int32_t>(n_layers - n_keep, (int32_t) std::lround((double) n_layers*n_fit/(gs.n_slots + n_fit)));
+         // with fewer slots, the small ubatches that the source serves would run the moved layers from the host experts
+         const int32_t n_min  = (int32_t) std::max<int64_t>(n_expert_used, std::min<int64_t>({ (int64_t) borrow_n_tokens*n_expert_used, n_expert, gs.n_slots }));
+@@ -2727,6 +2766,9 @@ struct llama_moe_cache::impl {
+         devices[id].borrow.ig = ib;
+         LLAMA_LOG_INFO("%s: %s: moved %zu layers (%s) to the compute buffer, %d slots, for ubatches of up to %u tokens\n", __func__,
+             name, groups[ib].layers.size(), ggml_type_name(groups[ib].ref.back()->type), groups[ib].n_slots, borrow_n_tokens);
++        if (max_size != SIZE_MAX) {
++            LLAMA_LOG_INFO("%s: %s: the compute buffer has a size limit (%.2f MiB chunks), the banks are tracked by buffer id\n", __func__, name, max_size/1024.0/1024.0);
++        }
+         // like the source, the moved layers are looked up within the graph, with their own state on the device
+         // the device memory estimate (-fit) does not borrow, so without room for that state they are looked up on the host
+         if (groups[igs].dev.ok) {
+@@ -2818,7 +2860,7 @@ struct llama_moe_cache::impl {
+             }
+             const auto & db = inp.devs[id];
+             if (db.banks.empty()) {
+-                b.buf = nullptr;
++                b.buf_id = 0;
+                 continue;
+             }
+             group & g = groups[b.ig];
+@@ -2828,11 +2870,25 @@ struct llama_moe_cache::impl {
+             // copy() uploads the misses to the banks of this graph
+             g.banks       = db.banks;
+             g.scale_banks = db.scale_banks;
+-            if (first->buffer == b.buf && first->data == b.data && ggml_backend_buffer_get_size(first->buffer) == b.buf_size) {
++            // an allocated graph gives every bank a buffer; without one the id 0 never matches, so the banks are filled again
++            auto id_of = [](const ggml_tensor * t) { return t->buffer != nullptr ? ggml_backend_buffer_get_id(t->buffer) : (uint64_t) 0; };
++            // compared in place (no allocation on a hit); on a miss b.where already holds the new list
++            b.where.begin();
++            for (size_t ip = 0; ip < db.banks.size(); ++ip) {
++                b.where.add(id_of(db.banks[ip]), db.banks[ip]->data);
++                for (const ggml_tensor * scale_bank : db.scale_banks[ip]) {
++                    if (scale_bank != nullptr) {
++                        b.where.add(id_of(scale_bank), scale_bank->data);
++                    }
++                }
++            }
++            const bool same_where = b.where.end();
++            if (b.buf_id != 0 && id_of(first) == b.buf_id && first->data == b.data &&
++                    ggml_backend_buffer_get_size(first->buffer) == b.buf_size && same_where) {
+                 continue;
+             }
+             // no large graph ran since the last small one, yet the banks moved or the buffer was reallocated
+-            const bool moved = b.buf != nullptr;
++            const bool moved = b.buf_id != 0;
+ 
+             // the previous graph may still be writing there
+             ggml_backend_synchronize(devices[id].backend);
+@@ -2853,7 +2909,7 @@ struct llama_moe_cache::impl {
+             // the next lookup within the graph uploads the empty slots (see upload)
+             g.dev.host_newer = true;
+ 
+-            b.buf      = first->buffer;
++            b.buf_id   = id_of(first);
+             b.data     = first->data;
+             b.buf_size = ggml_backend_buffer_get_size(first->buffer);
+             devices[id].n_fill++;
+@@ -3268,7 +3324,8 @@ uint32_t llama_moe_cache::borrow_n_tokens() const {
+ }
+ 
+ uint32_t llama_moe_cache::borrow_n_tokens(const llama_model & model, ggml_backend_dev_t dev) {
+-    if (model.hparams.n_expert == 0 || ggml_backend_buft_get_max_size(ggml_backend_dev_buffer_type(dev)) != SIZE_MAX) {
++    // moe-cache 0116: with LLAMA_MOE_CACHE_BORROW_LIMITED=1 a size limit no longer stops borrowing (see borrow_backends)
++    if (model.hparams.n_expert == 0 || (ggml_backend_buft_get_max_size(ggml_backend_dev_buffer_type(dev)) != SIZE_MAX && !impl::borrow_limited())) {
+         return 0;
+     }
+     uint32_t n_tokens = (uint32_t) impl::max_batch;
+@@ -3296,7 +3353,7 @@ bool llama_moe_cache::borrow_active() const {
+ 
+ void llama_moe_cache::borrow_invalidate() {
+     for (auto & d : pimpl->devices) {
+-        d.borrow.buf = nullptr;
++        d.borrow.buf_id = 0;
+     }
+ }
+ 
+diff --git a/tests/test-alloc.cpp b/tests/test-alloc.cpp
+index 8a1d4945f..3603cd8ab 100644
+--- a/tests/test-alloc.cpp
++++ b/tests/test-alloc.cpp
+@@ -675,6 +675,53 @@ static void test_reallocation() {
+     }
+ }
+ 
++// moe-cache 0116: a reallocated compute buffer can give a tensor the same address as before (the dummy backend, like Vulkan,
++// gives every buffer the same base), but never the same buffer id: the MoE cache tells its lost banks by that id
++static void test_reallocation_buffer_id() {
++    dummy_backend    backend = dummy_backend_init(32, /*align*/ 4);
++    ggml_gallocr_ptr galloc(ggml_gallocr_new(&backend.buffer_type));
++    uint64_t id0   = 0;
++    void *   data0 = nullptr;
++    auto small_graph = [&](bool first) {
++        auto [ctx, graph, ctx_ptr] = make_context();
++        ggml_tensor * bank = make_input_with_size(ctx, 16);
++        ggml_tensor * x    = make_input_with_size(ctx, 16);
++        ggml_tensor * y    = ggml_add(ctx, bank, x);
++        assign_names(ctx);
++        ggml_set_output(bank);
++        ggml_build_forward_expand(graph, bank);
++        ggml_set_output(y);
++        ggml_build_forward_expand(graph, y);
++        GGML_ASSERT(ggml_gallocr_alloc_graph(galloc.get(), graph));
++        check_all_allocated(graph);
++        GGML_ASSERT(bank->buffer != nullptr);
++        if (first) {
++            id0   = ggml_backend_buffer_get_id(bank->buffer);
++            data0 = bank->data;
++            GGML_ASSERT(id0 != 0);
++        } else {
++            // the same place, in a new buffer
++            GGML_ASSERT(bank->data == data0);
++            GGML_ASSERT(ggml_backend_buffer_get_id(bank->buffer) != id0);
++        }
++    };
++    small_graph(true);
++    {
++        // a larger graph grows a chunk, so every chunk is freed and allocated again
++        auto [ctx, graph, ctx_ptr] = make_context();
++        ggml_tensor * a = make_input_with_size(ctx, 32);
++        ggml_tensor * b = make_input_with_size(ctx, 32);
++        ggml_tensor * c = make_input_with_size(ctx, 32);
++        ggml_tensor * d = ggml_add(ctx, ggml_add(ctx, a, b), c);
++        assign_names(ctx);
++        ggml_set_output(d);
++        ggml_build_forward_expand(graph, d);
++        GGML_ASSERT(ggml_gallocr_alloc_graph(galloc.get(), graph));
++        check_all_allocated(graph);
++    }
++    small_graph(false);
++}
++
+ static void test_backend_graph_optimize(ggml_backend_t /*backend*/, ggml_cgraph * graph, ggml_backend_graph_optimize_params * params) {
+     GGML_ASSERT(graph->n_nodes == 3);
+     params->add_alloc_dep(params->user_data, graph->nodes[0], graph->nodes[2]);
+@@ -1449,6 +1496,7 @@ int main() {
+     run("test_multiple_buffer_types", test_multiple_buffer_types);
+     run("test_buffer_size_zero", test_buffer_size_zero);
+     run("test_reallocation", test_reallocation);
++    run("test_reallocation_buffer_id", test_reallocation_buffer_id);
+     run("test_graph_optimize_alloc_dep", test_graph_optimize_alloc_dep);
+     run("test_graph_optimize_scratch", test_graph_optimize_scratch);
+     run("test_sched_grow_graph_size", test_sched_grow_graph_size);
+diff --git a/tests/test-moe-cache-ops.cpp b/tests/test-moe-cache-ops.cpp
+index 05ace5c3b..74d3d14ff 100644
+--- a/tests/test-moe-cache-ops.cpp
++++ b/tests/test-moe-cache-ops.cpp
+@@ -9,6 +9,7 @@
+ #include "gguf.h"
+ #include "llama-cpp.h"
+ #include "../src/llama-ext.h"
++#include "../src/llama-moe-cache-where.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -982,6 +983,9 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
+ 
+     // 70 splits into 64 + 6, 33 overwrites the banks even when 32 tokens fit
+     // the shift before the 9 runs a graph without the banks after lookups within the graph, then the 9 fills the banks and looks up the cache on the host
++    // moe-cache 0116: set in CI with small Vulkan chunks, where a small graph may reallocate the compute buffer
++    const bool extra_fills_ok = getenv("LLAMA_TEST_BORROW_EXTRA_FILLS") != nullptr;
++    int n_extra = 0;
+     const uint32_t chunks[] = { 70, 1, 1, 1, 8, 33, 8, 1, 9, 1 };
+     const size_t i_shift = std::size(chunks) - 2;
+     const int shift = 3;
+@@ -1018,7 +1022,20 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
+             n_fill += small && !kept;
+             kept = small;
+         }
+-        const auto info = llama_test_get_moe_cache_borrow_info(ctx.get(), dev);
++        auto info = llama_test_get_moe_cache_borrow_info(ctx.get(), dev);
++        // moe-cache 0116: with small chunks (GGML_VK_SUBALLOCATION_BLOCK_SIZE) a small graph can grow a chunk, which reallocates the
++        // whole compute buffer between two small graphs: the banks must then be filled again (the buffer ids differ), so a fill more is right
++        // the logits below still have to match
++        if (extra_fills_ok && info.n_layers != 0 && info.n_fill > n_fill) {
++            printf("    at position %d: %d extra fill(s) after a reallocation between small graphs\n", pos, (int) (info.n_fill - n_fill));
++            n_extra += (int) (info.n_fill - n_fill);
++            n_fill = (int) info.n_fill;
++            // the buffer only grows, so reallocations stop: a refill at every step would be a bug of its own
++            if (n_extra > 3) {
++                err = "more than 3 extra fills: the compute buffer is reallocated again and again";
++                return TEST_FAIL;
++            }
++        }
+         if (info.n_layers == 0 || info.n_fill != n_fill) {
+             err = "at position " + std::to_string(pos) + ": borrowed " + std::to_string(info.n_layers) + " layers, expected " +
+                 std::to_string(n_fill) + " fills, got " + std::to_string(info.n_fill);
+@@ -1099,6 +1116,12 @@ static test_case borrow_case() {
+ }
+ 
+ int main(void) {
++    // moe-cache 0116: the borrow test also runs on devices whose buffers have a size limit (Vulkan), where lending is behind a switch
++#ifdef _WIN32
++    _putenv_s("LLAMA_MOE_CACHE_BORROW_LIMITED", "1");
++#else
++    setenv("LLAMA_MOE_CACHE_BORROW_LIMITED", "1", 1);
++#endif
+     ggml_backend_load_all();
+     llama_backend_init();
+     if (!getenv("LLAMA_TEST_VERBOSE")) {
+@@ -1142,6 +1165,49 @@ int main(void) {
+ 
+     int n_ok   = 0;
+     int n_fail = 0;
++    {
++        // moe-cache 0116 (Codex cfc5c2fa #14): the bank list is compared in place, a hit neither writes nor allocates
++        static int a = 0, b = 0, c = 0;
++        llama_moe_cache_where w;
++        auto fill = [&](std::initializer_list<std::pair<uint64_t, const void *>> l) {
++            w.begin();
++            for (const auto & e : l) {
++                w.add(e.first, e.second);
++            }
++            return w.end();
++        };
++        std::string err;
++        if (fill({ { 1, &a }, { 1, &b }, { 2, &c } })) {
++            err = "the first list matched an empty one";
++        }
++        const auto * data = w.v.data();
++        const size_t cap  = w.v.capacity();
++        if (err.empty() && !fill({ { 1, &a }, { 1, &b }, { 2, &c } })) {
++            err = "the same list did not match";
++        }
++        if (err.empty() && (w.v.data() != data || w.v.capacity() != cap)) {
++            err = "a hit reallocated the list";
++        }
++        if (err.empty() && (fill({ { 1, &a }, { 3, &b }, { 2, &c } }) || w.v[1].first != 3 || w.v.size() != 3 || w.v.data() != data)) {
++            err = "a new buffer id in the middle was not caught, or the list was not rewritten in place";
++        }
++        if (err.empty() && (fill({ { 1, &a }, { 3, &b } }) || w.v.size() != 2)) {
++            err = "a shorter list matched";
++        }
++        if (err.empty() && (fill({ { 1, &a }, { 3, &b }, { 2, &c } }) || w.v.size() != 3)) {
++            err = "a longer list matched";
++        }
++        if (err.empty() && (fill({ { 1, &a }, { 3, &c }, { 2, &c } }) || w.v[1].second != &c)) {
++            err = "a moved bank at the same buffer id was not caught";
++        }
++        printf("host\n  borrow_where: %s\n", err.empty() ? "OK" : "FAIL");
++        if (err.empty()) {
++            n_ok++;
++        } else {
++            printf("    %s\n", err.c_str());
++            n_fail++;
++        }
++    }
+     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+         ggml_backend_ptr backend(ggml_backend_dev_init(dev, nullptr));
+@@ -1153,7 +1219,7 @@ int main(void) {
+         auto tests = ops;
+         const auto type = ggml_backend_dev_type(dev);
+         if ((type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
+-                ggml_backend_buft_get_max_size(ggml_backend_dev_buffer_type(dev)) == SIZE_MAX && copies_host_experts(dev)) {
++                copies_host_experts(dev)) { // moe-cache 0116: also with a buffer size limit (Vulkan)
+             tests.push_back(borrow_case());
+         }
+ 

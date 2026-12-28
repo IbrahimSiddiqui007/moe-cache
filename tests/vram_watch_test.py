@@ -212,5 +212,73 @@ said = []
 vw.run(9, said.append, lambda: True, lambda: True, pc_pinned(), sampler=Boom(), sleep=lambda s: None, clock=lambda: 0.0)
 check(len(said) == 1 and "stopped (RuntimeError" in said[0], f"({said})")
 
+print("ENGINE-1876 (review item 16): a reading needs both counters; a missing one stops the watch with a warning that names it")
+class SeqSampler:
+    def __init__(self, rows):
+        self.rows = list(rows)
+    def sample(self):
+        return self.rows.pop(0) if self.rows else (None, None)
+for rows, lost, ever in (([(13100.0, None)] * 3, "'Shared Usage'", False), ([(13100.0, 663.0)] + [(13100.0, None)] * 3, "'Shared Usage'", True),
+                         ([(None, 663.0)] * 3, "'Dedicated Usage'", False)):
+    said = []
+    smp = SeqSampler(rows); n = {"i": 0}
+    def alive():
+        n["i"] += 1
+        return n["i"] < 20
+    det = vw.run(9, said.append, alive, lambda: True, pc_pinned(), sampler=smp, sleep=lambda s: None, clock=lambda: 0.0)
+    check(len(said) == 1 and said[0].startswith("moe-cache: warning: GPU spill watch: stopped") and lost in said[0]
+          and (("3 times in a row" in said[0]) if ever else ("at all" in said[0])), f"{rows[-1]} x{len(rows)}: one warning stop naming {lost} ({said})")
+    check(det is not None and det.n == (1 if ever else 0), f"the half readings never reach the detector ({det.n if det else None})")
+said = []
+smp = SeqSampler([(13100.0, None), (13100.0, None), (13100.0, 663.0), (13100.0, None), (13100.0, None)]); n = {"i": 0}
+def alive():
+    n["i"] += 1
+    return n["i"] < 6
+vw.run(9, said.append, alive, lambda: True, pc_pinned(), sampler=smp, sleep=lambda s: None, clock=lambda: 0.0)
+check(not any("stopped" in m for m in said), f"two half readings, a full one, two more: no stop (the count restarts) ({said})")
+
+print("ENGINE-1876 (review item 11): the card's adapter LUID")
+A = lambda name, lo, ded_gib, sw=False: {"name": name, "luid": (0, lo), "dedicated": int(ded_gib * 2**30), "software": sw}
+basic = A("Microsoft Basic Render Driver", 0x99, 0, True)
+r = vw.resolve_luid("AMD Radeon RX 9070 XT (RADV GFX1201)", 16304, [A("AMD Radeon RX 9070 XT", 0xd1a5, 15.9), basic], "")
+check(r[0] == (0, 0xd1a5) and not r[2], f"one hardware adapter (the software one skipped) ({r})")
+igpu = A("AMD Radeon(TM) Graphics", 0xe2b6, 0.5)
+r = vw.resolve_luid("AMD Radeon RX 9070 XT", 16304, [igpu, A("AMD Radeon RX 9070 XT", 0xd1a5, 15.9), basic], "")
+check(r[0] == (0, 0xd1a5) and not r[2], f"iGPU + card: the card by name ({r})")
+r = vw.resolve_luid("NVIDIA GeForce RTX 4070", 12282, [A("NVIDIA GeForce RTX 4070", 1, 12), A("NVIDIA GeForce RTX 4070", 2, 12)], "")
+check(r[0] is None and r[2] and "2 of the 2" in r[1], f"two identical cards: ambiguous, said ({r})")
+r = vw.resolve_luid("NVIDIA GeForce RTX 4070", 12282, [A("NVIDIA GeForce RTX 4070", 1, 12), A("NVIDIA GeForce RTX 4070 Ti SUPER", 2, 16)], "")
+check(r[0] == (0, 1) and not r[2], f"two cards of one name family: the one of the listed size ({r})")
+r = vw.resolve_luid("Radeon RX 9070 XT (RADV GFX1201)", 16304, [igpu, A("AMD Radeon(TM) RX 9070 XT Graphics", 0xd1a5, 15.9)], "")
+check(r[0] == (0, 0xd1a5) and not r[2] and "16304 MiB" in r[1], f"critic F1: iGPU + card, the names spelled differently: the only adapter of the card's size ({r})")
+r = vw.resolve_luid("Intel(R) Arc(TM) A770", 16000, [A("AMD Radeon RX 7600", 1, 8), A("NVIDIA GeForce RTX 3060", 2, 12)], "")
+check(r[0] is None and r[2] and "none of the 2" in r[1], f"no adapter by that name among several: ambiguous ({r})")
+TXT = (r"\GPU Adapter Memory(luid_0x00000000_0x0000D1A5_phys_0)\Dedicated Usage|2013265920;"
+       r"\GPU Adapter Memory(luid_0x00000000_0x0000E2B6_phys_0)\Dedicated Usage|4194304000")
+r = vw.resolve_luid("AMD Radeon RX 9070 XT", 16304, [], TXT)
+check(r[0] is None and r[2], f"no DXGI list, two adapters in the counters: ambiguous ({r})")
+r = vw.resolve_luid("AMD Radeon RX 9070 XT", 16304, [], TXT.split(";")[0])
+check(r[0] == (0, 0xd1a5) and not r[2], f"no DXGI list, one adapter in the counters: that one ({r})")
+r = vw.resolve_luid("AMD Radeon RX 9070 XT", 16304, [], "")
+check(r[0] is None and not r[2], f"nothing names an adapter: not known, not ambiguous (nothing to mix) ({r})")
+
+print("ENGINE-1876 (review item 11): the others' use and the server's own use read only the card's adapter")
+import gguf_plan as gp   # noqa: E402
+# the iGPU (e2b6) is the busiest adapter here: before, the others came from it and were compared with the card's room
+T = TXT + (r";\GPU Process Memory(pid_7_luid_0x00000000_0x0000d1a5_phys_0)\Dedicated Usage|1048576000"
+           r";\GPU Process Memory(pid_8_luid_0x00000000_0x0000e2b6_phys_0)\Dedicated Usage|3145728000"
+           r";\GPU Process Memory(pid_9_luid_0x00000000_0x0000d1a5_phys_0)\Dedicated Usage|524288000"
+           r";\GPU Process Memory(pid_9_luid_0x00000000_0x0000d1a5_phys_0)\Shared Usage|104857600"
+           r";\GPU Process Memory(pid_9_luid_0x00000000_0x0000e2b6_phys_0)\Dedicated Usage|209715200"
+           r";\GPU Process Memory(pid_9_luid_0x00000000_0x0000e2b6_phys_0)\Shared Usage|314572800")
+old = gp.others_dedicated_mib(T, exclude_pid=9)
+new = gp.others_dedicated_mib(T, exclude_pid=9, luid=(0, 0xd1a5))
+check(abs(old - 3000) < 1 and abs(new - 1000) < 1, f"others: busiest adapter {old:.0f} MiB (old), the card {new:.0f} MiB with its LUID")
+d0, s0 = gp.parse_gpu_process_counters(T, 9)
+d1, s1 = gp.parse_gpu_process_counters(T, 9, (0, 0xd1a5))
+check(abs(d0 - 700) < 1 and abs(s0 - 400) < 1 and abs(d1 - 500) < 1 and abs(s1 - 100) < 1, f"own use: all adapters {d0:.0f}/{s0:.0f} MiB, the card {d1:.0f}/{s1:.0f} MiB")
+items = [("pid_9_luid_0x00000000_0x0000d1a5_phys_0", 524288000.0), ("pid_9_luid_0x00000000_0x0000e2b6_phys_0", 209715200.0)]
+check(abs(vw.sum_items(items, 9, (0, 0xd1a5)) - 500) < 1 and abs(vw.sum_items(items, 9) - 700) < 1, "the spill watch's sampler sums only the card's instances with its LUID")
+
 print(f"\n{'FAILED: ' + str(len(fails)) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)

@@ -51,8 +51,85 @@ static void dlclose(void * h) { FreeLibrary((HMODULE) h); }
 #endif
 #include <immintrin.h>
 #include <random>
+#include <filesystem>
+#include <fstream>
+#ifdef _WIN32
+#include <process.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#define getpid _getpid
+#define kv_open(p) _open((p), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE)
+#define kv_write _write
+#define kv_close _close
+#else
+#include <unistd.h>
+#include <fcntl.h>
+#include <cstdlib>
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#define kv_open(p) open((p), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+#define kv_write write
+#define kv_close close
+#endif
 #include <string>
 #include <vector>
+
+// Codex review cfc5c2fa #4: the library copies live in a private folder created atomically (mkdtemp; on Windows create_directory, which fails on an
+// existing name), each copy is created exclusively (O_EXCL: never an existing path, never a link) and checked to the last byte and the close before
+// it is loaded. Anything wrong stops the run; the folder is removed on every way out.
+struct PrivateDir {
+    std::string path;
+    PrivateDir() = default;
+    PrivateDir(const PrivateDir &) = delete;
+    PrivateDir & operator=(const PrivateDir &) = delete;
+    ~PrivateDir() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
+    bool make() {
+        std::error_code ec;
+        std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        if (ec) return false;
+#ifdef _WIN32
+        for (int i = 0; i < 100; i++) {
+            std::filesystem::path p = base / ("kv_k512_" + std::to_string((long long) getpid()) + "_" + std::to_string((long long) GetTickCount64()) + "_" + std::to_string(i));
+            if (std::filesystem::create_directory(p, ec) && !ec) { path = p.string(); return true; }
+        }
+        return false;
+#else
+        std::string tpl = (base / "kv_k512_XXXXXX").string();
+        std::vector<char> b(tpl.begin(), tpl.end());
+        b.push_back('\0');
+        if (!mkdtemp(b.data())) return false;
+        path = b.data();
+        return true;
+#endif
+    }
+};
+
+static bool copy_exclusive(const std::string & from, const std::string & to) {
+    std::ifstream in(from, std::ios::binary);
+    if (!in) return false;
+    int fd = kv_open(to.c_str());
+    if (fd < 0) return false;
+    bool ok = true;
+    uint64_t total = 0;
+    std::vector<char> buf(1 << 20);
+    while (ok && in) {
+        in.read(buf.data(), (std::streamsize) buf.size());
+        std::streamsize n = in.gcount();
+        for (std::streamsize off = 0; ok && off < n; ) {
+            auto w = kv_write(fd, buf.data() + off, (unsigned) (n - off));
+            if (w <= 0) ok = false; else off += w;
+        }
+        total += (uint64_t) n;
+    }
+    if (in.bad()) ok = false;
+    if (kv_close(fd) != 0) ok = false;
+    std::error_code ec;
+    if (ok && std::filesystem::file_size(from, ec) != total) ok = false;
+    if (ok && (ec || std::filesystem::file_size(to, ec) != total || ec)) ok = false;
+    return ok;
+}
 
 #define TGT __attribute__((target("avx2,fma,f16c,avxvnni")))
 using dot_fn = void (*)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
@@ -166,6 +243,173 @@ static TGT void iq3xxs(int n, float * s, size_t, const void * vx, size_t, const 
 struct traits_cpu { void (*from_float)(const float *, void *, int64_t); dot_fn vec_dot; int vec_dot_type; int64_t nrows; };
 struct Variant { const char * name; dot_fn fn; };
 
+// ---- moe-cache patch 0118 (ENGINE-1757): AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels inside llama.cpp's CPU library ----
+// The library picks one kernel per type at first use and reads GGML_K_AVX512 then. To check every kernel, three private copies of the
+// CPU library are loaded (a copy is a separate instance with its own state): GGML_K_AVX512=0 (the AVX2 kernel), =ymm and =zmm.
+// Every dot of the ymm and zmm copies must equal the AVX2 copy's bit for bit, and each forced copy must report it really runs that
+// kernel (the library's own bit check falls back to AVX2 when the bits differ: that is a failure here, never a silent pass).
+struct k512_type_t { const char * name; int type; int idx; int d_off; int n_d; int qk; size_t blk; };
+static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_size)(int, int64_t), void (*q_init)(int),
+                        size_t (*q_chunk)(int, const float *, void *, int64_t, int64_t, int64_t, const float *), bool check_only) {
+    auto st0 = (int (*)(int)) dlsym(hc, "ggml_cpu_k512_state");
+    if (!st0) {
+        printf("k512: this CPU library has no patch 0118 AVX-512 kernels (no patch, or a CPU variant built without AVX-512 F/BW/VL/VNNI): skipped\n");
+        return 0;
+    }
+    if (!(__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni"))) {
+        printf("k512: WARN skipped: the library has the kernels but this CPU lacks AVX-512 F/BW/VL/VNNI\n");
+        return 0;
+    }
+    static const char * const MODES[3] = { "0", "ymm", "zmm" };
+    static const char * const KN[3] = { "avx2", "ymm", "zmm" };
+    std::string copies[3];
+    PrivateDir tmpdir;
+    if (!tmpdir.make()) { printf("k512: cannot create a private temporary folder: NO\n"); return 1; }
+    // declared after tmpdir, so it runs first on every way out: the loaded copies are closed (Windows cannot delete a loaded DLL) and the switch is unset again
+    struct Loaded {
+        void * h[3] = {};
+        ~Loaded() {
+            for (void * x : h) if (x) dlclose(x);
+#ifdef _WIN32
+            _putenv_s("GGML_K_AVX512", "");
+#else
+            unsetenv("GGML_K_AVX512");
+#endif
+        }
+    } loaded;
+    void ** h = loaded.h;
+    const traits_cpu * (*tr[3])(int) = {};
+    int (*st[3])(int) = {};
+    const std::string ext = cpu_path.substr(cpu_path.rfind('.'));
+    for (int m = 0; m < 3; m++) {
+        copies[m] = (std::filesystem::path(tmpdir.path) / ("kv_k512_" + std::string(KN[m]) + ext)).string();
+        if (!copy_exclusive(cpu_path, copies[m])) { printf("k512: cannot make a complete private copy of %s: NO\n", cpu_path.c_str()); return 1; }
+#ifdef _WIN32
+        _putenv_s("GGML_K_AVX512", MODES[m]);
+#else
+        setenv("GGML_K_AVX512", MODES[m], 1);
+#endif
+#if defined(RTLD_DEEPBIND)
+        // the copy must call its own vec_dot: without DEEPBIND the ELF loader binds its symbols to the library loaded first (RTLD_GLOBAL above)
+        h[m] = dlopen(copies[m].c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+#else
+        h[m] = dlopen(copies[m].c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (!h[m]) { printf("k512: cannot load the copy %s: NO\n", copies[m].c_str()); return 1; }
+        auto ci = (void (*)()) dlsym(h[m], "ggml_cpu_init");
+        if (ci) ci();
+        tr[m] = (const traits_cpu * (*)(int)) dlsym(h[m], "ggml_get_type_traits_cpu");
+        st[m] = (int (*)(int)) dlsym(h[m], "ggml_cpu_k512_state");
+        if (!tr[m] || !st[m]) { printf("k512: the copy %s lacks its symbols: NO\n", copies[m].c_str()); return 1; }
+        // each copy reads GGML_K_AVX512 at its first call per type: make that call now, while this copy's value is set
+        for (int ty : { 23, 12, 14, 39 }) {
+            const traits_cpu * t = tr[m](ty);
+            const traits_cpu * ta = tr[m](t->vec_dot_type);
+            std::vector<float> f(256, 0.5f);
+            std::vector<uint8_t> wq(1024, 0), aq(1024, 0);
+            ta->from_float(f.data(), aq.data(), 256);
+            float v = 0;
+            t->vec_dot(256, &v, 0, wq.data(), 0, aq.data(), 0, 1);
+        }
+    }
+    const k512_type_t types[] = {
+        { "iq4_xs", 23, 0, 0, 1, 256, 136 }, { "q4_K", 12, 1, 0, 2, 256, 144 }, { "q6_K", 14, 2, 208, 1, 256, 210 }, { "mxfp4", 39, 3, -1, 0, 32, 17 },
+    };
+    int bad_total = 0;
+    std::mt19937 rng(17);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    std::mt19937_64 r64(23);
+    for (const auto & ty : types) {
+        // row lengths: the plugin's shapes (2048, 4096), one block, GPT-OSS's 2880 (90 MXFP4 blocks) and an odd MXFP4 block count (89)
+        std::vector<int64_t> lens = { 4096, 2048, ty.qk == 32 ? 32 : 256 };
+        if (ty.qk == 32) { lens.push_back(2880); lens.push_back(2848); }
+        int bad[3] = { 0, 0, 0 };
+        long cmp = 0;
+        const traits_cpu * t0 = tr[0](ty.type);
+        const traits_cpu * ta = tr[0](t0->vec_dot_type);
+        q_init(ty.type);
+        for (int64_t n : lens) {
+            const int64_t nrows = 48;
+            const size_t rs = row_size(ty.type, n), as = row_size(t0->vec_dot_type, n);
+            std::vector<float> src((size_t) (n * nrows)), ones((size_t) n, 1.0f), act((size_t) n);
+            for (auto & v : src) v = nd(rng);
+            std::vector<uint8_t> w(rs * nrows), wr(rs * nrows), wx(rs * 2), a(as + 64);
+            if (q_chunk(ty.type, src.data(), w.data(), 0, nrows, n, ones.data()) != rs * nrows) { printf("k512 %s: quantiser failed: NO\n", ty.name); return 1; }
+            for (auto & b : wr) b = (uint8_t) r64();                              // random bytes: every nibble, scale and high-bit pattern
+            memset(wx.data(), 0xff, rs);                                          // extremes: all ones / all zeros (scales then set below)
+            memset(wx.data() + rs, 0x00, rs);
+            int e8 = 0;
+            auto fix_scales = [&](uint8_t * row) {
+                for (int64_t b = 0; b < n / ty.qk; b++) {
+                    uint8_t * blk = row + (size_t) b * ty.blk;
+                    if (ty.d_off < 0) { blk[0] = (uint8_t) (e8++ & 0xff); continue; }       // MXFP4: every e8m0 value 0..255 in turn
+                    for (int q = 0; q < ty.n_d; q++) {
+                        const uint16_t hh = (uint16_t) (((r64() & 1) << 15) | ((1 + r64() % 16) << 10) | (r64() & 0x3ff));   // finite fp16
+                        memcpy(blk + ty.d_off + 2 * q, &hh, 2);
+                    }
+                }
+            };
+            for (int64_t r = 0; r < nrows; r++) fix_scales(wr.data() + r * rs);
+            fix_scales(wx.data());
+            fix_scales(wx.data() + rs);
+            for (int it = 0; it < 12; it++) {
+                for (auto & x : act) x = nd(rng) * (it == 0 ? 100.f : 1.f);
+                if (it == 1) for (auto & x : act) x = (r64() & 1) ? 1e3f : -1e3f;    // every activation at +-127 after quantisation
+                ta->from_float(act.data(), a.data(), n);
+                for (int pass = 0; pass < 3; pass++) {
+                    const int64_t nr = pass == 2 ? 2 : nrows;
+                    for (int64_t r = 0; r < nr; r++) {
+                        const uint8_t * row = (pass == 0 ? w.data() : pass == 1 ? wr.data() : wx.data()) + r * rs;
+                        float out[3];
+                        for (int m = 0; m < 3; m++) tr[m](ty.type)->vec_dot((int) n, &out[m], 0, row, 0, a.data(), 0, 1);
+                        cmp++;
+                        for (int m = 1; m < 3; m++) if (memcmp(&out[0], &out[m], 4) != 0) {
+                            if (bad[m]++ < 3) printf("k512 %-6s %s mismatch: n=%lld pass %d row %lld: avx2 %.9g (%08x) vs %.9g (%08x)\n", ty.name, KN[m], (long long) n, pass, (long long) r,
+                                                     out[0], *(const uint32_t *) &out[0], out[m], *(const uint32_t *) &out[m]);
+                        }
+                    }
+                }
+            }
+        }
+        for (int m = 1; m < 3; m++) {
+            const int used = st[m](ty.idx);
+            const bool ok = !bad[m] && used == m;
+            printf("k512 %-6s %s bit-exact vs AVX2: %s (%ld dots, %d mismatches; the forced copy runs %s)\n", ty.name, KN[m], ok ? "yes" : "NO", cmp, bad[m],
+                   used == m ? KN[m] : used == 0 ? "avx2: its own bit check refused this kernel" : "nothing yet (not decided)");
+            bad_total += ok ? 0 : 1;
+        }
+        if (st[0](ty.idx) != 0) { printf("k512 %-6s GGML_K_AVX512=0 copy does not run AVX2 (state %d): NO\n", ty.name, st[0](ty.idx)); bad_total++; }
+        if (check_only) continue;
+        // speed of the three kernels on one quantised row set in L2 (ns per 4096-weight dot, alternating rounds, median)
+        const int64_t n = 4096, nrows = 32;
+        const size_t rs = row_size(ty.type, n), as = row_size(t0->vec_dot_type, n);
+        std::vector<float> src((size_t) (n * nrows)), ones((size_t) n, 1.0f), act((size_t) n);
+        for (auto & v : src) v = nd(rng);
+        for (auto & v : act) v = nd(rng);
+        std::vector<uint8_t> w(rs * nrows), a(as + 64);
+        q_chunk(ty.type, src.data(), w.data(), 0, nrows, n, ones.data());
+        ta->from_float(act.data(), a.data(), n);
+        std::vector<double> ns[3];
+        volatile float sink = 0;
+        for (int round = 0; round < 9; round++) for (int k = 0; k < 3; k++) {
+            const int m = round & 1 ? 2 - k : k;
+            const auto t1 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 4000; i++) { float v = 0; tr[m](ty.type)->vec_dot((int) n, &v, 0, w.data() + (size_t) (i % nrows) * rs, 0, a.data(), 0, 1); sink = sink + v; }
+            ns[m].push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t1).count() / 4000);
+        }
+        for (auto & v : ns) std::sort(v.begin(), v.end());
+        printf("k512 %-6s speed (ns per 4096-weight dot, median of 9, in L2; microbench, not decode): avx2 %.0f, ymm %.0f (x%.2f), zmm %.0f (x%.2f)\n",
+               ty.name, ns[0][4], ns[1][4], ns[0][4] / ns[1][4], ns[2][4], ns[0][4] / ns[2][4]);
+    }
+#ifdef _WIN32
+    _putenv_s("GGML_K_AVX512", "");
+#else
+    unsetenv("GGML_K_AVX512");
+#endif
+    // the copies are closed and the private folder removed when this function returns (Loaded, then tmpdir)
+    return bad_total;
+}
+
 int main(int argc, char ** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);   // a crash still shows how far it got (pipes are fully buffered otherwise)
     std::string dir = argc > 1 ? argv[1] : ".";
@@ -175,9 +419,11 @@ int main(int argc, char ** argv) {
     if (!hb) {   // upstream ggml moved to soversion 1 (libggml-base.so.1, 2026-11): the unversioned link works for any version
         hb = dlopen((dir + "/libggml-base.so").c_str(), RTLD_NOW | RTLD_GLOBAL);
     }
-    void * hc = dlopen((dir + "/" LIB_CPU).c_str(), RTLD_NOW | RTLD_GLOBAL);
+    std::string cpu_path = dir + "/" LIB_CPU;
+    void * hc = dlopen(cpu_path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (!hc) {
-        hc = dlopen((dir + "/libggml-cpu.so").c_str(), RTLD_NOW | RTLD_GLOBAL);
+        cpu_path = dir + "/libggml-cpu.so";
+        hc = dlopen(cpu_path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     }
     if (!hc) {
         // GGML_CPU_ALL_VARIANTS builds (install.sh) have only libggml-cpu-<variant>.so: take the one ggml itself would pick (highest backend score)
@@ -197,6 +443,7 @@ int main(int argc, char ** argv) {
             closedir(d);
         }
         if (!best.empty()) {
+            cpu_path = dir + "/" + best;
             hc = dlopen((dir + "/" + best).c_str(), RTLD_NOW | RTLD_LOCAL);
             printf("cpu library: %s (variant chosen by score)\n", best.c_str());
         }
@@ -322,5 +569,6 @@ int main(int argc, char ** argv) {
             printf("%-8s %-20s %10.0f %10.0f %12.2f   x%.2f\n", c.name, all[k].name, med, ns[k][0], n / med, base / med);
         }
     }
+    bad_total += k512_section(cpu_path, hc, row_size, q_init, q_chunk, check_only);
     return bad_total ? 1 : 0;
 }

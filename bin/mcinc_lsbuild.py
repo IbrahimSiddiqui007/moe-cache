@@ -114,7 +114,7 @@ def ls_version_text(ls):
         except (OSError, ValueError, AttributeError):
             pass
     try:
-        r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        r = subprocess.run([probe_prog(ls), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, cwd=tool_dir(ls))
         text = (r.stdout or "") + (r.stderr or "")
     except Exception:
         return ""
@@ -350,8 +350,7 @@ def llama_candidates():
 def planner_path():
     """Idea 28: the planner import path, inserted only when missing — every stage used to do its own sys.path.insert, so a long-lived process's sys.path grew one duplicate entry per stage."""
     p = os.path.join(HERE, "planner")
-    if p not in sys.path:
-        sys.path.insert(0, p)
+    path_first(p)      # own folder FIRST, no duplicate (LAUNCHER-1903, LAUNCHER-1906)
     return p
 
 
@@ -479,7 +478,7 @@ def ls_help(ls, run=None):
         hit = data.get(fp[0][0])
         if isinstance(hit, dict) and hit.get("fp") == fp and help_cacheable(hit.get("help")):
             return hit["help"]
-    res = (run or subprocess.run)([ls, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    res = (run or subprocess.run)([probe_prog(ls), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=tool_dir(ls))
     text = res.stdout
     ok = getattr(res, "returncode", 0) in (0, None)      # critic 0c0c8e32: a failed run (crash, missing library) may print part of the help: used now, never remembered
     if fp and ok and can_use_disk and help_cacheable(text):
@@ -522,6 +521,63 @@ def load_env(ls, lib, method="auto"):
     if method == "path":
         return [("GGML_BACKEND_PATH", lib)], method
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
+
+
+def nvidia_driver_present():
+    """ENGINE-1863 round 3: the NVIDIA proprietary driver is loaded (the plugin makes the same check). A probe of its own so tests fix the answer
+    (Machine.nvidia_driver, tests/launch_plan_test.py fake_machine): plans must not depend on the machine the tests run on."""
+    return os.path.exists("/proc/driver/nvidia/version")
+
+
+def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=None):
+    """ENGINE-1863 round 3: the load environment with libmoe-cache-exit.so on LD_PRELOAD, and a line to print (or None).
+    That library wraps __libc_start_main, so the process leaves right after main returns (the plugin's teardown, then the llama.cpp log drain, then _exit)
+    instead of going through the library destructors, where the NVIDIA driver can abort llama-server at exit. It is preloaded in BOTH load modes: in path
+    mode (GGML_BACKEND_PATH) ggml dlopen()s the plugin with RTLD_LOCAL, so a wrapper inside the plugin is never called.
+      - Windows: (load, None). --exact, MOE_CACHE_FAST_EXIT=0 (or no / false) or no NVIDIA driver: no exit library; in preload mode your own
+        LD_PRELOAD is still kept after the plugin (critic de6b9feb N1: the same command line keeps it on every machine);
+      - the library is not a file next to the plugin: (load, a line saying so) - the plugin keeps its weaker on_exit form, which can still abort at exit;
+      - else the LD_PRELOAD pair of `load` is replaced (or added): the entry `load` already carries (preload mode: the plugin), then your own LD_PRELOAD
+        from `environ` (kept, not replaced), then the exit library; no duplicates, empty parts dropped; every other pair keeps its place.
+    environ defaults to os.environ; nvidia to nvidia_driver_present() (plugin_load_env passes Machine.nvidia_driver()); windows to this machine's."""
+    environ = os.environ if environ is None else environ
+    if windows is None:
+        windows = WINDOWS
+    if nvidia is None:
+        nvidia = nvidia_driver_present()
+    if windows:
+        return load, None
+    line, ex = None, None
+    if not (exact or (environ.get("MOE_CACHE_FAST_EXIT") or "")[:1] in ("0", "n", "N", "f", "F") or not nvidia):
+        d = os.path.dirname(lib)
+        ex = os.path.join(d, "libmoe-cache-exit.so")
+        if not os.path.isfile(ex):
+            ex, line = None, (f"moe-cache: libmoe-cache-exit.so not found next to the plugin ({d}): the NVIDIA exit-abort guard uses its weaker on_exit form, "
+                              "which can still abort at exit")
+    has_pre = any(k == "LD_PRELOAD" for k, _ in load)
+    if ex is None and not has_pre:
+        return load, line           # path mode, nothing to add: your own LD_PRELOAD is inherited as it is
+    # critic de6b9feb N1: your own LD_PRELOAD is kept on every machine (preload mode used to replace it with the plugin), not only with the driver
+    parts = [p for k, v in load if k == "LD_PRELOAD" for p in v.split(":")]
+    parts += (environ.get("LD_PRELOAD") or "").split(":")
+    if ex is not None:
+        parts.append(ex)
+    seen, keep = set(), []
+    for p in parts:
+        if p and p not in seen:
+            seen.add(p)
+            keep.append(p)
+    value = ":".join(keep)
+    out, replaced = [], False
+    for k, v in load:
+        if k != "LD_PRELOAD":
+            out.append((k, v))
+        elif not replaced:
+            out.append((k, value))
+            replaced = True
+    if not replaced:
+        out.append(("LD_PRELOAD", value))
+    return out, line
 
 
 GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4", (1, 2): "4", (1, 3): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931, b12969: only appends an op; 1.2 and 1.3 = b13565: backend API still 3, op enum unchanged, appends GGML_TYPE_PTQ1_0, PATCH-1336)
