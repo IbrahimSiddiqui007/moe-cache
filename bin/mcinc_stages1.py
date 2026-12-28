@@ -886,6 +886,10 @@ def pinned_block_stage(a, env, tuned, stock, ncmoe_user, ncmoe, exact=False, ext
     if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
         return (user_min_tokens_warn(env, max(room, 0), where, "the launcher", f"{off_under} MiB (the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom, or the "
                                      f"share of the block's {full} MiB room under which it splits into many parts)") if room < off_under else env)
+    if n == 0 and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
+        a.pin_block_off = True                       # main 12-28: no CPU expert layers, so the block has nothing to work on; costs nothing, said plainly
+        say("moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on")
+        return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
     if room < off_under:
         a.pin_block_off = True
         left = f"{room} MiB is left for it" if room >= 0 else f"nothing is left for it (those layers alone are {-room} MiB over the planned room)"

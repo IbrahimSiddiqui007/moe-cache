@@ -401,6 +401,10 @@ def main():
                     break
             check(capped is not None and capped[1] and f"capped at {capped[1]} MiB" in capped[3] and capped[2] != "0",
                   f"LAUNCHER-1892: a pin with room between the off size and the block's full room caps the block there, with one line (--n-cpu-moe {capped and capped[0]}, cap {capped and capped[1]})")
+            pp, ee, nn = pinned(0)
+            check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+                  and "moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on" in nn,
+                  "LAUNCHER-1892 (main 12-28): --n-cpu-moe 0: the block is off with a plain line (no CPU expert layers), not a warning")
             pp, ee, nn = pinned(999)
             check(pp is not None and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in ee and not any("long-prompt GPU block off:" in t or "long-prompt GPU block capped" in t for t in nn),
                   f"LAUNCHER-1892: every expert layer on the CPU (--n-cpu-moe 999) leaves the block its full room: no cap, no block line")
