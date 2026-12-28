@@ -141,6 +141,28 @@ def fixtures():
     for i in (1, 2, 3):
         add(f"split model é-0000{i}-of-00003.gguf", gguf([], 1, tensor(f"p{i}", [4], 0, 0)), 4096)
     add("split model é-00002-of-00004.gguf", gguf([]))
+    # header values (A.2a2a): an MLA header with every key the value readers look at, the same keys with odd types, arrays at the 4096 limit
+    mla = [kv_str("general.architecture", "deepseek2"), kv_str("general.name", "Deep Seek"), kv_str("general.basename", "ds"), kv_u32("general.file_type", 15),
+           kv("general.sampling.temp", 6, 0.6), kv_u32("general.sampling.top_k", 20), kv("general.sampling.min_p", 12, 0.05), kv_u32("deepseek2.block_count", 4),
+           kv_u32("deepseek2.attention.kv_lora_rank", 512), kv_u32("deepseek2.rope.dimension_count", 64), kv_u32("deepseek2.nextn_predict_layers", 1),
+           kv_u32("deepseek2.attention.indexer.key_length", 128), kv_u32("deepseek2.embedding_length", 7168), kv_u32("deepseek2.expert_count", 8),
+           kv_u32("deepseek2.expert_used_count", 2), kv("deepseek2.hyper_connection.count", 10, 4), kv_arr("tokenizer.ggml.tokens", 8, ["a", "b", "c"])]
+    add("values_mla.gguf", gguf(mla))
+    add("values_recurrent.gguf", gguf([kv_str("general.architecture", "mamba"), kv_u32("mamba.ssm.state_size", 16), kv_arr("tokenizer.ggml.tokens", 8, ["a"])]))
+    add("values_interval.gguf", gguf([kv_str("general.architecture", "q"), kv_u32("q.full_attention_interval", 4)]))
+    add("values_wkv.gguf", gguf([kv_str("general.architecture", "r"), kv_u32("r.wkv.head_size", 64)]))
+    for tag, extra in (("lora_f32", [kv("x.attention.kv_lora_rank", 6, 512.0)]), ("nextn_str", [kv_str("x.nextn_predict_layers", "two")]),
+                       ("indexer_str", [kv_str("x.attention.indexer.key_length", "k")]), ("indexer_f64", [kv("x.attention.indexer.key_length", 12, 1.5)]),
+                       ("blocks_bool", [kv("x.block_count", 7, True)]), ("blocks_zero", [kv_u32("x.block_count", 0)]), ("indexer_zero", [kv_u32("x.attention.indexer.key_length", 0)])):
+        keys = {"x.block_count": kv_u32("x.block_count", 4), "x.attention.kv_lora_rank": kv_u32("x.attention.kv_lora_rank", 512),
+                "x.rope.dimension_count": kv_u32("x.rope.dimension_count", 64)}
+        for e in extra:
+            keys[e[8:8 + struct.unpack("<Q", e[:8])[0]].decode()] = e
+        add(f"values_{tag}.gguf", gguf([kv_str("general.architecture", "x")] + list(keys.values()) + [kv("x.embedding_length", 6, 1.0)]))
+    add("values_no_arch.gguf", gguf([kv_u32("None.block_count", 3), kv_u32("None.attention.indexer.key_length", 9)]))
+    add("values_arrays.gguf", gguf([kv_arr("a.4096", 4, list(range(4096))), kv_arr("a.4097", 4, list(range(4097))), kv_arr("a.bool", 7, [True, False]),
+                                    kv_arr("a.f32", 6, [0.1, -0.0, float("inf")]), kv(("x.nan"), 6, float("nan")), kv_arr("a.str", 8, ["s"])]))
+    add("values_dup_keys.gguf", gguf([kv_u32("k", 1), kv_str("k", "two"), kv("general.sampling.temp", 7, True)]))
     for name, (data, sparse) in hostile().items():
         add("hostile_" + name, data, sparse)
     # every byte cut of the all-types header, and a seeded bit-flip fuzz of it
@@ -175,13 +197,35 @@ def oracle(gp, d, name):
             "model_key": _result(lambda: gp.model_key(p), mask),
             "read_tensors": _result(lambda: [list(x) for x in gp._read_tensors(p)], mask),
             "read_tensor_shapes": _result(lambda: [[n, list(dims)] for n, dims in gp.read_tensor_shapes(p)], mask),
-            "shards": _result(lambda: [mask(x) for x in gp.shards(p)], mask)}
+            "shards": _result(lambda: [mask(x) for x in gp.shards(p)], mask),
+            "read_meta": _result(lambda: enc(gp.read_meta(p)), mask),
+            "sampling_meta": _result(lambda: enc(gp.sampling_meta(p)), mask),
+            "head_shape": _result(lambda: enc(gp.head_shape(p)), mask),
+            "ngram_header_facts": _result(lambda: enc(gp.ngram_header_facts(p)), mask),
+            "mtp_has_indexer": _result(lambda: gp.mtp_has_indexer(p), mask),
+            "model_shape": _result(lambda: enc(gp.model_shape(p)), mask),
+            "kv_is_mla": _result(lambda: gp.kv_is_mla(p), mask)}
+
+
+def enc(v):
+    """A header value as JSON both sides read the same way: a float as {"f": its IEEE-754 double bits in hex} (json.dumps would write NaN, and a decimal
+    float can round on parse), tuples as lists; ints, bools, strings and None as they are."""
+    if isinstance(v, float):
+        return {"f": struct.pack(">d", v).hex()}
+    if isinstance(v, dict):
+        return {k: enc(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [enc(x) for x in v]
+    return v
 
 
 # What Python itself must give (checked on every run of the contract test, so a change to the reader or to a fixture shows there first):
 # the exception classes each function may raise on any fixture (the fuzz and cut files included)
 ALLOWED = {"kv_index": {"ValueError", "FileNotFoundError"}, "model_key": {"ValueError", "error", "FileNotFoundError"},
-           "read_tensors": {"ValueError", "FileNotFoundError"}, "read_tensor_shapes": {"ValueError", "error", "FileNotFoundError"}, "shards": set()}
+           "read_tensors": {"ValueError", "FileNotFoundError"}, "read_tensor_shapes": {"ValueError", "error", "FileNotFoundError"}, "shards": set(),
+           "read_meta": {"ValueError", "error", "FileNotFoundError"}, "sampling_meta": {"ValueError", "error", "FileNotFoundError", "IndexError"},
+           "head_shape": {"ValueError", "error", "FileNotFoundError", "IndexError"}, "ngram_header_facts": set(), "mtp_has_indexer": set(),
+           "model_shape": set(), "kv_is_mla": set()}
 # and named fixtures whose read_tensors outcome is fixed: "ok", or the error class
 EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "ValueError", "absent.gguf": "FileNotFoundError", "v1.gguf": "ok",
           "align_u32_64.gguf": "ok", "align_u32_65536.gguf": "ok", "align_u32_65537.gguf": "ValueError", "align_u32_0.gguf": "ValueError",
