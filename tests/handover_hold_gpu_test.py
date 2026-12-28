@@ -106,6 +106,8 @@ def main():
     ap.add_argument("--control", action="store_true")
     ap.add_argument("--keep", default="")
     a = ap.parse_args()
+    if os.name == "nt":   # the hang it tests is NVIDIA Linux only, and its teardown uses process groups (os.killpg), which Windows does not have
+        print("SETUP: Linux only (the ENGINE-1673 hang is NVIDIA Linux; no process groups on Windows)"); return 2
     if not os.path.isfile(a.model) or not os.access(a.llama_server, os.X_OK):
         print("SETUP: model or llama-server missing"); return 2
     if not os.path.isfile(os.path.join(os.path.dirname(a.llama_server), "PATCHES-moe-cache.txt")):

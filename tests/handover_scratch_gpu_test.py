@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--control", action="store_true")
     ap.add_argument("--control-one", choices=("presize", "reap"))
     ap.add_argument("--keep", default="")
+    ap.add_argument("--root", default=HERE, help="the moe-cache folder whose bin/moe_cache.py starts the server (default: this checkout; a kit folder on the PC)")
     a = ap.parse_args()
     if not os.path.isfile(a.model) or not os.access(a.llama_server, os.X_OK):
         print("SETUP: model or llama-server missing"); return 2
@@ -48,7 +49,7 @@ def main():
         env["GGML_VK_HANDOVER_PRESIZE"] = env["GGML_VK_HANDOVER_REAP"] = "0"
     elif a.control_one:
         env["GGML_VK_HANDOVER_" + a.control_one.upper()] = "0"
-    cmd = [sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", a.model, "--ctx", str(a.ctx), "--no-mtp", "--no-ngram",
+    cmd = [sys.executable, os.path.join(a.root, "bin", "moe_cache.py"), "server", a.model, "--ctx", str(a.ctx), "--no-mtp", "--no-ngram",
            "--port", str(a.port), "--n-cpu-moe", str(a.n_cpu_moe)]
     print("start:", " ".join(cmd), "(control)" if a.control else "", flush=True)
     url = f"http://127.0.0.1:{a.port}"
@@ -59,7 +60,8 @@ def main():
 
     errs = []
     with open(log, "w") as lf:
-        p = subprocess.Popen(cmd, stdout=lf, stderr=lf, env=env, start_new_session=True)
+        win = os.name == "nt"   # Windows: no process groups (os.killpg); a new process group and CTRL_BREAK, then terminate
+        p = subprocess.Popen(cmd, stdout=lf, stderr=lf, env=env, **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if win else {"start_new_session": True}))
         try:
             for _ in range(1200):
                 if p.poll() is not None:
@@ -71,7 +73,7 @@ def main():
             if p.poll() is not None:
                 print(f"SETUP: the server exited ({p.returncode}) before it was ready; log {log}"); return 2
             # a long, varied prompt: the repo's own sources (no download, same text on every machine with this checkout)
-            text = "".join(open(f, errors="replace").read() for f in sorted(glob.glob(os.path.join(HERE, "bin", "*.py"))))
+            text = "".join(open(f, errors="replace").read() for f in sorted(glob.glob(os.path.join(a.root, "bin", "*.py"))))
             toks = post("/tokenize", {"content": text}, 600)["tokens"]
             if len(toks) < a.tokens:
                 toks = (toks * (a.tokens // max(len(toks), 1) + 1))
@@ -88,14 +90,17 @@ def main():
                     break
         finally:
             try:
-                os.killpg(p.pid, signal.SIGINT)
+                if win:
+                    p.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    os.killpg(p.pid, signal.SIGINT)
                 p.wait(timeout=60)
             except Exception:
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    p.kill() if win else os.killpg(p.pid, signal.SIGKILL)
                 except Exception:
                     pass
-                p.wait()
+                p.wait(timeout=120)
     ho = open(holog, errors="replace").read()
     srv = open(log, errors="replace").read()
     gated = re.search(r"HO scratch fa grow: gated 1", ho) is not None
