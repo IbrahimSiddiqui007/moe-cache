@@ -37,5 +37,12 @@ for eng, want_ad, want_txt, never in (("plugin", "the plugin's own plan", "took 
     line = mc.floor_line(V, txt, eng)
     check(ad == want_ad and want_txt in line and never not in line,
           f"floor can't hold the placement, the nearly-fits plan runs {eng}: adopted {ad!r}, the line says so and never '{never}' ({line[:150]})")
+# critic d695ef90 F1: the call sites in _floor_plan's old-nearly branch use the helper (the case above passes even if they went back to the literal)
+_lf = open(os.path.join(HERE, "..", "bin", "mcinc_loopfloor.py"), encoding="utf-8").read()
+check('"adopted": old_nearly_adopted(plan)[0]' in _lf and "floor_line(v3, old_nearly_adopted(plan)[1]" in _lf and '"adopted": "plain llama-server"' not in _lf
+      and '"plan on plain llama-server (the nearly-fits rule)"' not in _lf,
+      "the old-nearly branch records and prints the engine through old_nearly_adopted (no hardcoded plain llama-server left)")
+_pl = mc.floor_line(V, mc.old_nearly_adopted(type("P", (), {"engine": "plugin"})())[1], "plugin")
+check("keeps running" not in _pl, "critic d695ef90 N1: the plugin's own plan line does not add the redundant '(the plugin keeps running)'")
 print("\nengine_pick_test:", "FAIL" if fails else "PASS", f"({len(fails)} failed)")
 sys.exit(1 if fails else 0)

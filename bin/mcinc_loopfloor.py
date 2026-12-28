@@ -282,7 +282,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
     off = (["the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, or so small that the block would be split into many parts and run "
             "slower than without it (one PC run, forecast), so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
-    tail = ([(f"took {adopted}" if adopted.startswith("the plugin's own") else f"took llama.cpp's own {adopted}") + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
+    tail = ([(f"took {adopted}" if adopted.startswith(OLD_NEARLY_PLUGIN) else f"took llama.cpp's own {adopted}") + (" (the plugin keeps running)" if engine == "plugin" and not adopted.startswith(OLD_NEARLY_PLUGIN) else "")] if adopted else []) + off + v["notes"] + v["bad"]
     return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
 
 
