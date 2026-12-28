@@ -523,6 +523,12 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
+def nvidia_driver_present():
+    """ENGINE-1863 round 3: the NVIDIA proprietary driver is loaded (the plugin makes the same check). A probe of its own so tests fix the answer
+    (Machine.nvidia_driver, tests/launch_plan_test.py fake_machine): plans must not depend on the machine the tests run on."""
+    return os.path.exists("/proc/driver/nvidia/version")
+
+
 def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=None):
     """ENGINE-1863 round 3: the load environment with libmoe-cache-exit.so on LD_PRELOAD, and a line to print (or None).
     That library wraps __libc_start_main, so the process leaves right after main returns (the plugin's teardown, then the llama.cpp log drain, then _exit)
@@ -532,12 +538,12 @@ def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=N
       - the library is not a file next to the plugin: (load, a line saying so) - the plugin keeps its weaker on_exit form, which can still abort at exit;
       - else the LD_PRELOAD pair of `load` is replaced (or added): the entry `load` already carries (preload mode: the plugin), then your own LD_PRELOAD
         from `environ` (kept, not replaced), then the exit library; no duplicates, empty parts dropped; every other pair keeps its place.
-    environ defaults to os.environ; nvidia to /proc/driver/nvidia/version; windows to this machine's."""
+    environ defaults to os.environ; nvidia to nvidia_driver_present() (plugin_load_env passes Machine.nvidia_driver()); windows to this machine's."""
     environ = os.environ if environ is None else environ
     if windows is None:
         windows = WINDOWS
     if nvidia is None:
-        nvidia = os.path.exists("/proc/driver/nvidia/version")
+        nvidia = nvidia_driver_present()
     if windows or exact or (environ.get("MOE_CACHE_FAST_EXIT") or "")[:1] in ("0", "n", "N", "f", "F") or not nvidia:
         return load, None
     d = os.path.dirname(lib)

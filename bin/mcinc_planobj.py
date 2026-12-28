@@ -301,6 +301,7 @@ class Machine:
     def pick_gpu(self, listing): return pick_gpu(listing)
     def pick_gpu_full(self, listing): return pick_gpu_full(listing)
     def nvidia_reports(self): return nvidia_reports()
+    def nvidia_driver(self): return nvidia_driver_present()      # ENGINE-1863: the exit library is preloaded only with the NVIDIA proprietary driver
     def ls_api(self, ls): return ls_api(ls)
     def lib_api(self, lib): return lib_api(lib)
     def pick_lib(self, ls): return pick_lib(ls)

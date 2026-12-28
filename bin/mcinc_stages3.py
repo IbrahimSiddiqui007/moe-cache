@@ -553,7 +553,7 @@ def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=
     when bin/ calls load_env anywhere else. ENGINE-1863 round 3: libmoe-cache-exit.so on LD_PRELOAD (exit_preload) and its line, in both load modes.
     Returns (load, method)."""
     load, method = (machine.load_env if machine is not None else load_env)(ls, lib, method)
-    load, exit_line = exit_preload(load, lib, exact=exact)      # ENGINE-1863 round 3: the wrapper that leaves right after main returns
+    load, exit_line = exit_preload(load, lib, exact=exact, nvidia=machine.nvidia_driver() if machine is not None else None)      # ENGINE-1863 round 3: the wrapper that leaves right after main returns; the driver fact through the Machine (fixed in tests)
     if exit_line is not None:
         if notes is not None:
             notes.append(exit_line)
