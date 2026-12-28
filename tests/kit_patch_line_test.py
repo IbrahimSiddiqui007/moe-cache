@@ -22,7 +22,7 @@ helper = os.path.join(HERE, "tools", "kit_patch_line.sh")
 check(os.access(helper, os.X_OK), "tools/kit_patch_line.sh is executable (the workflows run it directly)")
 nums = ",".join(re.match(r"\d+", os.path.basename(p)).group(0) for p in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))))
 line = subprocess.run(["bash", helper, "b13565"], capture_output=True, text=True).stdout.strip()
-on = ",".join(n for n in nums.split(",") if n in ("0108", "0111", "0117", "0118"))
+on = ",".join(n for n in nums.split(",") if n in ("0108", "0111", "0117", "0118", "0131"))
 check(line == f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except {on} (on by default)", f"the helper's line for the patch folder ({line})")
 check(subprocess.run(["bash", helper, "b1", "0004,0097"], capture_output=True, text=True).stdout.strip() == "llama.cpp b1 + moe-cache patches 0004,0097 built in, switches all off",
       "with neither default-on patch: the old 'switches all off' line")
