@@ -17,12 +17,12 @@ if command -v "$NCC" >/dev/null 2>&1; then
   rm -f /tmp/win_launcher_args_test.$$
 else echo "SKIP: no native C compiler for win_launcher_args_test"; fi
 # the batch file: no pause for a scripted call (arguments given), and --version / -V reach moe_cache.py itself
-grep -qF 'if errorlevel 1 if [%1]==[] pause' bin/moe-cache-ui.bat || { echo "FAIL: njae-ui.bat pauses after an error even when arguments were given"; exit 1; }
-grep -q 'moe_cache.py" --version' bin/moe-cache-ui.bat || { echo "FAIL: njae-ui.bat does not answer --version"; exit 1; }
+grep -qF 'if errorlevel 1 if [%1]==[] pause' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat pauses after an error even when arguments were given"; exit 1; }
+grep -q 'moe_cache.py" --version' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat does not answer --version"; exit 1; }
 # L7 (critic 644ebfd7): no %~1 test left (an argument with an embedded quote broke the if lines); the bracket forms are used, also for the quoted spelling
-grep -q '%~1' bin/moe-cache-ui.bat && { echo "FAIL: njae-ui.bat still tests %~1"; exit 1; }
+grep -q '%~1' bin/moe-cache-ui.bat && { echo "FAIL: moe-cache-ui.bat still tests %~1"; exit 1; }
 grep -qF 'if /i [%1]==["--version"] goto version' bin/moe-cache-ui.bat || { echo "FAIL: the quoted --version spelling is not handled"; exit 1; }
-echo "ok: njae-ui.bat pauses only for a double-click and answers --version"
+echo "ok: moe-cache-ui.bat pauses only for a double-click and answers --version"
 if ! command -v "$CC" >/dev/null 2>&1; then echo "SKIP: win_launcher_test needs $CC (mingw-w64); nothing checked"; exit 0; fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 "$CC" -x c -O2 -Wall -Werror -municode -static -DMC_VERSION='"9.9.9"' -o "$T/moe-cache.exe" tools/win_launcher.c || { echo "FAIL: win_launcher.c does not compile"; exit 1; }
@@ -35,11 +35,11 @@ export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 trap 'wineserver -k >/dev/null 2>&1; wineserver -w >/dev/null 2>&1; rm -rf "$T"' EXIT
 cd "$T"
 # WINDOWS-675: --version and --help print and exit without starting the batch file
-wine ./moe-cache.exe --version 2>/dev/null | tr -d '\r' | grep -q '^njae 9.9.9$' || { echo "FAIL: moe-cache.exe --version"; exit 1; }
+wine ./moe-cache.exe --version 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe --version"; exit 1; }
 for a in "--version " " --version" "-V" "--VERSION"; do
-  wine ./moe-cache.exe $a 2>/dev/null | tr -d '\r' | grep -q '^njae 9.9.9$' || { echo "FAIL: moe-cache.exe [$a] did not print the version"; exit 1; }
+  wine ./moe-cache.exe $a 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe [$a] did not print the version"; exit 1; }
 done
-wine ./moe-cache.exe "--version " 2>/dev/null | tr -d '\r' | grep -q '^njae 9.9.9$' || { echo "FAIL: moe-cache.exe with a trailing blank did not print the version"; exit 1; }
+wine ./moe-cache.exe "--version " 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe with a trailing blank did not print the version"; exit 1; }
 echo "ok: moe-cache.exe --version prints and exits (also with blanks and in capitals)"
 echo hello | wine ./moe-cache.exe xyz > out.txt 2> err.txt
 rc=$?

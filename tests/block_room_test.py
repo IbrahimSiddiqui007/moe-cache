@@ -1,5 +1,5 @@
 """LAUNCHER-1303/1236: the plugin's long-prompt block room at short contexts (planner/gguf_plan.py block_weight_share / small_ctx_block, launcher block_cap_stage,
-plugin NJAE_GPU_BLOCK_CAP_MIB). Synthetic sparse GGUF headers (no weights, no model download):
+plugin MOE_CACHE_GPU_BLOCK_CAP_MIB). Synthetic sparse GGUF headers (no weights, no model download):
   - a 35B-A3B-like model (the header twin of Qwen3.6-35B-A3B UD-IQ3_XXS, tests/twin35b.py);
   - an Inkling-2-Mini-like model (24 layers, ~558 MiB of experts per layer, ~1.1 GiB of other GPU weights), plain and looped (<arch>.loop.count 3, 24 heads).
 Checks: on a 16 GB card (13.5-15.5 GiB of room) at 4k / 8k the plugin plan never keeps more expert layers on the CPU than before and keeps fewer somewhere in that range;
@@ -134,7 +134,7 @@ for name, path in (("35B-like", TWIN), ("Inkling-like", INK), ("looped Inkling-l
             if (x["n_cpu_moe"], x["ub"], block_mib(x), x["block_cap_mib"]) != (o["n_cpu_moe"], o["ub"], block_mib(o), 0):
                 offbad.append(f)
         check(not bad, f"{name} ctx {ctx}: a cap only where the cut frees a layer, else the full-room plan ({bad or 'all'})")
-        check(not offbad, f"{name} ctx {ctx}: cut_block=False (--exact / NJAE_GPU_CHUNKS=0) = the full-room plan, no cap ({offbad or 'all'})")
+        check(not offbad, f"{name} ctx {ctx}: cut_block=False (--exact / MOE_CACHE_GPU_CHUNKS=0) = the full-room plan, no cap ({offbad or 'all'})")
 allcpu = plan(TWIN, 4096, 2.0)
 check(allcpu["n_cpu_moe"] == gguf_plan.model_layout(TWIN)["n_layers"] and not allcpu["block_cap_mib"], f"all expert layers on the CPU (2 GiB room): no cap ({allcpu['n_cpu_moe']})")
 
@@ -199,10 +199,10 @@ check(mc.block_cap_stage([], None, False, None) == [], "no plan: nothing")
 check(mc.block_cap_stage([("A", "1")], t, False, None, str(t["n_cpu_moe"])) == [("A", "1"), ("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(t["block_cap_mib"]))], "the plan's own --n-cpu-moe runs: cap")
 check(mc.block_cap_stage([("A", "1")], t, False, None, "999") == [("A", "1")], "--hybrid / a GPU cache (n-cpu-moe 999 runs, not the plan's): no cap")
 check(mc.block_cap_stage([("A", "1")], t, False, None, str(t["n_cpu_moe"]), exact=True) == [("A", "1")], "--exact: no cap")
-check(mc.block_cap_stage([("MOE_CACHE_GPU_CHUNKS", "0")], t, False, None) == [("MOE_CACHE_GPU_CHUNKS", "0")], "NJAE_GPU_CHUNKS=0 in the launch env: no cap (a capped block never fits)")
+check(mc.block_cap_stage([("MOE_CACHE_GPU_CHUNKS", "0")], t, False, None) == [("MOE_CACHE_GPU_CHUNKS", "0")], "MOE_CACHE_GPU_CHUNKS=0 in the launch env: no cap (a capped block never fits)")
 os.environ["MOE_CACHE_GPU_CHUNKS"] = "0"
 try:
-    check(mc.block_cap_stage([], t, False, None) == [] and not mc.block_cut_on(types.SimpleNamespace(exact=False)), "NJAE_GPU_CHUNKS=0 in your environment: no cut, no cap")
+    check(mc.block_cap_stage([], t, False, None) == [] and not mc.block_cut_on(types.SimpleNamespace(exact=False)), "MOE_CACHE_GPU_CHUNKS=0 in your environment: no cut, no cap")
 finally:
     del os.environ["MOE_CACHE_GPU_CHUNKS"]
 check(mc.block_cut_on(types.SimpleNamespace(exact=False)) and not mc.block_cut_on(types.SimpleNamespace(exact=True)), "the launcher asks for the cut by default, not with --exact")
@@ -275,7 +275,7 @@ finally:
     mc.say = _say
 
 doc = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read()
-check("`MOE_CACHE_GPU_BLOCK_CAP_MIB`" in doc, "configuration.md documents NJAE_GPU_BLOCK_CAP_MIB")
+check("`MOE_CACHE_GPU_BLOCK_CAP_MIB`" in doc, "configuration.md documents MOE_CACHE_GPU_BLOCK_CAP_MIB")
 
 print(f"{fails} failed" if fails else "all passed")
 sys.exit(1 if fails else 0)

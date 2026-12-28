@@ -2,11 +2,11 @@
 """TEST-698 (bugrows, 2026-12-13): wiring test for the off-by-default switches that had no test at all, and for the Windows crash reporter.
 Like tests/guard_wiring_test.py it reads the real sources, so it cannot run the Windows handler or a GPU fault; what it proves is that
   1. each of these 16 switches is read through mcenv::env_on(), the plugin's one switch parser (unset, blank, 0 / off / false / no = off; LAUNCHER-1464), never through a bare
-     getenv(...) != nullptr, which would turn NJAE_X=0 ON, and that configuration.md lists it as off by default;
-  2. NJAE_TRACE_IDS (a file path: read only through plat::env_utf8, off when unset) and NJAE_FAULT_EVERY only fires for N > 0 (atoi; unset, 0 and text are off) and the injected failure sits at the read path's one job point;
+     getenv(...) != nullptr, which would turn MOE_CACHE_X=0 ON, and that configuration.md lists it as off by default;
+  2. MOE_CACHE_TRACE_IDS (a file path: read only through plat::env_utf8, off when unset) and MOE_CACHE_FAULT_EVERY only fires for N > 0 (atoi; unset, 0 and text are off) and the injected failure sits at the read path's one job point;
   3. the Windows crash reporter is installed only when the cache is on, passes every exception on unchanged (the vectored handler returns EXCEPTION_CONTINUE_SEARCH, the unhandled
      filter chains the previous filter), is taken down with the state (WINDOWS-081), writes with WriteFile (no stdio in a crashing thread) and reports only the first crash;
-  4. NJAE_POLICY=classlru is read once, defaults to the plain LRU and the class lists are used only when it is on.
+  4. MOE_CACHE_POLICY=classlru is read once, defaults to the plain LRU and the class lists are used only when it is on.
 Each check is proved able to fail: the same deletion is applied to an in-memory copy and must be reported.
    python3 tests/switch_wiring_test.py"""
 import os, re, sys
@@ -47,9 +47,9 @@ def check_switches(srcs, doc):
 def check_fault_every(state, io):
     p = []
     if not re.search(r'if \(plat::env_utf8\("MOE_CACHE_TRACE_IDS", trace_path\)\)', state):
-        p.append("NJAE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
+        p.append("MOE_CACHE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
     if not re.search(r'getenv\("MOE_CACHE_FAULT_EVERY"\)\)\s*\{\s*fault_every = atoi\(v\);', state):
-        p.append("NJAE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
+        p.append("MOE_CACHE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
     if "fault_every > 0 &&" not in io or "% (uint64_t) fault_every" not in io:
         p.append("the read path no longer fires only for fault_every > 0, every Nth read")
     return p
@@ -69,7 +69,7 @@ def check_crash(state):
     if not rem or "g_crash_state = nullptr" not in rem.group(0) or "RemoveVectoredExceptionHandler" not in rem.group(0) or "SetUnhandledExceptionFilter(g_prev_filter)" not in rem.group(0):
         p.append("remove_crash_report no longer takes the handlers down with the state (WINDOWS-081)")
     rep = re.search(r"bool crash_report\(.*?\n\}", c, re.S)
-    if not rep or "g_crash_said.exchange(1)" not in rep.group(0) or "WriteFile(GetStdHandle(STD_ERROR_HANDLE)" not in rep.group(0) or "njae: crash: access violation" not in rep.group(0):
+    if not rep or "g_crash_said.exchange(1)" not in rep.group(0) or "WriteFile(GetStdHandle(STD_ERROR_HANDLE)" not in rep.group(0) or "moe-cache: crash: access violation" not in rep.group(0):
         p.append("crash_report no longer says only the first crash, with WriteFile, in the documented words")
     if "remove_crash_report();" not in c:
         p.append("remove_crash_report is never called")
@@ -83,7 +83,7 @@ def check_classlru(state_all):
     if "if (classlru) {" not in lru:
         p.append("the class lists are no longer used only when classlru is on")
     if not any('"MOE_CACHE_POLICY"' in t for t in state_all.values()):
-        p.append("NJAE_POLICY is not read any more")
+        p.append("MOE_CACHE_POLICY is not read any more")
     return p
 
 srcs = src_all()
@@ -110,7 +110,7 @@ expect_ok("Windows crash reporter", check_crash(read("src/mc_state.inl")))
 expect_ok("MOE_CACHE_POLICY=classlru", check_classlru(srcs))
 
 # the same checks on broken copies must complain
-bad = dict(srcs); bad["src/mc_backend.inl"] = srcs["src/mc_backend.inl"].replace('mcenv::env_on("MOE_CACHE_GPU_BALANCE")', 'getenv("NJAE_GPU_BALANCE") != nullptr')
+bad = dict(srcs); bad["src/mc_backend.inl"] = srcs["src/mc_backend.inl"].replace('mcenv::env_on("MOE_CACHE_GPU_BALANCE")', 'getenv("MOE_CACHE_GPU_BALANCE") != nullptr')
 expect_fail("GPU_BALANCE read by a bare getenv", check_switches(bad, doc))
 expect_fail("a switch documented as on", check_switches(srcs, doc.replace("`MOE_CACHE_GPU_EVENTS`", "`MOE_CACHE_GPU_EVENTS_X`")))
 expect_fail("FAULT_EVERY fires for any value", check_fault_every(srcs["src/mc_state.inl"], srcs["src/mc_state_io.inl"].replace("fault_every > 0 &&", "")))

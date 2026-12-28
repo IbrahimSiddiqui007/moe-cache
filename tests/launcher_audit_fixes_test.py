@@ -213,7 +213,7 @@ for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a
               "while time.monotonic()-t < 4: time.sleep(0.05)\n"
               "sys.exit(0)")
     drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
-            "m.systemd_kills_group=lambda: ('njae-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
+            "m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
             "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _st, child3)
     l3 = subprocess.Popen([sys.executable, "-c", drv3], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     lines3 = []
@@ -229,7 +229,7 @@ for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a
         os.killpg(l3.pid, 9)
     err3 = l3.stderr.read()
     got3 = [x.strip() for x in lines3 if x.startswith("GOT")]
-    paths3 = [x for x in err3.splitlines() if "njae: SIGTERM:" in x]
+    paths3 = [x for x in err3.splitlines() if "moe-cache: SIGTERM:" in x]
     check(len(paths3) == 1, f"control-group unit, {_label}: the path taken is said once, though two SIGTERMs came ({paths3})")
     if _st is True:
         check(not got3 and "KillMode=control-group" in err3, f"control-group unit, {_label}: the launcher does not pass a second SIGTERM on and says why ({got3})")
@@ -310,7 +310,7 @@ if sys.platform.startswith("linux"):
     got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=60.0; m.STOP_REPEAT_S=1.0", True, (0, 1.5))
     check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "a second SIGTERM came" in err and took < 6,
           f"a second SIGTERM after STOP_REPEAT_S kills a server that ignored the first, and says so ({len(got)}, {rcs}, {took:.1f} s)")
-    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: ('njae-server.service', True); m.systemd_stopping=lambda u: False; m.STOP_KILL_S=2.0", True, (0,))
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda u: False; m.STOP_KILL_S=2.0", True, (0,))
     check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"], f"control-group unit, not a systemd stop: an ignored SIGTERM is killed too ({len(got)}, {rcs})")
 
     stubdir = tempfile.mkdtemp()
@@ -329,7 +329,7 @@ if sys.platform.startswith("linux"):
         os.environ.pop("STUB_STATE", None) if _ss is None else os.environ.__setitem__("STUB_STATE", _ss)
     check(res == [True, False, None], f"the real systemd_stopping with a stub systemctl on PATH: deactivating / active / error ({res})")
 
-    got, rcs, err, first, _ = term_run("m.systemd_kills_group=lambda: ('njae-server.service', True)", False, (0,), child_s=25,
+    got, rcs, err, first, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True)", False, (0,), child_s=25,
                                        extra_env={"PATH": stubdir + os.pathsep + _path, "STUB_STATE": "fail"})
     lag = float(got[0][2]) - first if got else None
     check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"] and lag is not None and 9.5 <= lag <= 12.5 and "could not be read" in err,
@@ -343,7 +343,7 @@ if sys.platform.startswith("linux"):
               "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
               "t=time.monotonic()\n"
               "while time.monotonic()-t < 20: time.sleep(0.05)\n")
-    for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('njae-server.service', True)", "systemd's own stop")):
+    for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('moe-cache-server.service', True)", "systemd's own stop")):
         drv5 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
                 "m.systemd_kills_group=%s; m.systemd_stopping=lambda u: True; m.STOP_KILL_S=2.0; "
                 "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "

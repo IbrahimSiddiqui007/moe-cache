@@ -35,18 +35,18 @@ if [ -n "$IDENT_IDLE" ]; then
   # afterwards must give the same tokens (audit 2026-10-29 N1: with the Linux file view it gave nothing back but said it did)
   rss() { awk '/^(RssFile|RssAnon):/{s+=$2} END{print s}' /proc/$SPID/status; }
   R0=$(rss); kill -USR2 $SPID; sleep 3; R1=$(rss)
-  echo "idle release: resident $((R0 / 1024)) MiB -> $((R1 / 1024)) MiB"; grep "njae: idle:" "$TMP/plugin.log" | tail -1
-  if ! grep -q "njae: idle:" "$TMP/plugin.log" || [ "$R1" -gt $((R0 * 9 / 10)) ]; then echo "FAIL: the idle release gave back less than 10 % of the server's memory"; exit 3; fi
+  echo "idle release: resident $((R0 / 1024)) MiB -> $((R1 / 1024)) MiB"; grep "moe-cache: idle:" "$TMP/plugin.log" | tail -1
+  if ! grep -q "moe-cache: idle:" "$TMP/plugin.log" || [ "$R1" -gt $((R0 * 9 / 10)) ]; then echo "FAIL: the idle release gave back less than 10 % of the server's memory"; exit 3; fi
   python3 "$HERE/tests/ident.py" "$TMP/plugin_idle.json" $PORT $N
   cmp -s "$TMP/plugin.json" "$TMP/plugin_idle.json" || { echo "FAIL: tokens after the idle release differ from before it"; exit 3; }
   echo "idle release: same tokens after it"
 fi
 kill $SPID; wait $SPID 2>/dev/null || true
-if [ -z "$IDENT_ALLOW_INACTIVE" ] && { grep -q "njae: .*plugin disabled" "$TMP/plugin.log" || ! grep -qE "njae: (cache mode|pass-through mode)" "$TMP/plugin.log"; }; then
-  echo "FAIL: the plugin was not active in the second run (no 'njae: cache mode' line in the server log), so this comparison proves nothing."
-  grep "njae:" "$TMP/plugin.log" | tail -5; exit 2
+if [ -z "$IDENT_ALLOW_INACTIVE" ] && { grep -q "moe-cache: .*plugin disabled" "$TMP/plugin.log" || ! grep -qE "moe-cache: (cache mode|pass-through mode)" "$TMP/plugin.log"; }; then
+  echo "FAIL: the plugin was not active in the second run (no 'moe-cache: cache mode' line in the server log), so this comparison proves nothing."
+  grep "moe-cache:" "$TMP/plugin.log" | tail -5; exit 2
 fi
-[ -n "$MOE_CACHE_STATS" ] && { grep "njae: executor ran" "$TMP/plugin.log" || echo "njae: (no executor line: pass-through or the executor is off)"; grep "njae:" "$TMP/plugin.log" | tail -6; }   # TOOLS-1715: under set -e a missing executor line ended the script silently before the comparison      # the executor line first: later stats lines (DECODE-123 time evict) pushed it out of the tail and identity.yml greps it
+[ -n "$MOE_CACHE_STATS" ] && { grep "moe-cache: executor ran" "$TMP/plugin.log" || echo "moe-cache: (no executor line: pass-through or the executor is off)"; grep "moe-cache:" "$TMP/plugin.log" | tail -6; }   # TOOLS-1715: under set -e a missing executor line ended the script silently before the comparison      # the executor line first: later stats lines (DECODE-123 time evict) pushed it out of the tail and identity.yml greps it
 python3 - "$TMP/stock.json" "$TMP/plugin.json" "$N" <<'PY'
 import json, sys
 a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))

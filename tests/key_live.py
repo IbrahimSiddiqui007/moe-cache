@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """API key and CORS check with a real server (DECISION_LLAMA_SERVER_KEY, option C; CI on Granite, Linux):
-  1. `server MODEL --agent`: a request WITHOUT a key gets 401, a wrong key 401, `njae key` as Bearer 200, /health stays public;
+  1. `server MODEL --agent`: a request WITHOUT a key gets 401, a wrong key 401, `moe_cache.py key` as Bearer 200, /health stays public;
   2. the key never shows in the launcher's --dry-run output, its log, or any process's command line (it goes to llama-server by environment);
   3. a plain (non-agent) server has no key and answers a CORS preflight from http://evil.example without echoing that origin, while a localhost origin is
      allowed (skipped with a note when this llama-server has no --cors-origins).
    python3 tests/key_live.py MODEL.gguf --llama-server PATH [--port 8086]
-The plugin is found the launcher's way (NJAE_LIB or the build folder). Linux (reads /proc). Standard library only."""
+The plugin is found the launcher's way (MOE_CACHE_LIB or the build folder). Linux (reads /proc). Standard library only."""
 import argparse, glob, json, os, signal, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -72,7 +72,7 @@ chat = {"messages": [{"role": "user", "content": "Say hi."}], "max_tokens": 8, "
 dry = subprocess.run(LAUNCHER + ["server", model, "--llama-server", a.llama_server, "--ctx", "4096", "--always-plugin", "--agent", "--dry-run"],
                      capture_output=True, text=True, env=env)
 key = subprocess.run(LAUNCHER + ["key"], capture_output=True, text=True, env=env).stdout.strip()
-check(len(key) >= 30 and "\n" not in key, f"`njae key` prints one key line ({len(key)} chars)")
+check(len(key) >= 30 and "\n" not in key, f"`moe_cache.py key` prints one key line ({len(key)} chars)")
 check(oct(os.stat(os.path.join(env["XDG_CACHE_HOME"], "moe-cache", "api.key")).st_mode & 0o777) == "0o600", "the key file is mode 0600")
 check(key not in dry.stdout and key not in dry.stderr and "LLAMA_API_KEY=(hidden)" in dry.stdout, "--dry-run does not print the key (shows LLAMA_API_KEY=(hidden))")
 p = start("key_live_agent.log", "--agent")

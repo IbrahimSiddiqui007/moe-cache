@@ -28,15 +28,15 @@ class H(BaseHTTPRequestHandler):
         if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
         if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
         blk_off = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
-        if os.environ.get("FAKE_BISECT_BLOCKLINE") and not blk_off: print("njae: long-prompt block for 7000 tokens: uploading whole expert tensors (shown once)", flush=True)
+        if os.environ.get("FAKE_BISECT_BLOCKLINE") and not blk_off: print("moe-cache: long-prompt block for 7000 tokens: uploading whole expert tensors (shown once)", flush=True)
         if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or mode == "garbage_4096_2048" or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
         if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
         if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
         n = 7000 if long_ else 5
         if os.environ.get("FAKE_BLOCKS"):
             nb = {"ok": 23 if not long_ else 23 * (-(-7000 // ub)), "probe_only": 23 if not long_ else 0, "short": 23 if not long_ else 23}[os.environ["FAKE_BLOCKS"]]
-            print("njae: VRAM: min free 100 MiB of 200 MiB; %d long-prompt blocks, compute median 1 ms" % nb, flush=True)
-            if os.environ.get("FAKE_FALLBACK") and long_: print("njae: long-prompt blocks run on the CPU instead of the GPU: 3 so far (latest reason: no memory)", flush=True)
+            print("moe-cache: VRAM: min free 100 MiB of 200 MiB; %d long-prompt blocks, compute median 1 ms" % nb, flush=True)
+            if os.environ.get("FAKE_FALLBACK") and long_: print("moe-cache: long-prompt blocks run on the CPU instead of the GPU: 3 so far (latest reason: no memory)", flush=True)
         body = json.dumps({"content": text, "tokens": toks, "timings": {"prompt_n": n if mode != "short_prompt" else 100}}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 HTTPServer(("127.0.0.1", port), H).serve_forever()
@@ -52,12 +52,12 @@ def run(mode, blocks=None, fallback=False, require=False):
     return r.returncode, r.stdout + r.stderr
 import importlib.util
 _sp = importlib.util.spec_from_file_location("lpc", tool); lpc = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(lpc)
-L_PROBE = "njae: VRAM: min free 1 MiB of 2 MiB; 23 long-prompt blocks, compute median 1 ms"
+L_PROBE = "moe-cache: VRAM: min free 1 MiB of 2 MiB; 23 long-prompt blocks, compute median 1 ms"
 check(lpc.parse_blocks(L_PROBE + "\n" + L_PROBE.replace("23", "46")) == [23, 46], "parse_blocks: per-prompt counts in order")
 check(lpc.block_problems(L_PROBE, 4351, 4096), "block_problems: the probe line alone fails (M1)")
 check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "46"), 4351, 4096) == [], "block_problems: 46 blocks for 4351 tokens at -ub 4096 (2 micro-batches x 23): pass")
 check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "23"), 4351, 4096), "block_problems: 23 blocks for a 2-micro-batch prompt: fail")
-check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "69") + "\nnjae: long-prompt blocks run on the CPU instead of the GPU: 3 so far", 4351, 2048), "block_problems: a fallback line fails even with enough blocks")
+check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "69") + "\nmoe-cache: long-prompt blocks run on the CPU instead of the GPU: 3 so far", 4351, 2048), "block_problems: a fallback line fails even with enough blocks")
 rc, out = run("good", blocks="ok", require=True); check(rc == 0 and "plugin exit summary" not in out and "(probe, long)" in out, f"--require-block: probe + long counts as expected: pass (rc {rc})")
 rc, out = run("good", blocks="probe_only", require=True); check(rc == 1 and "GPU blocks, expected at least" in out, f"--require-block: only the probe ran blocks (long prompt on the CPU): FAIL (rc {rc})")
 rc, out = run("good", blocks="ok", fallback=True, require=True); check(rc == 1 and "instead of the GPU" in out, f"--require-block: a fallback line: FAIL (rc {rc})")

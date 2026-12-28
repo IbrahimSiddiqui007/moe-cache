@@ -139,14 +139,14 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         rc = mc.check([d27, "--llama-server", os.path.join(tmp, "no-such-llama-server")])
     txt = out.getvalue()
-    check("[WARN] MoE model" not in txt and "njae will not help" not in txt and "[INFO] dense model" in txt, "4: check MODEL on a dense file: an INFO line, no 'njae will not help' warning")
+    check("[WARN] MoE model" not in txt and "moe-cache will not help" not in txt and "[INFO] dense model" in txt, "4: check MODEL on a dense file: an INFO line, no 'moe-cache will not help' warning")
     check("[WARN] plugin" not in txt and "[FAIL] plugin" not in txt, "4: check on a dense file: no plugin warning or failure")
     mcheck = io.StringIO()
     with contextlib.redirect_stdout(mcheck), contextlib.redirect_stderr(mcheck):
         mc.check([cat, "--llama-server", os.path.join(tmp, "no-such-llama-server")])
     check("[INFO] dense model" not in mcheck.getvalue(), "4: a MoE file is not called dense")
     f_d = mc.fit_line(10.0, 8.0, dense=True)
-    check(f_d and f_d[0] is False and "dense" in f_d[1] and "njae does not change this" in f_d[1], "4: fit line for a dense model over memory does not say 'njae helps most'")
+    check(f_d and f_d[0] is False and "dense" in f_d[1] and "moe-cache does not change this" in f_d[1], "4: fit line for a dense model over memory does not say 'moe-cache helps most'")
     check("helps most" in mc.fit_line(10.0, 8.0)[1], "4: fit line for a MoE model is unchanged")
 
     # ---- 5: dense_ffn_override says why it returns None ----
@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory() as t5:
     check("NOT applied" in o and "--fast" not in next((l for l in o.splitlines() if "llama-server" in l and " -m " in l), ""), "M1: careful on dense: not applied, no --fast")
 # m-a: the whole printed line
 a_, w_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.8-27B"}, "Qwen3.8-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-check(w_.startswith("njae: sampling from the Qwen-family dense (Qwen3.6-27B) model card (thinking): ") and "; this is the card of another model in this family, so this file's own card may differ" in w_
+check(w_.startswith("moe-cache: sampling from the Qwen-family dense (Qwen3.6-27B) model card (thinking): ") and "; this is the card of another model in this family, so this file's own card may differ" in w_
       and "model card, a card" not in w_ and "card, a card of another" not in w_, f"m-a: the family note is its own clause after the card text ({w_[:110]})")
 # m-b / m-g / m-h
 check("total GPU memory" in w(10e9, 64e9, 24e9, kv=1e9)[1] and "free GPU memory" in w(10e9, 64e9, 24e9, kv=1e9, vram_free=True)[1] and w(10e9, 64e9, 24e9, kv=1e9)[1].startswith("estimate"),
@@ -518,7 +518,7 @@ src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read(
 check("not applied: dense model" in src and "approx=applied" in src, "mi4: the monitor plan and the token-mode row show a tier as not applied for a dense model (source check; a live monitor needs a running server)")
 # pe1 / pe2
 check(all("*" not in st_ for st_ in [pk.download_cmd(k_)["steps"][0] for k_ in pk.MODELS if pk.catalogue_files(k_)]) and pk.download_cmd("qwen4-35b")["steps"][0].count("--include") == 2 and pk.download_cmd("qwen4-35b")["own_fetch"],
-      "pe2: every download step lists exactly the catalogue files (no glob) and the row is fetched by njae itself")
+      "pe2: every download step lists exactly the catalogue files (no glob) and the row is fetched by moe-cache itself")
 check("fetch_catalogue_files(r[\"id\"], d[\"folder\"]" in _LS.read_bin("moe_cache_pick.py") and callable(pk.fetch_catalogue_files), "pe1: pick's download path uses the same resumable fetch (the wrong-sha256 case is in picker_test)")
 
 # MA3: catalogue_skips judges a shard set exactly once, whatever order the folder is listed in
@@ -964,4 +964,4 @@ try:
 finally:
     if _old is None: os.environ.pop("MOE_CACHE_MAX_RAM_GB", None)
     else: os.environ["MOE_CACHE_MAX_RAM_GB"] = _old
-print("  ok   LAUNCHER-1429 #11: NJAE_MAX_RAM_GB=0 gives the picker all RAM; a number of GB is its cap")
+print("  ok   LAUNCHER-1429 #11: MOE_CACHE_MAX_RAM_GB=0 gives the picker all RAM; a number of GB is its cap")

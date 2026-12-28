@@ -82,7 +82,7 @@ try:
     lines = {}
     for name, opts, extra in [c for c in lpt.CASES if c[0] in ("plain_ram12", "vram2_margin", "ctx_256k")]:
         r = lpt.run_case("linux", opts, extra, MODEL, TMP)
-        lines[name] = [l for l in (r["stdout"] + r["stderr"]).splitlines() if l.startswith("njae: compute buffer ") and gguf_plan.COMPUTE_TABLE_LABEL in l]
+        lines[name] = [l for l in (r["stdout"] + r["stderr"]).splitlines() if l.startswith("moe-cache: compute buffer ") and gguf_plan.COMPUTE_TABLE_LABEL in l]
     check(all(len(v) == 1 for v in lines.values()), f"the table start line, once per start ({ {k: len(v) for k, v in lines.items()} })")
     gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 2048, 256, 8)
     second = gguf_plan.tune(MODEL, 65536, measured={"buffers": {4096: {"compute_mib": 1129.0}}}, **base)

@@ -41,5 +41,5 @@ G=$(awk -v l="${L:-0}" 'NR>l && /this graph is failed/ {print NR; exit}' "$TMP/p
 grep -q "$WANT" "$TMP/plugin.log" || { echo "FAIL: the plugin did not print its line ($WANT)"; ok=0; }
 if grep -qE "stopping before memory is overwritten|Aborted|SIGABRT" "$TMP/plugin.log"; then echo "FAIL: the server stopped itself"; ok=0; fi
 kill $SPID 2>/dev/null || true; wait $SPID 2>/dev/null || true
-grep "njae:" "$TMP/plugin.log" | tail -4
+grep "moe-cache:" "$TMP/plugin.log" | tail -4
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

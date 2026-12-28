@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-1802, Windows live check (windows.yml): the kit's moe-cache.exe (winget's / scoop's command: tools/win_launcher.c runs moe-cache.bat, which runs
-bin\\moe-cache-ui.bat, which runs `njae ui`) gets one real CTRL_BREAK_EVENT in its own console process group, as Ctrl+Break in its console sends.
+bin\\moe-cache-ui.bat, which runs `moe_cache.py ui`) gets one real CTRL_BREAK_EVENT in its own console process group, as Ctrl+Break in its console sends.
 The launcher's Python takes Ctrl+Break as Ctrl-C (LAUNCHER-1787); the question is the .exe and cmd.exe around it. Asserts:
   1. moe-cache.exe does not end with 0xC000013A (Windows' hard Ctrl+Break exit, no waiting for its child);
   2. it does not end while the launcher's Python still runs (the user's prompt would come back in the middle of the exit work);

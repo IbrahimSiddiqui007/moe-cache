@@ -70,9 +70,9 @@ def dry(*extra):
     r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", model, "--ram", "4", "--always-plugin", "--dry-run", *extra],
                        capture_output=True, text=True, timeout=300, env=env)
     out = r.stdout + r.stderr
-    if "plugin not built" in out or "NJAE_LIB points to a file that does not exist" in out:
+    if "plugin not built" in out or "MOE_CACHE_LIB points to a file that does not exist" in out:
         # stop with the reason instead of failing every launcher check (a fresh worktree has no build/; 2026-10-27 that read as 16 planner bugs)
-        sys.exit(f"planner_test: the launcher checks need the plugin: run ./build.sh first (or set NJAE_LIB). Launcher said: {out.strip().splitlines()[-1]}")
+        sys.exit(f"planner_test: the launcher checks need the plugin: run ./build.sh first (or set MOE_CACHE_LIB). Launcher said: {out.strip().splitlines()[-1]}")
     return out
 def ncmoe(text):
     import re
@@ -132,9 +132,9 @@ check(rc == 0 and PARTIAL in out and runs_plugin(out) and (ncmoe(out) or 0) > 0,
 rc, out = dry_lib("--vram", "0.3", "--stock")
 check(rc == 0 and PARTIAL not in out and not runs_plugin(out), "partial offload with --stock: stock")
 rc, out = dry_lib("--vram", "0.3", env_extra={"MOE_CACHE_STOCK_WHEN_FITS": "1"})
-check(rc == 0 and PARTIAL not in out and not runs_plugin(out), "partial offload with NJAE_STOCK_WHEN_FITS=1: stock")
+check(rc == 0 and PARTIAL not in out and not runs_plugin(out), "partial offload with MOE_CACHE_STOCK_WHEN_FITS=1: stock")
 rc, out = dry_lib("--vram", "0.3", env_extra={"MOE_CACHE_STOCK_WHEN_FITS": "0"})
-check(rc == 0 and PARTIAL in out and runs_plugin(out), "NJAE_STOCK_WHEN_FITS=0 is not the switch: the plugin still runs")
+check(rc == 0 and PARTIAL in out and runs_plugin(out), "MOE_CACHE_STOCK_WHEN_FITS=0 is not the switch: the plugin still runs")
 # NO GPU (owner decision 2026-11-08): the plugin-for-fits default is NOT limited to machines with a GPU. --vram takes only positive numbers, so 0.05 GiB stands for "no usable GPU
 # memory": the planner puts every expert layer on the CPU and the plugin still runs (the unit checks below use the planner's own 0.0 answer)
 rc, out = dry_lib("--vram", "0.05")
@@ -167,13 +167,13 @@ try:
     check(f(_A(), _M(0)) is None, "plugin_for_partial_offload: every expert on the GPU (n_cpu_moe 0) -> None (stock)")
     check(f(_A(stock=True), _M(5)) is None and f(_A(cpu_only=True), _M(5)) is None, "plugin_for_partial_offload: --stock and --cpu-only -> None")
     os.environ["MOE_CACHE_STOCK_WHEN_FITS"] = "1"
-    check(f(_A(), _M(5)) is None, "plugin_for_partial_offload: NJAE_STOCK_WHEN_FITS=1 -> None")
+    check(f(_A(), _M(5)) is None, "plugin_for_partial_offload: MOE_CACHE_STOCK_WHEN_FITS=1 -> None")
     del os.environ["MOE_CACHE_STOCK_WHEN_FITS"]
     check(f(_A(), _M(5, exists=False)) is None, "plugin_for_partial_offload: no plugin build -> None")
     check(f(_A(), _M(5, ls_api="2", lib_api="3")) is None, "plugin_for_partial_offload: plugin built for another backend API -> None")
     check(f(_A(), _M(5, raises=True)) is None, "plugin_for_partial_offload: planner fails -> None (stock)")
     os.environ["MOE_CACHE_LIB"] = os.path.join(HERE, "no-such-dir", "libggml-moe-cache.so")
-    check(f(_A(), _M(5, exists=False)) is None, "plugin_for_partial_offload: NJAE_LIB names a missing file -> None (was: asked for the plugin because the default build existed)")
+    check(f(_A(), _M(5, exists=False)) is None, "plugin_for_partial_offload: MOE_CACHE_LIB names a missing file -> None (was: asked for the plugin because the default build existed)")
     del os.environ["MOE_CACHE_LIB"]
     # no GPU: the planner puts every expert layer on the CPU (--vram 0): the plugin is asked for, no GPU requirement (owner decision 2026-11-08)
     check(bool(f(_A(vram="0"), _M(lay["n_layers"]))), "plugin_for_partial_offload: no GPU (all expert layers on the CPU) -> the plugin, as on a GPU machine")
@@ -201,7 +201,7 @@ finally:
     for k, v in _old_env.items():
         if v is not None: os.environ[k] = v
 rc, out = dry_nolib("--ram", "4", "--always-plugin")
-check(rc != 0 and "NJAE_LIB points to a file that does not exist" in out, "launcher, plugin missing, --always-plugin: stops with the missing-file message")
+check(rc != 0 and "MOE_CACHE_LIB points to a file that does not exist" in out, "launcher, plugin missing, --always-plugin: stops with the missing-file message")
 
 # 128k+ context: LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 by default at every context; q8_0 only on --fast=kv or when f16 does not fit the GPU at all (tests/kv_f16_test.py has the fit cases)
 _d = dry("--ctx", "131072", "--vram", "4")
@@ -297,12 +297,12 @@ if gguf_plan.mtp_layers(model)[0] == 0:
 else:
     check(("MTP on:" in ag) == ("--spec-type draft-mtp --spec-draft-n-max 2" in ag) and "MTP o" in ag, "--agent on a model with an MTP head: one line, args only when on")
 check("--jinja" not in dry(), "no --agent: the command is unchanged (no --jinja added)")
-check("MOE_CACHE_RAM_GIB=3.725" in dry(), "--ram 4 (GB) reaches the plugin as NJAE_RAM_GIB=3.725 (GiB), not 4 (B1)")
+check("MOE_CACHE_RAM_GIB=3.725" in dry(), "--ram 4 (GB) reaches the plugin as MOE_CACHE_RAM_GIB=3.725 (GiB), not 4 (B1)")
 check("-ctk q8_0 -ctv q8_0" in dry("--fast") and "-ctk" not in dry("--vram", "8"), "--fast adds a q8_0 KV cache (I6); the default does not (f16 when it fits: --vram 8, whatever the machine's free GPU memory)")
 check("-ctk q8_0 -ctv q8_0" in dry("--fast=kv") and "MOE_CACHE_ROUTE" not in dry("--fast=kv"), "--fast=kv adds the q8_0 KV cache and no route skip")
-check("MOE_CACHE_FEWER=2" in dry("--fast=fewer") and "MOE_CACHE_ROUTE=skip" in dry("--fast=fewer") and "MOE_CACHE_FEWER" not in dry("--fast"), "--fast=fewer sets NJAE_FEWER=2 on top of --fast; --fast does not")
+check("MOE_CACHE_FEWER=2" in dry("--fast=fewer") and "MOE_CACHE_ROUTE=skip" in dry("--fast=fewer") and "MOE_CACHE_FEWER" not in dry("--fast"), "--fast=fewer sets MOE_CACHE_FEWER=2 on top of --fast; --fast does not")
 check(dry("--fast", "--", "-ctk", "f16").count("-ctk") == 1, "--fast keeps a -ctk given after the --")
-check("MOE_CACHE_ROUTE_DROP=4" in dry("--fast=2") and "MOE_CACHE_ROUTE_DROP" not in dry("--fast"), "--fast=2 sets NJAE_ROUTE_DROP=4, --fast does not")
+check("MOE_CACHE_ROUTE_DROP=4" in dry("--fast=2") and "MOE_CACHE_ROUTE_DROP" not in dry("--fast"), "--fast=2 sets MOE_CACHE_ROUTE_DROP=4, --fast does not")
 snip = L.agent_snippets(8099, "m1", 65536, None)
 check("base_url: http://127.0.0.1:8099/v1" in snip and '"baseURL": "http://127.0.0.1:8099/v1"' in snip and "context_length: 65536" in snip,
       "agent snippets: Hermes and OpenCode blocks name the base URL and the context")
@@ -342,7 +342,7 @@ check(_r.returncode == 0 and os.path.isfile(_pout), f"export-prompts: runs clean
 _pl = json.load(open(_pout))
 _want = sum(1 for f in (_oc, _hm) for q in json.load(open(f)).get("requests", [])
             if q.get("method") == "POST" and q.get("path") == "/v1/chat/completions")
-check(_pl.get("format") == "njae starter prompts 1", "export-prompts: output names its format")
+check(_pl.get("format") == "moe-cache starter prompts 1", "export-prompts: output names its format")
 check(len(_pl.get("requests", [])) == _want, f"export-prompts: {_want} POST /v1/chat/completions in -> {_want} replay bodies out")
 check(_pl.get("requests") and all(q.get("stream") is False for q in _pl["requests"]), "export-prompts: every replay body has stream forced false")
 
@@ -412,11 +412,11 @@ check(D(None, True, 1, 1, True, False, dense=True)[0] is True and "per-machine r
       "mtp: dense + --agent + head -> on, the line says the per-machine rule decides next")
 check(D(None, False, 1, 1, True, False, dense=True)[0] is False, "mtp: dense, plain (the table row off for mtp_decide alone) -> off, as for MoE")
 check(D(True, False, 1, 1, True, False, dense=True)[0] is True and D(True, True, 1, 1, True, False, dense=True)[0] is True, "mtp: dense + --mtp -> on")
-check(D(False, True, 1, 1, True, False, dense=True) == (False, "njae: MTP off (--no-mtp)"), "mtp: dense + --no-mtp -> the --no-mtp line")
+check(D(False, True, 1, 1, True, False, dense=True) == (False, "moe-cache: MTP off (--no-mtp)"), "mtp: dense + --no-mtp -> the --no-mtp line")
 check(D(None, True, 1, 1, True, False, dense=False)[0] is True, "mtp: MoE (dense False) + --agent -> on, as before")
-check(D(None, True, 1, 1, True, True, dense=True)[1].startswith("njae: MTP: speculative decoding set by your own arguments"), "mtp: dense + your own --spec-type -> your line first")
+check(D(None, True, 1, 1, True, True, dense=True)[1].startswith("moe-cache: MTP: speculative decoding set by your own arguments"), "mtp: dense + your own --spec-type -> your line first")
 check(D(True, False, 1, 1, True, False)[0] is True, "mtp: --mtp + head -> on")
-check(D(False, True, 1, 1, True, False) == (False, "njae: MTP off (--no-mtp)"), "mtp: --no-mtp wins over --agent")
+check(D(False, True, 1, 1, True, False) == (False, "moe-cache: MTP off (--no-mtp)"), "mtp: --no-mtp wins over --agent")
 check(D(None, True, 1, 1, False, False)[0] is False and "draft-mtp" in D(None, True, 1, 1, False, False)[1], "mtp: llama-server without draft-mtp -> off, says why")
 check(D(None, True, 0, 0, True, False)[0] is False and D(None, False, 0, 0, True, False)[1] is None, "mtp: no head -> off; silent outside --agent")
 check("dropped" in D(None, True, 0, 1, True, False)[1], "mtp: header declares a head the quant dropped -> says so")
@@ -748,10 +748,10 @@ os.environ["MOE_CACHE_MAX_RAM_GB"] = "20"
 check(L.mem_cap() == 20e9 and L.mem_for_server("40") == 20e9 and L.mem_for_server("10") == 10e9,
       f"mem_cap: override 20 GB; --ram 40 capped to it, --ram 10 kept ({L.mem_cap()}, {L.mem_for_server('40')}, {L.mem_for_server('10')})")
 os.environ["MOE_CACHE_MAX_RAM_GB"] = "0"
-check(L.mem_cap() is None and L.mem_for_server("40") == 40e9, "mem_cap: NJAE_MAX_RAM_GB=0 turns the cap off")
+check(L.mem_cap() is None and L.mem_for_server("40") == 40e9, "mem_cap: MOE_CACHE_MAX_RAM_GB=0 turns the cap off")
 for _bad in ("abc", "nan", "-5"):       # audit 2026-10-29 L6: a typo dropped the cap; now the default cap stays (as in the plugin)
     os.environ["MOE_CACHE_MAX_RAM_GB"] = _bad
-    check(L.mem_cap() == _caps[32] * 2**30 if L.mem_total() == 32 * 2**30 else L.mem_cap() is not None, f"mem_cap: NJAE_MAX_RAM_GB={_bad} keeps the default cap ({L.mem_cap()})")
+    check(L.mem_cap() == _caps[32] * 2**30 if L.mem_total() == 32 * 2**30 else L.mem_cap() is not None, f"mem_cap: MOE_CACHE_MAX_RAM_GB={_bad} keeps the default cap ({L.mem_cap()})")
 os.environ.pop("MOE_CACHE_MAX_RAM_GB")
 if _env is not None:
     os.environ["MOE_CACHE_MAX_RAM_GB"] = _env
@@ -828,14 +828,14 @@ os.environ.pop("MOE_PLAN_MINI")
 # LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)
 _env_lib = os.environ.pop("MOE_CACHE_LIB", None)
 _l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api4.dll", "4", "4")
-check(_l == "njae: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; build api4); /x/llama-server needs build api4", f"plugin file line, both known [{_l}]")
+check(_l == "moe-cache: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; build api4); /x/llama-server needs build api4", f"plugin file line, both known [{_l}]")
 _l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api3.dll", None, "3")
 check("/x/llama-server needs build api not readable" in _l and "could not check that the two match" in _l and "/k/ggml-moe-cache-api3.dll" in _l,
       f"plugin file line: an engine whose ggml version cannot be read is said, with the missing match check [{_l}]")
 check("build api not readable" in _mc.plugin_file_line("/x/ls", "/k/old.so", "3", None), "plugin file line: a build with no API string is said")
 os.environ["MOE_CACHE_LIB"] = "/k/mine.so"
-check("(set by NJAE_LIB;" in _mc.plugin_file_line("/x/ls", "/k/mine.so", "3", "3") and "(picked by the launcher;" in _mc.plugin_file_line("/x/ls", "/k/other.so", "3", "3"),
-      "plugin file line: says whether the file came from NJAE_LIB or the launcher's pick (an env value that gave way is not called yours)")
+check("(set by MOE_CACHE_LIB;" in _mc.plugin_file_line("/x/ls", "/k/mine.so", "3", "3") and "(picked by the launcher;" in _mc.plugin_file_line("/x/ls", "/k/other.so", "3", "3"),
+      "plugin file line: says whether the file came from MOE_CACHE_LIB or the launcher's pick (an env value that gave way is not called yours)")
 os.environ.pop("MOE_CACHE_LIB")
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`njae diffusion` (S3 of the diffusion plan): the command and environment it builds for llama-diffusion-cli. No model, no llama.cpp: a fake
+"""`moe_cache.py diffusion` (S3 of the diffusion plan): the command and environment it builds for llama-diffusion-cli. No model, no llama.cpp: a fake
    cli file and a small fake gguf are enough because --dry-run only prints. Same checks on Linux and Windows.
    python3 tests/diffusion_test.py"""
 import os, subprocess, sys, tempfile
@@ -26,7 +26,7 @@ def run(*args, env=None):
 # a model that fits: stock, no plugin variables. --ram 8: "fits" must not follow this machine's memory (under a 1 GB cgroup, cool_run -B, the
 # 4 KB model plus the 1.5 GB headroom did not fit and the plugin path ran)
 rc, out = run(model, "-p", "hi", "--cli", cli, "--dry-run", "--ram", "8")
-check(rc == 0 and "running stock llama-diffusion-cli" in out and "MOE_CACHE" not in out.split("njae: running")[-1], "model fits: stock run, no plugin environment")
+check(rc == 0 and "running stock llama-diffusion-cli" in out and "MOE_CACHE" not in out.split("moe-cache: running")[-1], "model fits: stock run, no plugin environment")
 # forced plugin: environment, memory settings, experts on the CPU side
 rc, out = run(model, "-p", "hi", "--cli", cli, "--always-plugin", "--ram", "3", "--max-ram", "20", "--load-method", "path", "--dry-run")
 last = [l for l in out.splitlines() if "-ngl" in l][-1] if "-ngl" in out else ""; last = last.replace(chr(34), "")      # PowerShell form: $env:X="v"

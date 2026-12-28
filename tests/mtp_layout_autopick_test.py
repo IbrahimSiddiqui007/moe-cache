@@ -182,10 +182,10 @@ try:
     lay = {"mtp_ncmoe": 23, "nomtp_ncmoe": 21}
     cmd, info, out = stage_run(lay, by_nc(Q36))
     check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Qwen3.6 numbers: the --no-mtp placement runs ({at.flag_value(cmd, '--n-cpu-moe')}, {info.get('picked')})")
-    check(info.get("mtp_layout") == lay and any(l.startswith("njae: MTP layout:") for l in out), "the stored result carries the layout and the start prints its source")
+    check(info.get("mtp_layout") == lay and any(l.startswith("moe-cache: MTP layout:") for l in out), "the stored result carries the layout and the start prints its source")
     check(info["key_parts"]["limits"].get("mtp_layout") == "1", "a layout tune has its own store key")
     cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"})
-    check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21" and any(l.startswith("njae: MTP layout:") for l in out2),
+    check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21" and any(l.startswith("moe-cache: MTP layout:") for l in out2),
           "the next start replays the stored layout without measuring, and prints the source again")
     cmd, info, out = stage_run(lay, by_nc(Q36), retune=True, walk_floor=22)
     check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Windows-style walk floor 22: the measured --no-mtp layout still runs at 21 ({at.flag_value(cmd, '--n-cpu-moe')})")
@@ -199,14 +199,14 @@ try:
                                 mtp=True, mtp_layout=lay, walk_floor=21)
     o22 = []
     c22, e22, i22 = mc.autotune_stage(a22, ["--mtp"], _cmd22, [], [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: o22.append(t), runner=lambda c, e, l, n: {"ok": False})
-    lay_line = [l for l in o22 if l.startswith("njae: MTP layout:")]
+    lay_line = [l for l in o22 if l.startswith("moe-cache: MTP layout:")]
     check(i22.get("state") == "cached" and at.flag_value(c22, "--n-cpu-moe") == "21" and lay_line and "--n-cpu-moe 21" in lay_line[0] and "this start runs" not in lay_line[0],
           f"replayed on a later plan of 22 (floor 21): runs at 21 and the line says 21 ({at.flag_value(c22, '--n-cpu-moe')}; {lay_line[:1]})")
     # NO_AUTOTUNE: the tuner is off, nothing of the layout runs (critic F6)
     os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
     try:
         cmd, info, out = stage_run(lay, by_nc(Q36), retune=True)
-        check(info.get("state") == "off" and at.flag_value(cmd, "--n-cpu-moe") == "23" and not any("MTP layout" in l for l in out), "NJAE_NO_AUTOTUNE=1: the tuner is off, the MTP plan runs")
+        check(info.get("state") == "off" and at.flag_value(cmd, "--n-cpu-moe") == "23" and not any("MTP layout" in l for l in out), "MOE_CACHE_NO_AUTOTUNE=1: the tuner is off, the MTP plan runs")
     finally:
         os.environ.pop("MOE_CACHE_NO_AUTOTUNE", None)
     # an older store (no layout choice: the key has no mtp_layout) still loads (critic F6)

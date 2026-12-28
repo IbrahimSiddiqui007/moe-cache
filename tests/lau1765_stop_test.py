@@ -106,7 +106,7 @@ def _room_settle_s_of(val):
 
 
 check(_room_settle_s_of(None) == "20" and _room_settle_s_of("0") == "0.0" and _room_settle_s_of("7.5") == "7.5" and _room_settle_s_of("junk") == "20",
-      "ROOM_SETTLE_S: 20 by default, NJAE_ROOM_SETTLE_S overrides it (0 turns the wait off), a bad value keeps 20")
+      "ROOM_SETTLE_S: 20 by default, MOE_CACHE_ROOM_SETTLE_S overrides it (0 turns the wait off), a bad value keeps 20")
 
 with tempfile.TemporaryDirectory() as t:
     def put(name, rec):

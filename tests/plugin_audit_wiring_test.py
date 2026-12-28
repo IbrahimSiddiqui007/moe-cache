@@ -113,9 +113,9 @@ chk(pool.index("if (t.ncol == 1) {") < pool.index("} else if (mdotf) {") and "md
 chk("if (dot && dot == fast_iq3_dot()) {\n        mdot = fast_iq3_multi();\n    } else if (dot == q2_0_ys_dot && multi_col_enabled()) {\n        mdot = q2_0_ys_multi;" in ex and "nt.mdot = mdot;" in ex,
     "DECODE-818: mdot is set only as the partner of the plugin's IQ3_XXS kernel or its Q2_0 column-sum kernel")
 chk("fast_iq3_dot();\n        if (!one || !multi_col_enabled()) {" in ex, "DECODE-818: the IQ3_XXS multi kernel obeys the off flag")
-chk('mcenv::env_flag("NJAE_MULTI_COL", true)' in ex and "`MOE_CACHE_MULTI_COL=0`" in rd("docs/reference/configuration.md"), "DECODE-818: NJAE_MULTI_COL=0 turns it off and is documented")
+chk('mcenv::env_flag("MOE_CACHE_MULTI_COL", true)' in ex and "`MOE_CACHE_MULTI_COL=0`" in rd("docs/reference/configuration.md"), "DECODE-818: MOE_CACHE_MULTI_COL=0 turns it off and is documented")
 # CLEANUP-1736 critic F3: the executor's park wait has its own off flag; off = the old spin wait, and the readers skip the wake
-chk('mcenv::env_flag("NJAE_POOL_PARK", true)' in pool and "`MOE_CACHE_POOL_PARK=0`" in rd("docs/reference/configuration.md"), "F3: NJAE_POOL_PARK=0 exists and is documented")
+chk('mcenv::env_flag("MOE_CACHE_POOL_PARK", true)' in pool and "`MOE_CACHE_POOL_PARK=0`" in rd("docs/reference/configuration.md"), "F3: MOE_CACHE_POOL_PARK=0 exists and is documented")
 pub = pool[pool.index("void publish() {"):pool.index("void park(")]
 chk(pub.index("if (!pool_park_enabled()) {") < pub.index("std::atomic_thread_fence"), "F3: with the flag off the readers skip the fence and the wake")
 wl = pool[pool.index("for (unsigned spin = 0;"):pool.index("expert_completion.park(t.flag);")]
@@ -126,8 +126,8 @@ fq = ex[ex.index("bool g_iq3_library_won = false;"):ex.index("// DECODE-818: mul
 ch = fq[fq.index("const iq3_choice_t & iq3_choice() {"):fq.index("bool iq3_pick_library(")]
 pk = fq[fq.index("bool iq3_pick_library("):fq.index("void iq3_eff_get(")]
 fd = fq[fq.index("ggml_vec_dot_t fast_iq3_dot() {"):]
-chk("mcenv::is_off(e) || mcenv::is_off(k)" in ch and "r.forced = mcenv::is_yes_word(k);" in ch, "ENGINE-1739: NJAE_IQ3_KERNEL=0 turns the plugin's kernel off; =1 is recorded as forced")
-chk(fd.index("if (!c.mine || c.forced) {") < fd.index("iq3_pick_library("), "ENGINE-1739: NJAE_IQ3_KERNEL=1 forces the plugin's kernel (no pick), =0 or a bit mismatch leaves llama.cpp's own (no pick)")
+chk("mcenv::is_off(e) || mcenv::is_off(k)" in ch and "r.forced = mcenv::is_yes_word(k);" in ch, "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=0 turns the plugin's kernel off; =1 is recorded as forced")
+chk(fd.index("if (!c.mine || c.forced) {") < fd.index("iq3_pick_library("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel (no pick), =0 or a bit mismatch leaves llama.cpp's own (no pick)")
 chk(ch.index("memcmp(&x, &y, sizeof(float)) != 0") < ch.index("r.mine = mine;"), "ENGINE-1739: the same-bits check runs before the kernel can be picked, so either kernel gives the same answers")
 chk("fastk3::pick_kernel(timed(c.lib), timed(c.mine))" in pk and "return pr.use_library;" in pk, "ENGINE-1739: both kernels are timed on the same blocks by pick_kernel (5 % rule)")
 lib_branch = fd[fd.index("if (lib) {\n            g_iq3_library_won"):fd.index("return c.mine;\n    }();")]
@@ -139,7 +139,7 @@ chk("if (fastk3::cpu_is_hybrid()) {" in fd and "fastk3::first_perf_cpu(pins," in
     "ENGINE-1773: on a hybrid CPU the main pick is timed with the caller bound to the first CPU of the compute threads' list that is a performance core (critic F1)")
 chk("mcccd::thread_mask_t probe;" in fd and fd.index("probe.bind({ cpu });") < fd.index("settle_on_new_cpu();") and "fastk3::kOnlyEffWords" in fd,
     "ENGINE-1773 F1: each candidate CPU is probed with its own mask object; only efficiency cores pinned is said")
-chk("mcenv::is_off(off) ? std::vector<int>() : pin_cpus()" in fd and "(not pinned: the thread may have moved during the timing)" in fd, "ENGINE-1773: with NJAE_CPU_PIN=off nothing is bound and the line says so")
+chk("mcenv::is_off(off) ? std::vector<int>() : pin_cpus()" in fd and "(not pinned: the thread may have moved during the timing)" in fd, "ENGINE-1773: with MOE_CACHE_CPU_PIN=off nothing is bound and the line says so")
 chk(fd.index("if (!lib && kind == fastk3::kCorePerf) {") < fd.index("g_iq3_eff.get = iq3_eff_get;") < fd.index("g_iq3_eff.from = c.mine;"),
     "ENGINE-1773: efficiency cores get their own pick only when the plugin's kernel won, timed on a performance core (get set before from); an unknown core type keeps one pick")
 chk("lib = iq3_pick_library(c, fastk3::kNotHybridWords);" in fd, "ENGINE-1773: not hybrid: one pick, labelled")
@@ -160,7 +160,7 @@ chk("efficiency cores pick at first use" in ex and "on(executor, performance and
 # ENGINE-1799: with the executor off, the executor-only kernels say "unused" with the reason, and the IQ3_XXS pick is not timed
 pc = ex[ex.index("void print_capabilities(state_t & s, const char * graph_refusal) {"):ex.index(" pool_park=")]
 chk('"unused(the executor is off: " + exec_off_why + ")"' in pc and '"every expert layer carries input scales"' in pc
-    and "s.repack_tag ? \"repacked weights\"" in pc, "ENGINE-1799: one reason string for an executor that never runs (NJAE_EXEC=0, repacked weights, gpu_min_tokens=1, all layers refused)")
+    and "s.repack_tag ? \"repacked weights\"" in pc, "ENGINE-1799: one reason string for an executor that never runs (MOE_CACHE_EXEC=0, repacked weights, gpu_min_tokens=1, all layers refused)")
 chk('" iq3_xxs_kernel=") + (kernels_idle ? unused.c_str() : fast_iq3_dot()' in pc,
     "ENGINE-1799: with the executor off the IQ3_XXS field says unused before fast_iq3_dot() is called (no timing, no pick line)")
 chk('!kernels_idle ? "executor(column sums, exact to llama.cpp\'s #30447)" : unused.c_str()' in pc and '!kernels_idle ? "executor only(not preloaded)" : unused.c_str()' in pc,

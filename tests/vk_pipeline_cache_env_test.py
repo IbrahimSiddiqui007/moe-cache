@@ -36,7 +36,7 @@ os.environ.pop("GGML_VK_PIPELINE_CACHE_DIR", None)
 T = tempfile.mkdtemp(); PL = os.path.join(T, "llama-server"); NOTE = os.path.join(T, "PATCHES-moe-cache.txt")
 mc.CACHE_DIR = os.path.join(T, "cache", "moe-cache")          # never the real user cache in a test
 WANT = os.path.join(mc.CACHE_DIR, "vk-pipeline-cache")
-open(NOTE, "w").write("llama.cpp b13565 + njae patches 0004,0020,0108,0110 built in, switches all off\n")
+open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,0020,0108,0110 built in, switches all off\n")
 os.environ.pop("LOCALAPPDATA", None)
 check(get([], ls=PL, dry=True) == [WANT] and not os.path.lexists(WANT) and "dry run makes no folder" in OUT[0], "--dry-run / --plan-json: the plan shows the folder, none is made")
 for win in (False, True):
@@ -96,9 +96,9 @@ if os.name != "nt":
 os.environ["GGML_VK_PIPELINE_CACHE_DIR"] = ""
 check(get([], ls=PL) == [] and len(lines()) == 1 and "off (your GGML_VK_PIPELINE_CACHE_DIR is empty)" in lines()[0], "user set empty: off, said")
 os.environ.pop("GGML_VK_PIPELINE_CACHE_DIR", None)
-open(NOTE, "w").write("llama.cpp b13565 + njae patches 0004,0020,0108 built in, switches all off\n")
+open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,0020,0108 built in, switches all off\n")
 check(get([], ls=PL) == [] and lines() == [], "kit without 0110: unset, no line")
-open(NOTE, "w").write("llama.cpp b13565 + njae patches 0004,01100 built in, switches all off\n")
+open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,01100 built in, switches all off\n")
 check(get([], ls=PL) == [] and lines() == [], "a patch number that only contains 0110 (01100): unset, no line")
 os.remove(NOTE)
 check(get([], ls=PL) == [] and lines() == [], "official llama-server (no note): unset, no line")
@@ -123,7 +123,7 @@ check(mc.vk_devices_listed("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 40
 check(mc.vk_devices_listed("Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7900 MiB free)\n") is False, "device list with only CUDA0: False")
 check(mc.vk_devices_listed("") is None and mc.vk_devices_listed(None) is None and mc.vk_devices_listed("Available devices:\n") is None, "no list or an empty list: None (not known)")
 os.environ.pop("GGML_VK_PIPELINE_CACHE_DIR", None)
-open(NOTE, "w").write("llama.cpp b13565 + njae patches 0004,0020,0108,0110 built in, switches all off\n")     # the kit with 0110 again (cases above changed it)
+open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,0020,0108,0110 built in, switches all off\n")     # the kit with 0110 again (cases above changed it)
 _ga = mc.parse_server
 def _no_vk(argv):
     a, x, y = _ga(argv); a.vk_devices = False; return a, x, y
