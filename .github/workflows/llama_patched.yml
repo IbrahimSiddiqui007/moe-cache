@@ -219,6 +219,11 @@ jobs:
         with:
           name: llama-plain-win-vulkan-x64
           path: pkg/llama-plain-win-x64
+      - name: "Patch 0118's AVX-512 kernels are in the patched package's AVX-512 VNNI CPU DLLs, and in no plain one (ENGINE-1879)"
+        shell: bash
+        run: |
+          python tools/k512_kit_check.py pkg/llama-patched-win-x64
+          python tools/k512_kit_check.py --expect none pkg/llama-plain-win-x64
       - name: Cache restore (granite; a miss downloads below, with retries)
         id: granite
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
@@ -418,6 +423,9 @@ jobs:
           tar -C pkg -czf llama-${{ matrix.variant }}-linux-x64.tar.gz .
           sha256sum llama-${{ matrix.variant }}-linux-x64.tar.gz | tee llama-${{ matrix.variant }}-linux-x64.tar.gz.sha256
           ls -l pkg | head -40
+      - name: "Patch 0118's AVX-512 kernels: in the patched build's AVX-512 VNNI CPU libraries, in no plain one (ENGINE-1879)"
+        run: |
+          if [ '${{ matrix.variant }}' = patched ]; then python3 tools/k512_kit_check.py pkg; else python3 tools/k512_kit_check.py --expect none pkg; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-linux-x64-tgz
