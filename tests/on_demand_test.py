@@ -658,7 +658,8 @@ for _port, _want_url in ((8123, "http://127.0.0.1:8123"), (70000, "http://127.0.
     open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, port=_port)))
     check(f"H8: default_agent_url reads port {_port!r} by the validator's rule", mc.default_agent_url() == _want_url, mc.default_agent_url())
 # critic c8c58615 F1/N5: a 307-digit int idle is stored as a float, so --status and the start line cannot overflow; -0 reads as 0
-for _idle, _want_txt in ((10 ** 307, "stops after"), (-0.0, "stops after 0 min idle"), (15, "stops after 15 min idle")):
+for _idle, _want_txt in ((10 ** 307, "never stops when idle"),   # 1e307 min x 60 s overflows to inf seconds: the true line is "never"
+                          (-0.0, "stops after 0 min idle"), (15, "stops after 15 min idle")):
     open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, idle=_idle)))
     _buf = io.StringIO()
     _err = ""
