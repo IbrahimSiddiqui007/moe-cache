@@ -1303,8 +1303,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
     // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
     std::unique_ptr<uint8_t[]> out_stage;       // not zero-filled: every row of out is written by exactly one part (critic-2 F3)
-    char * out_dst = (char *) out->data;        // only the split paths below write through it (out is not moved for a split block)
-    if (n_chunk > 1) {
+    char * out_dst = (char *) out->data;        // only the split paths below write through it (out is not moved for a split block); ENGINE-1925 resets it for a whole block
+    auto block_reads = [&] {        // the host memory the block reads (and its CPU recompute reads again): every outside source, and the ids
         std::vector<std::pair<uintptr_t, size_t>> reads;
         for (ggml_tensor * n : seg) {
             for (int k = 0; k < GGML_MAX_SRC; k++) {
@@ -1317,6 +1317,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (pack_ids && pack_ids->data) {
             reads.emplace_back((uintptr_t) pack_ids->data, ggml_nbytes(pack_ids));
         }
+        return reads;
+    };
+    if (n_chunk > 1) {
+        const std::vector<std::pair<uintptr_t, size_t>> reads = block_reads();
         if (mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), reads)) {
             if (!ggml_is_contiguous(out)) {        // critic-2 F4: the copy back is one whole-buffer memcpy; a strided out keeps the block on the CPU
                 ctx_free(c, ctx);
@@ -1568,6 +1572,26 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
             out = sum;
             sum_taken = true;
+        }
+    }
+    // ENGINE-1925: a whole block writes its result into `out` before the NaN / inf check; when `out` (the sum node, if the block took the tail) shares
+    // memory with anything the block reads, a rejected result would have overwritten the inputs its CPU recompute reads. Such a block writes into a copy
+    // of `out`, checked first and copied into `out` only when it is good (the check and copy after the parts loop, as for a split block).
+    if (n_chunk == 1 && s.gpu_check && mcsplit::stage_out_needed((uintptr_t) out->data, ggml_nbytes(out), block_reads())) {
+        if (!ggml_is_contiguous(out)) {        // the copy back is one whole-buffer memcpy
+            ctx_free(c, ctx);
+            return seg_fail(c, "a long-prompt block's output shares memory with an input and is not in one piece");
+        }
+        out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
+        if (!out_stage) {        // no host memory for the copy: the block stays on the CPU, never a crash
+            ctx_free(c, ctx);
+            return seg_fail(c, "a long-prompt block's output shares memory with an input and its copy could not be allocated (host memory)");
+        }
+        out_dst = (char *) out_stage.get();        // out may have moved to the sum node above: never the pointer taken before it
+        static std::atomic<int> said_whole_stage{0};
+        if (said_whole_stage++ == 0) {
+            fprintf(stderr, "moe-cache: a long-prompt block's output shares memory with one of its inputs: its result is written to a copy, checked, and "
+                            "copied into the output (shown once)\n");
         }
     }
     // idea P08 (MOE_CACHE_GPU_BUCKET=N, default off): the packed weight tensors are allocated for the part's expert count rounded up to a multiple of N, so
@@ -2221,10 +2245,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             res = (const char *) part.data();
         }
         if (n_chunk == 1) {
+            char * whole_dst = out_stage ? (char *) out_stage.get() : (char *) out->data;        // ENGINE-1925: the copy when out shares memory with an input
             if (res) {
-                memcpy(out->data, res, out_bytes);
+                memcpy(whole_dst, res, out_bytes);
             } else {
-                ggml_backend_tensor_get(gout, out->data, 0, out_bytes);
+                ggml_backend_tensor_get(gout, whole_dst, 0, out_bytes);
             }
         } else {
             // keep the rows (one per token and expert slot) whose expert is in this part

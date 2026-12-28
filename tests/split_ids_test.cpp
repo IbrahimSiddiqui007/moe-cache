@@ -2,8 +2,10 @@
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/split_ids_test.cpp -o /tmp/split_ids_test && /tmp/split_ids_test
 #include "mc_split_ids.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <set>
 #include <vector>
@@ -104,6 +106,48 @@ static int block_emu(bool split, bool take_sum, bool overlap, bool compact, bool
     if (take_sum && split) { reduce(out, sum_buf.data()); next = sum_buf.data(); }  // 6: split tail
     else next = out;
     return memcmp(next, take_sum ? want_sum.data() : want_rows.data(), (size_t) (take_sum ? D * T : no) * sizeof(float)) ? 1 : 0;
+}
+
+// ENGINE-1925: a WHOLE block (no parts) in gpu_segment's order: its GPU result (expert rows, or their weighted sum when the block took the tail) is
+// written to the host, checked for NaN / inf, and on a bad result thrown away and computed again on the CPU from the block's inputs (x, ids).
+// `out` sits over x when overlap (the allocator may place it there). stage: the fix (write into a copy when mcsplit::stage_out_needed says so,
+// check the copy, copy into out only when good); otherwise the old code (write into out, then check). Returns 0 when what the next node reads is right.
+static int whole_emu(bool take_sum, bool overlap, bool bad_gpu, bool stage) {
+    const int64_t T = 32, D = 16, U = 4, E = 8, nx = D * T, no = D * U * T;
+    std::vector<float> arena((size_t) (nx + no + 64), 0.0f);
+    float * x = arena.data();
+    for (int64_t i = 0; i < nx; i++) x[i] = (float) ((i * 13) % 29) / 29.0f;
+    std::vector<int32_t> ids((size_t) (U * T));
+    for (int64_t t = 0; t < T; t++) for (int64_t u = 0; u < U; u++) ids[(size_t) (t * U + u)] = (int32_t) ((t * 5 + u * 3) % E);
+    auto row = [&](const float * xt, int32_t e, float * y) { for (int64_t j = 0; j < D; j++) y[j] = xt[(j * 3 + e) % D] * (float) (e + 1) + (float) j; };
+    auto block = [&](const float * xs, float * dst) {          // what the block computes from its inputs (rows, then the sum when take_sum)
+        std::vector<float> r((size_t) no);
+        for (int64_t t = 0; t < T; t++) for (int64_t u = 0; u < U; u++) row(xs + t * D, ids[(size_t) (t * U + u)], r.data() + (t * U + u) * D);
+        if (!take_sum) { memcpy(dst, r.data(), (size_t) no * sizeof(float)); return; }
+        for (int64_t t = 0; t < T; t++) for (int64_t j = 0; j < D; j++) { float a = 0; for (int64_t u = 0; u < U; u++) a += r[(size_t) ((t * U + u) * D + j)] * (float) (u + 1); dst[t * D + j] = a; } };
+    const size_t n_out = (size_t) (take_sum ? D * T : no);
+    std::vector<float> want(n_out);
+    block(x, want.data());
+    float * out = overlap ? x : arena.data() + nx;              // the final node's host memory (the sum node when the block took the tail)
+    std::vector<float> gpu(want);                               // the GPU's result (after the read-back)
+    if (bad_gpu) gpu[n_out / 2] = std::numeric_limits<float>::quiet_NaN();
+    std::vector<float> stage_buf;
+    float * dst = out;
+    if (stage && mcsplit::stage_out_needed((uintptr_t) out, n_out * sizeof(float), { { (uintptr_t) x, (size_t) nx * sizeof(float) },
+                                                                                       { (uintptr_t) ids.data(), ids.size() * sizeof(int32_t) } })) {
+        stage_buf.assign(n_out, 0.0f); dst = stage_buf.data();
+    }
+    memcpy(dst, gpu.data(), n_out * sizeof(float));             // the read-back
+    bool finite = true;
+    for (size_t i = 0; i < n_out; i++) if (!std::isfinite(dst[i])) finite = false;
+    if (finite) {
+        if (dst != out) memcpy(out, dst, n_out * sizeof(float));
+    } else {
+        std::vector<float> res(n_out);
+        block(x, res.data());                                   // the CPU recompute reads x as it is now
+        memcpy(out, res.data(), n_out * sizeof(float));
+    }
+    return memcmp(out, want.data(), n_out * sizeof(float)) ? 1 : 0;
 }
 
 int main() {
@@ -210,6 +254,20 @@ int main() {
         CHECK(wrong_flag == 0);
         CHECK(wrong_addr_sum == 4);         // the control: all 4 unsplit + GPU-sum layouts
         CHECK(wrong_addr_other == 0);
+    }
+    {
+        // ENGINE-1925: a whole block whose output sits over x and whose GPU result is rejected: the old code lets the CPU recompute read the
+        // overwritten x (wrong for both the rows and the sum); with the copy every layout gives the block's result
+        int wrong_fix = 0, wrong_old_hit = 0, wrong_old_other = 0;
+        for (int m = 0; m < 8; m++) {
+            const bool take_sum = m & 1, overlap = m & 2, bad = m & 4;
+            wrong_fix += whole_emu(take_sum, overlap, bad, true);
+            const int a = whole_emu(take_sum, overlap, bad, false);
+            if (overlap && bad) wrong_old_hit += a; else wrong_old_other += a;
+        }
+        CHECK(wrong_fix == 0);
+        CHECK(wrong_old_hit == 2);          // the control: overlap + rejected, rows and sum
+        CHECK(wrong_old_other == 0);
     }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("split-ids checks passed\n");
