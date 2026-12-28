@@ -278,6 +278,7 @@ check("no request is counted as running", b.active == 0, b.active)
 # N3: the earlier idle stage asks the plugin (in llama-server, the launcher's child) to give its cache's RAM back, once, and the server stays
 import moe_cache_ui as ui
 asked = []
+_real_child_pid = ui.child_pid      # LAUNCHER-1861 (b): the stops below read the child pid to wait for it; the fake 4242 is restored before them, so no stop waits on a pid this test does not own
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
 b.idle, b.release, b.released, b.last = 60, 0.5, False, od._clock()      # the code under test's own clock
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
@@ -289,6 +290,7 @@ check("idle release: the plugin is asked once, the server keeps running", asked 
 check("idle release: logged", any("RAM goes back to the system" in x for x in lines), lines[-1:])
 c, r = req("POST", "/v1/chat/completions", chat); body = r.read().decode(); c.close()
 check("idle release: the next request is answered by the same server, and the stage is armed again", r.status == 200 and not b.released, (r.status, b.released))
+ui.child_pid = _real_child_pid      # LAUNCHER-1861 (b): see the note above
 b.release = 0
 b.stop("test end")
 srv.shutdown(); srv.server_close()
@@ -955,6 +957,54 @@ finally:
     try: os.unlink(od.PID_FILE)
     except OSError: pass
 check("SERVER-836: running_pid() does not trust a PID file whose number is another program (or gone)", (stale is None and live == kid.pid and gone is None) if os.path.isdir("/proc") else live == kid.pid, (stale, live, gone))      # no /proc (Windows): the command line cannot be read, the PID file and the health answer stand as before
+
+# LAUNCHER-1861 (b): a stop waits for the stopped llama-server child (the job object kills it asynchronously when the launcher is terminated), so a start that
+# follows within seconds plans against a card that is really free; no child pid to read: the stop log line as today
+sl = []
+bs = od.Backend(dict(choice), launcher=[sys.executable, FAKE], idle_min=1, start_timeout=30, log=lambda m: sl.append(m))
+_real_wpg, _real_rs = mc.wait_pid_gone, mc.ROOM_SETTLE_S
+mc.ROOM_SETTLE_S = 20
+
+
+def _alive_for(n):          # alive for the first n polls, gone after
+    c = [0]
+    def go(pid):
+        c[0] += 1
+        return c[0] <= n
+    return go
+
+
+def _stop_case(child, alive):
+    """Start the fake server, stop it with the faked child pid and alive polls (a fake clock, no real sleep); -> (the stop's log lines, wait_pid_gone calls, the fake clock).
+    The stop runs with WINDOWS faked True: _settle_child waits only on Windows, and these cases must run on Linux CI too. The fake covers only the stop: the
+    start before it (bs.ensure -> _life) still sees the real platform, which alone passes Popen's Windows-only creationflags."""
+    bs.ensure("settle case")
+    del sl[:]
+    clk = [0.0]
+    called = [0]
+    ui.child_pid = lambda pid: child
+    mc.wait_pid_gone = lambda pid, lim, **k: (called.__setitem__(0, called[0] + 1) or
+                                              _real_wpg(pid, lim, alive=alive, clock=lambda: clk[0], sleep=lambda s: clk.__setitem__(0, clk[0] + s)))
+    real_windows = od.WINDOWS
+    od.WINDOWS = True
+    try:
+        bs._stop_locked("settle case")
+    finally:
+        od.WINDOWS = real_windows
+    return list(sl), called[0], clk[0]
+
+
+l1, w1, t1 = _stop_case(4242, _alive_for(6))
+check("LAUNCHER-1861 (b): the stop waits for the llama-server child and the log line says the wait",
+      w1 == 1 and t1 == 1.5 and any(m.startswith("stopped (settle case)") and "; waited 1.5 s for llama-server (pid 4242) to end" in m for m in l1), l1)
+l2, w2, t2 = _stop_case(None, lambda pid: True)
+check("LAUNCHER-1861 (b): no child pid to read: no wait, the stop log line exactly as today",
+      w2 == 0 and t2 == 0.0 and l2 and l2[-1].startswith("stopped (settle case)") and "; waited" not in l2[-1] and not any("still running" in m for m in l2), l2)
+l3, w3, t3 = _stop_case(4242, lambda pid: True)
+check("LAUNCHER-1861 (b): a child that never ends: one line says the next start may plan with less GPU memory",
+      w3 == 1 and any(f"llama-server (pid 4242) was still running {mc.ROOM_SETTLE_S:g} s after the stop; the next start may plan with less GPU memory" in m for m in l3)
+      and any(m.startswith("stopped (settle case)") and "; waited" not in m for m in l3), l3)
+mc.wait_pid_gone, ui.child_pid, mc.ROOM_SETTLE_S = _real_wpg, _real_child_pid, _real_rs
 
 # the PID file is written atomically and private: same `PID PORT START` content as before, 0600 from the first byte, no leftover temp file
 od.write_pid_file(8099)
