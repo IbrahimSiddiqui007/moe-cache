@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""moe-cache launcher (Linux and Windows; Python 3.8+, standard library only).
+"""njae launcher (Linux and Windows; Python 3.8+, standard library only).
 
-  moe_cache.py launch  [--yes] [--model M] [--agent [NAME]]               guided start in plain words: check this PC, pick a model, start the server, connect an agent
-  moe_cache.py server  MODEL.gguf [options] [-- extra llama-server args]   run llama-server with the expert-cache plugin
-  moe_cache.py pick    [--use agents|chat|docs] [--apply]                  recommend a model for this machine (RAM, VRAM, disk, CPU) and use; --apply uses it
-  moe_cache.py models  [--use agents|chat|docs] [--ctx N] [--all] [--json]  the model catalogue for this PC: fits / tight / no, size, downloaded or not
-  moe_cache.py doctor  [MODEL.gguf] [--llama-server PATH] [--ram GB]       the same as check (preflight: GPU, driver, RAM, disk, llama-server; what to fix)
-  moe_cache.py check   [MODEL.gguf] [--llama-server PATH] [--ram GB]       check that this machine, llama-server and the model are ready
-  moe_cache.py update --check                                            is a newer moe-cache or llama.cpp out? (downloads nothing)
-  moe_cache.py update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
-  moe_cache.py bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs moe-cache on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
-  moe_cache.py bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
-  moe_cache.py learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
-  moe_cache.py project save|restore|list [NAME] [--url URL] [--api-key KEY] save / restore a running server's prompt state
-  moe_cache.py connect hermes|opencode|claude|codex|pi|openclaw|aider|qwen [--url URL] [--write]   point Hermes Agent, OpenCode, Claude Code, Codex CLI, Pi, OpenClaw, Aider or Qwen Code at a running server (start it with --agent); --check proves the setup works (models, chat, tool call, window; --json)
-  moe_cache.py on-demand [MODEL.gguf] [options] [--install-autostart]      agent endpoint that starts the model on the first request, stops it when idle
-  moe_cache.py diffusion MODEL.gguf -p PROMPT [--canvas 256 --steps 64]  run llama-diffusion-cli (LLaDA-MoE, RND1) with the plugin, experts on the CPU side
-  moe_cache.py ingest  SAFETENSORS_DIR [--quant T]                             convert + quantize a Hugging Face safetensors folder into the cache (server, learn, pack accept the folder too; --ingest-quant T; check, doctor use an ingested one)
-  moe_cache.py pack    MODEL.gguf [--out PATH] [--verify]                 write MODEL.moepack: one block per expert, so a missing expert is one large read
-  moe_cache.py key     [--path]                                            print the API key that agent mode and --project servers use
-  moe_cache.py room    [--reset]                                           show (or forget) what was learned about this GPU's real memory room (MOE_CACHE_LEARN_ROOM=0 turns it off)
-  moe_cache.py ui      [--ui-port 8070] [--no-browser]                     local control page (also: moe-cache-server --ui); bin/moe_cache_ui.py
-  moe_cache.py --version                                                   print the moe-cache version
+  njae launch  [--yes] [--model M] [--agent [NAME]]               guided start in plain words: check this PC, pick a model, start the server, connect an agent
+  njae server  MODEL.gguf [options] [-- extra llama-server args]   run llama-server with the expert-cache plugin
+  njae pick    [--use agents|chat|docs] [--apply]                  recommend a model for this machine (RAM, VRAM, disk, CPU) and use; --apply uses it
+  njae models  [--use agents|chat|docs] [--ctx N] [--all] [--json]  the model catalogue for this PC: fits / tight / no, size, downloaded or not
+  njae doctor  [MODEL.gguf] [--llama-server PATH] [--ram GB]       the same as check (preflight: GPU, driver, RAM, disk, llama-server; what to fix)
+  njae check   [MODEL.gguf] [--llama-server PATH] [--ram GB]       check that this machine, llama-server and the model are ready
+  njae update --check                                            is a newer njae or llama.cpp out? (downloads nothing)
+  njae update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
+  njae bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs njae on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
+  njae bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
+  njae learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
+  njae project save|restore|list [NAME] [--url URL] [--api-key KEY] save / restore a running server's prompt state
+  njae connect hermes|opencode|claude|codex|pi|openclaw|aider|qwen [--url URL] [--write]   point Hermes Agent, OpenCode, Claude Code, Codex CLI, Pi, OpenClaw, Aider or Qwen Code at a running server (start it with --agent); --check proves the setup works (models, chat, tool call, window; --json)
+  njae on-demand [MODEL.gguf] [options] [--install-autostart]      agent endpoint that starts the model on the first request, stops it when idle
+  njae diffusion MODEL.gguf -p PROMPT [--canvas 256 --steps 64]  run llama-diffusion-cli (LLaDA-MoE, RND1) with the plugin, experts on the CPU side
+  njae ingest  SAFETENSORS_DIR [--quant T]                             convert + quantize a Hugging Face safetensors folder into the cache (server, learn, pack accept the folder too; --ingest-quant T; check, doctor use an ingested one)
+  njae pack    MODEL.gguf [--out PATH] [--verify]                 write MODEL.moepack: one block per expert, so a missing expert is one large read
+  njae key     [--path]                                            print the API key that agent mode and --project servers use
+  njae room    [--reset]                                           show (or forget) what was learned about this GPU's real memory room (NJAE_LEARN_ROOM=0 turns it off)
+  njae ui      [--ui-port 8070] [--no-browser]                     local control page (also: njae-server --ui); bin/moe_cache_ui.py
+  njae --version                                                   print the njae version
 
-`moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
+`njae server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
 import os, sys
 if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `import moe_cache` in the helper modules would load a SECOND copy with its own quiet state and said-once set
@@ -93,6 +93,8 @@ def preload_lazy():
     _http_opener(True)
 
 sys.path[:] = [os.path.dirname(os.path.abspath(__file__))] + [_e for _e in sys.path if _e != os.path.dirname(os.path.abspath(__file__))]   # tests load this file by path; own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+import njae_env  # noqa: E402  (RELEASE-1853: NJAE_X -> MOE_CACHE_X before anything reads the environment)
+njae_env.apply_aliases()
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
 from moe_cache_syspath import path_first  # noqa: E402  (LAUNCHER-1906: a folder of ours FIRST on sys.path, no duplicate; used by the includes and _mc.path_first)
 _INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a launcher started through a file symlink finds its includes (critic F1 on 015ca60f)
@@ -225,7 +227,7 @@ def api_advice(want):
     """What a user does when the plugin build is for the other ggml backend API than llama-server (want = llama-server's API)."""
     want = int(want)
     if WINDOWS:
-        return (f"use ggml-moe-cache-api{want}.dll from the kit: set MOE_CACHE_LIB to its full path (setx MOE_CACHE_LIB \"...\\ggml-moe-cache-api{want}.dll\" "
+        return (f"use ggml-moe-cache-api{want}.dll from the kit: set NJAE_LIB to its full path (setx NJAE_LIB \"...\\ggml-moe-cache-api{want}.dll\" "
                 "for good)")
     return (f"download moe-cache-vX.Y.Z{'-ggml0.26' if want == 3 else ''}-linux-x86_64.tar.gz (API {want}) from the Releases page, or build from source: "
             f"{'GGML_API=%d ' % want if want >= 3 else ''}./build.sh")
@@ -373,7 +375,7 @@ def update_cmd(*args, **kwargs):
 
 
 
-SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
+SERVER_USAGE = "njae server MODEL.gguf [launcher options]"
 SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
 def _arg_value(argv, flag):
     """The value of FLAG in ARGV (`--flag V` or `--flag=V`), or None."""
@@ -444,7 +446,7 @@ def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=S
     return msg + ". " + " ".join(p if p.endswith((".", "?", ")")) else p + "." for p in parts)
 
 def restore_sigint():
-    """Rule 8 (prefill-1 12-24): a launcher started as a background job of a non-interactive shell (`moe_cache.py server ... &` in a script, some
+    """Rule 8 (prefill-1 12-24): a launcher started as a background job of a non-interactive shell (`njae server ... &` in a script, some
     service wrappers) inherits SIGINT as ignored, and Python keeps an ignored SIGINT: Ctrl-C / kill -INT then did nothing at all (the server runs in
     its own session and only hears the SIGINT the launcher passes on), while plain llama-server, which sets its own handler, stops at once. The
     launcher acts like llama-server: an ignored SIGINT gets Python's default handler back. Linux and macOS only (Windows unchanged: there an
@@ -478,6 +480,7 @@ def win_break_as_ctrl_c(sig=None):
 
 
 def main():
+    njae_env.apply_aliases()      # RELEASE-1853: a variable set after import (a test, a wrapper) is mapped too
     restore_sigint()
     win_break_as_ctrl_c()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
@@ -502,7 +505,7 @@ def main():
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0
     if sys.argv[1:2] in (["--version"], ["-V"], ["version"]):
-        say(f"moe-cache {VERSION}")      # RELEASE-1381: line 1 stays bare: installed updaters (0.3.8 - 0.3.9.2) compare it exactly, so the commit has its own line
+        say(f"moe-cache {VERSION}")      # RELEASE-1381 / RELEASE-1853: line 1 stays `moe-cache X`: installed updaters (0.3.8 - 0.3.9.2, and every 0.4.x before this one) compare it exactly; the commit has its own line
         commit = build_commit()
         if commit:
             say(f"commit {commit}")
@@ -556,7 +559,7 @@ def _reader_gone(streams=None):
 
 
 def _quiet_broken_pipe():
-    """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): stdout and stderr point at devnull so the flush at
+    """LAUNCHER-1710: the reader of our output went away (`njae --version | head -1`): stdout and stderr point at devnull so the flush at
     exit cannot raise again (no traceback, no 'Exception ignored while flushing' line, no exit 120). Both fds go to devnull even when only one
     reader is gone, so after `2>file | head -0` the tail of stderr that was still buffered is lost (critic N1 on d4732697)."""
     try:

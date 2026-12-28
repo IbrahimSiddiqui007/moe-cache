@@ -79,7 +79,7 @@ def kit(name, tag):
     os.makedirs(d)
     p = os.path.join(d, "llama-server")
     open(p, "w").write("build " + name)
-    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(f"llama.cpp {tag} + moe-cache patches 0004,0020 built in, switches all off\n")
+    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(f"llama.cpp {tag} + njae patches 0004,0020 built in, switches all off\n")
     return p
 
 
@@ -129,7 +129,7 @@ try:
     m = lookup(KB, lambda: (calls.append(1), (5000.0, R1))[1])
 finally:
     del os.environ["MOE_CACHE_OTHER_BUILD_FIT"]
-check(abs(m["compute_from"]["margin_mib"] - OLD_MARGIN) < 0.1 and not calls, "MOE_CACHE_OTHER_BUILD_FIT=0: today's margin, the tool is not even run")
+check(abs(m["compute_from"]["margin_mib"] - OLD_MARGIN) < 0.1 and not calls, "NJAE_OTHER_BUILD_FIT=0: today's margin, the tool is not even run")
 m = lookup(KB, lambda: (5000.0, "r0"))
 check(abs(m["compute_from"]["margin_mib"] - OLD_MARGIN) < 0.1, "another probe recipe on this side: today's margin")
 

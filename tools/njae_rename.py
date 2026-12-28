@@ -23,7 +23,7 @@ import tokenize
 PROTECTED = ("main", "master", "experimental", "HEAD")
 EXCLUDE_DIRS = (".git/", "third_party/", "patches/", "archive/", "benchmarks/", "dist/", "build/", "work/", "node_modules/", "rust/", "tests/agent_sessions/", "packaging/winget_manifests_old/", ".github/")
 EXCLUDE_FILES = ("CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
-                 "install.sh", "install.ps1", "tools/make_starter_profile.py")
+                 "tools/make_starter_profile.py")
 DOC_EXT = (".md",)
 PY_EXT = (".py",)
 LIT_EXT = (".h", ".inl", ".cpp", ".cc", ".c", ".hpp", ".sh", ".ps1", ".js", ".html")      # quoted literals only

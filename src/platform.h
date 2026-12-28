@@ -88,7 +88,7 @@ inline std::string narrow(const wchar_t * w) {
 
 // environment variable as UTF-8, false if unset. Use it for paths: Windows getenv() gives the ANSI code page, so MOE_CACHE_GGUF=C:\Users\José\...
 // reached the UTF-8 file functions mangled and the model did not open. Linux: getenv.
-inline bool env_utf8(const char * name, std::string & out) {
+inline bool env_utf8_one(const char * name, std::string & out) {
 #ifdef _WIN32
     const std::wstring wn = widen(name);
     const DWORD n = GetEnvironmentVariableW(wn.c_str(), nullptr, 0);
@@ -100,13 +100,22 @@ inline bool env_utf8(const char * name, std::string & out) {
     out = narrow(b.data());
     return true;
 #else
-    const char * v = getenv(name);
+    const char * v = std::getenv(name);
     if (!v) {
         return false;
     }
     out = v;
     return true;
 #endif
+}
+
+// NJAE_X first, then the old MOE_CACHE_X (njae_getenv.h)
+inline bool env_utf8(const char * name, std::string & out) {
+    const std::string a = njae_alias_of(name);
+    if (!a.empty() && env_utf8_one(a.c_str(), out)) {
+        return true;
+    }
+    return env_utf8_one(name, out);
 }
 
 // this process's command line (UTF-8 words): Linux /proc/self/cmdline; Windows GetCommandLineW split at blanks, double quotes group (as the C runtime
@@ -290,11 +299,11 @@ inline void * mem_reserve(size_t size) {
 // the start line for MOE_CACHE_LARGE_PAGES=1 (nullptr when off)
 inline std::string large_pages_line() {
     if (!large_pages_on()) {
-        return mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) ? "moe-cache: large pages (MOE_CACHE_LARGE_PAGES=1) not used: MOE_CACHE_GUARD protects parts of pages, "
+        return mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) ? "njae: large pages (NJAE_LARGE_PAGES=1) not used: NJAE_GUARD protects parts of pages, "
                                                                   "which splits huge pages" : std::string();
     }
 #ifdef _WIN32
-    return "moe-cache: large pages (MOE_CACHE_LARGE_PAGES=1) not used on Windows: its large pages must stay committed as a whole, and the expert cache "
+    return "njae: large pages (NJAE_LARGE_PAGES=1) not used on Windows: its large pages must stay committed as a whole, and the expert cache "
            "frees single experts on every eviction; a hot-set arena that can use them is a later build";
 #else
     std::string thp = "not reported";
@@ -304,7 +313,7 @@ inline std::string large_pages_line() {
         fclose(f);
         while (!thp.empty() && (thp.back() == '\n' || thp.back() == ' ')) { thp.pop_back(); }
     }
-    return "moe-cache: large pages on (MOE_CACHE_LARGE_PAGES=1, opt-in, not measured): the expert cache asks for transparent huge pages "
+    return "njae: large pages on (NJAE_LARGE_PAGES=1, opt-in, not measured): the expert cache asks for transparent huge pages "
            "(madvise MADV_HUGEPAGE; THP mode: " + thp + (thp.find("[never]") != std::string::npos ? "; with [never] the kernel gives none" : "") +
            "); the process RAM (RSS) can be higher, up to 2 MiB per touched 2 MiB region of the cache";
 #endif
@@ -391,7 +400,7 @@ inline bool mem_map_file(void * p, size_t size, const file_t & f, uint64_t off) 
 #endif
         if (back == MAP_FAILED) {
             // the reservation is gone; nothing below this point is safe to continue with (silent buffer overlap = wrong tokens)
-            fprintf(stderr, "moe-cache: FATAL: file mmap failed and the reservation at %p (%zu bytes) could not be restored; stopping, because going on would let two buffers overlap (wrong tokens). Cause: the system refused the mapping (vm.max_map_count or out of memory). Free memory or raise vm.max_map_count, then start again; --stock runs without the plugin\n", p, size);
+            fprintf(stderr, "njae: FATAL: file mmap failed and the reservation at %p (%zu bytes) could not be restored; stopping, because going on would let two buffers overlap (wrong tokens). Cause: the system refused the mapping (vm.max_map_count or out of memory). Free memory or raise vm.max_map_count, then start again; --stock runs without the plugin\n", p, size);
             abort();
         }
         return false;
@@ -444,7 +453,7 @@ inline void install_sigbus_message() {
         if (sigbus_guard()) {
             siglongjmp(*sigbus_guard(), 1);        // guarded: back to the sigsetjmp in file_view_load
         }
-        static const char msg[] = "moe-cache: bus error while reading the model file: the file was probably cut short, replaced or deleted while the server "
+        static const char msg[] = "njae: bus error while reading the model file: the file was probably cut short, replaced or deleted while the server "
                                   "was running, or the disk / network share holding it dropped. Check the file and start again.\n";
         const ssize_t r = write(2, msg, sizeof(msg) - 1);       // async-signal-safe
         (void) r;
@@ -472,9 +481,9 @@ inline unsigned file_view_open_flags(int hint) {
 inline const char * file_view_map(const char * path, size_t * size) {
 #ifdef _WIN32
     static const int hint = [] {
-        const int h = file_open_hint(getenv("MOE_CACHE_WIN_OPEN_HINT"));
+        const int h = file_open_hint(njae_getenv("MOE_CACHE_WIN_OPEN_HINT"));
         if (h) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_WIN_OPEN_HINT=%s: the model file view is opened with FILE_FLAG_%s (A/B switch)\n", h == 1 ? "sequential" : "random", h == 1 ? "SEQUENTIAL_SCAN" : "RANDOM_ACCESS");
+            fprintf(stderr, "njae: NJAE_WIN_OPEN_HINT=%s: the model file view is opened with FILE_FLAG_%s (A/B switch)\n", h == 1 ? "sequential" : "random", h == 1 ? "SEQUENTIAL_SCAN" : "RANDOM_ACCESS");
         }
         return h;
     }();
@@ -654,7 +663,7 @@ inline void file_view_drop(const void * p, size_t n) {
     // Linux: unmap the pages from this process (they stay in the page cache, clean, first in line for reclaim: MADV_COLD moves them to the
     // inactive list before the unmap). MOE_CACHE_LINUX_VIEW_DROP=pageout drops them from the page cache at once instead
     if (n) {
-        static const bool pageout = getenv("MOE_CACHE_LINUX_VIEW_DROP") && strcmp(getenv("MOE_CACHE_LINUX_VIEW_DROP"), "pageout") == 0;
+        static const bool pageout = njae_getenv("MOE_CACHE_LINUX_VIEW_DROP") && strcmp(njae_getenv("MOE_CACHE_LINUX_VIEW_DROP"), "pageout") == 0;
         view_drop_stats().calls++;      // CACHE-972: counted, so a log says whether the page-out ever ran and whether the kernel took it
         view_drop_stats().bytes += n;
         if (madvise((void *) p, n, pageout ? MADV_PAGEOUT : MADV_COLD) != 0) {
@@ -1057,12 +1066,12 @@ inline void make_dir(const char * path) {
 inline bool replace_file(const char * tmp, const char * dst) {
 #ifdef _WIN32
     if (!MoveFileExW(widen(tmp).c_str(), widen(dst).c_str(), MOVEFILE_REPLACE_EXISTING)) {     // e.g. a virus scanner holding dst open
-        fprintf(stderr, "moe-cache: cannot replace %s (Windows error %lu); the new data is in %s\n", dst, (unsigned long) GetLastError(), tmp);
+        fprintf(stderr, "njae: cannot replace %s (Windows error %lu); the new data is in %s\n", dst, (unsigned long) GetLastError(), tmp);
         return false;
     }
 #else
     if (rename(tmp, dst) != 0) {
-        fprintf(stderr, "moe-cache: cannot replace %s (%s); the new data is in %s\n", dst, strerror(errno), tmp);
+        fprintf(stderr, "njae: cannot replace %s (%s); the new data is in %s\n", dst, strerror(errno), tmp);
         return false;
     }
 #endif

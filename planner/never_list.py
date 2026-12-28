@@ -117,7 +117,7 @@ def user_notes(cmd, env, facts, environ=None):
         if value_hits(r, v):
             seen.add(r["id"])
             what = f"{r['name']} {v}" if r["kind"] == "flag" else f"{r['name']}={v}"
-            out.append(f"moe-cache: note: {what} ({title(r)}) was measured as a loss ({r['loss']}); the launcher never picks it on its own; yours is kept")
+            out.append(f"njae: note: {what} ({title(r)}) was measured as a loss ({r['loss']}); the launcher never picks it on its own; yours is kept")
     return out
 
 

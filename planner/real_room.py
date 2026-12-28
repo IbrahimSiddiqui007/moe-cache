@@ -2,7 +2,7 @@
 
 1. Paging detector + learned ceiling: after the load the launcher reads its own server's dedicated and shared GPU memory (Windows counters); shared use above GPU_PAGED_MIB while the
    dedicated memory sits near the card's room is paging. The dedicated figure is then this GPU's ceiling for 30 days, the next start plans against it (the KV ladder steps down) and one
-   'moe-cache: warning:' line goes out (the Monitor lifts those).
+   'njae: warning:' line goes out (the Monitor lifts those).
 2. Every load is a measurement: the buffer lines llama-server prints while loading (model, KV, recurrent state, compute per device) plus the counters are stored per machine + model + context
    + KV types; the dense fit prefers the stored values over its tables for that exact plan.
 No model, no GPU needed to test: the readers take injected text. Nothing here raises into the launcher (callers wrap it; the functions return None / '' on bad input)."""
@@ -58,7 +58,7 @@ def _process_counters_text_ps(pid, timeout=8):
 
 
 def now_text(adapters=None, counters=None):
-    """LAUNCHER-1725 (E-356 B.1, `moe_cache.py room`): this machine's GPU room right now, from both Windows sources, so they can be compared: per DXGI adapter (not software) its
+    """LAUNCHER-1725 (E-356 B.1, `njae room`): this machine's GPU room right now, from both Windows sources, so they can be compared: per DXGI adapter (not software) its
     dedicated size and the QueryVideoMemoryInfo budget and usage of this process, and the room the planner computes from the counters (the card's size minus the other programs'
     dedicated use minus the reserve). adapters: [dict as bin/moe_cache_hw.dxgi_adapters], counters: the counter text (both read now when None). [] when not Windows and nothing given."""
     import gguf_plan as gp
@@ -141,8 +141,8 @@ def room_ceiling(cache_dir, device, now=None):
 
 
 def enabled(env=None):
-    """LAUNCHER-1131: OPT-IN (owner 2026-11-25, box main37): the learned ceiling, the paging watcher, the stored load measurements and the measured-need fit run only with MOE_CACHE_REAL_ROOM=1
-    (and MOE_CACHE_LEARN_ROOM is not 0, which still turns it off). By default none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133
+    """LAUNCHER-1131: OPT-IN (owner 2026-11-25, box main37): the learned ceiling, the paging watcher, the stored load measurements and the measured-need fit run only with NJAE_REAL_ROOM=1
+    (and NJAE_LEARN_ROOM is not 0, which still turns it off). By default none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133
     (a separate, stateless step that stays)."""
     e = os.environ if env is None else env
     return e.get("MOE_CACHE_REAL_ROOM", "") == "1" and e.get("MOE_CACHE_LEARN_ROOM", "") != "0"
@@ -186,7 +186,7 @@ def _age_text(sec):
 
 
 def learned_text(cache_dir, now=None):
-    """Plain lines: what this PC has learned (ceilings per GPU, stored load measurements), for `moe_cache.py room`."""
+    """Plain lines: what this PC has learned (ceilings per GPU, stored load measurements), for `njae room`."""
     now = now or time.time(); out = []
     for dev, d in sorted(_read_json(_store_file(cache_dir)).items()):
         info = room_ceiling_info(cache_dir, dev, now) if isinstance(d, dict) else None
@@ -382,14 +382,14 @@ def demand_room(cache_dir, device, room_mib, others_mib, config, now=None):
         age = _age_text(max(0, int(now - float(bad.get("t") or 0))))
         where = "between what ran clean and what did not" if okd is not None else "one layer under it"
         if new_room < float(room_mib) - 2.0 * bl - DEMAND_FLOOR_MIB:
-            return float(room_mib), (f"moe-cache: GPU room: an earlier start on this card (same model, context and KV) moved {z} MiB of llama-server's memory "
+            return float(room_mib), (f"njae: GPU room: an earlier start on this card (same model, context and KV) moved {z} MiB of llama-server's memory "
                                       f"into shared system memory, which slows it, but the room it points to ({new_room / 1024:.2f} GiB) is under this start's "
                                       f"guard floor (today's room minus two expert layers minus {DEMAND_FLOOR_MIB} MiB, a rule of ours, so one record never cuts "
-                                      f"the room that deep): planning with today's {float(room_mib) / 1024:.2f} GiB (MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
-        return int(new_room), (f"moe-cache: GPU room: planning with {new_room / 1024:.2f} GiB, not {float(room_mib) / 1024:.2f} GiB: an earlier start on this card "
+                                      f"the room that deep): planning with today's {float(room_mib) / 1024:.2f} GiB (NJAE_LEARN_ROOM=0 turns the learning off)")
+        return int(new_room), (f"njae: GPU room: planning with {new_room / 1024:.2f} GiB, not {float(room_mib) / 1024:.2f} GiB: an earlier start on this card "
                                f"(same model, context and KV) moved {z} MiB of llama-server's memory into shared system memory, which slows it; planning for "
                                f"{target:.0f} MiB of GPU memory, {where} (learned {age} ago; our rule: a layer under it, forgotten 30 days after that "
-                               f"start, which then runs once at the full room again; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+                               f"start, which then runs once at the full room again; NJAE_LEARN_ROOM=0 turns the learning off)")
     except (TypeError, ValueError):
         return None
 
@@ -480,8 +480,8 @@ def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None)
             why = (f"an earlier start of this model, context and KV with {kb} such layers held about {sp:.0f} MiB in shared GPU memory, so the FFN weights that cover it "
                    f"plus one layer (it usually settles in about two starts)")
         k = max(1, min(k, cap))
-        line = (f"moe-cache: dense model: the FFN weights of the last {k} layers go to RAM (attention and KV stay on the GPU): {why}, learned {_age_text(now - float(bad['t']))} ago; "
-                f"MOE_CACHE_REAL_ROOM=0 turns the learning off, --no-ffn-ram this placement")
+        line = (f"njae: dense model: the FFN weights of the last {k} layers go to RAM (attention and KV stay on the GPU): {why}, learned {_age_text(now - float(bad['t']))} ago; "
+                f"NJAE_REAL_ROOM=0 turns the learning off, --no-ffn-ram this placement")
         return k, line
     except Exception:
         return None
@@ -490,7 +490,7 @@ def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None)
 def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None, pinned=None,
                luid=None):
     """After the load (ready() true) read our own process's dedicated and shared GPU memory at `delays`, then every `every` seconds while alive(): learn the ceiling and say one
-    'moe-cache: warning:' line when paging starts. on_reading(ded, sha) gets every reading (the measurement store uses the first). Stops after 3 readings in a row without a counter.
+    'njae: warning:' line when paging starts. on_reading(ded, sha) gets every reading (the measurement store uses the first). Stops after 3 readings in a row without a counter.
     sampler(pid) -> text and sleep(s) are injectable for tests. luid: the card's adapter (vram_watch.resolve_luid), so only its instances are read (ENGINE-1876, review item 11)."""
     from gguf_plan import parse_gpu_process_counters
     sampler = sampler or process_counters_text
@@ -509,7 +509,7 @@ def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=No
             miss += 1
             if miss >= 3:
                 if not ever_read:
-                    say("moe-cache: GPU paging watch: the GPU's per-process memory counter could not be read three times in a row, so the watch stops (the learned GPU room is not updated by this start)")
+                    say("njae: GPU paging watch: the GPU's per-process memory counter could not be read three times in a row, so the watch stops (the learned GPU room is not updated by this start)")
                 return
             continue
         miss = 0; ever_read = True
@@ -525,7 +525,7 @@ def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=No
         if room_learn(cache_dir, device, ded, sha, room_mib=room_mib, others_mib=others_mib, pinned_mib=pin) and not warned:
             sha = max(0.0, sha - pin) if pin is not None and sha is not None else sha
             warned = True
-            say(f"moe-cache: warning: GPU memory is paging: {sha:.0f} MiB of this server sit in shared system memory (the card keeps {ded / 1024:.1f} GiB of dedicated memory for it, "
+            say(f"njae: warning: GPU memory is paging: {sha:.0f} MiB of this server sit in shared system memory (the card keeps {ded / 1024:.1f} GiB of dedicated memory for it, "
                 f"the desktop and other programs hold the rest; paging means more than {GPU_PAGED_MIB} MiB shared with dedicated memory within {NEAR_ROOM_MIB} MiB of the room: " + const_label("GPU_PAGED_MIB", "NEAR_ROOM_MIB") + "), so decode is slower. A dense model's next start plans with that room and takes a smaller KV cache type first "
                 "(q8_0, then K q8_0 / V q4_0, then q4_0); closing programs that use the card gives the room back")
 
@@ -690,7 +690,7 @@ def old_version_note(cache_dir, model, ctx, ctk, ctv, device, exe=None):
     for v in range(1, MEASURE_VERSION):
         if os.path.exists(_measure_file(cache_dir, measure_key(model, ctx, ctk, ctv, device, exe, version=v))):
             _OLD_NOTE_SAID.append(v)
-            sys.stderr.write(f"moe-cache: a GPU memory measurement kept by an older moe-cache (version {v}) is not used: it did not record the window mode and slots; "
+            sys.stderr.write(f"njae: a GPU memory measurement kept by an older njae (version {v}) is not used: it did not record the window mode and slots; "
                              "this load is measured again and kept\n")
             return True
     return False

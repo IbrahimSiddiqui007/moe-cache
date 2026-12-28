@@ -9,6 +9,7 @@
 // Before this every switch had its own parse: some read atoi() (so "true" switched a default-on feature off), some tested only strcmp(v,"0")
 // (so "" or "off" switched a default-off feature on), diagnostics tested only that the variable existed (so "=0" turned them on).
 #pragma once
+#include "njae_getenv.h"
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -43,7 +44,7 @@ inline bool flag_value(const char * v, bool def) {
     return true;
 }
 
-inline bool env_flag(const char * name, bool def) { return flag_value(getenv(name), def); }
+inline bool env_flag(const char * name, bool def) { return flag_value(njae_getenv(name), def); }
 inline bool env_on(const char * name) { return env_flag(name, false); }
 
 // The value without surrounding blanks ("" for unset).

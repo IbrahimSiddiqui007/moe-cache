@@ -9,7 +9,7 @@ LS="${LLAMA_SERVER:-llama-server}"; LIMIT=12; NCMOE=999; CTX=8192; PORT=8093
 while [ $# -gt 0 ]; do case "$1" in --limit) LIMIT=$2; shift 2;; --llama-server) LS=$2; shift 2;; --n-cpu-moe) NCMOE=$2; shift 2;; --ctx) CTX=$2; shift 2;; *) echo "unknown: $1"; exit 1;; esac; done
 [ -f "$MODEL" ] || { echo "usage: tests/limit.sh MODEL.gguf --limit GB [options]"; exit 1; }
 if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then echo "port $PORT is already in use (a leftover server?): stop it first"; exit 1; fi
-. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" "${METHOD:-auto}"
+. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${NJAE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" "${METHOD:-auto}"
 python3 -c "import os,sys; fd=os.open(sys.argv[1],os.O_RDONLY); os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED)" "$MODEL"
 LOG="$(mktemp)"; UNIT="moe-cache-limit-$$"
 # only this test's own server is stopped (by its systemd unit), never other llama-server processes of the user
@@ -37,7 +37,7 @@ for name, p, n in tests:
         print(f"  {name}: FAILED ({type(e).__name__}) - the server was probably killed"); ok = False; break
 print("PASS" if ok else "FAIL"); sys.exit(0 if ok else 1)
 PY
-if ! grep -qE "moe-cache: (cache mode|pass-through mode)" "$LOG"; then echo "FAIL: the plugin was not active in this run (no 'moe-cache: cache mode' line in the server log)"; RC=2; fi
+if ! grep -qE "njae: (cache mode|pass-through mode)" "$LOG"; then echo "FAIL: the plugin was not active in this run (no 'njae: cache mode' line in the server log)"; RC=2; fi
 systemctl --user stop "$UNIT.scope" >/dev/null 2>&1 || true; sleep 2
-grep -h "moe-cache: graphs" "$LOG" | sed 's/.*hit/  cache: hit/' | cut -c1-170 | tail -1
+grep -h "njae: graphs" "$LOG" | sed 's/.*hit/  cache: hit/' | cut -c1-170 | tail -1
 exit $RC

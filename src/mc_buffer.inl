@@ -16,7 +16,7 @@ void pinned_note(ggml_backend_buffer_t b, const char * what) {
     }
     const size_t n = ggml_backend_buffer_get_size(b);
     const size_t t = g_pinned_bytes.fetch_add(n) + n;
-    fprintf(stderr, "moe-cache: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB\n", n / 1048576.0, what, t / 1048576.0);
+    fprintf(stderr, "njae: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB\n", n / 1048576.0, what, t / 1048576.0);
 }
 
 void pinned_free(ggml_backend_buffer_t b) {
@@ -38,7 +38,7 @@ struct moe_cache_buffer_ctx {
 // CACHE-1421 redesign B, part P: with llama.cpp's patch 0099 hand-over on (GGML_SCHED_HANDOVER=1/2), our compute buffers (split inputs and outputs)
 // must be memory the GPU has mapped, so the scheduler can copy to and from them inside its gated GPU submissions without a staging copy.
 bool ho_switch_on() {
-    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) != 0; }();   // the same rule as patch 0099 (any non-zero number)
+    static const bool on = [] { const char * e = njae_getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) != 0; }();   // the same rule as patch 0099 (any non-zero number)
     return on;
 }
 
@@ -112,7 +112,7 @@ moe_cache_buffer_ctx * buf_ctx(ggml_backend_buffer_t buffer) {
             return b.second;
         }
     }
-    fprintf(stderr, "moe-cache: internal error: unknown buffer %p; stopping because continuing could write into the wrong memory. Please report this line (run with --stock to use llama.cpp without the plugin)\n", (void *) buffer);
+    fprintf(stderr, "njae: internal error: unknown buffer %p; stopping because continuing could write into the wrong memory. Please report this line (run with --stock to use llama.cpp without the plugin)\n", (void *) buffer);
     abort();
 }
 
@@ -268,10 +268,10 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
             static bool warned = false;
             if (!warned) {
                 warned = true;
-                fprintf(stderr, "moe-cache: GGML_SCHED_HANDOVER: no pinned GPU memory for a %.1f MiB compute buffer: plain memory, so the hand-over keeps the normal path\n", size / 1048576.0);
+                fprintf(stderr, "njae: GGML_SCHED_HANDOVER: no pinned GPU memory for a %.1f MiB compute buffer: plain memory, so the hand-over keeps the normal path\n", size / 1048576.0);
             }
-        } else if (getenv("GGML_SCHED_HANDOVER") && atoi(getenv("GGML_SCHED_HANDOVER")) >= 2) {
-            fprintf(stderr, "moe-cache: GGML_SCHED_HANDOVER: compute buffer %.1f MiB in pinned memory of %s\n", size / 1048576.0, ggml_backend_dev_name(d));
+        } else if (njae_getenv("GGML_SCHED_HANDOVER") && atoi(njae_getenv("GGML_SCHED_HANDOVER")) >= 2) {
+            fprintf(stderr, "njae: GGML_SCHED_HANDOVER: compute buffer %.1f MiB in pinned memory of %s\n", size / 1048576.0, ggml_backend_dev_name(d));
         }
         if (pin) {
             pinned_note(pin, "a hand-over compute buffer");
@@ -311,12 +311,12 @@ size_t buft_align(ggml_backend_buffer_type_t) {
 // and the GPU would upload experts that are not in RAM: wrong tokens (found on the mini PC, T7: 0/4 identical). So the mode is refused there.
 bool gpu_cache_mode() {
     static const bool on = [] {
-        const char * e = getenv("MOE_CACHE_GPU_CACHE");
+        const char * e = njae_getenv("MOE_CACHE_GPU_CACHE");
         if (!mcenv::flag_value(e, false)) {
             return false;
         }
         if (!mcenv::env_on("MOE_CACHE_PRELOAD")) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_GPU_CACHE=1 ignored: it needs LD_PRELOAD loading (MOE_CACHE_PRELOAD=1); "
+            fprintf(stderr, "njae: MOE_CACHE_GPU_CACHE=1 ignored: it needs LD_PRELOAD loading (NJAE_PRELOAD=1); "
                             "this plugin was loaded through GGML_BACKEND_PATH, where the GPU would read experts that are not loaded\n");
             return false;
         }
@@ -329,7 +329,7 @@ bool gpu_cache_mode() {
 // The scheduler only offloads an op whose weight sits in a host buffer of its last (CPU) backend, so our weight buffer then says "host" (the CPU
 // backend accepts it when we decline the op) and the GPU copies the used experts straight from their addresses: the model file's read-only view.
 int po_threshold() {
-    static const int t = mcpo::threshold(getenv("MOE_CACHE_PROMPT_OFFLOAD"), S().exec_maxcol);
+    static const int t = mcpo::threshold(njae_getenv("MOE_CACHE_PROMPT_OFFLOAD"), S().exec_maxcol);
     return t;
 }
 
@@ -427,7 +427,7 @@ void gpu_cache_ensure(const void * p, size_t size) {
         }
         const uint64_t c = ++calls, w = (wanted += e1 - e0 + 1), m = (absent += miss);
         if ((c & 1023) == 0) {
-            fprintf(stderr, "moe-cache: gpu-cache uploads: %llu calls, %llu experts, %llu not in RAM (%.2f %%)\n", (unsigned long long) c,
+            fprintf(stderr, "njae: gpu-cache uploads: %llu calls, %llu experts, %llu not in RAM (%.2f %%)\n", (unsigned long long) c,
                     (unsigned long long) w, (unsigned long long) m, w ? 100.0 * m / w : 0.0);
         }
     }

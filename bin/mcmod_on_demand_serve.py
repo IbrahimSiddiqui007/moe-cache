@@ -97,7 +97,7 @@ def unit_text():
     # systemd quoting, for paths with spaces; % is a specifier and $ a variable in ExecStart= / Environment=, so both are doubled (AUD-039)
     q = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
     env = "".join(f"Environment={q(k + '=' + os.environ[k])}\n" for k in ("XDG_CACHE_HOME",) if os.environ.get(k))
-    return ("[Unit]\nDescription=moe-cache on-demand endpoint for coding agents (starts the model on the first request, stops it when idle)\n"
+    return ("[Unit]\nDescription=njae on-demand endpoint for coding agents (starts the model on the first request, stops it when idle)\n"
             "StartLimitIntervalSec=120\nStartLimitBurst=5\n\n"
             f"[Service]\nExecStart={q(sys.executable)} {q(os.path.join(mc.HERE, 'bin', 'moe_cache.py'))} on-demand\n{env}"
             "KillMode=mixed\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
@@ -108,7 +108,7 @@ def install_autostart(dry=False):
         link = startup_link()
         ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:MC_LINK); $s.TargetPath = $env:MC_PY; "
               "$s.Arguments = '\"' + $env:MC_SCRIPT + '\" on-demand'; $s.WorkingDirectory = $env:MC_CWD; $s.WindowStyle = 7; "
-              "$s.Description = 'moe-cache on-demand endpoint for coding agents'; $s.Save()")
+              "$s.Description = 'njae on-demand endpoint for coding agents'; $s.Save()")
         env = dict(os.environ, MC_LINK=link, MC_PY=pythonw(), MC_SCRIPT=os.path.join(mc.HERE, "bin", "moe_cache.py"), MC_HERE=mc.HERE, MC_CWD=outside_kit())
         if dry:
             print(f"{link} -> {env['MC_PY']} \"{env['MC_SCRIPT']}\" on-demand"); return 0
@@ -133,7 +133,7 @@ def install_autostart(dry=False):
     say(f"autostart: {path}")
     sc = shutil.which("systemctl")   # not mc.which(): that returns the bare name when missing, so "not found" never showed
     if not sc:
-        say("autostart: systemctl not found: start `moe_cache.py on-demand` from your desktop's autostart settings instead"); return 0
+        say("autostart: systemctl not found: start `njae on-demand` from your desktop's autostart settings instead"); return 0
     for args in (["daemon-reload"], ["enable", "--now", UNIT]):
         r = subprocess.run([sc, "--user"] + args, capture_output=True, text=True, timeout=60)
         if r.returncode:
@@ -213,7 +213,7 @@ def status(c):
     """--status: the remembered choice, whether the listener runs and the model server's state."""
     pid = running_pid()
     if not c:      # no model chosen yet: say so and exit 0 (it used to end in a traceback, exit 1)
-        say("on-demand: no model chosen yet (moe_cache.py on-demand MODEL.gguf [launcher options])")
+        say("on-demand: no model chosen yet (njae on-demand MODEL.gguf [launcher options])")
         say(f"on-demand: listener {'running, PID ' + str(pid) if pid else 'not running'}")
         return 0
     say(f"on-demand: model {c['model']}  options {' '.join(masked_args(c.get('args', []))) or '-'}  port {c.get('port', 8080)}  the model {idle_stops(c.get('idle', 15) * 60.0)}")
@@ -228,8 +228,8 @@ def status(c):
 
 
 def on_demand_usage_hint(text):
-    """Rule 8 (prefill-1 12-24): llama-server flags given before -- reach `moe_cache.py server`, whose refusal shows its own usage as the example
+    """Rule 8 (prefill-1 12-24): llama-server flags given before -- reach `njae server`, whose refusal shows its own usage as the example
     (mc.unknown_args_message). The user typed on-demand, so the example says on-demand."""
     if mc.SERVER_USAGE in text:       # only then: the cut-off server usage block above the error says nothing to an on-demand user
         text = "\n".join(x for x in text.splitlines() if "error: unrecognized arguments" in x) or text
-    return text.replace(mc.SERVER_USAGE, "moe_cache.py on-demand MODEL.gguf [options]")
+    return text.replace(mc.SERVER_USAGE, "njae on-demand MODEL.gguf [options]")

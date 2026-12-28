@@ -40,7 +40,7 @@ def release(ver, tamper=False):
     """A release folder: moe-cache-v<ver>-ggml0.26-linux-x86_64.tar.gz with bin/moe_cache.py, and SHA256SUMS (wrong hash when tamper)."""
     d = os.path.join(T, "rel-" + ver + ("-bad" if tamper else "")); os.makedirs(d, exist_ok=True)
     n = f"moe-cache-v{ver}-ggml0.26-linux-x86_64"
-    py = f'# own_cache_base (the real kit reads the flag)\nimport sys\nprint("moe-cache {ver}" if sys.argv[1:2] == ["--version"] else "args: " + " ".join(sys.argv[1:]))\n'.encode()
+    py = f'# own_cache_base (the real kit reads the flag)\nimport sys\nprint("njae {ver}" if sys.argv[1:2] == ["--version"] else "args: " + " ".join(sys.argv[1:]))\n'.encode()
     with tarfile.open(os.path.join(d, n + ".tar.gz"), "w:gz") as tf:
         ti = tarfile.TarInfo(n + "/bin/moe_cache.py"); ti.size = len(py); ti.mode = 0o755; tf.addfile(ti, io.BytesIO(py))
         so = tarfile.TarInfo(n + "/llama/libllama.so.0.8.0"); so.size = 3; tf.addfile(so, io.BytesIO(b"elf"))      # RELEASE-686: the real tarball ships llama.cpp's libraries with symlinks
@@ -69,7 +69,7 @@ check(rc == 0 and "would download" in out and not os.path.exists(prefix), "--dry
 
 # ---- RELEASE-686 (2026-11-12): hardening: the tag shape, a plain-http mirror, a link inside the tarball
 rc, out = run(release("9.9.1"), "9.9.1", MOE_CACHE_REF="v9.9.1/../../x")
-check(rc != 0 and "does not look like a release tag" in out and not os.path.exists(prefix), "MOE_CACHE_REF with a path in it is refused")
+check(rc != 0 and "does not look like a release tag" in out and not os.path.exists(prefix), "NJAE_REF with a path in it is refused")
 rc, out = run(release("9.9.1"), "9.9.1", MOE_CACHE_BASE_URL="http://example.invalid/mirror")
 check(rc != 0 and "not https" in out and not os.path.exists(prefix), "a plain-http mirror is refused")
 rc, out = run(release("9.9.1"), "9.9.1", MOE_CACHE_BASE_URL="http://localhost:80@example.invalid/mirror")
@@ -101,7 +101,7 @@ check(rc == 0 and "installing on the sha256 check alone" in out and "NOT checked
       "PACKAGING-1627: no gh and no flag: installs on the sha256 check, and the output says the attestation was not checked and how to check it")
 rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
 rc, out = run(rA, "9.9.1", MOE_CACHE_REQUIRE_ATTESTATION="1", PATH=NOGH)
-check(rc != 0 and "REFUSED" in out and not os.path.exists(prefix), "MOE_CACHE_REQUIRE_ATTESTATION=1 is the strict mode as well")
+check(rc != 0 and "REFUSED" in out and not os.path.exists(prefix), "NJAE_REQUIRE_ATTESTATION=1 is the strict mode as well")
 rc, out = run(rA, "9.9.1", "--require-attestation", "--yes-unverified", PATH=NOGH)
 check(rc != 0 and "REFUSED" in out and not os.path.exists(prefix), "--require-attestation wins over --yes-unverified")
 rc, out = run(release("9.9.1", tamper=True), "9.9.1", PATH=NOGH)
@@ -120,7 +120,7 @@ rc, out = run(rA, "9.9.1", "--yes-unverified", PATH=NOGH)
 check(rc == 0 and "WARNING: continuing without the build attestation" in out and "NOT checked" in out and os.access(shim, os.X_OK), "--yes-unverified with no gh: installs, with a warning that says what was not checked")
 rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
 rc, out = run(rA, "9.9.1", MOE_CACHE_ALLOW_UNVERIFIED="1", FAKE_GH_VERIFY="1")
-check(rc != 0 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and not os.path.exists(prefix), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
+check(rc != 0 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and not os.path.exists(prefix), "NJAE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
 rc, out = run(rA, "9.9.1", "--yes-unverified", FAKE_GH_VERIFY="1")
 check(rc != 0 and "nothing overrides it" in out and not os.path.exists(prefix) and not os.path.exists(shim), "--yes-unverified does NOT override a failed verification either")
 rc, out = run(rA, "9.9.1", "--require-attestation", FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
@@ -140,14 +140,14 @@ check(rc != 0 and "REFUSED" in out and "sha256" in out and not os.path.exists(pr
 
 r1 = release("9.9.1")
 rc, out = run(r1, "9.9.1")
-check(rc == 0 and "sha256 matches" in out and "installed: moe-cache 9.9.1" in out, f"install: version printed ({out.strip().splitlines()[-9:-6]})")
-check(os.access(shim, os.X_OK) and subprocess.run([shim, "launch", "--x"], capture_output=True, text=True).stdout.strip() == "args: launch --x", "the moe-cache command runs the kit's moe_cache.py with its arguments")
+check(rc == 0 and "sha256 matches" in out and "installed: njae 9.9.1" in out, f"install: version printed ({out.strip().splitlines()[-9:-6]})")
+check(os.access(shim, os.X_OK) and subprocess.run([shim, "launch", "--x"], capture_output=True, text=True).stdout.strip() == "args: launch --x", "the njae command runs the kit's moe_cache.py with its arguments")
 check("undo:" in out and "--uninstall" in out, "it says how to undo")
 rc, out = run(r1, "9.9.1")
-check(rc == 0 and "already unpacked" in out and "installed: moe-cache 9.9.1" in out, "second run: idempotent, same version")
+check(rc == 0 and "already unpacked" in out and "installed: njae 9.9.1" in out, "second run: idempotent, same version")
 check(os.listdir(os.path.join(prefix, "versions")) == ["moe-cache-v9.9.1-ggml0.26-linux-x86_64"], "...one version folder")
 rc, out = run(release("9.9.2"), "9.9.2")
-check(rc == 0 and "installed: moe-cache 9.9.2 (was 9.9.1)" in out, "update in place says what it replaced")
+check(rc == 0 and "installed: njae 9.9.2 (was 9.9.1)" in out, "update in place says what it replaced")
 check(os.listdir(os.path.join(prefix, "versions")) == ["moe-cache-v9.9.2-ggml0.26-linux-x86_64"], "...the old version folder is gone")
 # ---- LAUNCHER-1222 item 5: a new install under --prefix keeps its own launcher cache; an install without the flag keeps what it had
 rec_path = os.path.join(prefix, ".installed")
@@ -232,7 +232,7 @@ check(rc != 0 and "not ours" in out and sorted(os.listdir(os.path.join(prefix, "
 os.remove(shim); os.rename(shim + ".keep", shim)
 # successful update after all those failures still works
 rc, out = run(r3, "9.9.3")
-check(rc == 0 and "installed: moe-cache 9.9.3 (was 9.9.2)" in out and os.listdir(os.path.join(prefix, "versions")) == ["moe-cache-v9.9.3-ggml0.26-linux-x86_64"], "the update after the failures works")
+check(rc == 0 and "installed: njae 9.9.3 (was 9.9.2)" in out and os.listdir(os.path.join(prefix, "versions")) == ["moe-cache-v9.9.3-ggml0.26-linux-x86_64"], "the update after the failures works")
 # first install failing at every step leaves nothing behind
 import shutil
 rc, out = run(r3, "9.9.3", "--uninstall"); check(rc == 0 and not os.path.exists(prefix), "uninstall leaves no empty prefix")
@@ -250,7 +250,7 @@ check(rc == 0 and "nothing to remove" in out, "uninstall twice is harmless")
 
 open(shim, "w").write("#!/bin/sh\necho someone else's\n")
 rc, out = run(r1, "9.9.1")
-check(rc != 0 and "not ours" in out and "someone else's" in open(shim).read(), "a moe-cache command that is not ours is never overwritten")
+check(rc != 0 and "not ours" in out and "someone else's" in open(shim).read(), "a njae command that is not ours is never overwritten")
 
 # ---- shared prefix, other --bin-dir, non-ASCII / quote in the path (AUD-053, 054, 055)
 os.environ["LC_ALL"] = "C"
@@ -319,8 +319,8 @@ check("too old for --source-ref" in out, "L3: install.sh: a gh without --source-
 run(rA, "9.9.1", "--uninstall")
 open(GH_LOG, "w").close()
 rc, out = run(rA, "9.9.1")
-check("--source-ref refs/tags/v9.9.1" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<MOE_CACHE_REF>")
-check("that server is trusted" in out, "F8: a mirror (MOE_CACHE_BASE_URL) is named as trusted")
+check("--source-ref refs/tags/v9.9.1" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<NJAE_REF>")
+check("that server is trusted" in out, "F8: a mirror (NJAE_BASE_URL) is named as trusted")
 run(rA, "9.9.1", "--uninstall")
 check(subprocess.run(["bash", "-n", os.path.join(HERE, "install.sh")]).returncode == 0, "install.sh parses")
 print("FAIL" if fails else "PASS", f"({len(fails)} failed)"); sys.exit(1 if fails else 0)

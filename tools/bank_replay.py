@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline replay of the hybrid GPU bank (MOE_CACHE_HYBRID) on a MOE_CACHE_TRACE_IDS recording: how many picks a bank of B experts serves.
+"""Offline replay of the hybrid GPU bank (MOE_CACHE_HYBRID) on a NJAE_TRACE_IDS recording: how many picks a bank of B experts serves.
 usage: bank_replay.py TRACE.bin PROFILE.usage --bank 1828 [--every 8,32,128] [--swaps 4,16,64]
 
 Policies (bank of B (layer, expert) slots, same size for every policy):

@@ -57,7 +57,7 @@ inline bool lock_range(void * p, size_t n) {
 #  endif
     if (r != 0) {
         if (!lock_failed().exchange(true)) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_RAM_LOCK: the memory lock was refused (%s); the cache goes on unlocked. "
+            fprintf(stderr, "njae: NJAE_RAM_LOCK: the memory lock was refused (%s); the cache goes on unlocked. "
                     "Raise it with `ulimit -l unlimited` or LimitMEMLOCK=infinity\n", strerror(errno));
         }
         return false;

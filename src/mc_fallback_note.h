@@ -16,7 +16,7 @@ inline bool should_print(uint64_t n) {
 
 // why: what kept this block on the CPU (nullptr or "" = not known)
 inline std::string running_line(uint64_t n, const char * why) {
-    return "moe-cache: long-prompt blocks run on the CPU instead of the GPU: " + std::to_string(n) + " so far (latest reason: " +
+    return "njae: long-prompt blocks run on the CPU instead of the GPU: " + std::to_string(n) + " so far (latest reason: " +
            (why && *why ? why : "not recorded") + "); prompts are slower, the output is the same";
 }
 
@@ -25,8 +25,8 @@ inline std::string exit_line(uint64_t fallbacks, uint64_t nomem, uint64_t on_gpu
     if (fallbacks == 0) {
         return "";
     }
-    return "moe-cache: long-prompt blocks ran on the CPU instead of the GPU: " + std::to_string(fallbacks) + " (" + std::to_string(nomem) +
-           " of them for too little free GPU memory; " + std::to_string(on_gpu) + " ran on the GPU; MOE_CACHE_STATS=1 gives the details)";
+    return "njae: long-prompt blocks ran on the CPU instead of the GPU: " + std::to_string(fallbacks) + " (" + std::to_string(nomem) +
+           " of them for too little free GPU memory; " + std::to_string(on_gpu) + " ran on the GPU; NJAE_STATS=1 gives the details)";
 }
 
 }  // namespace mcfb

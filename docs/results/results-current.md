@@ -8,7 +8,7 @@ The block between the `card` markers is generated from [benchmark-card.html](ben
 
 **Benchmark card · v0.3.10.x · on our test PC**
 
-moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.
+njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.
 
 | Machine | |
 |---|---|
@@ -47,7 +47,7 @@ moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses
 
 ### What the Inkling figures mean
 
-- **Where it comes from.** In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and `-ub` 512 (256 in the tight 128k step); v0.3.9.2 planned `-ub` 128 without op offload, and its start-up auto-tune picked and ran `-ub` 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: [CONFIGURATION](../reference/configuration.md) (`MOE_CACHE_LOOP_UB`).
+- **Where it comes from.** In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and `-ub` 512 (256 in the tight 128k step); v0.3.9.2 planned `-ub` 128 without op offload, and its start-up auto-tune picked and ran `-ub` 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: [CONFIGURATION](../reference/configuration.md) (`NJAE_LOOP_UB`).
 - **128k.** The 128k figures are in the [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md); they are not on this card (not paired, and the v0.3.9.2 runs are not booked as a claim).
 - **Quality.** Not exact: the GPU computes the prompt of the CPU-held layers. Mean KL divergence 0.0042 against 0.0040 for halving `-ub` alone, on 2,048-token windows; quality at 128k is not measured.
 - **Scope.** One PC, one model and quant, two runs per arm: a forecast, not a promise. Inkling 2 Small is not measured. Full table: [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md).
@@ -72,7 +72,7 @@ The plugin does not change the math: with the same settings its answers are the 
 
 ### Commands
 
-**moe-cache (launcher defaults; it prints the llama-server command it runs)**
+**njae (launcher defaults; it prints the llama-server command it runs)**
 
 ```
 python bin\moe_cache.py server C:\models\model.gguf --dry-run

@@ -456,7 +456,7 @@ button.danger { border-color:var(--ink); }
         <div id="benchres" class="scrollx"></div>
         <div class="sharebox" id="sharebox">
           <div id="ready" class="small" hidden></div>
-          <div class="row"><button id="fair" class="primary" title="Cold start, stock then moe-cache then moe-cache then stock, twice (2 pairs), and a verdict that says whether the difference is larger than the noise. With Long chat ticked this takes hours on a big model: the panel shows the estimate">Fair comparison</button><button id="share" title="One pair (stock, moe-cache, moe-cache, stock): faster, less certain. Writes a report for a GitHub issue">Share my numbers</button><button id="sharecancel" hidden>Cancel</button><button id="resopen" title="Charts and per-turn numbers of your reports and of the board's runs">Results</button><button id="readyagain" class="ghost small" title="Check the machine again">Check again</button></div>
+          <div class="row"><button id="fair" class="primary" title="Cold start, stock then njae then njae then stock, twice (2 pairs), and a verdict that says whether the difference is larger than the noise. With Long chat ticked this takes hours on a big model: the panel shows the estimate">Fair comparison</button><button id="share" title="One pair (stock, njae, njae, stock): faster, less certain. Writes a report for a GitHub issue">Share my numbers</button><button id="sharecancel" hidden>Cancel</button><button id="resopen" title="Charts and per-turn numbers of your reports and of the board's runs">Results</button><button id="readyagain" class="ghost small" title="Check the machine again">Check again</button></div>
           <div class="small" id="sharestate"></div>
           <div class="small" style="margin-top:4px"><label><input type="checkbox" id="sharechat" checked> <b>Long chat (recommended)</b>: each run plays one real multi-turn conversation filled to a long context (16k to 65k, from your RAM): the method the published numbers use. Takes much longer; untick for the short test.</label></div>
           <div class="small" id="limitrow" style="margin-top:4px" hidden><label for="sharelimit">Test as a smaller machine (EMULATED memory limit on both arms, Linux):</label>
@@ -692,14 +692,14 @@ const APPROXHINT = { "": "Off. Every tier below changes some answers: they are N
 const MTPHINT = { auto: "Off: MTP drafting is off by default since 2026-12-28 (a wrong-output guard: in a check, answers with MTP on differed and one got stuck where MTP off answered; held until that is fixed). On uses the model's MTP head when llama-server supports it (speculative decoding; faster decode, the output can differ slightly for some models); the plan's Why list says what it will do.",
                   on: "--mtp: always use the model's MTP head (Start stops with a message when the model or llama-server cannot).",
                   off: "--no-mtp: never." };
-const ENGINEHINT = { auto: "Stock llama-server when the model fits in RAM and all its experts fit on the card; moe-cache when it does not fit, or when some expert layers stay on the CPU (recommended).",
-                     plugin: "--always-plugin: moe-cache even when the model fits (to compare with stock).",
+const ENGINEHINT = { auto: "Stock llama-server when the model fits in RAM and all its experts fit on the card; njae when it does not fit, or when some expert layers stay on the CPU (recommended).",
+                     plugin: "--always-plugin: njae even when the model fits (to compare with stock).",
                      stock: "--stock: stock llama-server even when the model does not fit (to compare; Mode is Exact then). Run the Quick benchmark in each and compare in the Benchmark card." };
 
 async function loadSystem() {
   S.sys = await api("/api/system");
   const s = S.sys, last = s.last || {};
-  if (s.version) $("sys").textContent = "moe-cache " + s.version;
+  if (s.version) $("sys").textContent = "njae " + s.version;
   $("sys").title = `${s.os} · RAM ${fmtGB(s.ram_total)} (${fmtGB(s.ram_avail)} free)` + (s.gpu ? ` · ${s.gpu} ${fmtGiB(s.vram_free)} free` : " · no GPU found") + (s.gpu_detecting ? " · looking for the GPU…" : "") +
     "\nllama-server: " + s.llama_server + "\nplugin: " + s.plugin;
   $("ram").max = Math.max(8, Math.ceil((s.ram_total || 32e9) / 1e9));
@@ -1095,13 +1095,13 @@ function compareTable(rows, model) {
     <table style="margin-top:6px; font-size:12px"><tr><th>Model</th><th>RAM GB · ctx · start</th><th>Mode</th><th class="num">Decode tok/s<br>stock → moe-cache</th><th class="num">×</th>
     <th class="num">Prefill tok/s<br>stock → moe-cache</th><th class="num">×</th><th class="num">Hit rate</th></tr>` +
     rows.map(r => `<tr${name(r.model) == name(model || "") ? "" : ' class="small"'}><td style="word-break:break-word">${esc(name(r.model))}</td>
-      <td>${esc(r.ram_gb)} · ${esc(r.ctx >= 1024 ? r.ctx / 1024 + "k" : r.ctx)} · ${esc(r.start)}</td><td>${esc(r.mode.replace("moe-cache ", ""))}</td><td class="num">${esc(r.stock_decode)} → ${esc(r.moe_decode)}</td><td class="num">${x(r.decode_x)}</td>
+      <td>${esc(r.ram_gb)} · ${esc(r.ctx >= 1024 ? r.ctx / 1024 + "k" : r.ctx)} · ${esc(r.start)}</td><td>${esc(r.mode.replace("njae ", ""))}</td><td class="num">${esc(r.stock_decode)} → ${esc(r.moe_decode)}</td><td class="num">${x(r.decode_x)}</td>
       <td class="num">${esc(r.stock_prefill || "–")} → ${esc(r.moe_prefill || "–")}</td><td class="num">${x(r.prefill_x)}</td>
       <td class="num">${r.hit_rate ? (r.hit_rate * 100).toFixed(1) + " %" : "–"}</td></tr>`).join("") + "</table>" +
     (rows.some(r => r.ram_gb != "auto") ? `<div class="hint">A RAM budget limits moe-cache only: stock llama-server still uses all free RAM through the file cache,
     so rows with a RAM number favour stock. The fair test is RAM on <b>auto</b> with a model bigger than this computer's RAM.</div>` : "");
 }
-const SHARE_DEFAULT = "Measures stock llama.cpp and moe-cache on the model selected in the list (a short test takes 5-20 minutes, the Long chat 30-120 minutes per pair: the panel above gives the estimate for your model; a running server is stopped first) and writes a report you can paste into a GitHub issue. Nothing is uploaded: the report holds no prompts, answers, user name, host name or folder names.";
+const SHARE_DEFAULT = "Measures stock llama.cpp and njae on the model selected in the list (a short test takes 5-20 minutes, the Long chat 30-120 minutes per pair: the panel above gives the estimate for your model; a running server is stopped first) and writes a report you can paste into a GitHub issue. Nothing is uploaded: the report holds no prompts, answers, user name, host name or folder names.";
 let shareKey = "", shareUrl = "", readyKey = "", shareRec = null, readyMinutes = 0;
 async function paintReady(force) {
   const box = $("ready"), card = $("c-bench");
@@ -1361,7 +1361,7 @@ async function paintBench(st) {
   }
   if (S.sel) { delete S.plans[planKey(S.sel)]; planAll(); }          // the Why list shows this computer's stock vs moe-cache pairs
   $("benchstate").textContent = "done" + (b.compare ? ", both sides (" + (b.results || []).map(r => r.mode).join(" · ") + ")" + (b.cold ? "" : "; warm: stock may look faster than on a first start, tick Cold start for a fair result") +
-    ((b.results || []).length == 2 && !(b.results || []).some(r => /^moe-cache/.test(r.mode)) ? "; no moe-cache run to compare: the launcher found nothing for the cache to do here (all experts fit on the GPU, or set a lower VRAM)" : "") : "") + (b.cold ? " (cold start: " + (b.result || {}).flush + ", ready in " + (b.result || {}).load_s + " s)" : "") +
+    ((b.results || []).length == 2 && !(b.results || []).some(r => /^moe-cache/.test(r.mode)) ? "; no njae run to compare: the launcher found nothing for the cache to do here (all experts fit on the GPU, or set a lower VRAM)" : "") : "") + (b.cold ? " (cold start: " + (b.result || {}).flush + ", ready in " + (b.result || {}).load_s + " s)" : "") +
     (b.csv ? " · saved to " + b.csv : b.csv_error ? " · not saved: " + b.csv_error : "");
   const j = await api("/api/bench");
   const model = (b.result || {}).model;
@@ -1972,7 +1972,7 @@ function monTiles() {
   const vr = lastOf("vram"); tile(nz(vr) ? fmtGiB(vr) + (tot.vram_total ? " / " + fmtGiB(tot.vram_total) : "") : "–", "VRAM used");
   const cm = lastOf("commit"); if (nz(cm)) tile(fmtGiB(cm), "commit used");
   $("montiles").innerHTML = t.join("");
-  $("monstate").textContent = (tot.state || "idle") + (tot.model ? " · " + tot.model : "") + (busy ? " · busy" : "") + (d.enabled === false ? " · sampling is off (MOE_CACHE_MONITOR=0)" : "");
+  $("monstate").textContent = (tot.state || "idle") + (tot.model ? " · " + tot.model : "") + (busy ? " · busy" : "") + (d.enabled === false ? " · sampling is off (NJAE_MONITOR=0)" : "");
 }
 function monKv(el, rows) { $(el).innerHTML = rows.filter(r => r[1] != null && r[1] !== "").map(r => `<div>${esc(r[0])}</div><div>${esc(r[1])}</div>`).join("") || '<div class="small">nothing yet</div>'; }
 function monPanels() {

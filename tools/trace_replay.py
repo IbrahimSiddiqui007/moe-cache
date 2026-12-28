@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline replay of a MOE_CACHE_TRACE_IDS recording (decode steps only): cache policies (D4) and next-layer predictor recall (D2).
+"""Offline replay of a NJAE_TRACE_IDS recording (decode steps only): cache policies (D4) and next-layer predictor recall (D2).
 usage: trace_replay.py TRACE.bin [--expert-mb 1.44] [--first-half-profile]
 Record format: int16 layer, int16 n, n x int16 expert id; one record per MoE layer per decoded token (layers ascend within a token)."""
 import struct, sys, collections, argparse

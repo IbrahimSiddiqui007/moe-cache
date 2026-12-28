@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`moe_cache.py connect codex|pi|openclaw|aider|qwen`: what is printed, what --write merges, the first backup kept, malformed files refused.
+"""`njae connect codex|pi|openclaw|aider|qwen`: what is printed, what --write merges, the first backup kept, malformed files refused.
 No model, no server (server_info / server_models are replaced), temporary HOME; standard library only.
    python3 tests/connect_agents_test.py"""
 import re, contextlib, io, json, os, sys, tempfile
@@ -80,7 +80,7 @@ txt = open(cx).read()
 check(txt.count("[model_providers.moe-cache]") == 1 and "new-key" in txt and KEY not in txt and open(cx + ".bak").read() == orig, "codex: second connect replaces our block only; backup untouched")
 put(cx, '[model_providers.moe-cache]\nbase_url = "x"\n')
 rc, _, _ = run("codex", "--write")
-check(isinstance(rc, str) and "already defines" in rc and open(cx).read().startswith("[model_providers"), "codex: a hand-written moe-cache provider is refused, file untouched")
+check(isinstance(rc, str) and "already defines" in rc and open(cx).read().startswith("[model_providers"), "codex: a hand-written njae provider is refused, file untouched")
 if tomllib:
     put(cx, "model = = broken\n")
     rc, _, _ = run("codex", "--write")
@@ -345,10 +345,10 @@ if os.name != "nt":
     # AGENTS-036: the key is never an argument of `hermes config set`; it is in Hermes' .env (0600) and config.yaml points at it
     argv_log = open(hc + ".argv").read()
     envf = os.path.join(W, ".env")
-    check(KEY not in argv_log and "model.api_key ${MOE_CACHE_API_KEY}" in argv_log, "hermes: no hermes command line holds the key; model.api_key is ${MOE_CACHE_API_KEY}")
+    check(KEY not in argv_log and "model.api_key ${NJAE_API_KEY}" in argv_log, "hermes: no hermes command line holds the key; model.api_key is ${NJAE_API_KEY}")
     check(open(envf).read() == f"MOE_CACHE_API_KEY={KEY}\n" if re.fullmatch(r"[A-Za-z0-9._~+/=:@-]+", KEY) else KEY in open(envf).read(), "hermes: the key is in Hermes' .env")
     check(os.name == "nt" or oct(os.stat(envf).st_mode & 0o777) == "0o600", "hermes: the .env is mode 0600")
-    open(envf, "w").write("OPENROUTER_API_KEY=keep\nexport MOE_CACHE_API_KEY=old\nMOE_CACHE_API_KEY=older\n")
+    open(envf, "w").write("OPENROUTER_API_KEY=keep\nexport NJAE_API_KEY=old\nMOE_CACHE_API_KEY=older\n")
     run("hermes", "--write")
     txt = open(envf).read()
     check(txt.count("MOE_CACHE_API_KEY=") == 1 and "OPENROUTER_API_KEY=keep" in txt and "old" not in txt.replace(KEY, ""), "hermes: other .env lines are kept, the key line is replaced, not duplicated")

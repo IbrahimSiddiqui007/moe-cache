@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""moe_cache.py launch: a guided start in plain words. It checks this PC, shows two or three models that fit it (from `pick`), prints the exact
+"""njae launch: a guided start in plain words. It checks this PC, shows two or three models that fit it (from `pick`), prints the exact
 download command (and runs it only after an explicit yes), starts the server or the on-demand listener, and offers `connect` for the coding
 agents found on the PC. Every step reuses what exists (pick, check's facts, server, on-demand, connect); this file only asks and decides.
 
-  moe-cache launch                         asks; Enter takes the suggestion at each question
-  moe-cache launch --yes --model PATH      no questions: start that model (chat); never downloads
-  moe-cache launch claude|opencode|codex    start that agent against the running server; the key only in its environment, no config file
-  moe-cache launch --yes --agent opencode  agent mode with the recommended model if it is on this PC, then connect OpenCode
+  njae launch                         asks; Enter takes the suggestion at each question
+  njae launch --yes --model PATH      no questions: start that model (chat); never downloads
+  njae launch claude|opencode|codex    start that agent against the running server; the key only in its environment, no config file
+  njae launch --yes --agent opencode  agent mode with the recommended model if it is on this PC, then connect OpenCode
 
 Standard library only. The decisions are plain functions of the answers and of `Deps` (the machine facts, pick's recommendation, running things),
 so tests/launch_test.py runs the whole walk-through on a fake machine."""
@@ -218,7 +218,7 @@ def installed_command():
 
 
 def command_word():
-    """How to write moe-cache in the commands we print: `moe-cache` when that is on the PATH; else the command the installer wrote (its full path: installed with -NoPath or
+    """How to write njae in the commands we print: `njae` when that is on the PATH; else the command the installer wrote (its full path: installed with -NoPath or
     a PATH this terminal does not have yet); else this interpreter and file (a checkout)."""
     if shutil.which("moe-cache"):
         return "moe-cache"
@@ -230,7 +230,7 @@ def command_word():
 
 def agents_lines(say, found, use, cw, url, want_agent, started):
     """Step 5 when nothing is connected now: no agent found, a plain-chat start (agents need agent mode), or a run that started no server (--dry-run, "show me the
-    commands"). LAUNCHER-1222 (2): names the connect command for the agents found (docs/guides/install.md, terminal guide step 5) and the short `moe-cache launch --agent` line."""
+    commands"). LAUNCHER-1222 (2): names the connect command for the agents found (docs/guides/install.md, terminal guide step 5) and the short `njae launch --agent` line."""
     names = "|".join(found) if found else "NAME"
     if not found:
         say("     none of hermes, opencode, claude found on this PC" + (f" ({want_agent} is not installed; skipped)" if want_agent not in (None, "all") else "")
@@ -254,7 +254,7 @@ def this_pc_lines(spec, ls):
     path = ls.get("path")
     if path:
         own = os.path.abspath(path).startswith(os.path.abspath(mc.HERE) + os.sep) if os.path.isabs(path) else False
-        out.append(f"llama-server:  {path} ({'the one that came with moe-cache' if own else 'found by ' + str(ls.get('source'))}"
+        out.append(f"llama-server:  {path} ({'the one that came with njae' if own else 'found by ' + str(ls.get('source'))}"
                    + (f", build b{spec['llama_build']}" if spec.get("llama_build") else "") + ")")
     else:
         out.append("llama-server:  NOT FOUND")
@@ -315,7 +315,7 @@ def candidates(deps, spec, use, models_dirs):
 
 
 def parse(argv):
-    ap = argparse.ArgumentParser(prog="moe_cache.py launch", allow_abbrev=False,
+    ap = argparse.ArgumentParser(prog="njae launch", allow_abbrev=False,
                                  description="guided start: check this PC, pick a model, (download it if you say yes), start the server, connect your coding agent")
     ap.add_argument("--yes", "-y", action="store_true", help="no questions: take the suggestion at each step. Never downloads (add --download), never edits an agent's config (add --agent)")
     ap.add_argument("--model", help="a .gguf file, or a candidate name from `pick --help` (default: the suggestion for this PC)")
@@ -336,10 +336,10 @@ def parse(argv):
 
 
 def launch_agent(argv, deps):
-    """AGENTS-865: `moe-cache launch claude|opencode|codex [--url URL] [--api-key KEY] [-- agent arguments]`: start the agent against the running server with the
+    """AGENTS-865: `njae launch claude|opencode|codex [--url URL] [--api-key KEY] [-- agent arguments]`: start the agent against the running server with the
     API key ONLY in the child's environment. No config file is written, no `connect --write`; the agent's own settings stay as they are."""
     say = deps.say
-    ap = argparse.ArgumentParser(prog="moe_cache.py launch " + argv[0], allow_abbrev=False,
+    ap = argparse.ArgumentParser(prog="njae launch " + argv[0], allow_abbrev=False,
                                  description="start the agent against the running server; the API key goes only into the agent's environment, no config file is written. Arguments after -- go to the agent.")
     ap.add_argument("--url", default=None, help="the server (default: the launcher's default, http://127.0.0.1:8080)")
     ap.add_argument("--api-key", default=None, help="the server's API key (default: LLAMA_API_KEY, or the stored key for a server this launcher started)")
@@ -361,13 +361,13 @@ def launch_agent(argv, deps):
     names = [name] + [n for n in mc.server_models(url, key) if n != name]
     args, env = mc.agent_run_spec(agent, url, names, ctx, key)
     if ctx < 64000:
-        say(f"moe-cache: warning: the server's context is {ctx}; coding agents want 64k or more (restart with --agent)")
+        say(f"njae: warning: the server's context is {ctx}; coding agents want 64k or more (restart with --agent)")
     say(f"starting {agent} against {name} at {url} (context {ctx}); no config file is written" + ("; the API key is in its environment only" if key else ""))
     return deps.run_agent([exe] + args + rest, env)
 
 
 def needs_hf(rec):
-    """True when the download of this recommendation runs through the `hf` tool (a catalogue row without sha256 + bytes for every file); False when moe-cache fetches it itself."""
+    """True when the download of this recommendation runs through the `hf` tool (a catalogue row without sha256 + bytes for every file); False when njae fetches it itself."""
     return not pk.own_fetch(rec["id"])
 
 
@@ -379,7 +379,7 @@ def launch(argv, deps=None):
     say = deps.say
     interactive = not a.yes
     ask = (lambda q, d="": deps.ask(q, d)) if interactive else (lambda q, d="": d)
-    say(f"moe-cache {mc.VERSION} guided start. Nothing is downloaded or changed without your yes; Ctrl+C leaves at any time.\n")
+    say(f"njae {mc.VERSION} guided start. Nothing is downloaded or changed without your yes; Ctrl+C leaves at any time.\n")
 
     # 1/5 this PC
     say("1/5  This PC")
@@ -388,9 +388,9 @@ def launch(argv, deps=None):
     for line in this_pc_lines(spec, ls):
         say("     " + line)
     if not ls.get("path"):
-        say("\n     No llama-server was found. The moe-cache download for Windows and the ggml0.26 Linux download carry one (in the llama folder);\n"
-            "     if you installed with the moe-cache installer, run it again. Or point to your own build:  set LLAMA_SERVER=C:\\path\\llama-server.exe  (Linux: export LLAMA_SERVER=...).\n"
-            "     `moe-cache doctor` explains what it looked at.")
+        say("\n     No llama-server was found. The njae download for Windows and the ggml0.26 Linux download carry one (in the llama folder);\n"
+            "     if you installed with the njae installer, run it again. Or point to your own build:  set LLAMA_SERVER=C:\\path\\llama-server.exe  (Linux: export LLAMA_SERVER=...).\n"
+            "     `njae doctor` explains what it looked at.")
         return 1
 
     # what for
@@ -459,7 +459,7 @@ def launch(argv, deps=None):
             return 1
         say(f"     {rec['name']} is not on this PC. This is the download ({gbs(d['size'])}, from {d['source']}, into {d['folder']}):")
         if own:          # critic mi3: say what launch really does
-            say(f"       moe-cache fetches these files itself (resumable, sha256-checked, no `hf` tool needed; {gbs(d.get('remaining', d['size']))} still to fetch):")
+            say(f"       njae fetches these files itself (resumable, sha256-checked, no `hf` tool needed; {gbs(d.get('remaining', d['size']))} still to fetch):")
             for path_, bytes_ in d.get("files") or []:
                 say(f"         {path_}  ({gbs(bytes_)})")
             say("       by hand instead:")
@@ -469,12 +469,12 @@ def launch(argv, deps=None):
             say("       (" + d["note"] + ")")
         if needs_hf(rec) and not deps.which("hf"):          # critic m8: a row with sha256 and bytes is fetched by our own resumable download, no `hf` needed
             say("     The `hf` tool is not installed. Install it once with:   pip install -U huggingface_hub\n"
-                "     then run the command above (or run `moe-cache launch` again and answer yes).")
+                "     then run the command above (or run `njae launch` again and answer yes).")
             return 2
         yes = a.download or (interactive and ask(f"     Download {gbs(d['size'])}" + (f" ({gbs(d['remaining'])} still to fetch)" if own and d.get("remaining") is not None and d["remaining"] < d["size"] else "") + " now? [y/N]: ", "n") in ("y", "yes"))
         if not yes or a.dry_run:
-            say("     Not downloaded." + ("" if a.dry_run else (f" Run `moe-cache launch --model {rec['id']} --download` (its own resumable download), or the hf command above yourself, or `moe-cache launch` again and answer y" if own
-                                                              else " Run the command above yourself, or `moe-cache launch` again and answer y") + ("; scripts: add --download." if a.yes else ".")))
+            say("     Not downloaded." + ("" if a.dry_run else (f" Run `njae launch --model {rec['id']} --download` (its own resumable download), or the hf command above yourself, or `njae launch` again and answer y" if own
+                                                              else " Run the command above yourself, or `njae launch` again and answer y") + ("; scripts: add --download." if a.yes else ".")))
             return 2
         err = deps.download(rec)
         if err:

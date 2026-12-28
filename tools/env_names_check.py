@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List every MOE_CACHE_ name the code reads (src/, bin/, planner/) and whether the docs mention it (README.md, docs/*.md).
+"""List every NJAE_ name the code reads (src/, bin/, planner/) and whether the docs mention it (README.md, docs/*.md).
 
   tools/env_names_check.py            table: name, files that use it, documented yes/no; then a count
   tools/env_names_check.py --missing  only the undocumented names, one per line (with the first file using it)

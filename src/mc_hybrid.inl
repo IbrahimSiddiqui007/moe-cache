@@ -33,7 +33,7 @@ void hybrid_drop(moe_cache_backend_ctx * c, state_t & s, bool quiet = false) {
     }
     const bool first = s.hyb_drops++ == 0;
     if (!quiet && first) {
-        fprintf(stderr, "moe-cache: hybrid: bank freed so a long prompt can use the GPU; it is loaded again when decoding starts\n");
+        fprintf(stderr, "njae: hybrid: bank freed so a long prompt can use the GPU; it is loaded again when decoding starts\n");
     }
 }
 
@@ -43,7 +43,7 @@ void hybrid_adapt_setup(moe_cache_backend_ctx * c, state_t & s) {
     c->hbl.clear();
     c->hb_first = -1;
     c->hb_tok = 0;
-    if (const char * v = getenv("MOE_CACHE_HYBRID_ADAPT")) {
+    if (const char * v = njae_getenv("MOE_CACHE_HYBRID_ADAPT")) {
         c->ad_every = atoi(v);
         const char * k = strchr(v, ',');
         if (k) {
@@ -54,7 +54,7 @@ void hybrid_adapt_setup(moe_cache_backend_ctx * c, state_t & s) {
         c->ad_every = 0;
         return;
     }
-    if (const char * v = getenv("MOE_CACHE_HYBRID_DUEL")) {
+    if (const char * v = njae_getenv("MOE_CACHE_HYBRID_DUEL")) {
         c->duel_w = std::max(0, atoi(v));
     }
     c->duel.clear();
@@ -235,7 +235,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     c->galloc = ggml_gallocr_new(block_buft(c->gpu));
     c->hb_buf = ggml_backend_alloc_ctx_tensors(c->hb_ctx, c->gpu);
     if (!c->hb_buf) {
-        fprintf(stderr, "moe-cache: hybrid: the bank no longer fits after a long prompt: choosing a smaller one\n");
+        fprintf(stderr, "njae: hybrid: the bank no longer fits after a long prompt: choosing a smaller one\n");
         c->hb_tried = false;
         return hybrid_init(c, s);
     }
@@ -245,7 +245,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
         hybrid_drop(c, s, true);         // quiet: its "loaded again" line would say the opposite
         c->hb_dropped = false;
         c->hybrid_failed = true;
-        fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
+        fprintf(stderr, "njae: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
         return false;
     }
     s.hyb_reloads++;
@@ -255,7 +255,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
 
 // "Was --hybrid / MOE_CACHE_HYBRID asked for" (AUD-004): the same answer hybrid_init gives, not a second parse.
 bool hybrid_requested() {
-    static const bool on = mcenv::hybrid_mib(getenv("MOE_CACHE_HYBRID")) > 0;
+    static const bool on = mcenv::hybrid_mib(njae_getenv("MOE_CACHE_HYBRID")) > 0;
     return on;
 }
 
@@ -267,7 +267,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         return c->hb_buf != nullptr;
     }
     c->hb_tried = true;
-    const char * env = getenv("MOE_CACHE_HYBRID");
+    const char * env = njae_getenv("MOE_CACHE_HYBRID");
     size_t mib = mcenv::hybrid_mib(env);
     if (!mib) {
         return false;
@@ -284,7 +284,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         } else {
             why = s.gpu_pick_why.empty() ? std::string("no usable GPU device (no GPU, or --device none)") : "no usable GPU device (" + s.gpu_pick_why + ")";
         }
-        fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why.c_str());
+        fprintf(stderr, "njae: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why.c_str());
         return false;
     }
     {
@@ -297,12 +297,12 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
             mib = avail;
         }
         if (mib < 256) {
-            fprintf(stderr, "moe-cache: hybrid: only %zu MiB of GPU memory free, no bank\n", fr >> 20);
+            fprintf(stderr, "njae: hybrid: only %zu MiB of GPU memory free, no bank\n", fr >> 20);
             return false;
         }
     }
     if (s.learned.n_exp == 0) {
-        fprintf(stderr, "moe-cache: hybrid: no usage profile (run moe-cache-learn or use the model once), so no bank\n");
+        fprintf(stderr, "njae: hybrid: no usage profile (run njae-learn or use the model once), so no bank\n");
         return false;
     }
     if (!c->gpu) {
@@ -320,7 +320,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         }
     }
     if (layer_bytes.empty() && !s.input_scaled_layers.empty()) {
-        fprintf(stderr, "moe-cache: hybrid: every expert layer carries input scales, so no bank\n");
+        fprintf(stderr, "njae: hybrid: every expert layer carries input scales, so no bank\n");
         return false;
     }
     std::vector<std::tuple<double, int, int>> cand;
@@ -335,7 +335,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     std::sort(cand.begin(), cand.end(), [](const auto & x, const auto & y) { return std::get<0>(x) > std::get<0>(y); });
     for (;; mib = mib * 85 / 100) {   // allocation failed: try again with 85 % until it fits or gets too small
     if (mib < 256) {
-        fprintf(stderr, "moe-cache: hybrid: could not allocate a bank on the GPU\n");
+        fprintf(stderr, "njae: hybrid: could not allocate a bank on the GPU\n");
         return false;
     }
     std::map<int, std::vector<int>> chosen;
@@ -358,7 +358,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     ggml_init_params ip = { ggml_tensor_overhead() * (s.tensors.size() + 1), nullptr, true };
     c->hb_ctx = ggml_init(ip);
     if (!c->hb_ctx) {                      // AUD-026
-        fprintf(stderr, "moe-cache: hybrid: could not create the tensor context: no bank\n");
+        fprintf(stderr, "njae: hybrid: could not create the tensor context: no bank\n");
         return false;
     }
     for (size_t i = 0; i < s.tensors.size(); i++) {
@@ -387,11 +387,11 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         hybrid_drop(c, s, true);         // quiet: its "loaded again" line would say the opposite
         c->hb_dropped = false;
         c->hybrid_failed = true;
-        fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
+        fprintf(stderr, "njae: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
         return false;
     }
     hybrid_adapt_setup(c, s);
-    fprintf(stderr, "moe-cache: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile (approximate: not token-identical with stock)\n",
+    fprintf(stderr, "njae: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile (approximate: not token-identical with stock)\n",
             n_exp, chosen.size(), used / 1048576.0);
     return true;
     }
@@ -438,14 +438,14 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             // a scale of another type or shape) would be read at the slot number, not the expert's: the executor (or llama.cpp's CPU path) runs it
             static std::atomic<int> said_scale{0};
             if (said_scale++ == 0) {
-                fprintf(stderr, "moe-cache: hot-expert bank: layers whose experts carry input scales or scales of another shape run on the CPU\n");
+                fprintf(stderr, "njae: hot-expert bank: layers whose experts carry input scales or scales of another shape run on the CPU\n");
             }
             return false;
         }
         if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && n->src[3] && !scale_on_host(n->src[3])) {
             static std::atomic<int> said_dev{0};     // main 12-25 (rule 8): say why, once
             if (said_dev++ == 0) {
-                fprintf(stderr, "moe-cache: hot-expert bank: the weight scale of %s is not in host memory: its layer runs without the bank\n", n->name);
+                fprintf(stderr, "njae: hot-expert bank: the weight scale of %s is not in host memory: its layer runs without the bank\n", n->name);
             }
             return false;      // critic e6b7fc42 F6: the per-slot gather reads the scale on the host; a scale held on a device stays with the executor's refusal too
         }

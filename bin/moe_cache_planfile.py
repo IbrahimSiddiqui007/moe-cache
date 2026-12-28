@@ -192,7 +192,7 @@ def build(plan):
         elif picked and pick.startswith("ub"):
             rows.append(_row("ub", ub, "measured", f"the auto-tune pick '{pick}'"))
         elif getattr(a, "loop_ub_step", None) and str(ub) == str(a.loop_ub_step):
-            rows.append(_row("ub", ub, "probe", "the looped-model -ub step: -ub 512 left no room for op-offload's copies in the layout measured at 128k (this -ub measured at 128k only: two runs on our test PC, not paired, a forecast; MOE_CACHE_LOOP_UB_STEP=0 turns it off)"))
+            rows.append(_row("ub", ub, "probe", "the looped-model -ub step: -ub 512 left no room for op-offload's copies in the layout measured at 128k (this -ub measured at 128k only: two runs on our test PC, not paired, a forecast; NJAE_LOOP_UB_STEP=0 turns it off)"))
         elif getattr(a, "loop_rule_compact", False) and str(ub) == "128":
             rows.append(_row("ub", ub, "constant", "the looped-model rule's -ub 128 on the plugin engine (v0.3.9 rule), planned with the compact-bias compute buffer (built, not measured on our test PC)"))
         elif tuned:
@@ -255,7 +255,7 @@ def build(plan):
     if _has(own, "--ctx") or "ctx" in uflags:
         rows.append(_row("context", c, "user", "your --ctx / -c"))
     elif getattr(a, "ctx", None):
-        rows.append(_row("context", c, "constant", "the context stored with the model picked by `moe_cache.py pick`"))
+        rows.append(_row("context", c, "constant", "the context stored with the model picked by `njae pick`"))
     else:
         rows.append(_row("context", c, "constant", "default context: 65536 with --agent, 8192 otherwise (rule of ours)"))
 
@@ -296,7 +296,7 @@ def build(plan):
     elif "cache_ram_mib" in cc:
         rows.append(commit_row("cache_ram_mib", cr))
     else:
-        rows.append(_row("cache_ram_mib", cr, "constant", "a cap of ours (2048 MiB; 0 on machines with under 16 GB RAM or when the commit check or a MOE_CACHE_ setting says so)"))
+        rows.append(_row("cache_ram_mib", cr, "constant", "a cap of ours (2048 MiB; 0 on machines with under 16 GB RAM or when the commit check or a NJAE_ setting says so)"))
 
     # slots
     np_ = _after(cmd, "-np", "--parallel")
@@ -305,9 +305,9 @@ def build(plan):
     elif _has(uextra, "-np", "--parallel"):
         rows.append(_row("slots", np_, "user", "your -np"))
     elif getattr(a, "spill_locked", False):
-        rows.append(_row("slots", np_, "probe", "set by the dense spill rule (-np 1 with -ub 256 / 1024 when a dense model still spills at 128k and up; MOE_CACHE_DENSE_SPILL_RULE=0 turns it off)"))
+        rows.append(_row("slots", np_, "probe", "set by the dense spill rule (-np 1 with -ub 256 / 1024 when a dense model still spills at 128k and up; NJAE_DENSE_SPILL_RULE=0 turns it off)"))
     elif getattr(a, "margin_locked", False):
-        rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (MOE_CACHE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
+        rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (NJAE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
     elif picked and pick == "np1":
         rows.append(_row("slots", np_, "measured", "the auto-tune pick 'np1'"))
     else:
@@ -357,7 +357,7 @@ def build(plan):
     if "GGML_OP_OFFLOAD_MIN_BATCH" in env:
         rows.append(_row("offload_min_batch", env["GGML_OP_OFFLOAD_MIN_BATCH"], "constant", "stock run with CPU expert layers: batches below this stay on the CPU (value of ours, from one small PC)"))
     if "MOE_CACHE_RAM_LOCK" in env:
-        rows.append(_row("ram_lock", env["MOE_CACHE_RAM_LOCK"], "measured" if picked and pick == "ramlock" else "user", "keep the model in RAM (the auto-tune pick 'ramlock')" if picked and pick == "ramlock" else "your MOE_CACHE_RAM_LOCK setting"))
+        rows.append(_row("ram_lock", env["MOE_CACHE_RAM_LOCK"], "measured" if picked and pick == "ramlock" else "user", "keep the model in RAM (the auto-tune pick 'ramlock')" if picked and pick == "ramlock" else "your NJAE_RAM_LOCK setting"))
 
     return {"schema": SCHEMA, "model": os.path.basename(plan.model), "port": plan.port, "engine": plan.engine, "context": plan.ctx,
             "note": "the plan at start; a load retry (out of memory, bad pick) may change it later",
@@ -367,7 +367,7 @@ def build(plan):
 
 def summary(rec):
     """A short block of lines for the terminal: one line per decided setting."""
-    out = ["moe-cache: launch plan (value, where it came from: probe / measured / constant / user / llama):"]
+    out = ["njae: launch plan (value, where it came from: probe / measured / constant / user / llama):"]
     for r in rec["settings"]:
         if r["value"] is None and r["source"] == "llama":
             continue
@@ -477,7 +477,7 @@ def _diff_paths(a, b, at=""):
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
     launcher_pid is this launcher's when the pid is ours; a file without it (older launcher, --plan-file) is compared by content as before. A line says
-    where the plan record no longer matched the file (and, with MOE_CACHE_DEBUG=1, that it was removed) (main 12-26, rule 8). A delete that fails
+    where the plan record no longer matched the file (and, with NJAE_DEBUG=1, that it was removed) (main 12-26, rule 8). A delete that fails
     (Windows: likely a scanner or indexer still holding the file) is tried again, 9 tries over about 2 s, and then said in one line, never swallowed.
     Windows CI 51860053148 once left the file with no word; the same code with diagnosis lines removed it in 3 of 3 runs (51874680363), so that
     failure was not reproduced and its cause is not proven: a delete error the old code swallowed is the likely one. Ownership is checked again
@@ -521,6 +521,6 @@ def remove(path, rec):
             err = e
     name = os.path.basename(path)
     if err is not None:
-        _say("moe-cache: plan file NOT removed (%s: %s): delete %s by hand; the next start on this port replaces it" % (name, type(err).__name__, path))
+        _say("njae: plan file NOT removed (%s: %s): delete %s by hand; the next start on this port replaces it" % (name, type(err).__name__, path))
     elif diff or os.environ.get("MOE_CACHE_DEBUG"):      # main 12-26: no extra line on a normal exit; the mismatch always shows, MOE_CACHE_DEBUG=1 shows the removal too
-        _say("moe-cache: plan file removed (%s)%s" % (name, "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))
+        _say("njae: plan file removed (%s)%s" % (name, "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))

@@ -6,13 +6,13 @@ most of the history is reused from the server's prompt cache while every new pas
 seeded script of user turns (small follow-ups, code pastes, tool-output-like logs, a few big pastes), each sent with the whole history so far
 (cache_prompt on, temperature 0, a fixed max_tokens), the model's answer appended, until the next turn would not fit into the context.
 
-  run       one conversation against one server       python3 tools/conversation_bench.py run --url http://127.0.0.1:8080 --arm moe-cache --ctx 65536 --out run1.json
+  run       one conversation against one server       python3 tools/conversation_bench.py run --url http://127.0.0.1:8080 --arm njae --ctx 65536 --out run1.json
   ab        stock and plugin servers that are both up   ... ab --stock-url U1 --plugin-url U2 --ctx 65536 --out-dir DIR      (order stock, plugin, plugin, stock)
   assemble  run files (in the order they were run) -> ONE bench record (docs/reference/bench-record.schema.json) and the readable tables
   table     print the tables of a run file or a record
 
 Per turn: tokens added, depth before and after, prompt and decode tok/s (the server's own timings), tokens reused from the cache, time to first token, and
-the plugin's hits_dec / misses_dec of that turn when --stats-pid and --stats-log are given (the plugin must run with MOE_CACHE_STATS_SIGNAL=1; its
+the plugin's hits_dec / misses_dec of that turn when --stats-pid and --stats-log are given (the plugin must run with NJAE_STATS_SIGNAL=1; its
 stderr goes to the log). Per depth band (a quarter of the context each): the same, summed over the turns that start in that band.
 A value the server did not give is null in the run file and "not recorded" in the record; nothing is guessed. Standard library only. Docs: docs/reference/conversation-bench.md."""
 import argparse, datetime, hashlib, http.client, json, os, random, re, signal, statistics, subprocess, sys, time, urllib.parse
@@ -250,7 +250,7 @@ def chat(url, body, api_key, timeout):
 
 
 class Stats:
-    """The plugin's own counters (hits_dec / misses_dec ...). The plugin runs with MOE_CACHE_STATS_SIGNAL=1 and prints one `moe-cache-stats {json}` line on
+    """The plugin's own counters (hits_dec / misses_dec ...). The plugin runs with NJAE_STATS_SIGNAL=1 and prints one `moe-cache-stats {json}` line on
     request: Linux SIGUSR1 to llama-server's pid, Windows the named event Local\\moe-cache-stats-<pid>; its stderr is the log file."""
     def __init__(self, pid, log):
         self.pid, self.log = int(pid), log
@@ -1050,7 +1050,7 @@ def _run_args(p):
     p.add_argument("--save-answers", help="write every answer's full text to this JSON file (after each turn) for a later --force-answers run (KV27B-2)")
     p.add_argument("--force-answers", help="teacher forcing: put the answers of a --save-answers file into the history instead of this run's own, so every prompt equals the reference run's; "
                    "each turn then records agree (tokens before the first difference, match ratio) of this run's answer against the reference answer (KV27B-2)")
-    p.add_argument("--stats-pid", type=int, help="llama-server's pid, to read the plugin's counters (needs --stats-log and MOE_CACHE_STATS_SIGNAL=1)")
+    p.add_argument("--stats-pid", type=int, help="llama-server's pid, to read the plugin's counters (needs --stats-log and NJAE_STATS_SIGNAL=1)")
     p.add_argument("--stats-log", help="the server's stderr log file")
     p.add_argument("--monitor-pid", type=int, help="llama-server's pid: VRAM, process RAM, free RAM and CPU peaks are sampled during the run (the bench-report sampler)")
     p.add_argument("--command-line", dest="server_cmd", help="the llama-server command line of this run (ctx, ub, GPU layers, flags go into the record); an 'env A=1 B=2 ' prefix "
@@ -1131,7 +1131,7 @@ def _one(a, url, arm, log=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("run"); p.add_argument("--url", required=True); p.add_argument("--arm", required=True, help="stock or moe-cache (a label)"); p.add_argument("--out"); _run_args(p)
+    p = sub.add_parser("run"); p.add_argument("--url", required=True); p.add_argument("--arm", required=True, help="stock or njae (a label)"); p.add_argument("--out"); _run_args(p)
     p = sub.add_parser("ab"); p.add_argument("--stock-url", required=True); p.add_argument("--plugin-url", required=True); p.add_argument("--out-dir", required=True)
     p.add_argument("--order", default="stock,moe-cache,moe-cache,stock"); _run_args(p)
     for q in (p,):

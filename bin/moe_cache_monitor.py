@@ -1,4 +1,4 @@
-"""moe-cache monitor (GUI-041): the numbers behind the control page's Monitor view. Python 3.8+, standard library only.
+"""njae monitor (GUI-041): the numbers behind the control page's Monitor view. Python 3.8+, standard library only.
 
 One Monitor per server run (Runner.reset makes a new one). It keeps, in memory only:
   * samples   one row every ~2 s (decode / prompt tok/s, context depth, hit rate, logical expert GB/s and GPU upload wait, executor share, RAM / commit / VRAM)
@@ -6,7 +6,7 @@ One Monitor per server run (Runner.reset makes a new one). It keeps, in memory o
   * requests  the last finished requests (prompt / decode speed, tokens, MTP acceptance)
   * log       the last 20000 lines with time, source (launcher / plugin / llama-server / ui) and level
 Everything is derived from what already exists: the plugin's "moe-cache-stats {json}" line (cumulative counters), llama-server's /metrics
-(--metrics is always on) and its log lines. Nothing here touches the plugin or llama-server; MOE_CACHE_MONITOR=0 turns the sampling off.
+(--metrics is always on) and its log lines. Nothing here touches the plugin or llama-server; NJAE_MONITOR=0 turns the sampling off.
 """
 import bisect, collections, json, os, re, shlex, sys, threading, time
 
@@ -33,8 +33,8 @@ RELEASE_RE = re.compile(r"stop processing: n_tokens = (\d+)")
 NEWPROMPT_RE = re.compile(r"new prompt,.*?task\.n_tokens = (\d+)")
 TOTAL_RE = re.compile(r"\btotal time =\s*([\d.]+) ms /\s*(\d+) tokens")
 MTP_RE = re.compile(r"draft acceptance rate = ([\d.]+)\s*\(\s*(\d+) accepted /\s*(\d+) generated")
-APPROX_RE = re.compile(r"moe-cache: approximate routing \((skip|subst)\): (\d+) low-ranked picks looked at, (\d+) given up(?:, (\d+) replaced)?")      # "subst" / "replaced": logs of plugins before 2026-11-20
-FEWER_RE = re.compile(r"moe-cache: approximate: fewer experts \(MOE_CACHE_FEWER=(\d+)\): (\d+) of the lowest-ranked picks")
+APPROX_RE = re.compile(r"(?:moe-cache|njae): approximate routing \((skip|subst)\): (\d+) low-ranked picks looked at, (\d+) given up(?:, (\d+) replaced)?")      # "subst" / "replaced": logs of plugins before 2026-11-20
+FEWER_RE = re.compile(r"(?:moe-cache|njae): approximate: fewer experts \(MOE_CACHE_FEWER=(\d+)\): (\d+) of the lowest-ranked picks")
 
 
 def enabled():

@@ -23,31 +23,31 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     if native:
         q, why = "MXFP4", "the source is already MXFP4: kept as its native MXFP4 file (no requantization)"
         if explicit:
-            say(f"moe-cache ingest: --quant {explicit} ignored: an MXFP4 source is kept as its native MXFP4 file")
+            say(f"njae ingest: --quant {explicit} ignored: an MXFP4 source is kept as its native MXFP4 file")
         if build:
-            say("moe-cache ingest: --imatrix build ignored: an MXFP4 source is kept as its native file and is not requantized")
+            say("njae ingest: --imatrix build ignored: an MXFP4 source is kept as its native file and is not requantized")
             build = False
     else:
         q, why = pick_quant(params, quant, os.environ.get("MOE_CACHE_INGEST_QUANT"), cfg, None if explicit else gpu_bytes(), imx, build)
         if build and q not in IMATRIX_TYPES and q not in MATRIX_OPTIONAL:
-            say(f"moe-cache ingest: --imatrix build ignored: {q} needs no importance matrix")
+            say(f"njae ingest: --imatrix build ignored: {q} needs no importance matrix")
             build = False
         if q in IMATRIX_TYPES and not imx and not build:
             raise Refuse(f"{q} is a type llama.cpp makes only with an importance matrix, and {folder} ships none (imatrix.dat or *.imatrix); choose another quant "
                          "(--quant Q3_K_S, Q3_K_M, IQ4_XS, ...), put the matrix in the folder, or let this tool build one (--imatrix build)")
     mat = q in IMATRIX_TYPES      # a type llama.cpp makes only with a matrix: its NextN layers are kept at a no-matrix type and every layer must have matrix data
     if q not in BPW and q not in {"F16", "BF16", "Q8_0", "MXFP4"}:
-        say(f"moe-cache ingest: note: quant {q} is not in the size table; the disk estimate uses 8.5 bits per weight")
+        say(f"njae ingest: note: quant {q} is not in the size table; the disk estimate uses 8.5 bits per weight")
     cache = os.path.abspath(cache_dir or default_cache_dir())
     models = os.path.join(cache, "models")
     if remade:
         why = f"the quant the stale file was made with ({q}, from its record)" + (q2_warning(imx, build) if q == "Q2_K" else "")
     else:
-        say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
+        say(f"njae ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
             + f", {nbytes / GIB:.1f} GiB of safetensors")
-    say(f"moe-cache ingest: quant {q}: {why}")
+    say(f"njae ingest: quant {q}: {why}")
     if mat:
-        say(f"moe-cache ingest: if the model has NextN/MTP layers they are kept at {NEXTN_TYPE} (a type that needs no importance matrix; a little larger than the rest, and counted in the disk check once the converted file shows how many)")
+        say(f"njae ingest: if the model has NextN/MTP layers they are kept at {NEXTN_TYPE} (a type that needs no importance matrix; a little larger than the rest, and counted in the disk check once the converted file shows how many)")
     stem = f"{model_stem(cfg, folder)}-{q}"
     conv = find_tool("MOE_CACHE_CONVERT", "convert_hf_to_gguf.py")
     qz = None if native else find_tool("MOE_CACHE_QUANTIZE", "llama-quantize" + (".exe" if os.name == "nt" else ""), "llama-quantize")
@@ -83,17 +83,17 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             if fell:
                 m2, r2 = check_cached(fb + ".gguf", fb + ".ingest.json", verify, want)
                 if m2:
-                    say(f"moe-cache ingest: the folder's importance matrix has gaps, so the file made earlier is {FALLBACK_QUANT}, not {q}: used")
+                    say(f"njae ingest: the folder's importance matrix has gaps, so the file made earlier is {FALLBACK_QUANT}, not {q}: used")
                     out_fn, meta, reason = fb + ".gguf", m2, None
                 else:
                     reason = r2
         if meta:
-            say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
+            say(f"njae ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
             if meta.get("quant") == "IQ3_S" and not meta.get("imatrix_passed"):
-                say("moe-cache ingest: note: this file is IQ3_S made without an importance matrix, which gave unusable output in our test on a small model "
+                say("njae ingest: note: this file is IQ3_S made without an importance matrix, which gave unusable output in our test on a small model "
                     "(a big MoE is not measured); --ingest-quant Q3_K_S (--quant on ingest) makes a file of the same size that did not")
             if os.path.basename(out_fn) != stem + ".gguf" and meta.get("fallback_from") != q:
-                say(f"moe-cache ingest: this is the file made earlier for this folder ({meta.get('quant')}"
+                say(f"njae ingest: this is the file made earlier for this folder ({meta.get('quant')}"
                     + (", importance matrix built here" if str(meta.get('imatrix') or '').startswith("built") else "")
                     + f"), used because no quant was asked for; pass --ingest-quant TYPE (or --quant on ingest) to make another")
             return out_fn
@@ -108,7 +108,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     raise _Remake(os.path.basename(out_fn), rec["quant"], str(rec.get("imatrix") or "").startswith("built"), reason)
             if reason not in said and not remade and not lookup_only:          # remade: the stale-file line already said why; check / doctor never convert
                 said.add(reason)
-                say(f"moe-cache ingest: the cached GGUF is not used: {reason}; converting again")
+                say(f"njae ingest: the cached GGUF is not used: {reason}; converting again")
         return None
 
     # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
@@ -117,20 +117,20 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         got = reuse(known[1], {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
         if got:
             if not conv:
-                say("moe-cache ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
+                say("njae ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
             return got
     if lookup_only and STALE[0]:
-        raise Refuse(f"{folder} is made but stale ({STALE[0]}): a `server` start (or `moe_cache.py ingest {folder}`) makes it again; check and doctor never convert")
+        raise Refuse(f"{folder} is made but stale ({STALE[0]}): a `server` start (or `njae ingest {folder}`) makes it again; check and doctor never convert")
     if lookup_only:
-        raise Refuse(f"{folder} is not ingested yet (a first run hashes {nbytes / GIB:.0f} GiB of inputs, converts and quantizes, which takes long): run `moe_cache.py ingest {folder}` first")
+        raise Refuse(f"{folder} is not ingested yet (a first run hashes {nbytes / GIB:.0f} GiB of inputs, converts and quantizes, which takes long): run `njae ingest {folder}` first")
     if not known and not force and not dry_run and glob.glob(os.path.join(glob.escape(models), "*", glob.escape(model_stem(cfg, folder)) + "-*.ingest.json")):
-        say("moe-cache ingest: a file made from a folder with this name exists in the cache; hashing the inputs to look for it before anything else is checked")
+        say("njae ingest: a file made from a folder with this name exists in the cache; hashing the inputs to look for it before anything else is checked")
         hashes, key = hash_inputs(folder, models)
         got = reuse(key, {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
         if got:
             return got
     if not conv:
-        raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set MOE_CACHE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
+        raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set NJAE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
                      "checkout in ~/llama.cpp (it needs python3 with numpy, torch, transformers and gguf; the checkout's requirements.txt lists them)")
     kn = converter_architectures(conv)
     if not kn:
@@ -146,17 +146,17 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                          + (f"(it unpacks: {', '.join(sorted(km))}). " if km else "(it unpacks no quantized source). ")
                          + "Use the unquantized weights (bf16, f16, f32) or a source in a form it unpacks, or a GGUF of this model")
     if not native and not qz:
-        raise Refuse("llama-quantize not found: set MOE_CACHE_QUANTIZE=/path/llama-quantize, or put it next to llama-server or on the PATH")
+        raise Refuse("llama-quantize not found: set NJAE_QUANTIZE=/path/llama-quantize, or put it next to llama-server or on the PATH")
     im_tool = None
     if build:
         exe = "llama-imatrix" + (".exe" if os.name == "nt" else "")
         sib = os.path.join(os.path.dirname(qz), exe) if qz and not os.environ.get("MOE_CACHE_IMATRIX") else None      # the same build as the quantize tool
         im_tool = sib if sib and os.path.isfile(sib) else find_tool("MOE_CACHE_IMATRIX", exe, "llama-imatrix")
         if not im_tool:
-            raise Refuse("--imatrix build needs llama-imatrix: set MOE_CACHE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
+            raise Refuse("--imatrix build needs llama-imatrix: set NJAE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
         tools["imatrix_tool_sha256"] = sha256_file(im_tool)
         eta = max(1, round(5 + params / 1e9 * 0.5))
-        say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one: about 30,000 tokens of our own prose, code, tables and a few languages, of which at most 20,480 are used'}; "
+        say(f"njae ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one: about 30,000 tokens of our own prose, code, tables and a few languages, of which at most 20,480 are used'}; "
             f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "
             f"much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one, and its quality against {'a plain Q2_K' if q in MATRIX_OPTIONAL else 'Q3_K_S'} has not been judged")
     py = python or os.environ.get("MOE_CACHE_INGEST_PYTHON") or sys.executable
@@ -166,12 +166,12 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         py = shutil.which(py) or py
     need, inter, final = disk_need(params, q, nbytes if native else None)
     free = free_bytes(models)
-    say(f"moe-cache ingest: disk: needs about {need / GIB:.1f} GiB ({inter / GIB:.1f} temporary bf16 + {final / GIB:.1f} {q} + margin), {free / GIB:.1f} GiB free where {models} is")
+    say(f"njae ingest: disk: needs about {need / GIB:.1f} GiB ({inter / GIB:.1f} temporary bf16 + {final / GIB:.1f} {q} + margin), {free / GIB:.1f} GiB free where {models} is")
     if free < need:
         raise Refuse(f"not enough disk: {need / GIB:.1f} GiB needed (a temporary {inter / GIB:.1f} GiB bf16 GGUF, deleted after the quant, + the {final / GIB:.1f} GiB {q} file + "
                      f"{DISK_MARGIN_GIB:.0f} GiB margin) and {free / GIB:.1f} GiB free on the disk of {models}. Free the space or set --cache-dir / XDG_CACHE_HOME to a bigger disk")
     if dry_run:
-        say(f"moe-cache ingest: --dry-run: would check that {py} can run the converter, hash {nbytes / GIB:.0f} GiB of inputs (unless remembered), convert with {conv}"
+        say(f"njae ingest: --dry-run: would check that {py} can run the converter, hash {nbytes / GIB:.0f} GiB of inputs (unless remembered), convert with {conv}"
             + (f", quantize with {qz}" + (f" (--imatrix {os.path.basename(imx)})" if imx and q not in NO_MATRIX_TYPES else "") if qz else "")
             + (f", build an importance matrix with {im_tool}" if build else "")
             + f", and write <cache>/models/<sha256 of the inputs>/{stem}.gguf under {cache}; nothing was read or written")
@@ -211,7 +211,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             per_layer = os.path.getsize(bf) / (nx[-1] + 1)                       # the bf16 file split evenly over its blocks: rough
             extra = len(nx) * per_layer * max(0.0, NEXTN_BPW - BPW.get(q, 8.5)) / 16
             free_now = free_bytes(models)
-            say(f"moe-cache ingest: the model has {len(nx)} NextN/MTP layer(s) (blocks {nx[0]}-{nx[-1]}): llama-imatrix collects data for one such layer at most, so they are kept at {NEXTN_TYPE}, "
+            say(f"njae ingest: the model has {len(nx)} NextN/MTP layer(s) (blocks {nx[0]}-{nx[-1]}): llama-imatrix collects data for one such layer at most, so they are kept at {NEXTN_TYPE}, "
                 f"a type that needs no importance matrix (MTP stays usable); about {extra / GIB:.1f} GiB more than {q} would give (a rough estimate); {free_now / GIB:.1f} GiB free")
             if free_now < (final + extra) * 1.02 + DISK_MARGIN_GIB * GIB:
                 raise Refuse(f"not enough disk for the quantized file with its NextN layers: about {(final + extra) / GIB:.1f} GiB + {DISK_MARGIN_GIB:.0f} GiB margin needed, {free_now / GIB:.1f} GiB free on the disk of {models}")
@@ -225,7 +225,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     cal = os.path.join(tmpd, "calibration.txt")
                     _write_text(cal, calibration_text())
                 use_imx = os.path.join(tmpd, "imatrix.gguf")
-                say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
+                say(f"njae ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
                 run([os.path.abspath(im_tool), "-m", bf, "-f", os.path.abspath(cal), "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env, cwd=_tool_dir(im_tool))
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
@@ -241,7 +241,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     why = (f"model size rule: the folder's importance matrix {os.path.basename(imx)} has gaps, so Q3_K_S (a K-quant, needs no matrix) is made instead of IQ3_XXS "
                            "(--quant IQ3_XXS stops instead; put a complete matrix in the folder or use --imatrix build for IQ3_XXS)")
                     say(str(e).split(". The model was not made")[0] + ".")
-                    say(f"moe-cache ingest: quant {q}: {why}")
+                    say(f"njae ingest: quant {q}: {why}")
                     stem = f"{model_stem(cfg, folder)}-{q}"
                     out_fn, meta_fn = os.path.join(dest, stem + ".gguf"), os.path.join(dest, stem + ".ingest.json")
                     final = disk_need(params, q)[2]
@@ -257,23 +257,23 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             except Refuse as e:
                 which_imx = "the importance matrix built here" if build else "the folder's importance matrix"
                 if pass_imx and mat and not explicit and matrix_failure(e):      # a default 3-bit pick: the matrix does not fit this model; say how to avoid it
-                    raise Refuse(str(e)[len("moe-cache ingest: "):] + f". llama-quantize stopped on {which_imx}, which does not fit this model; {FALLBACK_QUANT} needs no matrix: pass --quant {FALLBACK_QUANT} (--ingest-quant on server, learn and pack)")
+                    raise Refuse(str(e)[len("njae ingest: "):] + f". llama-quantize stopped on {which_imx}, which does not fit this model; {FALLBACK_QUANT} needs no matrix: pass --quant {FALLBACK_QUANT} (--ingest-quant on server, learn and pack)")
                 if not pass_imx or mat or not matrix_failure(e):      # a type that needs the matrix cannot be made without it; any other failure (disk, memory) is not the matrix
                     raise
-                say(f"moe-cache ingest: llama-quantize stopped with the importance matrix and named it; {q} does not need one, so it is made again once without it, which takes about as long again (the matrix may be wrong for this model: wrong size, NaN or unreadable)")
+                say(f"njae ingest: llama-quantize stopped with the importance matrix and named it; {q} does not need one, so it is made again once without it, which takes about as long again (the matrix may be wrong for this model: wrong size, NaN or unreadable)")
                 pass_imx = None
                 if q in MATRIX_OPTIONAL:                     # the start line said the matrix was used: say what is true now
                     why = why.replace(q2_warning(imx, build), q2_warning(None, False))
                     if q2_warning(None, False) not in why:
                         why += q2_warning(None, False)
-                    say(f"moe-cache ingest: quant {q}, now without the importance matrix: {why}")
+                    say(f"njae ingest: quant {q}, now without the importance matrix: {why}")
                 if os.path.exists(qtmp):
                     os.unlink(qtmp)
                 run([os.path.abspath(qz)] + keep + [bf, qtmp, q], env, cwd=_tool_dir(qz))
             os.unlink(bf)                        # one copy of the weights: the temporary bf16 goes before the result is hashed and moved
         if not os.path.isfile(qtmp) or os.path.getsize(qtmp) == 0:
             raise Refuse(("llama-quantize" if not native else "the converter") + " finished without writing its file")
-        say("moe-cache ingest: hashing the quantized GGUF")
+        say("njae ingest: hashing the quantized GGUF")
         osha = sha256_file(qtmp)
         os.replace(qtmp, out_fn)
         st = os.stat(out_fn)
@@ -282,7 +282,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                      "seconds": round(time.time() - t0, 1)}, **tools)
         _jdump(meta, meta_fn + ".tmp", indent=1)
         os.replace(meta_fn + ".tmp", meta_fn)
-        say(f"moe-cache ingest: done in {time.time() - t0:.0f} s: {out_fn} ({st.st_size / GIB:.2f} GiB, sha256 {osha[:12]})")
+        say(f"njae ingest: done in {time.time() - t0:.0f} s: {out_fn} ({st.st_size / GIB:.2f} GiB, sha256 {osha[:12]})")
         return out_fn
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
@@ -295,19 +295,19 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     try:
         return _ingest(folder, quant, cache_dir, force, verify, dry_run, python, lookup_only, imatrix, any_made)
     except _Remake as r:
-        say(f"moe-cache ingest: the made file {r.name} is stale ({r.reason}); making it again with the quant it had ({r.quant}"
+        say(f"njae ingest: the made file {r.name} is stale ({r.reason}); making it again with the quant it had ({r.quant}"
             + (", importance matrix built here" if r.built else "") + "); pass --ingest-quant TYPE to make another instead")
         return _ingest(folder, r.quant, cache_dir, force, verify, dry_run, python, lookup_only, "build" if r.built else imatrix, False, True)
 
 
 def parse_args(argv):
     import argparse
-    ap = argparse.ArgumentParser(prog="moe_cache.py ingest", description="Convert and quantize a Hugging Face safetensors folder into the cache (or reuse the cached GGUF).")
+    ap = argparse.ArgumentParser(prog="njae ingest", description="Convert and quantize a Hugging Face safetensors folder into the cache (or reuse the cached GGUF).")
     ap.add_argument("folder", help="the folder with config.json and *.safetensors")
     ap.add_argument("--quant", help="the llama-quantize type (default: by model size)")
-    ap.add_argument("--python", help="the python that runs the converter (needs numpy, torch, transformers, gguf); default MOE_CACHE_INGEST_PYTHON, else this one")
+    ap.add_argument("--python", help="the python that runs the converter (needs numpy, torch, transformers, gguf); default NJAE_INGEST_PYTHON, else this one")
     ap.add_argument("--imatrix", help="`build`: for a 3-bit pick that needs an importance matrix (IQ3_XXS), or a 2-bit Q2_K pick (which then uses it), and a folder that ships none, build one with llama-imatrix on a small calibration text first (long)")
-    ap.add_argument("--cache-dir", help="the moe-cache folder (default: the launcher's)")
+    ap.add_argument("--cache-dir", help="the njae folder (default: the launcher's)")
     ap.add_argument("--force", action="store_true", help="convert again even when a cached GGUF exists")
     ap.add_argument("--verify", action="store_true", help="rehash a cached GGUF before reusing it (without it: size, time and the tools that made it are checked)")
     ap.add_argument("--dry-run", action="store_true", help="detect, pick and check the disk; hash and convert nothing")
@@ -361,11 +361,11 @@ def rewrite_argv(argv, convert=True):
             except Refuse as e:
                 if "--dry-run" not in out:
                     raise
-                say(f"moe-cache ingest: --dry-run: a real run would stop here: {e.code}")          # a plan shows what would refuse, it does not fail
+                say(f"njae ingest: --dry-run: a real run would stop here: {e.code}")          # a plan shows what would refuse, it does not fail
                 raise SystemExit(0)
             if r is None:
-                say("moe-cache ingest: the made file is stale (" + STALE[0] + "); a real start makes it again, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first"
-                    if STALE[0] else "moe-cache ingest: this folder is not ingested yet, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first")
+                say("njae ingest: the made file is stale (" + STALE[0] + "); a real start makes it again, so there is no launcher plan to show: run `njae ingest " + x + "` first"
+                    if STALE[0] else "njae ingest: this folder is not ingested yet, so there is no launcher plan to show: run `njae ingest " + x + "` first")
                 raise SystemExit(0)
             out[j] = r
     return out

@@ -1,4 +1,4 @@
-<h1 align="center">moe-cache</h1>
+<h1 align="center">njae</h1>
 <p align="center"><b>Run Mixture-of-Experts models bigger than your RAM with llama.cpp.</b><br>The experts you use stay in RAM; the rest is read from your SSD.</p>
 <p align="center">
 <img alt="status" src="https://img.shields.io/badge/status-v0.3.10.6-blue">
@@ -18,13 +18,13 @@
 
 ```mermaid
 flowchart LR
-    SSD[("Model file on your SSD<br/>60-120 GB")] -- "experts the model uses often" --> RAM["RAM cache<br/>(moe-cache)"]
+    SSD[("Model file on your SSD<br/>60-120 GB")] -- "experts the model uses often" --> RAM["RAM cache<br/>(njae)"]
     SSD -. "rare experts, read when needed" .-> LS
     RAM --> LS["llama-server<br/>(plain llama.cpp + GPU)"]
     LS --> YOU["Chat page, OpenAI API,<br/>coding agents"]
 ```
 
-A MoE model uses only a few experts per token. Plain llama.cpp leaves a file bigger than RAM to the operating system, which keeps dropping weights and reading them again; moe-cache keeps the used experts in RAM and reads only the rest.
+A MoE model uses only a few experts per token. Plain llama.cpp leaves a file bigger than RAM to the operating system, which keeps dropping weights and reading them again; njae keeps the used experts in RAM and reads only the rest.
 
 ## Quick start
 
@@ -32,24 +32,24 @@ A MoE model uses only a few experts per token. Plain llama.cpp leaves a file big
 
 ```powershell
 irm https://github.com/IbrahimSiddiqui007/moe-cache/releases/latest/download/install.ps1 | iex
-moe-cache launch    # new terminal: checks this PC, offers a model, starts it
+njae launch    # new terminal: checks this PC, offers a model, starts it
 ```
 
 **Linux** (Python 3.8+, no root):
 
 ```bash
 curl -fsSL https://github.com/IbrahimSiddiqui007/moe-cache/releases/latest/download/install.sh -o install.sh && sh install.sh
-moe-cache launch    # new terminal: checks this PC, offers a model, starts it
+njae launch    # new terminal: checks this PC, offers a model, starts it
 ```
 
-`launch` downloads a model only after you say yes. Then chat at **http://localhost:8080**. For a coding agent: `moe-cache launch --agent`, then `moe-cache connect opencode --write`.
+`launch` downloads a model only after you say yes. Then chat at **http://localhost:8080**. For a coding agent: `njae launch --agent`, then `njae connect opencode --write`.
 
 - **Checked download**: the installers always check the SHA256 file; they also check the build attestation when the GitHub CLI `gh` is there and working, and say which check ran. Without `gh` they install on the SHA256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught, and the output says so); `--require-attestation` (`-RequireAttestation` on Windows) refuses unless the attestation was verified. A check that ran and failed always stops the install.
 - **More**: [every install option](docs/guides/install.md) · [agents](docs/guides/agents.md) · desktop flickers during a long prompt? `--gpu-margin GiB` or **Leave room for me** on the control page.
 
 ## Is it for you?
 
-| You have | moe-cache? |
+| You have | njae? |
 |---|---|
 | ✅ A MoE model **bigger than your RAM** (e.g. a 76 GB file, 32 GB RAM) and an SSD | **Yes**, this is what it is for |
 | ➖ A MoE model that fits in RAM and on your graphics card | Plain llama.cpp is as good or better; the launcher runs it for you |
@@ -65,7 +65,7 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 - 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores)).
 
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
-<sub>The control page (<code>moe-cache</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
+<sub>The control page (<code>njae</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
 
 ## What's new in v0.3.10.x
 
@@ -97,5 +97,5 @@ These figures are with drafting off: our own speed tests run without it. For use
 ## Support, credits, license
 
 - Built and tested in my spare time on my own machines. If it saves you a RAM upgrade: [Ko-fi](https://ko-fi.com/ibrumm).
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml (MIT, Copyright The ggml authors): moe-cache is a plugin for their backend interface and runs their CPU kernels unchanged. `third_party/ggml/` holds their interface headers with their license.
-- moe-cache is [MIT](LICENSE). It includes no model weights; models keep their own licenses. Product and model names belong to their holders and are used only to say what was tested.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml (MIT, Copyright The ggml authors): njae is a plugin for their backend interface and runs their CPU kernels unchanged. `third_party/ggml/` holds their interface headers with their license.
+- njae is [MIT](LICENSE). It includes no model weights; models keep their own licenses. Product and model names belong to their holders and are used only to say what was tested.

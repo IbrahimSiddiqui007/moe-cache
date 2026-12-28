@@ -1,0 +1,9 @@
+#!/bin/sh
+# njae: the command (RELEASE-1853; it was called moe-cache, and that name keeps working). `njae launch`, `njae server MODEL.gguf`, `njae --help`.
+# NJAE_PYTHON (or the old MOE_CACHE_PYTHON) picks the Python.
+here="$0"
+while [ -h "$here" ]; do
+  t="$(readlink "$here")"
+  case "$t" in /*) here="$t" ;; *) here="$(dirname "$here")/$t" ;; esac
+done
+exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" "$(dirname "$here")/moe_cache_entry.py" "$@"

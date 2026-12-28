@@ -3,17 +3,17 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
     -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner decision 2026-12-19: dense_spill_ub). Measured scope: PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
     6-turn, one A and one B on a quiet PC (forecast): A 270.1 prompt / 8.57 decode, B 382.7 / 10.58 = +41.7 % / +23.5 %; quality gate item 357 passed (KLD ~0, top-1 100 %).
-    Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: MOE_CACHE_DENSE_SPILL_RULE=1 forces it on
+    Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: NJAE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
     sw = os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
     if sw_m and sw_m not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
-        say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN={sw_m}: not understood (1 turns the option on, 0 keeps it off): ignored", err=True)      # critic-fable-2 M2 (R22)
+        say(f"njae: NJAE_DENSE_SPILL_MARGIN={sw_m}: not understood (1 turns the option on, 0 keeps it off): ignored", err=True)      # critic-fable-2 M2 (R22)
     elif sw_m in ("1", "true", "yes", "on"):
-        why_not = ("MOE_CACHE_DENSE_SPILL_RULE=0 switches the dense spill logic off" if sw == "0" else "MOE_CACHE_DENSE_SPILL_RULE=1 forces the 128k rule" if sw == "1" else
+        why_not = ("NJAE_DENSE_SPILL_RULE=0 switches the dense spill logic off" if sw == "0" else "NJAE_DENSE_SPILL_RULE=1 forces the 128k rule" if sw == "1" else
                    "--exact" if a.exact else "this is not a dense model" if not dense else f"{int(ctx or 0) // 1024}k is the dense spill rule's range (128k and up)" if int(ctx or 0) >= DENSE_SPILL_DEFAULT_CTX else "")
         if why_not:
-            say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({why_not})", err=True)
+            say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({why_not})", err=True)
     if sw == "0":
         if dense and not a.exact and int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX:
             dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)       # critic-opus-20 low: the rule's own switch off still says the plan spills
@@ -31,11 +31,11 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     if not forced and not machine.windows:
         # R19 (critic of 347bbf3): measured only on Windows (AMD Vulkan, where a plan that does not fit spills into shared memory); elsewhere off until measured
-        say(f"moe-cache: dense spill rule: off on this machine (measured only on Windows; MOE_CACHE_DENSE_SPILL_RULE=1 turns it on)", err=True)
+        say(f"njae: dense spill rule: off on this machine (measured only on Windows; NJAE_DENSE_SPILL_RULE=1 turns it on)", err=True)
         return cmd, ub
-    why = "MOE_CACHE_DENSE_SPILL_RULE=1, forced on" if forced else f"default at {DENSE_SPILL_DEFAULT_CTX // 1024}k+; MOE_CACHE_DENSE_SPILL_RULE=0 turns it off"
+    why = "NJAE_DENSE_SPILL_RULE=1, forced on" if forced else f"default at {DENSE_SPILL_DEFAULT_CTX // 1024}k+; NJAE_DENSE_SPILL_RULE=0 turns it off"
     if a.ub != "auto" or any(x in ("-np", "--parallel", "-ub", "--ubatch-size") or x.startswith(("--parallel=", "--ubatch-size=")) for x in user_argv):
-        say(f"moe-cache: dense spill rule ({why}): your own -np / -ub win: not applied", err=True)
+        say(f"njae: dense spill rule ({why}): your own -np / -ub win: not applied", err=True)
         return cmd, ub
     try:
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
@@ -43,7 +43,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     except Exception:
         fit = None
     if not fit or fit.get("fits"):
-        say(f"moe-cache: dense spill rule ({why}): " + ("the plan does not spill: not applied" if fit else "no GPU memory estimate: not applied"), err=True)
+        say(f"njae: dense spill rule ({why}): " + ("the plan does not spill: not applied" if fit else "no GPU memory estimate: not applied"), err=True)
         return cmd, ub
     new = [x for x in cmd]
     # Opus critic #2 L1: "fits at -np 1 -ub 256" is read from the SAME sized plan the KV ladder uses (rule=True: its stored -np 1 -ub 256 record when there is one), so the two cannot disagree
@@ -62,10 +62,10 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     ub_saves = dense_spill_ub_saves(rub)
     after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - ub_saves, 0.0)
     a.dense_spill_after_gib = after
-    say(f"moe-cache: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
+    say(f"njae: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")
-        + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; MOE_CACHE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed") + ("; the learned FFN-in-RAM placement in this command stays (the estimate does not count it)" if any(str(x).endswith(".weight=CPU") for x in cmd) else ""))
+        + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; NJAE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed") + ("; the learned FFN-in-RAM placement in this command stays (the estimate does not count it)" if any(str(x).endswith(".weight=CPU") for x in cmd) else ""))
     return new, str(rub)
 
 
@@ -86,7 +86,7 @@ def set_cmd_flag(cmd, name, value, also=()):
 
 
 def tune_mtp_ok(a, cmd):
-    """LAUNCHER-1169 (test switch MOE_CACHE_TUNE_MTP=1, off by default): MTP drafting is an auto-tune candidate for a DENSE model with an MTP head on a llama-server that has
+    """LAUNCHER-1169 (test switch NJAE_TUNE_MTP=1, off by default): MTP drafting is an auto-tune candidate for a DENSE model with an MTP head on a llama-server that has
     draft-mtp, when the plan has no drafting yet (a dense model is off by default: measured slower; --mtp turns it on). False on any doubt."""
     if os.environ.get("MOE_CACHE_TUNE_MTP") != "1" or (getattr(a, "plan_facts", None) or {}).get("model") != "dense" or "--spec-type" in cmd:
         return False
@@ -99,7 +99,7 @@ def tune_mtp_ok(a, cmd):
 
 
 def tune_threads_of(cmd):
-    """LAUNCHER-1225 step 2 (test switch MOE_CACHE_TUNE_THREADS=1, off by default): the plan's thread count for a 'two fewer threads' auto-tune candidate: -t in the command, else
+    """LAUNCHER-1225 step 2 (test switch NJAE_TUNE_THREADS=1, off by default): the plan's thread count for a 'two fewer threads' auto-tune candidate: -t in the command, else
     the physical cores (llama.cpp's own default). None when switched off or unknown."""
     if os.environ.get("MOE_CACHE_TUNE_THREADS") != "1":
         return None
@@ -200,7 +200,7 @@ def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, eng
         for i, x in enumerate(out[:-1]):
             if x in ("--n-cpu-moe", "-ncmoe"):
                 out[i + 1] = str(new)
-        say(f"moe-cache: MTP: --n-cpu-moe {new} instead of {cur}: an MTP server ran out of GPU memory here at {failed} (recorded on this machine)", err=True)
+        say(f"njae: MTP: --n-cpu-moe {new} instead of {cur}: an MTP server ran out of GPU memory here at {failed} (recorded on this machine)", err=True)
         return out, str(new)
     except Exception:
         return cmd, ncmoe
@@ -241,7 +241,7 @@ def nvidia_commit_warning(est_words, free, limit, vulkan_counted):
     4-8 GB during runs that all finished (records: commit_free_gb), so it is a warning with the run-time guard behind it, never a refusal."""
     how = ("the estimate counts the card's memory like an AMD / Intel Vulkan driver does (this llama-server has no CUDA backend)" if vulkan_counted else
            "the estimate leaves the card's memory out (the CUDA backend is beside llama-server)")
-    return (f"moe-cache: WARNING: free commit may be tight for this plan (estimate: {est_words}; {free / 1e9:.1f} GB free of {limit / 1e9:.1f} GB; {how}). "
+    return (f"njae: WARNING: free commit may be tight for this plan (estimate: {est_words}; {free / 1e9:.1f} GB free of {limit / 1e9:.1f} GB; {how}). "
             "Whether an NVIDIA card's memory takes Windows commit is not proven, so this is a warning, not a refusal and the plan is not changed: starting as planned; "
             "the memory guard stops llama-server if commit runs out. Close big programs if you can")
 
@@ -257,14 +257,14 @@ def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, 
         return cmd, ncmoe, ub, kv_q8, None
     limit, free = machine.win_commit()
     if not limit or free is None:         # free commit of exactly 0 is a figure (the PC is out of commit: the worst case to refuse for), not "not reported"
-        say("moe-cache: warning: Windows did not report the commit figures: the commit check is skipped for this start", err=True)
+        say("njae: warning: Windows did not report the commit figures: the commit check is skipped for this start", err=True)
         return cmd, ncmoe, ub, kv_q8, None
     try:
         planner_path()
         import commit_guard as cgd
         f = cgd.facts_from_model(model)
     except Exception as e:
-        say(f"moe-cache: warning: the commit check is skipped for this start (the model's layout could not be read: {type(e).__name__}: {e})", err=True)
+        say(f"njae: warning: the commit check is skipped for this start (the model's layout could not be read: {type(e).__name__}: {e})", err=True)
         return cmd, ncmoe, ub, kv_q8, None
     vram = gpu[2] * 2**20 if gpu and gpu[2] > 0 else (float(a.vram) * 2**30 if a.vram else None)
     L = cgd.layout_from_cmd(cmd, env, f, vram_free=vram, mm_bytes=mm_bytes)
@@ -311,28 +311,28 @@ def _launch_plan(a, extra, argv, machine):
         p = picked()
         if not p:
             from moe_cache_pick import pick_missing
-            raise SystemExit("usage: moe-cache-server MODEL.gguf [options]  (no model given: " +
-                             (pick_missing() or "none picked: `moe_cache.py pick` recommends one for this machine") + ")")
+            raise SystemExit("usage: njae-server MODEL.gguf [options]  (no model given: " +
+                             (pick_missing() or "none picked: `njae pick` recommends one for this machine") + ")")
         a.model = p[0]
         a.ctx_from_pick = not a.ctx          # LAUNCHER-1165: a context the picker filled is not the user's own --ctx (the shorter-context hint still shows)
         a.ctx = a.ctx or p[1]
         a.agent = a.agent or p[2]
-        say(f"moe-cache: no model given: using the picked one, {a.model} (context {a.ctx}" + (", agent mode" if a.agent else "") + "; moe_cache.py pick)")
+        say(f"njae: no model given: using the picked one, {a.model} (context {a.ctx}" + (", agent mode" if a.agent else "") + "; njae pick)")
     if a.max_ram:
         _TL.max_ram = a.max_ram          # the launcher's planning reads it (this thread, this plan); llama-server gets it through the plan's env
     if not win and any(x == "--api-key" or x.startswith("--api-key=") for x in argv):
         # llama-server gets it through the environment, but this launcher's own command line stays readable (/proc) for the server's lifetime
-        say("moe-cache: note: a key on the command line is visible to other users of this machine (ps); LLAMA_API_KEY or the stored key "
-            "(moe_cache.py key) keep it private", err=True)
+        say("njae: note: a key on the command line is visible to other users of this machine (ps); LLAMA_API_KEY or the stored key "
+            "(njae key) keep it private", err=True)
     if not win:
         os.umask(0o077)       # the usage profile is private to this user
     ram_flag_check(a, machine)       # LAUNCHER-1382: only the user's own --ram is there at this point
     if a.leave_room:
         if a.ram:
-            say(f"moe-cache: --leave-room: --ram {a.ram} GB as given")
+            say(f"njae: --leave-room: --ram {a.ram} GB as given")
         elif (lr := leave_room_ram_gb(machine)):
             a.ram = lr
-            say(f"moe-cache: --leave-room: the server may use {lr} GB of RAM (the rest stays for your own programs) and runs at a lower priority: smoother PC, slower model "
+            say(f"njae: --leave-room: the server may use {lr} GB of RAM (the rest stays for your own programs) and runs at a lower priority: smoother PC, slower model "
                 "(the GPU memory and CPU cores it leaves free are reported below when they were applied)")
     if not getattr(a, "no_share_ram", False):
         share_ram_start(a, machine)      # MULTIMODEL-003: on by default (silent when no other llama-server runs); --no-share-ram turns it off
@@ -341,7 +341,7 @@ def _launch_plan(a, extra, argv, machine):
     _fp = flag_positions(extra)
     if any(x == "-nopo" and i in _fp for i, x in enumerate(extra)):        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo and would refuse to start
         extra = ["--no-op-offload" if x == "-nopo" and i in _fp else x for i, x in enumerate(extra)]
-        say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
+        say("njae: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
     def _drop_c(xs):        # every "-c NUMBER" / "--ctx-size NUMBER" pair; a -c with no value or a non-number (-c foo) stays, so llama-server still reports it
         num = lambda i: i < len(xs) and re.fullmatch(r"[+-]?[0-9]+", xs[i]) is not None            # (fifth critic F4, sixth critic F3)
         fp = flag_positions(xs)                # a -c that is another flag's value (--alias -c 8192) is kept (LAUNCHER-1464 follow-up)
@@ -357,9 +357,9 @@ def _launch_plan(a, extra, argv, machine):
         if own:
             extra = _drop_c(extra)
             a.ctx, a.ctx_from_pick = own, False    # set here, so the generic "context N from the flags after '--'" line is not said too (fourth critic F2)
-            say(f"moe-cache: -c {last_c} = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
+            say(f"njae: -c {last_c} = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
         else:
-            say(f"moe-cache: WARNING: -c {last_c} asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
+            say(f"njae: WARNING: -c {last_c} asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
@@ -372,14 +372,14 @@ def _launch_plan(a, extra, argv, machine):
         had_flag = any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
         _ENV_OT_FOLDED = True       # child_environ() leaves the variable out of every environment a server or probe of this launcher gets
         extra = ["-ot", env_ot] + list(extra)
-        say("moe-cache: LLAMA_ARG_OVERRIDE_TENSOR is set" + (" and -ot is given after --: llama-server uses both lists, the variable's rules first (the first matching rule wins); the plan counts both in that order"
+        say("njae: LLAMA_ARG_OVERRIDE_TENSOR is set" + (" and -ot is given after --: llama-server uses both lists, the variable's rules first (the first matching rule wins); the plan counts both in that order"
                                                               if had_flag else ": taken as your -ot rule (planned, counted and named in the start line, as if it were given after --)"))
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
     if "port" in user_flags and user_flags["port"] != a.port:
-        say(f"moe-cache: port {user_flags['port']} from the flags after '--' (the health checks, warm sessions and agent snippets use it)")
+        say(f"njae: port {user_flags['port']} from the flags after '--' (the health checks, warm sessions and agent snippets use it)")
         a.port = user_flags["port"]
     if "ctx" in user_flags and user_flags["ctx"] != a.ctx:
-        say(f"moe-cache: context {user_flags['ctx']} from the flags after '--' (the GPU plan uses it)")
+        say(f"njae: context {user_flags['ctx']} from the flags after '--' (the GPU plan uses it)")
         a.ctx = user_flags["ctx"]
         a.ctx_from_pick = False
     if "ncmoe" in user_flags and a.n_cpu_moe is None:
@@ -389,9 +389,9 @@ def _launch_plan(a, extra, argv, machine):
     ctx = a.ctx or (65536 if a.agent else 8192)     # agents send 5-20k-token preambles (tools, instructions); Hermes needs at least 64000
     gcache = a.gpu_cache or "off"
     if a.hybrid and gcache != "off":
-        say("moe-cache: --hybrid replaces --gpu-cache: the GPU memory goes to the hybrid bank"); gcache = "off"
+        say("njae: --hybrid replaces --gpu-cache: the GPU memory goes to the hybrid bank"); gcache = "off"
     if not os.path.isfile(model):
-        raise SystemExit(f"usage: moe-cache-server MODEL.gguf [options]  (model file not found: '{model}')")
+        raise SystemExit(f"usage: njae-server MODEL.gguf [options]  (model file not found: '{model}')")
     ls = model_compat_stage(a, ls, model, argv)
     approx_stage(a, model)
     if a.stock and (a.fast or a.hybrid or a.always_plugin):
@@ -413,7 +413,7 @@ def _launch_plan(a, extra, argv, machine):
         try:
             a.plan_gpu_ident += ";driver " + (machine.win_driver_version(gpu[1]) or "?")         # a new driver changes the buffer sizes: measured anew (follow-up 6)
         except Exception as e:
-            say(f"moe-cache: could not read the GPU driver version ({type(e).__name__}: {e}): the plan keeps no driver tag", err=True)      # the version was lost silently
+            say(f"njae: could not read the GPU driver version ({type(e).__name__}: {e}): the plan keeps no driver tag", err=True)      # the version was lost silently
     if stock and not dense and not a.stock:
         why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes, extra)
         if why and loop_keeps_stock(a, extra, model, ls, listing, machine, ctx):
@@ -456,7 +456,7 @@ def _launch_plan(a, extra, argv, machine):
         if _pick:
             a.ho_gpu = (_pick[0][0], _pick[0][1].strip(), int(_pick[0][3]), int(_pick[0][2]))
     if ag:
-        gpu_line = (f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
+        gpu_line = (f"njae: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
                     "--device after -- chooses otherwise")
         pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=getattr(a, "exact", False))
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
@@ -464,7 +464,7 @@ def _launch_plan(a, extra, argv, machine):
             a.vk_visible = pin[0]                 # LAUNCHER-1501: memory_env_stage passes it to llama-server
             extra += ["--device", pin[1]]
             say(gpu_line)
-            say(f"moe-cache: the hand-over is on (GGML_SCHED_HANDOVER={(os.environ.get('GGML_SCHED_HANDOVER') or '').strip()}): llama.cpp sees only {ag[1]} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order), "
+            say(f"njae: the hand-over is on (GGML_SCHED_HANDOVER={(os.environ.get('GGML_SCHED_HANDOVER') or '').strip()}): llama.cpp sees only {ag[1]} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order), "
                 + (f"so it is {pin[1]} there; " if pin[1] != ag[0] else "")
                 + "with the integrated GPU also visible the hand-over stayed off on our test PC (n1213ho7, RX 9070 XT + iGPU). "
                   "Your own GGML_VK_VISIBLE_DEVICES or --device wins")
@@ -472,7 +472,7 @@ def _launch_plan(a, extra, argv, machine):
             extra += ["--device", ag[0]]
             say(gpu_line)
             if pin:
-                say(f"moe-cache: the hand-over is on, but the integrated GPU stays visible to llama.cpp: {pin[2]}; the hand-over may then stay off "
+                say(f"njae: the hand-over is on, but the integrated GPU stays visible to llama.cpp: {pin[2]}; the hand-over may then stay off "
                     "(it did on our test PC, n1213ho7). Set GGML_VK_VISIBLE_DEVICES to the card's Vulkan index yourself to hide it", err=True)
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
@@ -483,7 +483,7 @@ def _launch_plan(a, extra, argv, machine):
         except Exception as e:
             a.ho_pin = (None, None, f"the device probe failed ({type(e).__name__}: {e})")
     if user_vk and _handover_on(os.environ.get("GGML_SCHED_HANDOVER")):      # low A (critic round 2); the same atoi rule as the pin (Opus critic of 8d355ee9: "2" kept the note out): said only where the launcher would otherwise set it
-        say(f"moe-cache: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
+        say(f"njae: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
     ncmoe = a.n_cpu_moe
@@ -597,7 +597,7 @@ def _launch_plan(a, extra, argv, machine):
         try:
             planner_path()
             import vram_watch as _vw, stall_watch as _sw
-            say("moe-cache: " + _vw.plan_line(WINDOWS, _vw.enabled(WATCH_OFF)) + "; " + _sw.plan_line(_sw.enabled(WATCH_OFF)))
+            say("njae: " + _vw.plan_line(WINDOWS, _vw.enabled(WATCH_OFF)) + "; " + _sw.plan_line(_sw.enabled(WATCH_OFF)))
         except Exception:
             pass
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
@@ -637,7 +637,7 @@ def _launch_plan(a, extra, argv, machine):
         diff = [f"{n} {arg_after(cmd_picked, *f)} -> {arg_after(cmd, *f)}" for n, f in (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")))
                 if arg_after(cmd_picked, *f) != arg_after(cmd, *f)]
         if diff:
-            line = f"moe-cache: auto-tune: the commit check changed the picked plan; the server starts with: {', '.join(diff)}"
+            line = f"njae: auto-tune: the commit check changed the picked plan; the server starts with: {', '.join(diff)}"
             say(line)
             tune_info["lines"] = list(tune_info.get("lines", [])) + [line]
             tune_info["final_differs"] = diff
@@ -657,7 +657,7 @@ def _launch_plan(a, extra, argv, machine):
         weights_ram_stage(a, model, ctx, cmd, machine, method == "none (stock)")      # LAUNCHER-1165: warns (never changes the plan) when the weights left in RAM will not fit beside the open apps
     if commit_refusal:
         say(commit_refusal, err=True)       # the plan still describes the launch (--dry-run, the control page); run_launch_plan refuses to start it
-    say(f"moe-cache: web UI and API will be at http://127.0.0.1:{port}")
+    say(f"njae: web UI and API will be at http://127.0.0.1:{port}")
     # Windows has no cgroups: --ram became a job memory limit on llama-server when the plugin runs (WP3). Stock runs are not limited by it (their
     # model lives in the file cache, which job limits do not count), so it is left off there. A job limit caps committed memory, and Windows
     # commits Vulkan's GPU allocations too: with the file-view cache (the default since RESULTS 59) the experts use no commit, so the limit no
@@ -676,7 +676,7 @@ def _launch_plan(a, extra, argv, machine):
     plan.model, plan.ls, plan.lib, plan.port, plan.ctx = model, ls, lib, port, ctx
     plan.stock, plan.size, plan.avail, plan.method = stock, size, avail, method
     if not plan.a.stock and size and avail:       # the final pick (after the sidecar sizing and the plugin checks), not the first one
-        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (our-PC rule, not measured: a fixed figure) "
+        say(f"njae: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (our-PC rule, not measured: a fixed figure) "
             f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8

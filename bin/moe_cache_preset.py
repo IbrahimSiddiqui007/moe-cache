@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1770: `--preset exact|fast|max` for moe-cache-server. exact = `--exact` (stock-identical output). fast = today's default (no change). max = per class, the strongest mode that has a passing gate record for this model; any mode without one is left out and said. Pure: no I/O except through the records passed in."""
+"""LAUNCHER-1770: `--preset exact|fast|max` for njae-server. exact = `--exact` (stock-identical output). fast = today's default (no change). max = per class, the strongest mode that has a passing gate record for this model; any mode without one is left out and said. Pure: no I/O except through the records passed in."""
 import moe_cache_approx as ax
 
 PRESETS = ("exact", "fast", "max")
@@ -33,10 +33,10 @@ def preset_settings(name, model_name, records=None, dense=False, no_mtp=False):
         raise ax.ApproxError(f"--preset {name}: unknown preset (exact, fast, max)")
     if name == "exact":
         return dict(preset="exact", exact=True, approx=None, approx_off=[], left_out=[],
-                    lines=["moe-cache: --preset exact: every speed feature off; the output is the same as plain llama.cpp (= --exact)"])
+                    lines=["njae: --preset exact: every speed feature off; the output is the same as plain llama.cpp (= --exact)"])
     if name == "fast":
         return dict(preset="fast", exact=False, approx=None, approx_off=[], left_out=[],
-                    lines=["moe-cache: --preset fast: the default plan (every built speed feature that passed its check)"])
+                    lines=["njae: --preset fast: the default plan (every built speed feature that passed its check)"])
 
     recs = ax.gate_records() if records is None else records
     st = lambda m: "off" if (no_mtp and m == "spec-exact") else ax.mode_status(m, model_name, recs, dense=dense)      # --no-mtp: the drafting mode is the user's off (critic N6)
@@ -58,16 +58,16 @@ def preset_settings(name, model_name, records=None, dense=False, no_mtp=False):
     if not remaining:
         approx, off = None, []
         used = set()
-        lines = ["moe-cache: --preset max: no accelerator has a passing gate record for this model; the plan is the default (fast)"]
+        lines = ["njae: --preset max: no accelerator has a passing gate record for this model; the plan is the default (fast)"]
     else:
         approx = tier
         used = set(remaining)
         if expert:
             used.add("kv8")          # --fast already stores the KV cache in 8 bit, so the expert mode covers kv8's class
-        lines = ["moe-cache: --preset max: " + tier + " tier (" + ", ".join(remaining) + ")"]
+        lines = ["njae: --preset max: " + tier + " tier (" + ", ".join(remaining) + ")"]
 
     left_out = [(m, _left_out_reason(m, st, kv_ok, expert if approx else None)) for m in _ORDER if m not in used]
-    lines += [f"moe-cache: --preset max: {m} left out: {why}" for m, why in left_out]
+    lines += [f"njae: --preset max: {m} left out: {why}" for m, why in left_out]
     return dict(preset="max", exact=False, approx=approx, approx_off=off, lines=lines, left_out=left_out)
 
 
@@ -103,7 +103,7 @@ def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engi
     """The `--dry-run --preset` lines: each llama-server flag whose value differs from the stock plan's, with where the pick came from."""
     by = {r.get("setting"): r for r in (rows or [])}
     o, s = flag_map(ours_argv), flag_map(stock_argv)
-    lines = [f"moe-cache: --preset {preset} vs stock (plain llama.cpp with your own flags): the llama-server flags that differ"]
+    lines = [f"njae: --preset {preset} vs stock (plain llama.cpp with your own flags): the llama-server flags that differ"]
     if ours_engine and stock_engine and ours_engine != stock_engine:
         r = by.get("engine")
         lines.append(f"  engine: {ours_engine} (stock: {stock_engine})" + (f"  [{r.get('source')}: {r.get('why')}]" if r else ""))
@@ -115,11 +115,11 @@ def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engi
         ov = "(not set)" if f not in o else (o[f] if o[f] is not None else "on")
         sv = "(not set)" if f not in s else (s[f] if s[f] is not None else "on")
         r = by.get(FLAG_SETTING.get(f, ""))
-        samp = next((t for t in notes if t.startswith("moe-cache: sampling")), None) if f in SAMPLING else None
+        samp = next((t for t in notes if t.startswith("njae: sampling")), None) if f in SAMPLING else None
         if r:
             src = f"  [{r.get('source')}: {r.get('why')}]"
         elif samp:        # critic a184d6ea N1: the sampling values come from the launcher's sampling line, not a settings row
-            src = "  [the launcher's sampling defaults: " + samp[len("moe-cache: "):].split(" (")[0] + "]"
+            src = "  [the launcher's sampling defaults: " + samp[len("njae: "):].split(" (")[0] + "]"
         else:
             src = "  [source not recorded for this flag]"
         lines.append(f"  {f} {ov} (stock: {sv}){src}")
@@ -161,7 +161,7 @@ def stock_diff(preset, plan, full_argv, parse_server, launch_plan):
         a2, e2, v2 = parse_server(with_launcher_args(without_preset(full_argv), ["--stock"]))
         sp = launch_plan(a2, e2, v2, machine=plan.machine, quiet=True)
     except SystemExit as e:
-        return [f"moe-cache: --preset {preset} vs stock: the stock plan could not be made for these arguments ({e})"]
+        return [f"njae: --preset {preset} vs stock: the stock plan could not be made for these arguments ({e})"]
     return diff_lines(preset, plan.cmd, sp.cmd, (plan.settings_safe() or {}).get("settings"), plan.engine, sp.engine, [t for t, _ in plan.notes])
 
 

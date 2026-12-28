@@ -45,7 +45,7 @@ put(oc + "/opencode.json", "{ not json")
 check(not ui.opencode_state(URL)["found"], "OpenCode: a broken file is skipped, no error")
 
 # Hermes
-put(hm, "# top\nagent:\n  max_turns: 5\nmodel:\n  provider: custom   # ours\n  base_url: \"http://127.0.0.1:8080/v1\"\n  default: 'qwen-x'\n  extra:\n    base_url: nested\n  api_key: ${MOE_CACHE_API_KEY}\nkanban:\n  provider: other\n")
+put(hm, "# top\nagent:\n  max_turns: 5\nmodel:\n  provider: custom   # ours\n  base_url: \"http://127.0.0.1:8080/v1\"\n  default: 'qwen-x'\n  extra:\n    base_url: nested\n  api_key: ${NJAE_API_KEY}\nkanban:\n  provider: other\n")
 h = ui.hermes_state(URL)
 check(h["connected"] and h["found"] and h["model"] == "qwen-x" and h["url"] == "http://127.0.0.1:8080/v1", f"Hermes: custom provider at this server: connected ({h})")
 check(not ui.hermes_state("http://127.0.0.1:9999")["connected"] and ui.hermes_state("http://127.0.0.1:9999")["found"], "Hermes: another port: found but not connected")

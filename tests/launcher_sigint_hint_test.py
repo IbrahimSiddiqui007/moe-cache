@@ -96,7 +96,7 @@ if sys.platform.startswith("linux"):
     check("CHILD-INT" in txt and "LAUNCHER-DONE" in txt, "fixed: the server got the SIGINT passed on and the launcher ran to its end")
     txt, dt, da, ca = drive("main", "main")
     check("IGNORED True" in txt and not da and not ca and dt < 5 and "CHILD-INT" in txt and "LAUNCHER-DONE" in txt,
-          f"the real main() (moe_cache.py server, started with SIGINT ignored): one SIGINT stops launcher and server in {dt:.1f} s")
+          f"the real main() (njae server, started with SIGINT ignored): one SIGINT stops launcher and server in {dt:.1f} s")
 
 # 2. the hint for llama-server flags before --. Critic R1 on 56784b9e: the server's own --help decides what is its flag, so the test gives the
 # launcher a FAKE llama-server with a fixed help (its cache goes to a temporary folder), and a missing one for the fallback
@@ -153,14 +153,14 @@ check("unrecognized arguments" not in r.stderr, "launcher options alone: no pars
 # 3. the same hint in the other two commands with a -- passthrough (main 12-24: rule 8, same misleading message)
 r = subprocess.run([sys.executable, MC, "diffusion", "/nonexistent/m.gguf", "--dry-run", "--cli", os.path.join(TMPH, "missing-cli"), "-lv", "4"],
                    capture_output=True, text=True, timeout=60, env=ENV)
-check(r.returncode == 2 and "These look like llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
+check(r.returncode == 2 and "These look like llama-diffusion-cli flags" in r.stderr and "`njae diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
       "diffusion: flags before -- get the hint with the diffusion form")
 with tempfile.TemporaryDirectory() as home:                              # on-demand checks its options with a dry run of the launcher; nothing is remembered on a refusal
     open(os.path.join(home, "m.gguf"), "w").close()
     env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, APPDATA=home)
     r = subprocess.run([sys.executable, MC, "on-demand", os.path.join(home, "m.gguf"), "-lv", "4", "--remember-only"], capture_output=True, text=True, timeout=120, env=env)
     out = r.stdout + r.stderr
-    check(r.returncode != 0 and "`moe_cache.py on-demand MODEL.gguf [options] -- -lv 4`" in out and "moe_cache.py server MODEL.gguf" not in out
+    check(r.returncode != 0 and "`njae on-demand MODEL.gguf [options] -- -lv 4`" in out and "njae server MODEL.gguf" not in out
           and "[--leave-room]" not in out, "on-demand: flags before -- get the hint in the on-demand form, without the server's usage block")
     check(sorted(x for x in os.listdir(home) if not x.startswith(".")) == ["m.gguf"], "on-demand: nothing remembered on the refusal (hidden caches of llama-server --help may appear)")
 

@@ -2,6 +2,7 @@
 // timers, so the copies, waits and submits of the whole engine are seen); the plugin only marks its own part (cpu_plugin) and reports the totals in its
 // exit summary and its stats JSON. On a llama.cpp without the patch the plugin says so once (without the plugin nothing does). Header-only, no ggml: tests/decode_stats_test.py (tests/dstats_check.cpp).
 #pragma once
+#include "njae_getenv.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -57,10 +58,10 @@ inline int parse_switch(const char * v) {
 inline const api_t & api() {
     static const api_t a = [] {
         api_t r;
-        const char * e = getenv("MOE_CACHE_DECODE_STATS");
+        const char * e = njae_getenv("MOE_CACHE_DECODE_STATS");
         const int p = parse_switch(e);
         if (p < 0 && !symbol("ggml_dstats_push")) {      // a patched engine prints the notice itself
-            fprintf(stderr, "moe-cache: decode-stats: MOE_CACHE_DECODE_STATS=%s not understood (use 1 or 0): off\n", e);
+            fprintf(stderr, "njae: decode-stats: MOE_CACHE_DECODE_STATS=%s not understood (use 1 or 0): off\n", e);
         }
         if (p <= 0) {
             return r;
@@ -70,7 +71,7 @@ inline const api_t & api() {
         r.read = (int (*)(uint64_t *, int)) symbol("ggml_dstats_read");
         r.line = (int (*)(char *, int)) symbol("ggml_dstats_line");
         if (!r.ok()) {
-            fprintf(stderr, "moe-cache: decode-stats: MOE_CACHE_DECODE_STATS is set but this llama.cpp has no decode timers (it needs moe-cache patch 0098, and its ggml must be a separate ggml-base library the plugin can look symbols up in; a llama-server with ggml built in cannot give them): nothing recorded\n");
+            fprintf(stderr, "njae: decode-stats: MOE_CACHE_DECODE_STATS is set but this llama.cpp has no decode timers (it needs njae patch 0098, and its ggml must be a separate ggml-base library the plugin can look symbols up in; a llama-server with ggml built in cannot give them): nothing recorded\n");
             r = api_t();
         }
         return r;
@@ -124,7 +125,7 @@ inline void print_summary() {
     }
     char line[1536];
     if (api().line(line, (int) sizeof(line)) > 0) {
-        fprintf(stderr, "moe-cache: decode-stats: %s\n", line);
+        fprintf(stderr, "njae: decode-stats: %s\n", line);
     }
 }
 

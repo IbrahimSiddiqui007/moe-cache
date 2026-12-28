@@ -34,7 +34,7 @@ int main() {
     int status = 0;
     waitpid(pid, &status, 0);
     unlink(path);
-    const bool said = got > 0 && strstr(buf, "moe-cache: bus error while reading the model file") != nullptr;
+    const bool said = got > 0 && strstr(buf, "njae: bus error while reading the model file") != nullptr;
     const bool died = WIFSIGNALED(status) && WTERMSIG(status) == SIGBUS;
     printf("sigbus_test: message %s, process %s\n", said ? "printed" : "MISSING", died ? "died from SIGBUS as before" : "did NOT die from SIGBUS");
     return said && died ? 0 : 1;

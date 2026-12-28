@@ -165,7 +165,7 @@ def fixed_drives():
             return got
     except Exception:
         pass
-    mc.say_once("fixed_drives", "moe-cache: Windows could not list the fixed drives: only C: and D: are searched for models (--model-dir or a full path reaches other drives)")
+    mc.say_once("fixed_drives", "njae: Windows could not list the fixed drives: only C: and D: are searched for models (--model-dir or a full path reaches other drives)")
     return ["C", "D"]
 
 
@@ -498,7 +498,7 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
                     st, st_why = file_state(p, MODELS[sib], sib)
                     ft = finetune_hint(p, b, header_only=(st == "exact"))
                     if st == "incomplete":
-                        e["note"] = f"named like {MODELS[sib]['name']} but {st_why}; `moe_cache.py launch` continues the download when the files are at their catalogue path in a model folder"
+                        e["note"] = f"named like {MODELS[sib]['name']} but {st_why}; `njae launch` continues the download when the files are at their catalogue path in a model folder"
                     elif ft:
                         e["note"] = f"named like {MODELS[sib]['name']} but its {ft[1]} says '{ft[0]}': a finetune, no measured plan for it"
                     elif st == "off":
@@ -514,7 +514,7 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
                         kvb = None
                     key, words = dense_fit_words(e["size"], ram_cap, vram, kvb)
                     words = words + (" (at 8192 tokens of context)" if kvb and key == "gpu" else "")
-                    e["verdict"] = ("dense: no experts for moe-cache to manage; the launcher runs plain llama-server and llama.cpp's --fit places the layers"
+                    e["verdict"] = ("dense: no experts for njae to manage; the launcher runs plain llama-server and llama.cpp's --fit places the layers"
                                     + ("" if not words else "; " + words))
                 else:
                     e["verdict"] = ("MoE: not in our catalogue (no measured plan for this file)"
@@ -530,7 +530,7 @@ def other_local_lines(rows):
     """The picker's text for other_local() rows (empty list: no lines)."""
     if not rows:
         return []
-    return ["other model files here (not in the catalogue; moe_cache.py server MODEL.gguf runs any of them):"] + [
+    return ["other model files here (not in the catalogue; njae server MODEL.gguf runs any of them):"] + [
         f"  {e['name']}  {(e['size'] or 0) / 1e9:.1f} GB  {e['arch'] or '?'}  {e['verdict']}" + (f"; {e['note']}" if e.get("note") else "") for e in rows]
 
 
@@ -585,7 +585,7 @@ def catalogue_files(k):
 
 
 def own_fetch(k):
-    """True when moe-cache downloads model k itself (resumable, sha256-checked, no `hf` needed): every catalogue file has bytes and sha256."""
+    """True when njae downloads model k itself (resumable, sha256-checked, no `hf` needed): every catalogue file has bytes and sha256."""
     files = catalogue_files(k)
     return bool(files) and all(f.get("sha256") and f.get("bytes") for f in files)
 
@@ -755,7 +755,7 @@ def verify_download(k, folder, say=None, files=None):
             pct = int(done * 100 / max(total, 1)) // 10 * 10
             if pct != step["n"]:
                 step["n"] = pct
-                say(f"moe-cache: verifying {name}: {pct} %")
+                say(f"njae: verifying {name}: {pct} %")
         got = sha256_file(path, prog)
         checked += 1
         if got != want:

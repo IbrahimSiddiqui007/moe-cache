@@ -70,7 +70,7 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
             gpu = {} if by_dev else ((b or {}).get("gpu") or {})
         if ded is None or not gpu:
             why = ("llama.cpp's buffers sit on several GPUs and the planned one is not among them" if len(by_dev) > 1 else "llama.cpp's buffer lines were not seen")
-            say(f"moe-cache: GPU demand: not judged for this start ({why})", err=True)
+            say(f"njae: GPU demand: not judged for this start ({why})", err=True)
             return
         expected, held = float(sum(gpu.values())), float(ded)
         over = rr.demand_overhead(cache_dir, dev)
@@ -98,12 +98,12 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
         others_mib, cfg = real_room.get("others_mib"), real_room.get("demand_config")
         if short >= vw.SPILL_MIB:
             over_txt = f"{over:.0f} MiB of driver overhead learned on this card" if over is not None else "none learned yet"
-            say(f"moe-cache: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to {expected:.1f} MiB but llama-server holds {held:.1f} MiB of "
+            say(f"njae: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to {expected:.1f} MiB but llama-server holds {held:.1f} MiB of "
                 f"dedicated GPU memory ({over_txt}), so about {short:.0f} MiB sit in shared system memory, which slows decode and prompts; "
                 + (f"the next start of this model, context and KV plans a smaller GPU room" if (layer_mib and cfg and room_mib) else
                    f"the next start of this model, context and KV puts the FFN weights of more layers in RAM" if (dense_ffn and cfg) else
                    "nothing is learned from it for the next start (the plan's layer size or room is not known here, or a dense model on several GPUs: --vram GiB sets the room by hand)")
-                + f" (rules of ours: {vw.SPILL_MIB} MiB; MOE_CACHE_LEARN_ROOM=0 turns the learning off)", err=True)
+                + f" (rules of ours: {vw.SPILL_MIB} MiB; NJAE_LEARN_ROOM=0 turns the learning off)", err=True)
             if dense_ffn:
                 rr.dense_learn(cache_dir, dev, cfg, real_room["dense_k"], short, dense_ffn)
             else:
@@ -136,7 +136,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
         import real_room as rr
     except Exception as e:
         if only:
-            say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch could not be loaded: {type(e).__name__}: {e}){tail}", err=True)
+            say(f"njae: GPU overhead: not learned for this load (the GPU room watch could not be loaded: {type(e).__name__}: {e}){tail}", err=True)
         return None
     if not real_room.get("device"):
         if only:
@@ -144,7 +144,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
                 off = not rr.enabled()
             except Exception:
                 off = False
-            say_once("gap_nowatch", "moe-cache: GPU overhead: not learned for this load (no GPU room watch on this start: "
+            say_once("gap_nowatch", "njae: GPU overhead: not learned for this load (no GPU room watch on this start: "
                      + ("MOE_CACHE_LEARN_ROOM=0" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
         return None
     dev, done = real_room["device"], []
@@ -153,13 +153,13 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
             return
         done.append(1)                    # the first reading after the load: the overhead (first, critic F4a), then the buffers and counters as this plan's measurement
         if only:
-            say(f"moe-cache: GPU room watch: first reading after ready: llama-server's own dedicated GPU memory {ded:.0f} MiB, shared {sha or 0:.0f} MiB", err=True)
+            say(f"njae: GPU room watch: first reading after ready: llama-server's own dedicated GPU memory {ded:.0f} MiB, shared {sha or 0:.0f} MiB", err=True)
         if rec is not None and ded is not None:
             try:
                 learn_ready_gap(rec, dedicated_mib=ded)       # LAUNCHER-1690: Windows has no free-memory reading; llama-server's own counter instead
             except Exception as e:
                 if only:
-                    say(f"moe-cache: GPU overhead: not learned for this load ({type(e).__name__}: {e}){tail}", err=True)
+                    say(f"njae: GPU overhead: not learned for this load ({type(e).__name__}: {e}){tail}", err=True)
         b = None
         try:
             b = rr.parse_load_buffers(seen.get("buf", []))
@@ -178,10 +178,10 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
                                      **({"pinned": lambda: pinned_now(seen), "luid": real_room.get("luid")} if watch is None else {}))
         except Exception as e:
             if only and not done:
-                say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
+                say(f"njae: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
                 done.append(1)
         if only and not done:
-            say("moe-cache: GPU overhead: not learned for this load (the GPU room watch ended before its first reading: the server ended or never became ready, "
+            say("njae: GPU overhead: not learned for this load (the GPU room watch ended before its first reading: the server ended or never became ready, "
                 f"or the GPU's per-process counter could not be read){tail}", err=True)
     if thread:
         threading.Thread(target=run, daemon=True).start()
@@ -208,13 +208,13 @@ def learn_ready_gap(rec, dedicated_mib=None):
             return None                        # the plugin's plan uses plain llama-server's figure (no line: nothing is wrong)
         if not last:
             if dedicated_mib is not None:      # LAUNCHER-1690 rule 8 (PC 4b 12-25: nothing learned, nothing said): the Windows reading came, the load's buffers did not
-                say(f"moe-cache: GPU overhead: not learned from this load (llama-server's own dedicated GPU memory read {dedicated_mib:.0f} MiB, but this load's buffer sizes "
+                say(f"njae: GPU overhead: not learned from this load (llama-server's own dedicated GPU memory read {dedicated_mib:.0f} MiB, but this load's buffer sizes "
                     "were not parsed by then); the next start plans with what was learned before", err=True)
             return None
         if c.get("mmproj"):
             return None                        # critic 818d126c M1: a projector's memory would read as overhead (the exit-table path skips it too; no line: nothing is wrong)
         if not last.get("model_mib"):
-            say("moe-cache: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
+            say("njae: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
             return None
         used = sum(float(last.get(k) or 0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
         if dedicated_mib is not None:
@@ -232,24 +232,24 @@ def learn_ready_gap(rec, dedicated_mib=None):
             how = f"free memory before the load {before:.0f} MiB minus after {after if after is None else round(after)} MiB minus its buffers {used:.0f} MiB"
             why = None if gap is not None else lr.ready_gap_why(last, before, after)
         if gap is None:
-            say(f"moe-cache: GPU overhead: not learned from this load ({why}); the next start plans with what was learned before", err=True)
+            say(f"njae: GPU overhead: not learned from this load ({why}); the next start plans with what was learned before", err=True)
             return None
         use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], "stock", c.get("free_source"), gap)
         c["ready_gap_saved"] = True
         if use is None:
-            say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time, but it could not be stored (the next start plans with what was learned before)", err=True)
+            say(f"njae: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time, but it could not be stored (the next start plans with what was learned before)", err=True)
             return gap
-        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time ({how}); "
+        say(f"njae: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time ({how}); "
             f"the next start plans with {round(use)} MiB (the largest of the last loads, one figure far above the rest left out)", err=True)
         return gap
     except Exception as e:
-        say(f"moe-cache: GPU overhead: not learned from this load ({type(e).__name__}: {e})", err=True)          # critic O6, rule 8: never silent
+        say(f"njae: GPU overhead: not learned from this load ({type(e).__name__}: {e})", err=True)          # critic O6, rule 8: never silent
         return None
 
 
 def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=True):
     """A function cmd -> Recorder that stores what one load of llama-server measured (planner/load_record.py), keyed by this machine's GPU and driver, the llama.cpp
-    build and the model; None when the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given, the GPU or build is unknown, or the plan places no experts. Used for the
+    build and the model; None when the record is off (NJAE_LOAD_RECORD=0), --vram was given, the GPU or build is unknown, or the plan places no experts. Used for the
     real start and for the auto-tune's probe loads (follow-up 2: a probe is a load like any other)."""
     if not load_record_on() or getattr(a, "vram_user", a.vram) or arg_after(plan_cmd, "--n-cpu-moe", "-ncmoe") is None:
         return None
@@ -317,7 +317,7 @@ def offload_readback_line(gpu_layers, total_layers, ngl_planned, n_cpu_moe=None)
     the number of layers on the GPU is what the server printed at load. Returns the line, or None."""
     if gpu_layers is None or not total_layers:
         return None
-    return (f"moe-cache: placement that ran (read from the server log): {gpu_layers} of {total_layers} layers on the GPU, {total_layers - gpu_layers} on the CPU"
+    return (f"njae: placement that ran (read from the server log): {gpu_layers} of {total_layers} layers on the GPU, {total_layers - gpu_layers} on the CPU"
             + (f"; the plan asked for -ngl {ngl_planned}" if ngl_planned else "; the plan sets no -ngl (llama.cpp's --fit places the layers by the GPU memory free at that moment)")
             # LAUNCHER-1675 (n1224engpick): "41 of 41 on the GPU, 0 on the CPU" with --n-cpu-moe 4 read as if no experts ran on the CPU; llama.cpp counts whole layers
             + (f"; the experts of {n_cpu_moe} of them stay on the CPU (--n-cpu-moe {n_cpu_moe}; llama.cpp's count is whole layers)" if n_cpu_moe and int(n_cpu_moe) > 0 else ""))
@@ -334,7 +334,7 @@ def placement_readback_line(held_mib, per_layer_mib, n_layers, planned_ncmoe):
         return None
     k = held_mib / per_layer_mib
     differs = planned_ncmoe is None or abs(k - float(planned_ncmoe)) >= 1.0
-    return (f"moe-cache: placement that ran (read from the server's memory projection at load): the plugin holds {held_mib:.0f} MiB of expert weights in host memory = about {k:.1f} of "
+    return (f"njae: placement that ran (read from the server's memory projection at load): the plugin holds {held_mib:.0f} MiB of expert weights in host memory = about {k:.1f} of "
             f"{n_layers} expert layers on the CPU side" + (f"; the plan said --n-cpu-moe {planned_ncmoe}" + (" (differs: the plugin's own placement decides, the plan's number is a placeholder here)" if differs else "")
                                                          if planned_ncmoe is not None else ""))
 
@@ -359,7 +359,7 @@ def dense_placement_line(buf_lines, who="llama.cpp's --fit"):
     gm, cm = b["gpu"].get("model"), b["cpu"].get("model")
     off = b.get("offloaded")
     layers = f"{off[0]} of {off[1]} layers on the GPU, " if off else ""
-    return (f"moe-cache: {who} placed this dense model: {layers}weights in GPU memory {mib(gm)} and in system RAM {mib(cm)} "
+    return (f"njae: {who} placed this dense model: {layers}weights in GPU memory {mib(gm)} and in system RAM {mib(cm)} "
             f"(the token embedding stays in RAM by design; more than that in RAM means part of the model runs on the CPU and decodes slower); "
             f"KV cache {mib(b['gpu'].get('kv'), b['cpu'].get('kv'))}, compute buffers on the GPU {mib(b['gpu'].get('compute'))}")
 
@@ -465,7 +465,7 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
         import vram_watch as vw
         import stall_watch as sw
     except Exception as e:
-        say(f"moe-cache: GPU spill watch and stall heartbeat: not started ({type(e).__name__}: {e})", err=True)
+        say(f"njae: GPU spill watch and stall heartbeat: not started ({type(e).__name__}: {e})", err=True)
         return None
     alive = lambda: p.poll() is None
     sayw = lambda m: say(m, err=True)
@@ -516,7 +516,7 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
             else:
                 sayw(sw.start_line(False))
     except Exception as e:
-        say(f"moe-cache: GPU spill watch / stall heartbeat: stopped at start ({type(e).__name__}: {e})", err=True)
+        say(f"njae: GPU spill watch / stall heartbeat: stopped at start ({type(e).__name__}: {e})", err=True)
     return True
 
 
@@ -548,7 +548,7 @@ def watches_end(seen):
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None, probe=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
-    'moe-cache:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
+    'njae:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
     cmd, release_awake, awake_note = keep_awake(cmd, allow_sleep)
     if awake_note:
         say(awake_note)
@@ -640,13 +640,13 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             Only decides: the main loop sends (item 1) and says nothing else to the server."""
             st = systemd_stopping(sysd_group)
             if st is True:
-                note("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on")
+                note("njae: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on")
             elif st is False:
                 term["at"] = time.monotonic()
-                note("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server")
+                note("njae: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server")
             else:
                 term["at"] = time.monotonic() + SYSD_GRACE_S
-                note(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on")
+                note(f"njae: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on")
         threading.Thread(target=decide, daemon=True).start()
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
@@ -659,7 +659,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             if term["asked"]:
                 return
             term["asked"] = True
-            note("moe-cache: stop asked (control page or on-demand listener): the usage profile is saved, then llama-server is stopped")
+            note("njae: stop asked (control page or on-demand listener): the usage profile is saved, then llama-server is stopped")
             if env.get("MOE_CACHE_PROFILE") and p.poll() is None:
                 win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
             term["at"] = time.monotonic()
@@ -684,7 +684,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         try:
             _kill_with_parent_windows(p, mem_limit)
         except Exception as e:
-            say(f"moe-cache: warning: could not tie llama-server to the launcher ({e})", err=True)
+            say(f"njae: warning: could not tie llama-server to the launcher ({e})", err=True)
     if WINDOWS and env.get("MOE_CACHE_PROFILE"):
         def save_now_and_then():      # closing the console window kills llama-server: keep at most 10 minutes of learning unsaved
             while p.poll() is None:
@@ -697,7 +697,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     try:
         seen["guard"] = start_commit_guard(p, env, loading=lambda: not seen["ready"])       # LAUNCHER-991
     except Exception as e:
-        say(f"moe-cache: warning: the memory guard did not start ({e})", err=True)
+        say(f"njae: warning: the memory guard did not start ({e})", err=True)
     try:
         start_ram_note(p, env)       # LAUNCHER-1145: read-only note when this server squeezes the RAM
     except Exception:
@@ -760,11 +760,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         if _pc and _real and not seen.get("compute_said"):
                             seen["compute_said"] = True          # LAUNCHER-1592 B' (R22): a plan sized from another build's load says how it compared with the real one
                             _d = _pc[0] - float(_real)
-                            say(f"moe-cache: compute buffer: planned at the first sizing {_pc[0]:.0f} MiB ({_pc[1]}), this load's real figure {float(_real):.0f} MiB ({_d:+.0f} MiB)"
+                            say(f"njae: compute buffer: planned at the first sizing {_pc[0]:.0f} MiB ({_pc[1]}), this load's real figure {float(_real):.0f} MiB ({_d:+.0f} MiB)"
                                 + ("" if _d >= -0.01 * float(_real) else ": the plan was LOW, the card may be over-filled; the next start of this build plans with its own figure"), err=True)
                         if rec.note and not getattr(rec, "note_said", False):     # LAUNCHER-1480 (R22): a load whose buffer sizes were not stored as planned says so, once
                             rec.note_said = True
-                            say(f"moe-cache: load record: {rec.note}", err=True)
+                            say(f"njae: load record: {rec.note}", err=True)
                 except Exception:
                     pass
             try:                                # LAUNCHER-1716: llama.cpp's pinned host buffers, said once at ready (chainkit's spill tool subtracts them, TOOLS-1721)
@@ -783,7 +783,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 seen["place_said"] = True
                 who = DENSE_PLACEMENT_WATCH[0] if isinstance(DENSE_PLACEMENT_WATCH[0], str) else "llama.cpp's --fit"          # LAUNCHER-1916: whose placement it was
                 pl = dense_placement_line(seen.get("buf", []), who)
-                say(pl or (f"moe-cache: {who} chose the layer split, but llama-server printed no buffer sizes (verbosity set by you, or an older build): "
+                say(pl or (f"njae: {who} chose the layer split, but llama-server printed no buffer sizes (verbosity set by you, or an older build): "
                            "the split is not shown"), err=True)
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
             if out is not None and not (hide_extra and not shown.show(line.decode(errors="replace"))):
@@ -809,7 +809,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                             saved = rec.served_oom()
                         except Exception:
                             saved = False
-                    say(("moe-cache: MTP ran out of GPU memory while serving" if _is_mtp else f"moe-cache: the GPU ran out of memory while serving, with a draft model (-hfd {_unk}) that was not checked for an MTP head (not found in the launcher's HF cache)")
+                    say(("njae: MTP ran out of GPU memory while serving" if _is_mtp else f"njae: the GPU ran out of memory while serving, with a draft model (-hfd {_unk}) that was not checked for an MTP head (not found in the launcher's HF cache)")
                         + ": this request failed and later ones may too. " + mtp_off_advice(cmd, env, launcher_added=bool(mtp_added))
                         + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
@@ -855,16 +855,16 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         return
                     time.sleep(1)
                     if seen["disabled"]:
-                        say(f"moe-cache: WARNING: the plugin loaded but disabled itself ({seen['disabled']}): llama-server runs stock", err=True)
+                        say(f"njae: WARNING: the plugin loaded but disabled itself ({seen['disabled']}): llama-server runs stock", err=True)
                     elif not seen["plugin"]:
-                        say("moe-cache: WARNING: the plugin did not load: llama-server is running stock llama.cpp. Likely causes: the plugin library "
-                            "does not match this llama-server's ggml version (API 2 vs 3), a wrong MOE_CACHE_LIB path, or (preload method) a llama-server "
-                            "without shared ggml libraries. Run: moe_cache.py check MODEL --llama-server ...", err=True)
+                        say("njae: WARNING: the plugin did not load: llama-server is running stock llama.cpp. Likely causes: the plugin library "
+                            "does not match this llama-server's ggml version (API 2 vs 3), a wrong NJAE_LIB path, or (preload method) a llama-server "
+                            "without shared ggml libraries. Run: njae check MODEL --llama-server ...", err=True)
                     return
                 time.sleep(1)
         threading.Thread(target=check, daemon=True).start()
     if sysd_group:
-        say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
+        say("njae: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
             "pass systemd's stop on (other SIGTERMs still are). Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     saved = False
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came

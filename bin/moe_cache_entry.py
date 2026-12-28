@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bytecode-cached entry point for moe-cache CLI wrappers.
+"""Bytecode-cached entry point for njae CLI wrappers.
 
 Running bin/moe_cache.py directly as __main__ skips __pycache__/.pyc and forces
 Python to re-parse all 13k+ lines on every invocation. Importing moe_cache from

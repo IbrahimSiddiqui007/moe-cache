@@ -18,7 +18,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$1"; N="${2:-100}"
 [ -n "$MODEL" ] || { echo "usage: A=... B=... [COMMON=...] [EFFECT=regex] mode_ident.sh MODEL.gguf [N_TOKENS]" >&2; exit 2; }
 LS="${LLAMA_SERVER:-llama-server}"; PORT=${PORT:-8097}
-. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
+. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${NJAE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMP"' EXIT
 for arm in A B; do
   ENVS="${!arm}"; EFF="EFFECT_$arm"; EFF="${!EFF:-$EFFECT}"
@@ -32,7 +32,7 @@ for arm in A B; do
   python3 "$HERE/tests/ident.py" "$TMP/$arm.json" $PORT $N
   kill -INT $SPID; wait $SPID 2>/dev/null || true
   [ -n "$OUT" ] && mkdir -p "$OUT" && cp "$TMP/$arm.log" "$TMP/$arm.json" "$OUT/"
-  echo "arm $arm (${ENVS:-no extra env}): $(grep -o 'moe-cache: graphs=.*' "$TMP/$arm.log" | tail -1)"
+  echo "arm $arm (${ENVS:-no extra env}): $(grep -o 'njae: graphs=.*' "$TMP/$arm.log" | tail -1)"
   if [ -n "$EFF" ] && ! grep -Eq "$EFF" "$TMP/$arm.log"; then echo "NO EFFECT: arm $arm's log has no line matching '$EFF': the check would prove nothing"; exit 2; fi
 done
 if cmp -s "$TMP/A.json" "$TMP/B.json"; then echo "IDENTICAL: B == A"; else echo "DIFFERENT: B != A"; exit 1; fi

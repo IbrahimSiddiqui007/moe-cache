@@ -471,7 +471,7 @@ def _url_port(url):
 
 
 class OwnsPort:
-    """While this launcher runs llama-server on `port`, a record in the cache folder says so (its own pid): launcher_owns() is how another moe-cache command
+    """While this launcher runs llama-server on `port`, a record in the cache folder says so (its own pid): launcher_owns() is how another njae command
     (connect, project save / restore, the launch ready check) knows a loopback port is the launcher's own server and may be sent the stored API key (SERVER-692)."""
     def __init__(self, port):
         self.path = os.path.join(SERVER_DIR, f"{int(port)}.pid") if port else None
@@ -496,7 +496,7 @@ class OwnsPort:
 
 
 def launcher_owns(url):
-    """Is `url` a loopback port that a moe-cache launcher of this user is running llama-server on right now (its record names a live pid), or this
+    """Is `url` a loopback port that a njae launcher of this user is running llama-server on right now (its record names a live pid), or this
     user's on-demand listener (its pid file)? Only then is the stored API key ours to send there."""
     if not loopback_url(url):
         return False
@@ -686,14 +686,14 @@ def _kill_with_parent_windows(p, mem_limit=None):
         _JOB = job
         _JOBS.append((job, p))
     else:
-        say("moe-cache: warning: could not tie llama-server to the launcher (closing this window may leave it running)", err=True)
+        say("njae: warning: could not tie llama-server to the launcher (closing this window may leave it running)", err=True)
         return None
     if mem_limit:
         back = EXT()
         if k32.QueryInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(back), ctypes.sizeof(back), None) and back.Basic.LimitFlags & 0x200:
-            say(f"moe-cache: Windows job memory limit {back.JobMemoryLimit / 1e9:.1f} GB on llama-server (--ram; the model's file cache is not counted)", err=True)
+            say(f"njae: Windows job memory limit {back.JobMemoryLimit / 1e9:.1f} GB on llama-server (--ram; the model's file cache is not counted)", err=True)
             return back.JobMemoryLimit
-        say("moe-cache: warning: the Windows job memory limit could not be set; the cache still sizes itself to --ram", err=True)
+        say("njae: warning: the Windows job memory limit could not be set; the cache still sizes itself to --ram", err=True)
     return None
 
 

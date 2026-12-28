@@ -45,10 +45,10 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
     }
     if (wait == 0) {
         c->gpu_failed = true;
-        fprintf(stderr, "moe-cache: the GPU block threw %d times: GPU blocks stay off for the rest of this run\n", c->gpu_throw_fails);
+        fprintf(stderr, "njae: the GPU block threw %d times: GPU blocks stay off for the rest of this run\n", c->gpu_throw_fails);
     } else {
         c->gpu_retry_at = s.graphs.load() + wait;
-        fprintf(stderr, "moe-cache: GPU block throw %d: blocks stay on the CPU for %llu graphs, then the GPU is tried again\n", c->gpu_throw_fails, wait);
+        fprintf(stderr, "njae: GPU block throw %d: blocks stay on the CPU for %llu graphs, then the GPU is tried again\n", c->gpu_throw_fails, wait);
     }
     c->hybrid_failed = true;
     for (auto & h : c->held) {          // PLUGIN-1404: the keeper marks an upload filled before the copy runs; after a throw it may be half done
@@ -384,12 +384,12 @@ static bool tok_slices_run(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph *
     static std::atomic<int> said{0};
     if (said++ == 0) {
         if (c->tok_slice_parts > 1) {      // LAUNCHER-1817: neither slices with whole weights nor an expert split alone fit
-            fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs in %zu token slices of %lld tokens, "
-                            "each split into about %zu expert parts, instead of on the CPU or in more expert parts (MOE_CACHE_TOKEN_SLICE=0 turns this off; shown once)\n",
+            fprintf(stderr, "njae: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs in %zu token slices of %lld tokens, "
+                            "each split into about %zu expert parts, instead of on the CPU or in more expert parts (NJAE_TOKEN_SLICE=0 turns this off; shown once)\n",
                     c->tok_slice_need, c->tok_slice_free, n_run, (long long) len, c->tok_slice_parts);
         } else {
-            fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs whole in %zu token slices of %lld tokens "
-                            "instead of splitting its experts (MOE_CACHE_TOKEN_SLICE=0 turns this off; shown once)\n", c->tok_slice_need, c->tok_slice_free, n_run, (long long) len);
+            fprintf(stderr, "njae: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs whole in %zu token slices of %lld tokens "
+                            "instead of splitting its experts (NJAE_TOKEN_SLICE=0 turns this off; shown once)\n", c->tok_slice_need, c->tok_slice_free, n_run, (long long) len);
         }
     }
     return true;
@@ -424,7 +424,7 @@ static void tok_slice_say(moe_cache_backend_ctx * c, bool ok, bool asked, int en
         seg.clear();
         const char * w = c->seg_why ? c->seg_why : "no reason recorded";
         if (said.insert(std::string("ran:") + w).second) {
-            fprintf(stderr, "moe-cache: a long-prompt block's token slices did not all run on the GPU (%s): the CPU computes the whole block (shown once per reason)\n", w);
+            fprintf(stderr, "njae: a long-prompt block's token slices did not all run on the GPU (%s): the CPU computes the whole block (shown once per reason)\n", w);
         }
         return;
     }
@@ -438,13 +438,13 @@ static void tok_slice_say(moe_cache_backend_ctx * c, bool ok, bool asked, int en
         no_slice = c->in_tok_slice ? "the block is itself a token slice" : "the slice check gave no reason";
     }
     if (no_slice && said.insert(no_slice).second) {
-        fprintf(stderr, "moe-cache: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d%s; shown once per reason)\n",
+        fprintf(stderr, "njae: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d%s; shown once per reason)\n",
                 no_slice, first, last, tok_why_detail);
     }
 }
 
 bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
-    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static const int catch_mode = mcguard::catch_mode(njae_getenv("MOE_CACHE_GPU_CATCH"));
     static bool injected = false;
     static const bool tok_env = mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true);     // PREFILL-1786
     return mcguard::guarded(catch_mode, injected, [&] {
@@ -452,7 +452,7 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
         const char * no_slice = nullptr;
         const int end = tok_env && !c->in_tok_slice ? tok_slice_end(cg, first, last, n_tok, no_slice) : -1;
         if (!tok_env) {
-            no_slice = "MOE_CACHE_TOKEN_SLICE=0 turns token slices off";      // E4 gate 12-28: this said "the slice check gave no reason"
+            no_slice = "NJAE_TOKEN_SLICE=0 turns token slices off";      // E4 gate 12-28: this said "the slice check gave no reason"
         }
         tok_slice_reset(c, end >= 0);
         bool ok = gpu_segment(c, s, cg, first, last, seg);
@@ -469,7 +469,7 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
         shared_gpu_account(c, s);       // CACHE-149: no-op unless the GPU shares system RAM
         return ok;
     }, [&](const char * what) {
-        fprintf(stderr, "moe-cache: the GPU block threw (%s): this block runs on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        fprintf(stderr, "njae: the GPU block threw (%s): this block runs on the CPU (NJAE_GPU_CATCH=0 turns this guard off)\n", what);
         gpu_failed_cleanup(c, s);
         seg.clear();
         c->seg_why = "the GPU block threw an error";
@@ -480,11 +480,11 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
 // miss rows, the copy-back writes the hit rows), and a group that returns false is computed again completely by the executor / stock path, so a throw
 // at any point leaves nothing the CPU path does not overwrite. MOE_CACHE_GPU_CATCH=2 injects one fault here too (its own once-flag).
 bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out) {
-    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static const int catch_mode = mcguard::catch_mode(njae_getenv("MOE_CACHE_GPU_CATCH"));
     static bool injected = false;
     int last = last_out;
     const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last); }, [&](const char * what) {
-        fprintf(stderr, "moe-cache: the hybrid GPU block threw (%s): this and later groups run on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        fprintf(stderr, "njae: the hybrid GPU block threw (%s): this and later groups run on the CPU (NJAE_GPU_CATCH=0 turns this guard off)\n", what);
         gpu_failed_cleanup(c, s);
     });
     if (ok) {
@@ -496,11 +496,11 @@ bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * 
 // PLUGIN-1430 (audit 14): hybrid_init / hybrid_reload allocate the GPU bank (a Vulkan allocation throws on a full card) and were called outside every guard: the
 // throw left be_compute and ended the server. Now a throw turns the hybrid bank off for the run (the executor / stock path computes the group) and says so once.
 bool hybrid_init_guarded(moe_cache_backend_ctx * c, state_t & s) {
-    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static const int catch_mode = mcguard::catch_mode(njae_getenv("MOE_CACHE_GPU_CATCH"));
     static bool injected = false;
     bool ok = false;
     mcguard::guarded(catch_mode, injected, [&] { ok = hybrid_init(c, s); return ok; }, [&](const char * what) {
-        fprintf(stderr, "moe-cache: the hybrid bank allocation threw (%s): the bank is not used any more, this run goes on without it (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        fprintf(stderr, "njae: the hybrid bank allocation threw (%s): the bank is not used any more, this run goes on without it (NJAE_GPU_CATCH=0 turns this guard off)\n", what);
         hybrid_unwind(c);                 // critic f4fdfd51: whatever the throw left half built (bank buffer, persistent graphs, tensor pointers) is released
         ok = false;
     });
@@ -549,7 +549,7 @@ void cpu_path_check(state_t & s, ggml_cgraph * cg) {
         if (missing) {
             static std::atomic<int> said{0};
             if (said++ == 0) {
-                fprintf(stderr, "moe-cache: internal: %d expert(s) of %s (%lld tokens) were not in RAM when llama.cpp was about to read them; loaded again "
+                fprintf(stderr, "njae: internal: %d expert(s) of %s (%lld tokens) were not in RAM when llama.cpp was about to read them; loaded again "
                         "(output stays correct; please report this line)\n", missing, nd->src[0]->name, (long long) ids->ne[1]);
             }
             s.cpu_check_reloads++;
@@ -594,7 +594,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 #else
         // no sysfs: the launcher passes the efficiency cores as a mask (Windows: GetLogicalProcessorInformationEx, lowest efficiency class)
         if (s.exec_ecores > 0) {
-            if (const char * m = getenv("MOE_CACHE_ECORE_MASK"); m && !mcenv::is_off(m)) {     // TRAPS-D: "off" was read as hex digits
+            if (const char * m = njae_getenv("MOE_CACHE_ECORE_MASK"); m && !mcenv::is_off(m)) {     // TRAPS-D: "off" was read as hex digits
                 for (int cpu : mask_cpus(m)) {
                     if (extra >= s.exec_ecores) {
                         break;
@@ -622,29 +622,29 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         std::vector<int> wa_cpus;
         if (mcenv::env_flag("MOE_CACHE_CCD_WA", false)) {
             // critic 011df4a1 F4: the real reason first; the split is only planned where the CCD split below can follow it
-            const char * cpu_pin = getenv("MOE_CACHE_CPU_PIN");
+            const char * cpu_pin = njae_getenv("MOE_CACHE_CPU_PIN");
             const char * no = g_pin_off || mcenv::is_off(cpu_pin) ? "MOE_CACHE_CPU_PIN=off"
-                            : g_pin_env ? "MOE_CACHE_CPU_MASK is set (the threads keep that mask)"
+                            : g_pin_env ? "NJAE_CPU_MASK is set (the threads keep that mask)"
                             : !pins.empty() ? "the threads already have a CPU mask (the performance-core pin)"
                             : extra > 0 ? "efficiency-core workers are in use"
-                            : s.exec_ccd == mcccd::SPLIT_OFF ? "the CCD split is off (MOE_CACHE_CCD_SPLIT=0)"
+                            : s.exec_ccd == mcccd::SPLIT_OFF ? "the CCD split is off (NJAE_CCD_SPLIT=0)"
                             : server_cpus.empty() ? "llama.cpp has no -C / -Cr mask for the attention threads" : nullptr;
             const mcccd::topo_t all = no ? mcccd::topo_t() : mcccd::read_topology();
             const mcccd::topo_t rest = server_cpus.empty() ? mcccd::topo_t() : mcccd::outside(all, server_cpus);
             for (const auto & g : rest) { for (const auto & c : g.cores) { wa_cpus.insert(wa_cpus.end(), c.begin(), c.end()); } }
             std::sort(wa_cpus.begin(), wa_cpus.end());
             if (wa_cpus.empty()) {
-                fprintf(stderr, "moe-cache: weight / attention CCD split (MOE_CACHE_CCD_WA=1) not used: %s; the executor threads keep their placement\n",
+                fprintf(stderr, "njae: weight / attention CCD split (NJAE_CCD_WA=1) not used: %s; the executor threads keep their placement\n",
                         no ? no : "every L3 group has a CPU of llama.cpp's -C / -Cr mask");
             } else {
-                fprintf(stderr, "moe-cache: weight / attention CCD split planned (MOE_CACHE_CCD_WA=1, opt-in, not measured): llama.cpp's threads on its -C / -Cr mask "
+                fprintf(stderr, "njae: weight / attention CCD split planned (NJAE_CCD_WA=1, opt-in, not measured): llama.cpp's threads on its -C / -Cr mask "
                                 "(%zu CPUs), the expert executor on the %zu L3 group(s) outside it (%zu CPUs); the CCD split line below says whether it is applied\n",
                         server_cpus.size(), rest.size(), wa_cpus.size());
                 server_cpus = wa_cpus;      // the executor's mask from here on: the plan is made inside these groups
             }
         }
         if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
-            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const char * off = njae_getenv("MOE_CACHE_CPU_PIN");
             // ENGINE-1873 (#9): the topology is read only when the split could use it (and the read never changes a thread's CPUs: mc_ccd.h allowed_masks)
             const bool skip = mcenv::is_off(off) || !pins.empty() || extra > 0;
             const mcccd::topo_t topo = skip ? mcccd::topo_t() : mcccd::read_topology();
@@ -653,19 +653,19 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             const std::string mask_words = !pins.empty() ? std::string("a CPU mask")
                                          : !server_cpus.empty() ? "llama.cpp's -C / -Cr mask (" + std::to_string(server_cpus.size()) + " CPUs)" : std::string("no CPU mask");
             const std::string chk = (skip ? std::string("L3 groups not read") : mcccd::describe_topo(topo)) + ", " + mask_words + ", " + std::to_string(extra) +
-                                    " efficiency-core worker(s)" + (mcenv::is_off(off) ? ", MOE_CACHE_CPU_PIN=off" : "");
+                                    " efficiency-core worker(s)" + (mcenv::is_off(off) ? ", NJAE_CPU_PIN=off" : "");
             if (why) {
                 mcccd::spread_over(server_cpus, cpus);
-                fprintf(stderr, "moe-cache: CCD split not used (check: %s): %s; the executor threads keep their placement%s\n", chk.c_str(), why,
+                fprintf(stderr, "njae: CCD split not used (check: %s): %s; the executor threads keep their placement%s\n", chk.c_str(), why,
                         server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
             } else {
                 s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
                 if (s.exec_l3hot) {      // ENGINE-1873 P3b: the L3 hot set (opt-in)
                     if (const char * no = mcl3hot::usable(s.exec_ccd, s.pool->ccd.n_groups())) {
-                        fprintf(stderr, "moe-cache: L3 hot set not used: %s\n", no);
+                        fprintf(stderr, "njae: L3 hot set not used: %s\n", no);
                     } else {
                         bool bad = false;
-                        const double frac = mcccd::budget_frac(getenv("MOE_CACHE_L3_BUDGET_FRAC"), &bad);
+                        const double frac = mcccd::budget_frac(njae_getenv("MOE_CACHE_L3_BUDGET_FRAC"), &bad);
                         s.pool->l3budget = mcccd::make_budget(mcccd::restrict(topo, server_cpus), s.pool->ccd.threads, frac);
                         int ne = 0;
                         for (const auto & tp : s.tensors) { ne = std::max(ne, (int) tp->n_expert); }
@@ -682,39 +682,39 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                             const bool x86 = false, amd = false;
 #endif
                             s.pool->l3_pf = !x86 ? 0 : want_nta && amd ? 2 : want_pf ? 1 : 0;
-                            fprintf(stderr, "moe-cache: L3 prefetch %s\n",
-                                    s.pool->l3_pf == 2 ? "on (MOE_CACHE_L3_NTA=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead, non-temporal; hot rows not prefetched"
-                                    : s.pool->l3_pf == 1 ? (want_nta ? "on in its T0 form (MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only; MOE_CACHE_L3_PF=1 is set): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched"
-                                                                     : "on (MOE_CACHE_L3_PF=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched")
-                                    : !x86 ? "not used: MOE_CACHE_L3_PF / MOE_CACHE_L3_NTA are for x86 CPUs only"
-                                    : "not used: MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known); MOE_CACHE_L3_PF=1 is the T0 form");
+                            fprintf(stderr, "njae: L3 prefetch %s\n",
+                                    s.pool->l3_pf == 2 ? "on (NJAE_L3_NTA=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead, non-temporal; hot rows not prefetched"
+                                    : s.pool->l3_pf == 1 ? (want_nta ? "on in its T0 form (NJAE_L3_NTA=1 is for AMD x86 CPUs only; NJAE_L3_PF=1 is set): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched"
+                                                                     : "on (NJAE_L3_PF=1, opt-in, not measured in decode): rows of experts outside the hot set prefetched 4 rows ahead; hot rows not prefetched")
+                                    : !x86 ? "not used: NJAE_L3_PF / NJAE_L3_NTA are for x86 CPUs only"
+                                    : "not used: NJAE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known); NJAE_L3_PF=1 is the T0 form");
                         }
-                        fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
-                                        "each, %s%s; %s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
-                                s.pool->l3_nosteal ? "other groups take a hot expert's rows only when its group is far behind (MOE_CACHE_L3_NOSTEAL=0: always)"
-                                                   : "MOE_CACHE_L3_NOSTEAL=0: any group takes hot rows",
-                                bad ? " (MOE_CACHE_L3_BUDGET_FRAC not a number: 0.80 used)" : "");
+                        fprintf(stderr, "njae: L3 hot set on (NJAE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
+                                        "each, %s%s; %s; NJAE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
+                                s.pool->l3_nosteal ? "other groups take a hot expert's rows only when its group is far behind (NJAE_L3_NOSTEAL=0: always)"
+                                                   : "NJAE_L3_NOSTEAL=0: any group takes hot rows",
+                                bad ? " (NJAE_L3_BUDGET_FRAC not a number: 0.80 used)" : "");
                     }
                 }
-                fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
+                fprintf(stderr, "njae: CCD split on (%s; NJAE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
                                 "This also pins the executor threads inside the L3 groups%s: %s\n",
                         s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk.c_str(),
                         server_cpus.empty() ? "" : " and inside llama.cpp's -C / -Cr mask", mcccd::describe(s.pool->ccd).c_str());
             }
         } else {
             mcccd::spread_over(server_cpus, cpus);
-            fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement%s\n",
+            fprintf(stderr, "njae: CCD split off (NJAE_CCD_SPLIT=0): the executor threads keep their placement%s\n",
                     server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
         }
         if (mcenv::env_flag("MOE_CACHE_L3_CAT", false)) {      // ENGINE-1873 P8: opt-in, Linux resctrl, needs root
             static std::atomic<int> cat_n{0};
             bool bad = false;
-            const double frac = mcresctrl::cat_frac(getenv("MOE_CACHE_L3_CAT_FRAC"), &bad);
+            const double frac = mcresctrl::cat_frac(njae_getenv("MOE_CACHE_L3_CAT_FRAC"), &bad);
             const std::string l = s.pool->cat.setup("/sys/fs/resctrl", frac, cat_n++);
-            fprintf(stderr, "moe-cache: L3 way split %s%s\n", l.c_str(), bad ? " (MOE_CACHE_L3_CAT_FRAC not a number: 0.80 used)" : "");
+            fprintf(stderr, "njae: L3 way split %s%s\n", l.c_str(), bad ? " (NJAE_L3_CAT_FRAC not a number: 0.80 used)" : "");
         }
         s.pool->start(cpus, (int) cpus.size());
-        fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
+        fprintf(stderr, "njae: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
     }
     mcccd::thread_mask_t ccd_caller;      // DECODE-923: the calling thread stays on its own core of group 0 during this graph; its old mask comes back at the end
     if (s.pool->ccd.n_groups()) {
@@ -784,7 +784,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         const float * x = (const float *) mine.data(), * y = (const float *) nd->data;
                         size_t k = 0;
                         while (k + 1 < nb / sizeof(float) && x[k] == y[k]) { k++; }
-                        fprintf(stderr, "moe-cache: executor mismatch %s: type %s, %lld tokens, %lld picks, first at float %zu: %.9g vs %.9g\n", nd->name,
+                        fprintf(stderr, "njae: executor mismatch %s: type %s, %lld tokens, %lld picks, first at float %zu: %.9g vs %.9g\n", nd->name,
                                 ggml_type_name(nd->src[0]->type), (long long) nd->ne[2], (long long) nd->src[2]->ne[0], k, x[k], y[k]);
                         // recompute that one value by hand with llama.cpp's kernel: which side is the odd one out, and for which expert
                         const ggml_tensor * w = nd->src[0], * a = nd->src[1], * idt = nd->src[2];
@@ -799,7 +799,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         int same_e = 0;
                         for (int64_t tt2 = 0; tt2 < idt->ne[1]; tt2++) for (int64_t s2 = 0; s2 < idt->ne[0]; s2++)
                             same_e += *(const int32_t *) ((const char *) idt->data + s2 * idt->nb[0] + tt2 * idt->nb[1]) == e;
-                        fprintf(stderr, "moe-cache:   row %lld, pick %lld, token %lld, expert %d (picked %d times in this batch); by hand %.9g -> %s; activation type %s, ne1 %lld\n",
+                        fprintf(stderr, "njae:   row %lld, pick %lld, token %lld, expert %d (picked %d times in this batch); by hand %.9g -> %s; activation type %s, ne1 %lld\n",
                                 (long long) r, (long long) slot, (long long) t, e, same_e, v, v == x[k] ? "matches the executor" : v == y[k] ? "matches stock" : "matches neither",
                                 ggml_type_name(a->type), (long long) a->ne[1]);
                         if (g_exec_last.nd == nd) {
@@ -810,7 +810,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                             float v2 = 0;
                             g_exec_last.dot((int) w->ne[0], &v2, 0, (const char *) w->data + (size_t) e * w->nb[2] + (size_t) r * w->nb[1], 0, ec, 0, 1);
                             const bool was_late = std::find(g_exec_last.late.begin(), g_exec_last.late.end(), e) != g_exec_last.late.end();
-                            fprintf(stderr, "moe-cache:   executor's column %s a fresh conversion%s; executor's kernel on it now %.9g -> %s; expert %d %s when the op "
+                            fprintf(stderr, "njae:   executor's column %s a fresh conversion%s; executor's kernel on it now %.9g -> %s; expert %d %s when the op "
                                     "started (%zu of the op's experts were)\n", same ? "equals" : "DIFFERS FROM", g_exec_last.dot == tt->vec_dot ? "" : " (other kernel)",
                                     v2, v2 == x[k] ? "matches the executor" : v2 == y[k] ? "matches stock" : "matches neither", e,
                                     was_late ? "was STILL LOADING" : "was complete", g_exec_last.late.size());
@@ -872,7 +872,7 @@ static void count_split_inputs(ggml_backend_t backend, ggml_cgraph * cg) noexcep
 std::atomic<uint64_t> g_ho_accepted{0}, g_ho_refused{0}, g_ho_gpu_touch{0};
 
 bool ho_debug_on() {
-    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
+    static const bool on = [] { const char * e = njae_getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
     return on;
 }
 
@@ -882,7 +882,7 @@ void ho_note_gpu(moe_cache_backend_ctx * c, const ggml_cgraph * cg, const char *
         return;
     }
     if (g_ho_gpu_touch.fetch_add(1) == 0 || ho_debug_on()) {
-        fprintf(stderr, "moe-cache: HO gated graph made a GPU call (%s): this must not happen\n", site);
+        fprintf(stderr, "njae: HO gated graph made a GPU call (%s): this must not happen\n", site);
     }
 }
 
@@ -916,7 +916,7 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
         // earlier accepted graph would flag this one's GPU calls: forget them all
         c->ho_ok_nodes.clear();
         if (g_ho_refused.fetch_add(1) == 0 || ho_debug_on()) {
-            fprintf(stderr, "moe-cache: HO split refused: %s\n", why);
+            fprintf(stderr, "njae: HO split refused: %s\n", why);
         }
         return false;
     }
@@ -926,7 +926,7 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
     c->ho_ok_nodes.insert((const void *) cg);
     const uint64_t n_ok = g_ho_accepted.fetch_add(1) + 1;
     if (ho_debug_on() && (n_ok & 4095) == 0) {
-        fprintf(stderr, "moe-cache: HO splits accepted %llu, refused %llu, GPU calls from accepted splits %llu\n", (unsigned long long) n_ok,
+        fprintf(stderr, "njae: HO splits accepted %llu, refused %llu, GPU calls from accepted splits %llu\n", (unsigned long long) n_ok,
                 (unsigned long long) g_ho_refused.load(), (unsigned long long) g_ho_gpu_touch.load());
     }
     return true;
@@ -1029,17 +1029,17 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             static int said_n[2] = { -1, -1 };
             if (said_n[batch] != c->n_threads) {
                 said_n[batch] = c->n_threads;
-                fprintf(stderr, "moe-cache: %s expert threads (%d)%s%s%s; MOE_CACHE_CPU_MASK / MOE_CACHE_POLL / MOE_CACHE_CPU_PIN=off override\n",
+                fprintf(stderr, "njae: %s expert threads (%d)%s%s%s; NJAE_CPU_MASK / NJAE_POLL / NJAE_CPU_PIN=off override\n",
                         batch ? "prompt-batch" : "compute", c->n_threads, how.empty() ? " not pinned" : (" " + how).c_str(),
                         cp.prio_set ? (", priority " + std::to_string(cp.prio) + " (--prio" + (batch ? "-batch)" : ")")).c_str() : "",
                         cp.poll_set ? (", poll " + std::to_string(cp.poll) + " (--poll" + (batch ? "-batch)" : ")")).c_str() : "");
                 if (same_count && (sa.cpu_batch.has_mask() || sa.cpu_batch.prio_set || sa.cpu_batch.poll_set || sa.cpu_batch.strict_set)) {
-                    fprintf(stderr, "moe-cache: -t and -tb are the same number, so the expert threads cannot tell prompt batches from decode: they follow the "
+                    fprintf(stderr, "njae: -t and -tb are the same number, so the expert threads cannot tell prompt batches from decode: they follow the "
                                     "decode settings (-C / --prio / --poll), not the -batch ones\n");
                 }
             }
         }
-        if (const char * v = getenv("MOE_CACHE_POLL")) {
+        if (const char * v = njae_getenv("MOE_CACHE_POLL")) {
             tpp.poll = (uint32_t) atoi(v);
         }
         c->tp = CPU().tp_new(&tpp);
@@ -1086,12 +1086,12 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         const bool small_hit = exec_graph && hb_small_graphs.fetch_add(1) + 1 >= 512;
         const bool all_hit = hb_all_graphs.fetch_add(1) + 1 >= 4096 && !hb_exec_seen.load();
         if ((small_hit || all_hit) && !hb_never_said.exchange(true)) {
-            const char * why = !hb_exec_seen.load() ? (!s.cache_on ? "the expert cache is off" : !s.exec_on ? "the executor is off (MOE_CACHE_EXEC)"
+            const char * why = !hb_exec_seen.load() ? (!s.cache_on ? "the expert cache is off" : !s.exec_on ? "the executor is off (NJAE_EXEC)"
                                                        : s.repack_tag ? "the expert weights are repacked, so the executor never takes them"
                                                        : s.gpu_min_tokens == 1 ? "the long-prompt GPU block takes every batch (MOE_CACHE_GPU_MIN_TOKENS 1)"
                                                        : "the executor takes none of these graphs (see the 'executor:' lines above)")
                                                     : "no executor graph reached the GPU bank";
-            fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why);
+            fprintf(stderr, "njae: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why);
         }
     }
     if (exec_graph && !s.exec_force && !(s.route_mode || s.fewer > 0) && !hybrid_asked) {
@@ -1137,13 +1137,13 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             ggml_tensor * ids = node->src[2];
             for (int k = 0; k < i; k++) {
                 if (ggml_graph_node(cg, k) == ids) {
-                    fprintf(stderr, "moe-cache: this model's graph computes the expert ids inside the same split as the experts; the plugin cannot place that shape and stops at the first graph of that shape (normally the warm-up graph; with --no-warmup, or a shape that first appears later, the request that holds it). Run this model with --stock (llama.cpp without the plugin) or report the model name\n");
+                    fprintf(stderr, "njae: this model's graph computes the expert ids inside the same split as the experts; the plugin cannot place that shape and stops at the first graph of that shape (normally the warm-up graph; with --no-warmup, or a shape that first appears later, the request that holds it). Run this model with --stock (llama.cpp without the plugin) or report the model name\n");
                     abort();
                 }
             }
             // test switch: picks 1..N-1 of every token repeat pick 0, as a GPU top-k fed NaN router scores does (CPU runners never produce it).
             // Stock and the executor (and MOE_CACHE_EXEC_CHECK) then see the same repeated ids; CI checks that nothing crashes or differs.
-            static const int test_dup = [] { const char * v = getenv("MOE_CACHE_TEST_DUP_IDS"); return v ? atoi(v) : 0; }();
+            static const int test_dup = [] { const char * v = njae_getenv("MOE_CACHE_TEST_DUP_IDS"); return v ? atoi(v) : 0; }();
             if (test_dup > 1 && ids->type == GGML_TYPE_I32) {
                 for (int64_t t = 0; t < ids->ne[1]; t++) {
                     const char * row = (const char *) ids->data + t * ids->nb[1];
@@ -1184,7 +1184,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                     if ((!in_range && e != -1) || (inj_bad && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
                         if (pre_bad_ids++ == 0) {
-                            fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s%s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
+                            fprintf(stderr, "njae: expert id %d out of range (0..%d) in %s%s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
                                     (int) e, (int) used.size() - 1, node->src[0]->name, in_range ? " (test switch: the id itself is valid)" : "");
                         }
                     }
@@ -1216,7 +1216,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     bad = fwrite(rec, sizeof(int16_t), 2, s.trace_f) != 2;
                 }
                 if (bad) {
-                    fprintf(stderr, "moe-cache: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
+                    fprintf(stderr, "njae: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
                     std::fclose(s.trace_f);
                     s.trace_f = nullptr;
                 }
@@ -1229,7 +1229,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     bad = fwrite(&e, sizeof(int16_t), 1, s.trace_f) != 1;
                 }
                 if (bad) {      // the trace is analysis data only: stop writing rather than leave a half-written record; the handle is closed here, so finish() finds none
-                    fprintf(stderr, "moe-cache: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
+                    fprintf(stderr, "njae: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
                     std::fclose(s.trace_f);     // close before clearing the pointer, or the handle would leak for the rest of the run
                     s.trace_f = nullptr;
                 }
@@ -1462,11 +1462,11 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
 static mcwatch::watchdog_t & graph_watch() {
     static mcwatch::watchdog_t * w = [] {
         auto * p = new mcwatch::watchdog_t;
-        const std::string sec = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_S"));
+        const std::string sec = mcenv::trimmed(njae_getenv("MOE_CACHE_GRAPH_WATCHDOG_S"));
         char * end = nullptr;
         const double v = sec.empty() ? 900.0 : strtod(sec.c_str(), &end);
         p->limit_ms = (sec.empty() || (end && *end == '\0' && v >= 0 && v <= 1e7)) ? (uint64_t) (v * 1000.0) : 900000;      // inf, nan and absurd values: the default (L2: the cast of inf is undefined)
-        p->exit_action = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_ACTION")) == "exit";
+        p->exit_action = mcenv::trimmed(njae_getenv("MOE_CACHE_GRAPH_WATCHDOG_ACTION")) == "exit";
         mcwatch::start_detached(p);
         return p;
     }();
@@ -1491,7 +1491,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     bool bad_everything = false;
     if (!s.read_fails.take(bad, bad_everything)) {
         if (bad_ids > 0) {
-            fprintf(stderr, "moe-cache: %d expert pick(s) outside the expert tensor: this graph is failed (llama.cpp answers the request with an error), the server keeps running\n", bad_ids);
+            fprintf(stderr, "njae: %d expert pick(s) outside the expert tensor: this graph is failed (llama.cpp answers the request with an error), the server keeps running\n", bad_ids);
             return GGML_STATUS_FAILED;
         }
         return st;
@@ -1508,7 +1508,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     for (auto & h : c->alt.held) {      // the other card's held uploads (card guard)
         h.filled = false;
     }
-    fprintf(stderr, "moe-cache: %zu read range(s) failed for good: this graph is failed (llama.cpp answers every request being processed with an error), the server keeps running; the experts are read again next time\n", bad.size());
+    fprintf(stderr, "njae: %zu read range(s) failed for good: this graph is failed (llama.cpp answers every request being processed with an error), the server keeps running; the experts are read again next time\n", bad.size());
     return GGML_STATUS_FAILED;
 }
 
@@ -1517,7 +1517,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
 // MOE_CACHE_ASYNC_IN=1 on, 0 off, unset: on for AMD GPUs on Vulkan only (PC microbench: 210 -> 137 us per layer; no gain on NVIDIA / Intel).
 bool async_in_on(ggml_backend_t src) {
     static const int mode = [] {
-        const char * e = getenv("MOE_CACHE_ASYNC_IN");
+        const char * e = njae_getenv("MOE_CACHE_ASYNC_IN");
         return (e && *e) ? (mcenv::flag_value(e, true) ? 1 : 0) : -1;     // unset or empty: by GPU
     }();
     if (mode >= 0) {

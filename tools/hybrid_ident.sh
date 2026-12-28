@@ -6,7 +6,7 @@ set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$1"; N="${2:-100}"; shift 2 || shift $#
 LS="${LLAMA_SERVER:-llama-server}"; PORT=${PORT:-8096}
-. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
+. "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${NJAE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" auto
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMP"' EXIT
 for mode in off base async persist; do
   X=(); [ $mode = off ] && X=(MOE_CACHE_HYBRID=0); [ $mode = async ] && X=(MOE_CACHE_HYBRID_ASYNC=1); [ $mode = persist ] && X=(MOE_CACHE_HYBRID_PERSIST=1)

@@ -105,11 +105,11 @@ check(out.returncode == 0 and "prompt1" in out.stdout and "100.0%" in out.stdout
 
 # recorder (source level): the prompt record is written only with the switch, for batches of 2+ tokens, layer as -1 - layer; the decode record is unchanged
 src = re.sub(r"//[^\n]*", "", open(os.path.join(HERE, "src", "mc_compute.inl"), encoding="utf-8").read())
-check("if (s.trace_f && s.trace_prompt && n_tok > 1)" in src, "prompt records only with MOE_CACHE_TRACE_PROMPT and a batch of 2+ tokens")
+check("if (s.trace_f && s.trace_prompt && n_tok > 1)" in src, "prompt records only with NJAE_TRACE_PROMPT and a batch of 2+ tokens")
 check("(int16_t) (-1 - s.tensors[tidx[0]]->layer)" in src, "the prompt record's layer is -1 - layer")
 check("if (s.trace_f && n_tok == 1) {" in src and "int16_t hdr[2] = { (int16_t) s.tensors[tidx[0]]->layer, (int16_t) n_used };" in src, "the decode record is unchanged")
 state = open(os.path.join(HERE, "src", "mc_state.inl"), encoding="utf-8").read()
-check('trace_prompt = trace_f != nullptr && mcenv::env_on("MOE_CACHE_TRACE_PROMPT")' in state, "MOE_CACHE_TRACE_PROMPT is read only when the trace file opened")
+check('trace_prompt = trace_f != nullptr && mcenv::env_on("NJAE_TRACE_PROMPT")' in state, "NJAE_TRACE_PROMPT is read only when the trace file opened")
 
 for f in os.listdir(tmp):
     os.remove(os.path.join(tmp, f))

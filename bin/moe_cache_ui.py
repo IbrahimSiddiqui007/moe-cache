@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""moe-cache control page (GUI1 step 1; Linux and Windows; Python 3.8+, standard library only).
+"""njae control page (GUI1 step 1; Linux and Windows; Python 3.8+, standard library only).
 
-  moe-cache-server --ui [--ui-port 8070] [--llama-server PATH] [--no-browser]
+  njae-server --ui [--ui-port 8070] [--llama-server PATH] [--no-browser]
   python bin/moe_cache.py ui [same options]                     (Windows: the same, with python.exe)
 
 Serves one local page at http://127.0.0.1:8070 (this machine only) that lists the GGUF models in the model folders with the planner's verdict
-and its reasons (fits in RAM / does not fit / experts on the GPU), starts and stops one server through the launcher (`moe_cache.py server`),
+and its reasons (fits in RAM / does not fit / experts on the GPU), starts and stops one server through the launcher (`njae server`),
 and shows live speed, cache hit rate, expert reads, RAM and VRAM, llama-server's own chat page and the log.
-Live numbers: the plugin's stats snapshot (MOE_CACHE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
+Live numbers: the plugin's stats snapshot (NJAE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
 its timing lines. The plugin and llama.cpp are not changed.
 """
 import moe_cache_cwdguard as _cwdguard
@@ -414,7 +414,7 @@ def mtp_reason(path, want, agent, ls, approx="", engine="auto"):
         why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path), tier=tier)[1]
     except SystemExit as e:                     # --mtp the launcher would refuse: say so before Start
         return f"MTP: Start would stop with: {e}"
-    return why.replace("moe-cache: ", "", 1) if why else None
+    return why.replace("njae: ", "", 1) if why else None
 
 
 # ---- servers started elsewhere (GUI1 step 4 #6, status only): a llama-server on this machine that the page did not start ----
@@ -501,7 +501,7 @@ def peek_servers(ports=None, own=None, extra=()):
 LAPTOP, PC = "laptop", "PC"
 # README "Where it does not help", first bullet (v0.3.8): the evidence for running the plugin on a model that fits in RAM with some expert layers on the CPU
 PARTIAL_FIT_EVIDENCE = ("Evidence: our test laptop (8 GB card, one model) was faster with the plugin in early paired runs, but a later re-run on the release code did not reproduce that; "
-                        "our test PC (16 GB), Qwen3.6-35B in a 65k conversation, was about the same as stock with the plugin forced on (dated: v0.3.8 with llama.cpp b12064; not measured again on this release); a later one-run forecast was slower, with arms that also differed in -ub, KV type and CPU expert layers. So on your machine it can be slower. --stock or MOE_CACHE_STOCK_WHEN_FITS=1 runs plain llama-server instead.")
+                        "our test PC (16 GB), Qwen3.6-35B in a 65k conversation, was about the same as stock with the plugin forced on (dated: v0.3.8 with llama.cpp b12064; not measured again on this release); a later one-run forecast was slower, with arms that also differed in -ub, KV type and CPU expert layers. So on your machine it can be slower. --stock or NJAE_STOCK_WHEN_FITS=1 runs plain llama-server instead.")
 MEASURED = {
     ("qwen35moe-41x256", 21.7): [(LAPTOP, 24, "fits in RAM (warm)", 42.9, 36.6, "RESULTS 44 (plugin forced); the launcher now runs the plugin when expert layers stay on the CPU"),
                                  (LAPTOP, 12, "8 GB GPU", 6.9, 22.6, "RESULTS 44"), (LAPTOP, 12, "no GPU", 3.1, 9.9, "RESULTS 5"),
@@ -523,7 +523,7 @@ MEASURED = {
 
 
 def measured(path, size):
-    """Lines like 'laptop, 12 GB RAM, 8 GB GPU: stock 6.9, moe-cache 22.6 tok/s (RESULTS 44)' for a model measured before; [] otherwise."""
+    """Lines like 'laptop, 12 GB RAM, 8 GB GPU: stock 6.9, njae 22.6 tok/s (RESULTS 44)' for a model measured before; [] otherwise."""
     if not catalogue.SHOW_MEASURED_SPEED:       # v0.3.9 ships no speed figures (the table above stays as a record for v0.3.9.1)
         return []
     try:
@@ -537,7 +537,7 @@ def measured(path, size):
     if not near:
         return []
     rows = min(near, key=lambda x: x[0])[1]
-    return [f"{where}, {ram} GB RAM, {what}: " + (f"stock {st} tok/s, " if st is not None else "") + f"moe-cache {mc_} tok/s ({src})"
+    return [f"{where}, {ram} GB RAM, {what}: " + (f"stock {st} tok/s, " if st is not None else "") + f"njae {mc_} tok/s ({src})"
             for where, ram, what, st, mc_, src in rows]
 
 
@@ -551,32 +551,32 @@ def summary(out, mode="default", engine="auto"):
         return "Every layer of experts fits in the graphics card's memory, so the cache has nothing to do."
     if kind == "stock" and engine == "stock" and avail and size + HEADROOM > avail:
         return (f"Stock llama-server because you chose Run as Stock: the model ({gb(size)}) is bigger than {room}, "
-                "so moe-cache is usually faster here. Use it to compare.")
+                "so njae is usually faster here. Use it to compare.")
     if kind == "stock" and n.get("n_cpu_moe") == 0:
         return (f"Stock llama-server: the model ({gb(size)}) fits in {room} and every layer of experts fits in the graphics card, "
                 "so the plain llama-server is the right choice.")
     if kind == "stock":
-        return (f"Stock llama-server: the model ({gb(size)}) fits in {room} and the launcher keeps stock here (--stock, MOE_CACHE_STOCK_WHEN_FITS=1, "
+        return (f"Stock llama-server: the model ({gb(size)}) fits in {room} and the launcher keeps stock here (--stock, NJAE_STOCK_WHEN_FITS=1, "
                 "or no plugin build that loads with this llama-server).")
     if kind == "cache" and avail and size + HEADROOM <= avail and mode in ("default", "exact") and engine != "plugin":
-        return (f"moe-cache: the model ({gb(size)}) fits in {room}, but some layers keep their experts on the CPU, and there the plugin's expert executor runs by default. "
+        return (f"njae: the model ({gb(size)}) fits in {room}, but some layers keep their experts on the CPU, and there the plugin's expert executor runs by default. "
                 + PARTIAL_FIT_EVIDENCE)
     if kind == "cache":
         x = f"{size / avail:.1f}x" if avail and size > avail else "more than"
         cpu, cache = n.get("cpu_experts_GiB"), n.get("cache_GiB")
         held = f" keeps {min(100, 100 * cache / cpu):.0f} % of the experts that run on the CPU in RAM and" if cpu and cache is not None else ""
         if avail and size + HEADROOM <= avail:
-            return f"moe-cache, as you chose: the model ({gb(size)}) fits in {room}, so stock would likely be faster."
+            return f"njae, as you chose: the model ({gb(size)}) fits in {room}, so stock would likely be faster."
         tail = {"fast": " --fast skips a few rarely used experts that are not in RAM (some tokens differ; faster only in a laptop test, no win on the PC).",
                 "hybrid": " --hybrid also runs the most used experts on the GPU (experimental, answers differ).",
                 "max": " --preset max turns on every speed-up that passed its quality gate for this model (answers are NOT identical to stock's; the start lines say what was left out)."}.get(mode, " The answers are the same as stock's (Exact)." if mode == "exact" else " Default settings: answers are not byte-identical to plain llama.cpp's (Exact keeps them identical).")
-        return (f"moe-cache: the model ({gb(size)}) is {x} {room}. Stock llama-server would keep re-reading it from the disk; "
+        return (f"njae: the model ({gb(size)}) is {x} {room}. Stock llama-server would keep re-reading it from the disk; "
                 f"the cache{held} reads the rest only when needed." + tail)
     return ""
 
 
 def measured_here(path, rows=None):
-    """The Quick benchmark's stock vs moe-cache pairs for this model file on this computer (bench.csv, newest first, at most 3), as lines."""
+    """The Quick benchmark's stock vs njae pairs for this model file on this computer (bench.csv, newest first, at most 3), as lines."""
     name = os.path.basename(path)
     rows = bench_compare(read_bench_rows(500) if rows is None else rows)
     out = []
@@ -610,7 +610,7 @@ def windows_amd_rules(gpu, path, agent=False, windows=WINDOWS):
     finally:
         mc.WINDOWS = was
     if args:
-        reasons.append("Windows + AMD: " + buf.getvalue().strip().replace("moe-cache: ", "", 1))
+        reasons.append("Windows + AMD: " + buf.getvalue().strip().replace("njae: ", "", 1))
     return reasons
 
 
@@ -646,7 +646,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
     R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory"
              + (f" ({words})" if words else ""))
     if key in ("spill", "split", "drive"):
-        R.append("a dense model runs every layer for every token: layers on the CPU (or read from the drive) make it slow, and moe-cache cannot change that; a smaller quant or more memory can")
+        R.append("a dense model runs every layer for every token: layers on the CPU (or read from the drive) make it slow, and njae cannot change that; a smaller quant or more memory can")
     R.append("the launcher keeps the FFN weights of the last layers in RAM instead of a plain layer split when the model is bigger than the GPU and this helps (its start lines say which); "
              "--approx, --fast and --hybrid do not apply to it")
     if not words:       # critic m6: say what is not known instead of ending the sentence there
@@ -700,8 +700,8 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             return dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram)         # AUDIT-PUBLIC 2: the launcher plans a dense model by --fit; the page says so
         stock = mc.decide(path, ram, plugin_wanted=engine == "plugin" or mode in ("fast", "hybrid", "max"), stock_wanted=engine == "stock")[0]
         out.update(kind="stock" if stock else "error", verdict=("stock llama-server" + ("" if stock_fits else ", as asked (--stock)")) if stock else "cannot plan this model")
-        R.append(f"planner: {e}" + (" (not a MoE model: moe-cache has nothing to manage; llama-server runs it stock)" if "MoE" in str(e) else ""))
-        out["summary"] = ("Stock llama-server: this is not a MoE model, so moe-cache has nothing to manage." if "MoE" in str(e) and stock
+        R.append(f"planner: {e}" + (" (not a MoE model: njae has nothing to manage; llama-server runs it stock)" if "MoE" in str(e) else ""))
+        out["summary"] = ("Stock llama-server: this is not a MoE model, so njae has nothing to manage." if "MoE" in str(e) and stock
                           else summary(out, mode, engine))
         return out
     no_vram = bool(tuned) and any("no GPU memory information" in w for w in tuned.get("why", []))
@@ -709,7 +709,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
     ncmoe, layers, gpu_layers = out["numbers"]["n_cpu_moe"], out["numbers"]["layers"], out["numbers"]["gpu_expert_layers"]
     if stock and not stock_fits:
         out.update(kind="stock", verdict="runs stock llama-server, as asked (bigger than free RAM; to compare)")
-        R.append("--stock: no plugin; experts that are not in the file cache are read from the SSD by the OS (usually much slower than moe-cache "
+        R.append("--stock: no plugin; experts that are not in the file cache are read from the SSD by the OS (usually much slower than njae "
                  "when the model is bigger than RAM; run the Quick benchmark in both to see it)")
     elif stock:
         # the launcher's own decision (lp.engine, which includes plugin_for_partial_offload) says stock for a model that fits in RAM
@@ -718,17 +718,17 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             R.append("every layer of experts fits in VRAM next to the rest of the model: the launcher runs plain llama-server, the plugin has nothing to do")
         else:
             out.update(kind="stock", verdict="fits in RAM: stock llama-server (the launcher keeps stock here)")
-            R.append("the launcher keeps stock llama-server for a model that fits in RAM when --stock or MOE_CACHE_STOCK_WHEN_FITS=1 is set or no plugin build "
+            R.append("the launcher keeps stock llama-server for a model that fits in RAM when --stock or NJAE_STOCK_WHEN_FITS=1 is set or no plugin build "
                      "loads with this llama-server; otherwise it runs the plugin while some expert layers stay on the CPU")
     elif ncmoe == 0:
         out.update(kind="gpu", verdict="all experts fit on the GPU")
         R.append("every layer of experts fits in VRAM next to the rest of the model: the cache has nothing to manage")
     elif stock_fits and mode in ("default", "exact") and engine != "plugin":
         # the launcher's plugin_for_partial_offload (v0.3.8): fits in RAM, some expert layers on the CPU -> the plugin runs by default
-        out.update(kind="cache", verdict="runs with moe-cache (fits in RAM, some expert layers stay on the CPU)")
+        out.update(kind="cache", verdict="runs with njae (fits in RAM, some expert layers stay on the CPU)")
         R.append(PARTIAL_FIT_EVIDENCE)
     else:
-        name = {"fast": "moe-cache --fast", "hybrid": "moe-cache --hybrid", "max": "moe-cache --preset max"}.get(mode, "moe-cache")
+        name = {"fast": "njae --fast", "hybrid": "njae --hybrid", "max": "njae --preset max"}.get(mode, "moe-cache")
         why = "you chose --always-plugin" if mode in ("default", "exact") else mode + " needs the plugin"
         out.update(kind="cache", verdict=f"runs with {name} (fits in RAM, but {why})" if stock_fits else f"runs with {name} (bigger than free RAM)")
         if mode == "fast":
@@ -770,7 +770,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
 
 
 def server_args(s):
-    """moe_cache.py server arguments for the page's settings."""
+    """njae server arguments for the page's settings."""
     a = [s["model"], "--port", str(int(s.get("port") or 8080)), "--ctx", str(int(s.get("ctx") or (65536 if s.get("agent") else 8192)))]
     if s.get("ram"):
         a += ["--ram", str(float(s["ram"]))]
@@ -810,7 +810,7 @@ def server_args(s):
 
 
 def on_demand_args(s):
-    """GUI-022: `moe_cache.py on-demand` arguments that remember the page's settings (the listener adds --agent itself and takes --port as its own option)."""
+    """GUI-022: `njae on-demand` arguments that remember the page's settings (the listener adds --agent itself and takes --port as its own option)."""
     a = server_args(s)
     i = a.index("--")
     # --remember-only: without it `on-demand MODEL ...` goes on as the listener and never returns, so this step hung for good (GUI-776) and the page
@@ -1058,7 +1058,7 @@ def token_mode_status(plan, mtp_on, s):
 
 
 def process_args(pid):
-    """(argv, MOE_CACHE_* environment) of llama-server `pid`, read once per pid: the plan as it really runs (-ub, KV type, layers), not as asked.
+    """(argv, NJAE_* environment) of llama-server `pid`, read once per pid: the plan as it really runs (-ub, KV type, layers), not as asked.
     Linux: /proc. Windows: one CIM query for the command line (no admin; the environment is not readable there). ([], {}) when unknown."""
     hit = _ARGS_CACHE.get(pid)
     if hit and (hit[0] or time.time() - hit[2] < 30):          # an empty answer (not readable yet) is kept for 30 s: the page must not start PowerShell every 2 s
@@ -1267,8 +1267,8 @@ def read_bench_rows(limit=20):
 
 
 def bench_compare(rows):
-    """Stock and moe-cache runs of the same model side by side: for each (model, RAM, context, warm/cold, GPU, OS) with both kinds, the newest
-    stock run and the newest run of each moe-cache mode, and how many times faster moe-cache was (decode and prefill)."""
+    """Stock and njae runs of the same model side by side: for each (model, RAM, context, warm/cold, GPU, OS) with both kinds, the newest
+    stock run and the newest run of each njae mode, and how many times faster njae was (decode and prefill)."""
     def num(x):
         try:
             return float(x)
@@ -1510,13 +1510,13 @@ class Runner:
         p.wait()
 
     def life_on_demand(self, s, got, ready):
-        """GUI-022 "Start on first request": remember the settings with `moe_cache.py on-demand MODEL ...` (it checks them with the launcher's plan), then run the
+        """GUI-022 "Start on first request": remember the settings with `njae on-demand MODEL ...` (it checks them with the launcher's plan), then run the
         listener as the child: it holds the port, starts llama-server on the first request and stops it when idle. State: starting -> waiting (model not
         loaded) -> ready (model loaded, until its idle stop)."""
         got["p"] = None                    # start() may answer now; the plan check below can take a while
         self.state, self.started = "starting", time.time()
         ready.set()
-        self.add_line("ui: " + " ".join(["moe-cache on-demand"] + masked_words(on_demand_args(s))))
+        self.add_line("ui: " + " ".join(["njae on-demand"] + masked_words(on_demand_args(s))))
         try:
             r = subprocess.run(ON_DEMAND_CMD + on_demand_args(s), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, env=child_env())
             out, rc = (r.stdout + r.stderr).strip(), r.returncode
@@ -1675,11 +1675,11 @@ class Runner:
                     pass
                 continue
             self.add_line(line)
-            if self.deciding and line.startswith("moe-cache: "):
+            if self.deciding and line.startswith("njae: "):
                 if logs.PHRASE_READY_URL in line:
                     self.deciding = False
                 elif not logs.PAGE_WARN_RE.search(line):
-                    self.decisions.append(line[len("moe-cache: "):])
+                    self.decisions.append(line[len("njae: "):])
             if logs.PHRASE_WARM in line:
                 self.warm = (self.warm + [{"t": time.time(), "line": line.split("warm session:", 1)[1].strip()}])[-8:]
             if is_warning(line):
@@ -1695,7 +1695,7 @@ class Runner:
             elif logs.PHRASE_FITS_PARTIAL in line:
                 self.fit_partial = True                  # the launcher's plugin_for_partial_offload line
             elif logs.PHRASE_CACHED_LAYERS in line or logs.PHRASE_PLACED_CPU in line:
-                self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid", "max": "--preset max"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
+                self.mode = "njae " + {"fast": "--fast", "hybrid": "--hybrid", "max": "--preset max"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
                     + (" (the experts an -ot rule placed on the CPU)" if logs.PHRASE_PLACED_CPU in line
                        else " (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
             elif logs.PHRASE_ALL_GPU in line:
@@ -1944,7 +1944,7 @@ class Runner:
                 pass
             return sh.update(state="done", path=path, markdown=md, removed=removed if isinstance(removed, dict) else {}, step="")
         if rc == 3:
-            return sh.update(state="fits", error="This model fits in your RAM, so moe-cache would not be used (the launcher runs stock llama.cpp). Pick a bigger model in the list (Settings > Which model?) or tick \"Measure anyway\".", step="")
+            return sh.update(state="fits", error="This model fits in your RAM, so njae would not be used (the launcher runs stock llama.cpp). Pick a bigger model in the list (Settings > Which model?) or tick \"Measure anyway\".", step="")
         err += [l.strip() for l in lines if "[FAIL]" in l]                  # the doctor's lines that say what to fix
         why = " ".join(err[-4:]) if err else " ".join(l for l in lines[-3:] if l)
         sh.update(state="failed", error=f"bench-report stopped (exit code {rc}): {why}".strip()[:600], step="")
@@ -2019,7 +2019,7 @@ class Runner:
         return self.restart(b, dict(self.settings), True, other, "cold start: ")
 
     def complete(self, prompt, n, ignore_eos=False):
-        """One /completion as pc_speed.ps1 asks it: greedy, fixed seed, no prompt reuse, so stock and moe-cache runs compare. The decode runs also
+        """One /completion as pc_speed.ps1 asks it: greedy, fixed seed, no prompt reuse, so stock and njae runs compare. The decode runs also
         set ignore_eos: a model that finishes its answer early would otherwise time fewer tokens (Granite in CI stopped at 149 of 256)."""
         port = int(self.settings.get("port") or 8080)
         st, body = mc.http(f"http://127.0.0.1:{port}/completion", dict({"prompt": prompt, "n_predict": n, "temperature": 0, "seed": 42, "cache_prompt": False}, **({"ignore_eos": True} if ignore_eos else {})),
@@ -2075,7 +2075,7 @@ class Runner:
 
     def run_bench(self, p, cold=False, other=(), compare=False):
         """The benchmark on the running server. cold: stop, flush, start again first. compare (I42): then the same with Run as flipped (stock <->
-        moe-cache, cold again if cold), and at the end the server is started again with the settings it had, so the user is back where they were."""
+        njae, cold again if cold), and at the end the server is started again with the settings it had, so the user is back where they were."""
         b = self.bench
         orig = dict(self.settings)
         try:
@@ -2563,7 +2563,7 @@ def open_page(url):
     fd, path = tempfile.mkstemp(prefix="moe-cache-ui-", suffix=".html")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"<!doctype html><meta charset=utf-8><meta http-equiv=refresh content='0;url={url}'><title>moe-cache</title>"
-                f"<p style='font:15px system-ui;margin:2em'><a href='{url}'>Open the moe-cache control page</a></p>")
+                f"<p style='font:15px system-ui;margin:2em'><a href='{url}'>Open the njae control page</a></p>")
     import pathlib
     _LAUNCH_FILES.append(path)
     webbrowser.open(pathlib.Path(path).as_uri())
@@ -2612,7 +2612,7 @@ def group_inputs():
 
 def group_plan_view(items, inputs=None):
     """items: [{"name", "path", "size", "weight"}] (two or three models). -> {"ok", "rows": [{name, ram_gb, engine, kind, launcher, llama}], "why", "cap", "vram_free", "cores"}.
-    ok False: the floors do not fit under the cap, nothing should be started together (swap with `moe_cache.py on-demand` instead)."""
+    ok False: the floors do not fit under the cap, nothing should be started together (swap with `njae on-demand` instead)."""
     inp = inputs or group_inputs()
     models = [{"name": f"m{i}", "size": it["size"], "kind": model_kind(it["path"]), "weight": it.get("weight") or 1.0} for i, it in enumerate(items)]
     plan = cc.group_plan(models, inp["cap"], inp.get("vram_free"), inp.get("cores"))
@@ -2727,7 +2727,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.locked_out():
                 return self.send(429, {"error": "too many wrong tokens from this address: wait a minute"})
             if not link and not self.token_ok():
-                return self.send(403, "<!doctype html><meta charset=utf-8><title>moe-cache</title><p style='font:15px system-ui;margin:2em'>Open the "
+                return self.send(403, "<!doctype html><meta charset=utf-8><title>njae</title><p style='font:15px system-ui;margin:2em'>Open the "
                                  "address the launcher printed (it ends in <code>?t=…</code>): this page only answers the user who started it. "
                                  "(The page keeps its token in memory only: reloading it needs that address again.)</p>", "text/html")
             # the token travels once, in the page itself (no cookie): the page keeps it in memory, sends it in a header with every request and
@@ -3246,7 +3246,7 @@ class Handler(BaseHTTPRequestHandler):
         items = self.group_items(body)
         view = group_plan_view([{"name": m["name"], "path": m["path"], "size": m["size"], "weight": m["weight"]} for _, m in items])
         if not view["ok"]:
-            raise ValueError("these models do not fit together under one memory cap: " + "; ".join(view["why"]) + ". Run them one at a time (moe-cache on-demand swaps).")
+            raise ValueError("these models do not fit together under one memory cap: " + "; ".join(view["why"]) + ". Run them one at a time (njae on-demand swaps).")
         for port, _ in [(s["port"], m) for s, m in items]:
             if mc.port_busy(port):
                 raise ValueError(f"port {port} is already in use: pick another port")
@@ -3336,7 +3336,7 @@ def number(v, lo, hi, conv=float, what="value"):
 
 
 def connect_agent(agent, url, api_key, write):
-    """`moe_cache.py connect AGENT --url URL [--write]` for the running server. The key goes in the environment (LLAMA_API_KEY), never on a
+    """`njae connect AGENT --url URL [--write]` for the running server. The key goes in the environment (LLAMA_API_KEY), never on a
     command line. Returns {rc, output, file, written}: for OpenCode with write, the config file and the provider block now in it."""
     cmd = [mc.python_cmd(), os.path.join(HERE, "bin", "moe_cache.py"), "connect", agent, "--url", url] + (["--write"] if write else [])
     env = dict(os.environ, LLAMA_API_KEY=api_key, PYTHONIOENCODING="utf-8")
@@ -3399,7 +3399,7 @@ def opencode_config_files():
 
 
 def opencode_state(url):
-    """{agent, found, connected, url, model, file}: OpenCode's merged global config has the moe-cache provider (found), and it points at `url` with
+    """{agent, found, connected, url, model, file}: OpenCode's merged global config has the njae provider (found), and it points at `url` with
     the default model moe-cache/... (connected). Unreadable files are skipped."""
     provider, model, where = None, None, None
     for f in opencode_config_files():
@@ -3493,7 +3493,7 @@ def make_server(port=8070, ls=None, token=None, host="127.0.0.1", lan_hosts=()):
 
 
 def ui(argv):
-    ap = argparse.ArgumentParser(prog="moe-cache-server --ui", description="local control page for moe-cache (this machine only)")
+    ap = argparse.ArgumentParser(prog="njae-server --ui", description="local control page for njae (this machine only)")
     ap.add_argument("--ui-port", type=int, default=8070)
     ap.add_argument("--llama-server", default=mc.default_llama_server())
     ap.add_argument("--no-browser", action="store_true", help="do not open the page in the browser")
@@ -3509,22 +3509,22 @@ def ui(argv):
         lan_addr, err = lan.pick_address(addrs, a.lan_address)
         err = err or lan.check_bind("0.0.0.0", addrs, a.allow_public)
         if err:
-            raise SystemExit(f"moe-cache: --ui-lan: {err}")
+            raise SystemExit(f"njae: --ui-lan: {err}")
         host = "0.0.0.0"            # the page and the launcher reach the servers through 127.0.0.1; the Host check below lets in only this PC's own private addresses
         lan_hosts = tuple(f"{x}:{a.ui_port}" for x in addrs if lan.classify(x) == "private")
     try:
         srv = make_server(a.ui_port, a.llama_server, host=host, lan_hosts=lan_hosts)
     except OSError as e:
-        raise SystemExit(f"moe-cache: cannot listen on 127.0.0.1:{a.ui_port} ({e}): --ui-port N to pick another port")
+        raise SystemExit(f"njae: cannot listen on 127.0.0.1:{a.ui_port} ({e}): --ui-port N to pick another port")
     if WINDOWS:
         threading.Thread(target=watch_windows_gpu, args=(a.llama_server,), daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/?t={srv.RequestHandlerClass.token}"
-    mc.say(f"moe-cache: control page at {url} (this machine and this user only; Ctrl-C stops it and any server it started)")
+    mc.say(f"njae: control page at {url} (this machine and this user only; Ctrl-C stops it and any server it started)")
     if a.ui_lan:
-        mc.say(f"moe-cache: LAN: the control page also answers at http://{lan_addr}:{srv.server_address[1]}/?t={srv.RequestHandlerClass.token} (open exactly this address on the other computer)")
+        mc.say(f"njae: LAN: the control page also answers at http://{lan_addr}:{srv.server_address[1]}/?t={srv.RequestHandlerClass.token} (open exactly this address on the other computer)")
         for line in lan.risk_lines(f"http://{lan_addr}:{srv.server_address[1]}")[1:]:
             mc.say(line.replace("the API key is stored", "the page token is the part after ?t= above; the model server's API key is stored"))
-        mc.say("moe-cache: LAN: from another computer the page cannot set the llama-server path, add model folders, write agent configs, download models or share reports: do those on this PC")
+        mc.say("njae: LAN: from another computer the page cannot set the llama-server path, add model folders, write agent configs, download models or share reports: do those on this PC")
     if not a.no_browser:
         t = threading.Timer(0.5, open_page, args=(url,))
         t.daemon = True

@@ -121,9 +121,9 @@ with tempfile.TemporaryDirectory() as t:
         ls = os.path.join(bindir, "llama-server"); open(ls, "w").close()
         def fake_perp(kld_by_route, top1):
             p = os.path.join(bindir, "llama-perplexity")
-            open(p, "w").write("#!/bin/sh\n[ -n \"$MOE_CACHE_DROP_TEST\" ] && :\n"
+            open(p, "w").write("#!/bin/sh\n[ -n \"$NJAE_DROP_TEST\" ] && :\n"
                                "case \" $* \" in *--kl-divergence\\ *|*\" --kl-divergence\") ;; *) exit 0;; esac\n"
-                               f"if [ \"$MOE_CACHE_ROUTE_DROP\" = 4 ]; then echo 'Mean    KLD:   {kld_by_route[2]}'; elif [ \"$MOE_CACHE_ROUTE\" = skip ]; then echo 'Mean    KLD:   {kld_by_route[1]}'; else echo 'Mean    KLD:   {kld_by_route[0]}'; fi\n"
+                               f"if [ \"$NJAE_ROUTE_DROP\" = 4 ]; then echo 'Mean    KLD:   {kld_by_route[2]}'; elif [ \"$NJAE_ROUTE\" = skip ]; then echo 'Mean    KLD:   {kld_by_route[1]}'; else echo 'Mean    KLD:   {kld_by_route[0]}'; fi\n"
                                f"echo 'Same top p: {top1}'\n")
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         class A: pass

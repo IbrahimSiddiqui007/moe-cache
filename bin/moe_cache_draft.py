@@ -133,7 +133,7 @@ def draft_repo_missing_line(hfd, md):
         return
     _mc._MTP_NOTE_SHOWN.add((hfd, md))
     what = f"file {md} of draft repo {hfd} is not in the cache" if md else (f"draft repo {hfd} has no file for that tag in the cache (not downloaded yet)" if ":" in hfd else f"draft repo {hfd} is not downloaded yet")
-    print(f"moe-cache: {what}, so the memory plan counts neither the draft model's size nor whether it carries an MTP head; add --spec-type draft-mtp if it does", file=sys.stderr)
+    print(f"njae: {what}, so the memory plan counts neither the draft model's size nor whether it carries an MTP head; add --spec-type draft-mtp if it does", file=sys.stderr)
 
 
 _MTP_NOTE_SHOWN = set()
@@ -343,7 +343,7 @@ def draft_memory_line(tuned):
     """LAUNCHER-813 / R22: say at start how much GPU memory the plan keeps for drafting (MTP's draft context, a draft model you gave) and where the figure comes from."""
     for r in (tuned or {}).get("inputs") or []:
         if r.get("setting") in ("mtp_draft_mib", "draft_model_mib"):
-            _mc.say(f"moe-cache: draft memory planned: {r['value']} MiB ({r['source']}): {r['why']}")
+            _mc.say(f"njae: draft memory planned: {r['value']} MiB ({r['source']}): {r['why']}")
 
 
 def user_draft_spec(a, extra, model, ls=None):
@@ -456,7 +456,7 @@ def mtp_forecast_line(fc, ctx, dense):
     src = ("dense constants: PC Qwen3.8-27B all on the GPU, outside tester's RTX 3070 Laptop with layers in RAM; RAM/GPU bandwidth ratio a guess" if dense else
            "MoE constants: PC RX 9070 XT, Qwen3.6-35B-A3B and Qwen4-35B-A3B at 64k")
     verdict = ("MTP on" if fc["on"] else "MTP off")
-    return (f"moe-cache: {verdict} by the per-machine forecast: {fc['parts']}; at {ctx // 1024}k a standard conversation on fixed work would take "
+    return (f"njae: {verdict} by the per-machine forecast: {fc['parts']}; at {ctx // 1024}k a standard conversation on fixed work would take "
             f"{abs(pct):.0f} % {'less' if pct <= 0 else 'more'} time with MTP (decode x{fc['decode']:.2f}, prompt x{fc['prefill']:.2f}; forecast from {src}, not measured on this machine); "
             + ("--no-mtp turns it off" if fc["on"] else "--mtp turns it on"))
 
@@ -477,26 +477,26 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
     keeps it or takes it off, as mtp_fit_stage does for a MoE model. loud: agent mode (also says when a model has no head); None = the same as agent. -> (on, one-line reason or None)."""
     loud = agent if loud is None else loud
     if user_spec:
-        return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
+        return False, "njae: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
     if want is False:
-        return False, ("moe-cache: MTP off (--no-mtp)" if head else None)
+        return False, ("njae: MTP off (--no-mtp)" if head else None)
     if not head:
         why = (f"the header declares {declared} MTP layer(s) but this file has no blk.N.nextn.* tensors (the quant dropped them)" if declared
                else "the model has no MTP head (no blk.N.nextn.* tensors)")
         if want:
             raise SystemExit(f"--mtp: {why}")
-        return False, (f"moe-cache: MTP off: {why}" if declared or loud else None)          # a model with no head at all: nothing changes, nothing said (c18ce8a2 golden plans)
+        return False, (f"njae: MTP off: {why}" if declared or loud else None)          # a model with no head at all: nothing changes, nothing said (c18ce8a2 golden plans)
     if not server_has:
         if want:
             raise SystemExit("--mtp: this llama-server has no MTP speculative decoding (no draft-mtp in its --help for --spec-type); a newer llama.cpp has it")
-        return False, (f"moe-cache: MTP off: the model has an MTP head but this llama-server lacks --spec-type draft-mtp (a newer llama.cpp has it; {_mc.MTP_GAIN})"
+        return False, (f"njae: MTP off: the model has an MTP head but this llama-server lacks --spec-type draft-mtp (a newer llama.cpp has it; {_mc.MTP_GAIN})"
                        if (agent or loud) else None)
     if held and not want:
-        return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
+        return False, (f"njae: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
     if want or agent:
-        return True, (f"moe-cache: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(_mc.MTP_ARGS)} "
+        return True, (f"njae: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(_mc.MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {_mc.MTP_GAIN}){'' if want else '; the per-machine rule after the GPU plan keeps it or takes it off; --no-mtp turns it off'}")
-    return False, ("moe-cache: MTP off by default (the MTP row of the mode table is off in this build: held since 2026-12-28, a wrong-output guard: in a check, answers with "
+    return False, ("njae: MTP off by default (the MTP row of the mode table is off in this build: held since 2026-12-28, a wrong-output guard: in a check, answers with "
                    "MTP on differed and one got stuck where MTP off answered; held until that is fixed): this model has an MTP head; --mtp turns it on, knowing that")
 
 
@@ -597,9 +597,9 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
     held = _mc.mtp_held(model)
     on, why = _mc.mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held, loud=bool(tier))
     if not on and not why and held and head and agent_mode and want is None and not user_spec:
-        why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used
+        why = f"njae: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used
     if found and not side:
-        why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
+        why = (why + "; " if why else "njae: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
                                                                   "(a separate head measured slower on our test machines with a model bigger than RAM)")
     if why and side:
         why += f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})"
@@ -790,14 +790,14 @@ def mtp_draft_ub_args(ls, extra):
     mine = raw or cfg
     where = "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" if raw else "spec-draft-n-ubatch in the llama.cpp config.ini"
     if mine and not has:
-        _mc.say(f"moe-cache: {where}={mine} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
+        _mc.say(f"njae: {where}={mine} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
         return []
     if mine or (has and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in os.environ):
         env = _mc.draft_ub_env(ls)            # refuses a value that is not a number
         if env is None:
-            _mc.say(f"moe-cache: {where}={mine}: the MTP draft runs at the target's -ub (the launcher's own {_mc.MTP_DRAFT_UB} is not added; the plan counts that)")
+            _mc.say(f"njae: {where}={mine}: the MTP draft runs at the target's -ub (the launcher's own {_mc.MTP_DRAFT_UB} is not added; the plan counts that)")
             return []
         # LAUNCHER-1433 (R22): your value is yours: not replaced by 512
-        _mc.say(f"moe-cache: {where}={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own {_mc.MTP_DRAFT_UB} is not added); the plan counts the draft at {env}")
+        _mc.say(f"njae: {where}={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own {_mc.MTP_DRAFT_UB} is not added); the plan counts the draft at {env}")
         return ["--spec-draft-n-ubatch", str(env)]
     return ["--spec-draft-n-ubatch", str(_mc.MTP_DRAFT_UB)] if has else []

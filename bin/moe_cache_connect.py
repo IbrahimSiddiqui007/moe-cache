@@ -1,7 +1,7 @@
 """Agent connector commands and config writers extracted from bin/moe_cache.py.
 
 Covers Hermes Agent, OpenCode, Claude Code, Codex CLI, Pi, OpenClaw, Aider, and Qwen Code
-(`moe_cache.py connect ...`). Shared launcher hooks are read through `moe_cache` so existing
+(`njae connect ...`). Shared launcher hooks are read through `moe_cache` so existing
 monkeypatches in tests stay 100% compatible."""
 
 import argparse

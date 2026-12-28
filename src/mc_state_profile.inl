@@ -86,7 +86,7 @@
             !same_bytes_in_file(t->name, ft->second.first, data, ft->second.second)) {
             // not the model MOE_CACHE_GGUF describes: keep this tensor as plain memory (the stock way) instead of stopping the server
             if (unmatched++ == 0) {
-                fprintf(stderr, "moe-cache: tensor %s is not in the GGUF, has another size or other bytes: it is loaded normally and not cached (is MOE_CACHE_GGUF the model you loaded?)\n", t->name);
+                fprintf(stderr, "njae: tensor %s is not in the GGUF, has another size or other bytes: it is loaded normally and not cached (is NJAE_GGUF the model you loaded?)\n", t->name);
             }
             return -1;
         }
@@ -98,7 +98,7 @@
             const auto lt = layer >= 0 ? layer_tensors.find(layer) : layer_tensors.end();
             if (t->ne[2] > 65536 || (lt != layer_tensors.end() && !lt->second.empty() && tensors[(size_t) lt->second[0]]->n_expert != t->ne[2])) {
                 if (unmatched++ == 0) {
-                    fprintf(stderr, "moe-cache: tensor %s has %lld experts, other expert tensors of its layer another count: it is loaded normally and not cached\n",
+                    fprintf(stderr, "njae: tensor %s has %lld experts, other expert tensors of its layer another count: it is loaded normally and not cached\n",
                             t->name, (long long) t->ne[2]);
                 }
                 return -1;
@@ -180,7 +180,7 @@
         const std::string tmp = profile_path + "." + std::to_string(plat::process_id()) + ".tmp";
         FILE * f = fopen_private(tmp.c_str());
         if (!f) {
-            fprintf(stderr, "moe-cache: cannot write profile %s\n", tmp.c_str());
+            fprintf(stderr, "njae: cannot write profile %s\n", tmp.c_str());
             return false;
         }
         const int32_t h[2] = { nl, ne };
@@ -190,7 +190,7 @@
         ok = ok && fwrite(&fingerprint, 8, 1, f) == 1;
         ok = (fclose(f) == 0) && ok;
         if (!ok) {
-            fprintf(stderr, "moe-cache: writing the profile failed (disk full?); the old profile %s is kept\n", profile_path.c_str());
+            fprintf(stderr, "njae: writing the profile failed (disk full?); the old profile %s is kept\n", profile_path.c_str());
             plat::remove_file(tmp.c_str());
             return false;
         }
@@ -218,7 +218,7 @@
         // LAUNCHER-1396: the plan (which experts, in which order) is src/mc_warm_plan.h, shared with the background read-ahead (prefetch_start).
         // No profile: if every CPU expert fits in the cache, load them all in layer order (a cache filled expert by expert on demand
         // decodes about 15 % slower than one filled in order; MOE_CACHE_PRELOAD_ALL=0 turns this off)
-        const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
+        const char * pa = njae_getenv("MOE_CACHE_PRELOAD_ALL");
         const mcwarm::plan_t wp = mcwarm::plan(wt, [this](int l, int e) { return learned.at(l, e); }, preload_on, mcenv::is_off(pa), preload_frac, budget);
         const size_t acc = wp.acc;
         size_t n_taken = 0;
@@ -255,7 +255,7 @@
         std::vector<pack_job_t *> pjs;
         pack_extract(jobs, pjs);
         do_reads(jobs, &pjs);
-        fprintf(stderr, "moe-cache: warm start loaded %zu expert tensors (%.2f GiB, %.0f%% of the cache) in %.1f s\n", n_taken, acc / (double) (1u << 30),
+        fprintf(stderr, "njae: warm start loaded %zu expert tensors (%.2f GiB, %.0f%% of the cache) in %.1f s\n", n_taken, acc / (double) (1u << 30),
                 100.0 * acc / (double) budget, std::chrono::duration<double>(std::chrono::steady_clock::now() - r0).count());
     }
 
@@ -302,16 +302,16 @@
             }
         }
         const bool def_on = plat::is_windows;
-        const char * ev = getenv("MOE_CACHE_PREFETCH_EXPERTS");
+        const char * ev = njae_getenv("MOE_CACHE_PREFETCH_EXPERTS");
         if (!mcwarm::switch_value(ev, def_on)) {
             if (ev && *ev) {
-                fprintf(stderr, "moe-cache: expert read-ahead: off (MOE_CACHE_PREFETCH_EXPERTS=%s)\n", ev);
+                fprintf(stderr, "njae: expert read-ahead: off (MOE_CACHE_PREFETCH_EXPERTS=%s)\n", ev);
             }
             return;
         }
         plat::file_prefetch_init();      // resolve the Windows API here, on this thread, not in the worker (loader lock; see platform.h)
         if (!win_view || views.empty()) {
-            fprintf(stderr, "moe-cache: expert read-ahead: not started (the cache holds its experts in private memory, not in file views)\n");
+            fprintf(stderr, "njae: expert read-ahead: not started (the cache holds its experts in private memory, not in file views)\n");
             return;
         }
         {
@@ -323,7 +323,7 @@
             }
             const size_t cap = pf_ram_cap ? pf_ram_cap : mcwarm::eligible_limit(ram_cap(), plat::mem_total(), limit_bytes, read_mem_limit());
             if (!mcwarm::file_fits(file_total, cap)) {
-                fprintf(stderr, "moe-cache: expert read-ahead: model file %.1f GiB larger than RAM %.1f GiB (the server's RAM limit): read-ahead off\n",
+                fprintf(stderr, "njae: expert read-ahead: model file %.1f GiB larger than RAM %.1f GiB (the server's RAM limit): read-ahead off\n",
                         file_total / 1073741824.0, cap / 1073741824.0);
                 return;
             }
@@ -337,7 +337,7 @@
             std::lock_guard<std::mutex> lk(mu);
             bud = budget;
         }
-        const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
+        const char * pa = njae_getenv("MOE_CACHE_PRELOAD_ALL");
         const mcwarm::plan_t wp = mcwarm::plan(ts, [this](int l, int e) { return learned.at(l, e); }, preload_on, mcenv::is_off(pa), preload_frac, bud);
         std::vector<mcwarm::range_t> rs = mcwarm::ranges(ts, wp);
         // only what lies inside the mapped file
@@ -349,11 +349,11 @@
             bytes += r.len;
         }
         if (rs.empty()) {
-            fprintf(stderr, "moe-cache: expert read-ahead: nothing to read ahead (%s)\n",
+            fprintf(stderr, "njae: expert read-ahead: nothing to read ahead (%s)\n",
                     ts.empty() ? "no expert tensors in the cache" : preload_on ? "the warm start plan is empty" : "no usage profile yet, and the experts do not all fit the cache");
             return;
         }
-        fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
+        fprintf(stderr, "njae: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
                 bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
         try {                // an advisory helper: if the system refuses another thread, the load goes on without it (Codex 0d29a820)
         std::lock_guard<std::mutex> th_lk(pf_th_mu);
@@ -380,11 +380,11 @@
                     return false;
                 },
                 [this](const mcwarm::range_t & r) { plat::file_prefetch(views[(size_t) r.fdi] + r.off, r.len); });
-            fprintf(stderr, "moe-cache: expert read-ahead: asked the system for %.2f of %.2f GiB in %.1f s%s\n", done / 1073741824.0, bytes / 1073741824.0,
+            fprintf(stderr, "njae: expert read-ahead: asked the system for %.2f of %.2f GiB in %.1f s%s\n", done / 1073741824.0, bytes / 1073741824.0,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), done < bytes ? " (stopped early: shutdown, or the RAM line)" : "");
         });
         } catch (const std::exception & e) {
-            fprintf(stderr, "moe-cache: expert read-ahead: not started (no thread: %s)\n", e.what());
+            fprintf(stderr, "njae: expert read-ahead: not started (no thread: %s)\n", e.what());
         }
     }
 
@@ -404,7 +404,7 @@
 #endif
         }
         if (n) {
-            fprintf(stderr, "moe-cache: dropped the read-ahead page cache of %d model file(s) after the startup fill (MOE_CACHE_DROP_READAHEAD)\n", n);
+            fprintf(stderr, "njae: dropped the read-ahead page cache of %d model file(s) after the startup fill (NJAE_DROP_READAHEAD)\n", n);
         }
     }
 
@@ -417,7 +417,7 @@
         live_log_ms = now;
         const plat::proc_mem_t pm = plat::proc_mem();
         const double g = 1073741824.0;
-        fprintf(stderr, "moe-cache: mem: system available %.2f GiB (keep %.2f)%s | this process: working set %.2f GiB = private %.2f + mapped files %.2f | cache budget %.2f GiB, "
+        fprintf(stderr, "njae: mem: system available %.2f GiB (keep %.2f)%s | this process: working set %.2f GiB = private %.2f + mapped files %.2f | cache budget %.2f GiB, "
                         "resident experts %.2f GiB, file views %.2f GiB, working-set minimum %.2f GiB | live: shrinks %llu, grows %llu\n", live_avail / g, live_keep / g, squeeze ? " UNDER THE LINE" : "", pm.total / g, pm.priv / g,
                 pm.mapped / g, budget / g, resident_bytes / g, view_bytes / g, ws_min_cur / g, (unsigned long long) live_shrinks, (unsigned long long) live_grows);
     }
@@ -484,7 +484,7 @@
             budget = std::min(budget, max_budget);
             const size_t tgt = limit_bytes > margin ? limit_bytes - margin : limit_bytes / 2;
             if (min_budget + ((size_t) 512 << 20) > tgt) {
-                fprintf(stderr, "moe-cache: warning: the memory limit (%.1f GiB) is very small for this model (the cache needs at least %.1f GiB); expect out-of-memory kills\n",
+                fprintf(stderr, "njae: warning: the memory limit (%.1f GiB) is very small for this model (the cache needs at least %.1f GiB); expect out-of-memory kills\n",
                         limit_bytes / 1073741824.0, min_budget / 1073741824.0);
             }
         }
@@ -523,7 +523,7 @@
         const size_t commit_short = !win_view && commit_free < commit_keep ? commit_keep - commit_free : 0;   // file-view experts use no commit
         if (commit_short && !commit_warned) {
             commit_warned = true;
-            fprintf(stderr, "moe-cache: warning: the system is close to its commit limit (%.2f GiB left of RAM + page file): the cache shrinks to "
+            fprintf(stderr, "njae: warning: the system is close to its commit limit (%.2f GiB left of RAM + page file): the cache shrinks to "
                     "stay below it; a larger page file avoids this\n", commit_free / 1073741824.0);
         }
         if (rss > target || commit_short) {
@@ -543,7 +543,7 @@
                     // LAUNCHER-1650 (PC 030): the budget fell under the CPU-held experts (9.36 -> 7.61 GiB against ~10 GB) and the half-of-peak line below never fired
                     under_set_warned = true;
                     const double other = (double) (rss > have ? rss - have : 0) / 1073741824.0;
-                    fprintf(stderr, "moe-cache: warning: the expert cache shrank from %.2f to %.2f GiB, under the %.2f GiB of experts it serves (the CPU layers' experts), "
+                    fprintf(stderr, "njae: warning: the expert cache shrank from %.2f to %.2f GiB, under the %.2f GiB of experts it serves (the CPU layers' experts), "
                             "because the rest of llama-server now uses %.2f GiB (limit %.2f GiB; its context checkpoints and saved conversations grow there): "
                             "decode reads more experts again. Fewer checkpoints (-- --ctx-checkpoints N), a smaller context or a larger --ram leaves it more room\n",
                             budget_peak / 1073741824.0, budget / 1073741824.0, max_budget / 1073741824.0, other, limit_bytes / 1073741824.0);
@@ -553,7 +553,7 @@
                     // llama-server took there was llama.cpp's model-file pages left in its working set, I37, now released at the first graph)
                     shrink_warned = true;
                     const double other = (double) (rss > have ? rss - have : 0) / 1073741824.0;
-                    fprintf(stderr, "moe-cache: warning: the expert cache shrank from %.1f to %.1f GiB because the rest of llama-server now uses %.1f GiB "
+                    fprintf(stderr, "njae: warning: the expert cache shrank from %.1f to %.1f GiB because the rest of llama-server now uses %.1f GiB "
                             "(limit %.1f GiB): expect many SSD reads. A smaller context, a smaller --cache-ram or closing other programs "
                             "leaves it more room\n", budget_peak / 1073741824.0, budget / 1073741824.0, other, limit_bytes / 1073741824.0);
                 }
@@ -603,13 +603,13 @@
         if (w < ((size_t) 1 << 30)) {
             if (!ws_min_warned) {
                 ws_min_warned = true;
-                fprintf(stderr, "moe-cache: MOE_CACHE_WIN_VIEW: Windows refused a working-set minimum of %.2f GiB (error %lu): resident experts may be "
+                fprintf(stderr, "njae: NJAE_WIN_VIEW: Windows refused a working-set minimum of %.2f GiB (error %lu): resident experts may be "
                                 "trimmed to the file cache (still correct, slower)\n", want / 1073741824.0, plat::commit_error());
             }
             return;
         }
         if (!ws_min_cur || (w < want && !ws_min_warned)) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_WIN_VIEW: working-set minimum %.2f GiB%s\n", w / 1073741824.0, w < want ? " (less than asked: the system could not guarantee more)" : "");
+            fprintf(stderr, "njae: NJAE_WIN_VIEW: working-set minimum %.2f GiB%s\n", w / 1073741824.0, w < want ? " (less than asked: the system could not guarantee more)" : "");
             ws_min_warned = ws_min_warned || w < want;
         }
         ws_min_cur = w;
@@ -672,7 +672,7 @@
         }
         idle_released = true;
         idle_releases++;
-        fprintf(stderr, "moe-cache: idle: %.2f GiB of experts given back to the system (%s); the next request uses the same server\n", freed / 1073741824.0,
+        fprintf(stderr, "njae: idle: %.2f GiB of experts given back to the system (%s); the next request uses the same server\n", freed / 1073741824.0,
                 win_view ? "pages left in the file cache, read again only if another program took them" : "read again from the model file when used");
     }
 

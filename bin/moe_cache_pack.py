@@ -1,4 +1,4 @@
-"""moe_cache.py pack MODEL.gguf [--out PATH] [--verify] [--force] [--hash]
+"""njae pack MODEL.gguf [--out PATH] [--verify] [--force] [--hash]
 
 Writes MODEL.moepack next to the model: for every (layer, expert) ONE contiguous, 4 KiB-aligned block that holds that expert's gate, up and down slices
 (every 3-D `blk.N.*` tensor of the layer, in GGUF order). The plugin then reads a missing expert with one large unbuffered read instead of three
@@ -12,7 +12,7 @@ File layout (little endian; format version 1; src/mc_state_pack.inl reads it):
   16    u32      number of model files (shards)
   20    u32      header_bytes (header + layer records, rounded up to 4096; the first block starts at or after it)
   24    u32      CRC-32 of the sampled source bytes (see below)
-  28    u32      hash flag: 1 = each layer record holds the CRC-32 of that layer's payload bytes (--hash, opt-in; the plugin checks it only when MOE_CACHE_PACK_VERIFY=1), 0 = no payload hash
+  28    u32      hash flag: 1 = each layer record holds the CRC-32 of that layer's payload bytes (--hash, opt-in; the plugin checks it only when NJAE_PACK_VERIFY=1), 0 = no payload hash
   32    u64[8]   size of each model file (0 for unused)
   96    char[160] base name of the first model file (informational)
   256   layer records, 512 bytes each, sorted by layer:
@@ -191,7 +191,7 @@ def layer_payload_crcs(path, layers, lay):
             while left:
                 buf = f.read(min(left, CRC_CHUNK))
                 if not buf:
-                    raise SystemExit(f"moe-cache pack: {path}: short read while hashing layer {l}")
+                    raise SystemExit(f"njae pack: {path}: short read while hashing layer {l}")
                 crc = zlib.crc32(buf, crc)
                 left -= len(buf)
             out[l] = crc & 0xffffffff
@@ -219,19 +219,19 @@ def default_out(model):
 
 
 def pack_main(argv):
-    ap = argparse.ArgumentParser(prog="moe_cache.py pack", description="write MODEL.moepack: one contiguous block per (layer, expert) so the plugin reads a missing expert with one large unbuffered read")
+    ap = argparse.ArgumentParser(prog="njae pack", description="write MODEL.moepack: one contiguous block per (layer, expert) so the plugin reads a missing expert with one large unbuffered read")
     ap.add_argument("model")
     ap.add_argument("--out", help="pack file (default: next to the model, MODEL.moepack)")
     ap.add_argument("--verify", action="store_true", help="do not write; compare an existing pack with the model byte by byte")
     ap.add_argument("--force", action="store_true", help="rewrite a finished pack, ignore a partial one")
-    ap.add_argument("--hash", action="store_true", help="also store one CRC-32 per layer over that layer's payload bytes (offset 28 flag = 1; the plugin checks it only when MOE_CACHE_PACK_VERIFY=1)")
+    ap.add_argument("--hash", action="store_true", help="also store one CRC-32 per layer over that layer's payload bytes (offset 28 flag = 1; the plugin checks it only when NJAE_PACK_VERIFY=1)")
     ap.add_argument("--chunk-mib", type=int, default=256, help="read this much of one tensor at a time (default 256)")
     a = ap.parse_args(argv)
     model = a.model
     out = a.out or default_out(model)
     files, layers = plan(model)
     if not layers:
-        raise SystemExit("moe-cache pack: this model has no layer with two or more 3-D expert tensors: nothing to pack")
+        raise SystemExit("njae pack: this model has no layer with two or more 3-D expert tensors: nothing to pack")
     header_bytes = round_up(256 + REC * len(layers))
     lay, total = layout(layers, header_bytes)
     crc = source_crc(files)
@@ -245,24 +245,24 @@ def pack_main(argv):
             got = f.read(len(header))
             same = strip_hash(got) == strip_hash(header) and os.path.getsize(out) == total
         if same and a.hash and struct.unpack_from("<I", got, 28)[0] != HASH_FLAG:
-            raise SystemExit(f"moe-cache pack: {out} is complete but has no payload hash; run again with --hash --force to rewrite it with one")
+            raise SystemExit(f"njae pack: {out} is complete but has no payload hash; run again with --hash --force to rewrite it with one")
         if same:
-            print(f"moe-cache pack: {out} is already complete for this model ({gib:.1f} GiB); --verify checks every byte, --force rewrites")
+            print(f"njae pack: {out} is already complete for this model ({gib:.1f} GiB); --verify checks every byte, --force rewrites")
             return 0
-        raise SystemExit(f"moe-cache pack: {out} exists but belongs to another file or is damaged; delete it or use --force")
+        raise SystemExit(f"njae pack: {out} exists but belongs to another file or is damaged; delete it or use --force")
     out_dir = os.path.dirname(os.path.abspath(out))
     free = shutil.disk_usage(out_dir).free
     part, prog = out + ".partial", out + ".partial.progress"
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if free + have < total + (1 << 30):
-        raise SystemExit(f"moe-cache pack: needs {gib:.1f} GiB (+1 GiB spare) in {out_dir}, only {free / 2 ** 30:.1f} GiB free")
+        raise SystemExit(f"njae pack: needs {gib:.1f} GiB (+1 GiB spare) in {out_dir}, only {free / 2 ** 30:.1f} GiB free")
     done = set()
     sig = f"{VERSION} {crc} {total} {len(layers)}"
     if os.path.exists(prog) and os.path.exists(part) and not a.force:
         lines = open(prog, encoding="utf-8").read().split("\n")
         if lines and lines[0] == sig:
             done = {int(x) for x in lines[1:] if x.strip().isdigit()}
-            print(f"moe-cache pack: resuming {part}: {len(done)} of {len(layers)} layers already written")
+            print(f"njae pack: resuming {part}: {len(done)} of {len(layers)} layers already written")
     if not done:
         with open(prog, "w", encoding="utf-8") as f:
             f.write(sig + "\n")
@@ -287,7 +287,7 @@ def pack_main(argv):
                         slab = bytearray(nb2 * ne)
                         got = srcs[fi].readinto(slab)
                         if got != len(slab):
-                            raise SystemExit(f"moe-cache pack: short read of {name} in {files[fi]}")
+                            raise SystemExit(f"njae pack: short read of {name} in {files[fi]}")
                         for j in range(ne):
                             mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = slab[j * nb2:(j + 1) * nb2]
                     dst.seek(base + e0 * stride)
@@ -299,7 +299,7 @@ def pack_main(argv):
                     f.write(f"{l}\n")
                 el = time.time() - t0
                 frac = (n_done + 1) / len(layers)
-                print(f"moe-cache pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
+                print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
                       f"about {el * (1 - frac) / max(frac, 1e-9):.0f} s left", flush=True)
             if a.hash:                        # over all layers, resume or not: the partial file now holds every layer's payload
                 header = build_header(files, layers, lay, total, crc, model, layer_crcs=layer_payload_crcs(part, layers, lay))
@@ -316,8 +316,8 @@ def pack_main(argv):
         os.remove(prog)
     except OSError:
         pass
-    print(f"moe-cache pack: wrote {out}: {n_exp} experts, {gib:.1f} GiB, {time.time() - t0:.0f} s. Experimental: the plugin uses it only when asked: "
-          f"MOE_CACHE_PACK=1 (this file next to the model) or MOE_CACHE_PACK=PATH.")
+    print(f"njae pack: wrote {out}: {n_exp} experts, {gib:.1f} GiB, {time.time() - t0:.0f} s. Experimental: the plugin uses it only when asked: "
+          f"NJAE_PACK=1 (this file next to the model) or NJAE_PACK=PATH.")
     return 0
 
 
@@ -348,18 +348,18 @@ def verify(files, layers, lay, header, out):
                         bad += 1
                         if bad <= 5:
                             print(f"DIFFERENT: layer {l} expert {e} tensor {name}")
-            print(f"moe-cache pack: verified layer {l}", flush=True)
+            print(f"njae pack: verified layer {l}", flush=True)
     if bad:
-        raise SystemExit(f"moe-cache pack: {bad} slices differ")
+        raise SystemExit(f"njae pack: {bad} slices differ")
     if flag == HASH_FLAG:
         crcs = layer_payload_crcs(out, layers, lay)
         for l in sorted(layers):
             if crcs[l] != stored.get(l):
-                raise SystemExit(f"moe-cache pack: layer {l}: payload hash differs (stored {stored.get(l)}, file has {crcs[l]})")
-        print("moe-cache pack: every layer's payload hash matches")
+                raise SystemExit(f"njae pack: layer {l}: payload hash differs (stored {stored.get(l)}, file has {crcs[l]})")
+        print("njae pack: every layer's payload hash matches")
     else:
-        print("moe-cache pack: no payload hash stored")
-    print("moe-cache pack: every slice equals the model's bytes")
+        print("njae pack: no payload hash stored")
+    print("njae pack: every slice equals the model's bytes")
     return 0
 
 

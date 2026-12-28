@@ -14,7 +14,7 @@ the agent runs its tools. Decode tok/s says little about that; time to first tok
   table   puts saved replay results side by side: python3 tools/agent_bench.py table out/*.json
 
 Replay notes: generation is greedy (temperature 0, fixed seed) and capped at the recorded number of tokens, so two exact servers (stock and
-moe-cache) produce the same tokens. The bodies hold the conversation as recorded, so each follow-up re-sends the agent's original assistant message;
+njae) produce the same tokens. The bodies hold the conversation as recorded, so each follow-up re-sends the agent's original assistant message;
 if the model now writes something else, the server re-processes that message (counted in "processed"). Pauses are the agent's own time between a
 response and its next request (tool runs, its own bookkeeping) and are kept as recorded.
 """
@@ -253,8 +253,8 @@ def _send(url, e, a, res):
 
 
 def _key_for(url):
-    """No key given: when the server answers 401/403 without one, use moe-cache's stored per-user key (agent mode and --project servers
-    require it), the same rule as `moe_cache.py connect`; '' otherwise."""
+    """No key given: when the server answers 401/403 without one, use njae's stored per-user key (agent mode and --project servers
+    require it), the same rule as `njae connect`; '' otherwise."""
     u = urllib.parse.urlparse(url)
     # the stored key goes only to a server this user's launcher is running on this PC right now (bin/moe_cache.py launcher_owns); any other host or port, however it
     # answers, gets nothing and is not even asked (SERVER-692)
@@ -264,7 +264,7 @@ def _key_for(url):
         if not _mc.launcher_owns(url):
             return ""
     except Exception as ex:      # TOOLS-1779: a failed lookup is not "this server needs no key": say so and stop instead of sending requests that answer 401
-        raise SystemExit(f"could not check whether this server needs moe-cache's stored API key ({type(ex).__name__}: {ex}). Pass --api-key KEY (any text works when the server needs no key) and run again")
+        raise SystemExit(f"could not check whether this server needs njae's stored API key ({type(ex).__name__}: {ex}). Pass --api-key KEY (any text works when the server needs no key) and run again")
     try:
         c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5); c.request("GET", "/v1/models"); st = c.getresponse().status; c.close()
     except OSError as ex:
@@ -276,7 +276,7 @@ def _key_for(url):
     try:
         with open(kf, encoding="utf-8-sig") as f:
             k = f.read().strip()
-        print(f"the server wants an API key: using moe-cache's stored key ({kf})", flush=True)
+        print(f"the server wants an API key: using njae's stored key ({kf})", flush=True)
         return k
     except OSError:
         print(f"no API key is sent: the server answers {st} without one and {kf} does not exist, so every request will fail with {st}: pass --api-key KEY", flush=True)
@@ -459,7 +459,7 @@ def main():
     p.add_argument("--json", default="", help="write the per-request rows and the summary here")
     p.add_argument("--model", default="", help="model name to send (default: as recorded; llama-server ignores it with one model)")
     p.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY", ""),
-                   help="API key (default: LLAMA_API_KEY; else moe-cache's stored key when the server asks for one)")
+                   help="API key (default: LLAMA_API_KEY; else njae's stored key when the server asks for one)")
     p.add_argument("--gap-scale", type=float, default=1.0, help="scale the recorded pauses (0 = none)")
     p.add_argument("--no-cap", action="store_true", help="do not cap generation at the recorded number of tokens")
     p.add_argument("--all-requests", action="store_true", help="also replay non-completion requests (GET /v1/models ...)")

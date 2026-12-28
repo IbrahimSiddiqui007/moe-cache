@@ -82,12 +82,12 @@
     if (exec_on && pool && pool->times && pool->n_runs) {
         const double wall = ex_run_ns / 1e9, nt = (double) pool->th.size() + 1;
         if (pool->ccd.n_groups()) {
-            fprintf(stderr, "moe-cache: exec-times: CCD split: %llu chunks taken from another group\n", (unsigned long long) pool->ccd_stolen.load());
+            fprintf(stderr, "njae: exec-times: CCD split: %llu chunks taken from another group\n", (unsigned long long) pool->ccd_stolen.load());
         }
-        fprintf(stderr, "moe-cache: exec-times: %llu pool runs, %.2fs inside the pool (%.1f ms each); quantise %.2fs, task setup %.2fs; "
+        fprintf(stderr, "njae: exec-times: %llu pool runs, %.2fs inside the pool (%.1f ms each); quantise %.2fs, task setup %.2fs; "
                         "caller: publish+wake %.2fs, own chunks %.2fs, barrier wait %.2fs\n", (unsigned long long) pool->n_runs.load(), wall,
                 1e3 * wall / (double) pool->n_runs.load(), ex_quant_ns / 1e9, ex_build_ns / 1e9, pool->t_disp_ns / 1e9, pool->t_main_ns / 1e9, pool->t_tail_ns / 1e9);
-        fprintf(stderr, "moe-cache: exec-times: threads %.0f: busy in dot products %.2fs = %.0f %% of thread time inside the pool, spinning for experts still read %.2fs, "
+        fprintf(stderr, "njae: exec-times: threads %.0f: busy in dot products %.2fs = %.0f %% of thread time inside the pool, spinning for experts still read %.2fs, "
                         "worker wake-up %.2fs over %llu starts (%.1f us each), chunks %llu, parks %llu\n", nt, pool->busy_ns / 1e9,
                 wall > 0 ? 100.0 * (pool->busy_ns / 1e9) / (wall * nt) : 0.0, pool->flagwait_ns / 1e9, pool->wake_ns / 1e9, (unsigned long long) pool->n_wake.load(),
                 pool->n_wake ? pool->wake_ns / 1e3 / (double) pool->n_wake.load() : 0.0, (unsigned long long) pool->chunks.load(), (unsigned long long) pool->parks.load());
@@ -97,12 +97,12 @@
         const bool fused = ex_part_n[1] && ex_part_ns[1] == 0 && ex_part_ns[0] > 0;
         if (fused) {
             const uint64_t b = ex_part_bytes[0] + ex_part_bytes[1];
-            fprintf(stderr, "moe-cache: exec-times: gate+up (fused) ops=%llu+%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", (unsigned long long) ex_part_n[0].load(),
+            fprintf(stderr, "njae: exec-times: gate+up (fused) ops=%llu+%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", (unsigned long long) ex_part_n[0].load(),
                     (unsigned long long) ex_part_n[1].load(), ex_part_ns[0] / 1e9, b / 1e9, (double) b / (double) ex_part_ns[0]);
         }
         for (int k = fused ? 2 : 0; k < 3; k++) {
             if (ex_part_n[k]) {
-                fprintf(stderr, "moe-cache: exec-times: %-4s ops=%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", pn[k], (unsigned long long) ex_part_n[k].load(),
+                fprintf(stderr, "njae: exec-times: %-4s ops=%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", pn[k], (unsigned long long) ex_part_n[k].load(),
                         ex_part_ns[k] / 1e9, ex_part_bytes[k] / 1e9, ex_part_ns[k] ? (double) ex_part_bytes[k] / (double) ex_part_ns[k] : 0.0);
             }
         }
@@ -373,45 +373,45 @@
             save_profile();
         }
         if (!cache_on && stats) {
-            fprintf(stderr, "moe-cache: pass-through graphs=%llu MUL_MAT_ID ops=%llu\n", (unsigned long long) graphs, (unsigned long long) ops);
+            fprintf(stderr, "njae: pass-through graphs=%llu MUL_MAT_ID ops=%llu\n", (unsigned long long) graphs, (unsigned long long) ops);
         }
         if (cache_on && stats && hyb_groups) {
-            fprintf(stderr, "moe-cache: hybrid: %llu layer steps, %llu of %llu picks computed on the GPU from its bank (%.1f%%), the rest on the CPU\n",
+            fprintf(stderr, "njae: hybrid: %llu layer steps, %llu of %llu picks computed on the GPU from its bank (%.1f%%), the rest on the CPU\n",
                     (unsigned long long) hyb_groups, (unsigned long long) hyb_hits, (unsigned long long) hyb_picks, hyb_picks ? 100.0 * hyb_hits / hyb_picks : 0.0);
             if (hyb_groups) {
                 const double g = (double) hyb_groups;
-                fprintf(stderr, "moe-cache: hybrid: per layer step (us): scan %.0f, build graph %.0f, input copies %.0f, launch %.0f, CPU misses %.0f, GPU wait %.0f, read-back %.0f\n",
+                fprintf(stderr, "njae: hybrid: per layer step (us): scan %.0f, build graph %.0f, input copies %.0f, launch %.0f, CPU misses %.0f, GPU wait %.0f, read-back %.0f\n",
                         hyb_ph_ns[0] / g / 1e3, hyb_ph_ns[1] / g / 1e3, hyb_ph_ns[2] / g / 1e3, hyb_ph_ns[3] / g / 1e3, hyb_ph_ns[4] / g / 1e3, hyb_ph_ns[5] / g / 1e3, hyb_ph_ns[6] / g / 1e3);
             }
             if (hyb_swaps) {
-                fprintf(stderr, "moe-cache: hybrid: %llu experts swapped into the bank while running (%llu of them profile experts brought back; %.2f s uploading)\n",
+                fprintf(stderr, "njae: hybrid: %llu experts swapped into the bank while running (%llu of them profile experts brought back; %.2f s uploading)\n",
                         (unsigned long long) hyb_swaps, (unsigned long long) hyb_reverts, hyb_swap_ns / 1e9);
             }
             if (hyb_drops) {
-                fprintf(stderr, "moe-cache: hybrid: bank freed %llu times for long prompts, loaded again %llu times (%.2f s in total)\n",
+                fprintf(stderr, "njae: hybrid: bank freed %llu times for long prompts, loaded again %llu times (%.2f s in total)\n",
                         (unsigned long long) hyb_drops, (unsigned long long) hyb_reloads, hyb_reload_ns / 1e9);
             }
         }
         if (cache_on && stats && gpu_dev) {
             if (coalesced) {
-                fprintf(stderr, "moe-cache: %llu expert reads merged into their neighbours (MOE_CACHE_COALESCE_MIB; %llu of them background reads, MOE_CACHE_COALESCE_ASYNC_MIB); %llu direct reads in one call each\n",
+                fprintf(stderr, "njae: %llu expert reads merged into their neighbours (NJAE_COALESCE_MIB; %llu of them background reads, NJAE_COALESCE_ASYNC_MIB); %llu direct reads in one call each\n",
                         (unsigned long long) coalesced.load(), (unsigned long long) coalesced_async.load(), (unsigned long long) one_call_reads.load());
             }
-            fprintf(stderr, "moe-cache: long-prompt blocks computed on the GPU %llu (in parts %llu, uploaded %.1f GB, %.1f GB saved by held GPU copies), fell back to the CPU %llu (of which too little free GPU memory: %llu)\n", (unsigned long long) gpu_segments, (unsigned long long) gpu_split_blocks, gpu_up_bytes / 1e9, gpu_up_saved.load() / 1e9, (unsigned long long) gpu_fallbacks, (unsigned long long) gpu_nomem);
+            fprintf(stderr, "njae: long-prompt blocks computed on the GPU %llu (in parts %llu, uploaded %.1f GB, %.1f GB saved by held GPU copies), fell back to the CPU %llu (of which too little free GPU memory: %llu)\n", (unsigned long long) gpu_segments, (unsigned long long) gpu_split_blocks, gpu_up_bytes / 1e9, gpu_up_saved.load() / 1e9, (unsigned long long) gpu_fallbacks, (unsigned long long) gpu_nomem);
             if (gpu_tok_slice_blocks) {      // PREFILL-1786 (mc_tok_slice.h)
-                fprintf(stderr, "moe-cache: long-prompt blocks run in token slices %llu (%llu slices, each whole or split into expert parts; MOE_CACHE_TOKEN_SLICE=0 turns this off)\n",
+                fprintf(stderr, "njae: long-prompt blocks run in token slices %llu (%llu slices, each whole or split into expert parts; NJAE_TOKEN_SLICE=0 turns this off)\n",
                         (unsigned long long) gpu_tok_slice_blocks.load(), (unsigned long long) gpu_tok_slices.load());
             }
             if (gpu_alloc_rules) {
-                fprintf(stderr, "moe-cache: GPU blocks: %llu allocation rule(s) of the GPU backend applied (inputs of fused kernels kept until the kernel is done)\n",
+                fprintf(stderr, "njae: GPU blocks: %llu allocation rule(s) of the GPU backend applied (inputs of fused kernels kept until the kernel is done)\n",
                         (unsigned long long) gpu_alloc_rules.load());
             }
             if (gpu_bad_blocks || gpu_same_experts) {
-                fprintf(stderr, "moe-cache: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts\n",
+                fprintf(stderr, "njae: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts\n",
                         (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load());
             }
             if (gpu_dev2) {
-                fprintf(stderr, "moe-cache: of those, %llu ran on the second card %s (MOE_CACHE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
+                fprintf(stderr, "njae: of those, %llu ran on the second card %s (NJAE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
             }
         }
         if (cache_on && !stats && gpu_dev && gpu_fallbacks.load() > 0) {      // TRAPS-A: the CPU fallbacks are said without MOE_CACHE_STATS too
@@ -419,122 +419,122 @@
         }
         if (test_skip_pct >= 0) {       // TEST-1170: always printed (not only with MOE_CACHE_STATS): a timing run must say what it skipped
             const uint64_t sk = test_skipped, co = test_computed;
-            fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d (timing test, output not valid): executor expert picks skipped %llu, computed %llu (%.1f%% skipped); "
+            fprintf(stderr, "njae: TEST_SKIP_PCT=%d (timing test, output not valid): executor expert picks skipped %llu, computed %llu (%.1f%% skipped); "
                     "executor ran %llu ops; CPU path %.2fs of %.2fs backend time (%.1f%%; backend only, not the whole token: the CPU expert share f is 1 - decode time at 100 %% / decode time at 0 %% across the arms)%s\n", test_skip_pct, (unsigned long long) sk,
                     (unsigned long long) co, sk + co ? 100.0 * sk / (double) (sk + co) : 0.0, (unsigned long long) exec_ops.load(), ns_cpu / 1e9, ns_total / 1e9,
                     ns_total ? 100.0 * ns_cpu / (double) ns_total : 0.0, sk + co ? "" : " -- NOTHING reached the executor, nothing was skipped");
         }
         if (cache_on && plat::view_drop_stats().calls.load() > 0) {      // CACHE-972: the file-view drop (Linux: MOE_CACHE_LINUX_VIEW_DROP=pageout or the default cold hint)
-            const char * m = getenv("MOE_CACHE_LINUX_VIEW_DROP");
-            fprintf(stderr, "moe-cache: file-view drops: %llu calls, %.2f GiB of views asked to drop (mode %s, %llu madvise calls refused by the kernel)\n", (unsigned long long) plat::view_drop_stats().calls.load(),
+            const char * m = njae_getenv("MOE_CACHE_LINUX_VIEW_DROP");
+            fprintf(stderr, "njae: file-view drops: %llu calls, %.2f GiB of views asked to drop (mode %s, %llu madvise calls refused by the kernel)\n", (unsigned long long) plat::view_drop_stats().calls.load(),
                     plat::view_drop_stats().bytes.load() / 1073741824.0, m && strcmp(m, "pageout") == 0 ? "pageout" : "cold", (unsigned long long) plat::view_drop_stats().failed.load());
         }
         if (cache_on && !stats && auto_mode) {      // LAUNCHER-1281: always printed (not only with MOE_CACHE_STATS), so a growth run on the file-view path (LAUNCHER-1279) can be read from the plain log
-            fprintf(stderr, "moe-cache: auto cache at exit: final budget %.2f GiB, shrinks %llu, grows %llu%s\n", budget / 1073741824.0, (unsigned long long) tune_shrinks, (unsigned long long) tune_grows,
+            fprintf(stderr, "njae: auto cache at exit: final budget %.2f GiB, shrinks %llu, grows %llu%s\n", budget / 1073741824.0, (unsigned long long) tune_shrinks, (unsigned long long) tune_grows,
                     live_keep ? (", live-follow shrinks " + std::to_string(live_shrinks) + ", grows " + std::to_string(live_grows)).c_str() : "");
         }
         if (cache_on && stats) {
             const uint64_t h = hits, m = misses;
             if (read_fallbacks) {
-                fprintf(stderr, "moe-cache: reads that needed the buffered fallback: %llu\n", (unsigned long long) read_fallbacks);
+                fprintf(stderr, "njae: reads that needed the buffered fallback: %llu\n", (unsigned long long) read_fallbacks);
             }
             if (exec_on) {
                 // ", checked N, mismatches M" stays right after "itself": CI greps that exact sequence (identity.yml, executor byte-check)
-                fprintf(stderr, "moe-cache: executor ran %llu expert ops itself%s%s\n", (unsigned long long) exec_ops,
+                fprintf(stderr, "njae: executor ran %llu expert ops itself%s%s\n", (unsigned long long) exec_ops,
                         exec_check ? (std::string(", checked ") + std::to_string(exec_checked.load()) + ", mismatches " + std::to_string(exec_mismatch.load())).c_str() : "",
                         exec_fuse ? (std::string("; ") + std::to_string(exec_fused.load()) + " gate+up pairs as one pool job").c_str() : "");
-                fprintf(stderr, "moe-cache: weight-scaled expert ops run by the executor: %llu\n", (unsigned long long) exec_scaled_ops.load());     // ENGINE-1652: tests/exec_scaled_floor.sh reads it
-                fprintf(stderr, "moe-cache: executor stepped aside (all resident) in %llu graphs; %llu of them waited for experts still loading\n",
+                fprintf(stderr, "njae: weight-scaled expert ops run by the executor: %llu\n", (unsigned long long) exec_scaled_ops.load());     // ENGINE-1652: tests/exec_scaled_floor.sh reads it
+                fprintf(stderr, "njae: executor stepped aside (all resident) in %llu graphs; %llu of them waited for experts still loading\n",
                         (unsigned long long) stepaside_graphs, (unsigned long long) stepaside_waits);
             }
             if (exec_on && exec_bytes_resident.load() + exec_bytes_mapped.load()) {      // ENGINE-1873 P6a
                 const double all = (double) (exec_bytes_resident.load() + exec_bytes_mapped.load());
                 char hot[96] = "";      // critic 011df4a1 F3: the hot-set part only when the hot set is on
                 if (pool && pool->l3hot_on) {
-                    snprintf(hot, sizeof hot, "; L3 hot set %.1f GB (%.1f %%, MOE_CACHE_L3_HOT)", exec_bytes_hot.load() / 1e9, 100.0 * (double) exec_bytes_hot.load() / all);
+                    snprintf(hot, sizeof hot, "; L3 hot set %.1f GB (%.1f %%, NJAE_L3_HOT)", exec_bytes_hot.load() / 1e9, 100.0 * (double) exec_bytes_hot.load() / all);
                 }
-                fprintf(stderr, "moe-cache: executor expert data: %.1f GB from the plugin's own cache, %.1f GB from the model file mapping (%.1f %%)%s\n",
+                fprintf(stderr, "njae: executor expert data: %.1f GB from the plugin's own cache, %.1f GB from the model file mapping (%.1f %%)%s\n",
                         exec_bytes_resident.load() / 1e9, exec_bytes_mapped.load() / 1e9, 100.0 * (double) exec_bytes_mapped.load() / all, hot);
             }
             if (exec_on) {
                 for (int ty = 0; ty < 64; ty++) {
                     if (exec_type_ops[ty]) {
                         if (exec_type_ns[ty]) {      // time is recorded only with MOE_CACHE_EXEC_TIMES (idea D13)
-                            fprintf(stderr, "moe-cache: executor by type %-8s ops=%llu time=%.2fs expert data=%.1f GB (%.2f GB/s incl. waits)\n", ggml_type_name((ggml_type) ty),
+                            fprintf(stderr, "njae: executor by type %-8s ops=%llu time=%.2fs expert data=%.1f GB (%.2f GB/s incl. waits)\n", ggml_type_name((ggml_type) ty),
                                     (unsigned long long) exec_type_ops[ty], exec_type_ns[ty] / 1e9, exec_type_bytes[ty] / 1e9, (double) exec_type_bytes[ty] / exec_type_ns[ty]);
                         } else {
-                            fprintf(stderr, "moe-cache: executor by type %-8s ops=%llu expert data=%.1f GB\n", ggml_type_name((ggml_type) ty),
+                            fprintf(stderr, "njae: executor by type %-8s ops=%llu expert data=%.1f GB\n", ggml_type_name((ggml_type) ty),
                                     (unsigned long long) exec_type_ops[ty], exec_type_bytes[ty] / 1e9);
                         }
                     }
                 }
             }
             if (route_mode) {
-                fprintf(stderr, "moe-cache: approximate routing (skip): %llu low-ranked picks looked at, %llu given up\n",
+                fprintf(stderr, "njae: approximate routing (skip): %llu low-ranked picks looked at, %llu given up\n",
                         (unsigned long long) route_considered, (unsigned long long) route_skipped);
             }
             if (fewer > 0) {
-                fprintf(stderr, "moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks on executor layers dropped\n", fewer, (unsigned long long) fewer_dropped);
+                fprintf(stderr, "njae: approximate: fewer experts (NJAE_FEWER=%d): %llu of the lowest-ranked picks on executor layers dropped\n", fewer, (unsigned long long) fewer_dropped);
             }
             if (small_mapped || small_over) {
-                fprintf(stderr, "moe-cache: cache smaller than one op: %llu experts mapped from the model file, %llu loaded over the cache size\n",
+                fprintf(stderr, "njae: cache smaller than one op: %llu experts mapped from the model file, %llu loaded over the cache size\n",
                         (unsigned long long) small_mapped, (unsigned long long) small_over);
             }
             if (commit_evictions) {
-                fprintf(stderr, "moe-cache: Windows commit was short (refused, or below the headroom kept for others): %llu experts given back early, cache ended at %.2f GiB\n",
+                fprintf(stderr, "njae: Windows commit was short (refused, or below the headroom kept for others): %llu experts given back early, cache ended at %.2f GiB\n",
                         (unsigned long long) commit_evictions, budget / 1073741824.0);
             }
             if (cpu_check_reloads) {
-                fprintf(stderr, "moe-cache: internal: %llu experts were loaded again right before llama.cpp's kernels (please report)\n", (unsigned long long) cpu_check_reloads);
+                fprintf(stderr, "njae: internal: %llu experts were loaded again right before llama.cpp's kernels (please report)\n", (unsigned long long) cpu_check_reloads);
             }
             if (pack_on) {
-                fprintf(stderr, "moe-cache: pack: %llu reads of %.1f GB carried %llu expert slices (%llu fallbacks to the model file)\n", (unsigned long long) pack_reads.load(),
+                fprintf(stderr, "njae: pack: %llu reads of %.1f GB carried %llu expert slices (%llu fallbacks to the model file)\n", (unsigned long long) pack_reads.load(),
                         pack_bytes.load() / 1e9, (unsigned long long) pack_slices.load(), (unsigned long long) pack_fallbacks.load());
             }
-            fprintf(stderr, "moe-cache: reads straight into place %llu, via bounce buffer %llu, repacked %llu\n", (unsigned long long) direct_jobs, (unsigned long long) bounce_jobs, (unsigned long long) repack_jobs);
+            fprintf(stderr, "njae: reads straight into place %llu, via bounce buffer %llu, repacked %llu\n", (unsigned long long) direct_jobs, (unsigned long long) bounce_jobs, (unsigned long long) repack_jobs);
             if (async_in) {
-                fprintf(stderr, "moe-cache: inputs read from the GPU asynchronously: %llu\n", (unsigned long long) async_in);
+                fprintf(stderr, "njae: inputs read from the GPU asynchronously: %llu\n", (unsigned long long) async_in);
             }
             // DECODE-1402 / audit row 8 counters. Process-wide totals (prompt and decode together). For a per-token figure take the difference between two live JSON
             // snapshots at idle boundaries around an isolated decode window and divide by the server's generated tokens of that window.
             // split_inputs_read and async_in are different populations (see mc_state_times.h): they give no share of blocking copies.
             if (stats && (async_in || ext_sync_drains || flush_attempts || split_inputs_read)) {        // N2: the line is for MOE_CACHE_STATS=1 runs; without it nothing new is printed
-                fprintf(stderr, "moe-cache: sync counters: drains of queued GPU reads by synchronize calls from outside our compute (scheduler per input, backend-wide and direct syncs) %llu; "
+                fprintf(stderr, "njae: sync counters: drains of queued GPU reads by synchronize calls from outside our compute (scheduler per input, backend-wide and direct syncs) %llu; "
                         "small-node flush attempts %llu; our compute calls %llu\n",
                         (unsigned long long) ext_sync_drains.load(), (unsigned long long) flush_attempts.load(), (unsigned long long) graphs.load());
                 if (g_cnt_seg_times) {
-                    fprintf(stderr, "moe-cache: sync counters, timed: those drains %.3fs (whole drain loop); flush attempts %.3fs (whole attempt: setup, CPU compute, cleanup); "
+                    fprintf(stderr, "njae: sync counters, timed: those drains %.3fs (whole drain loop); flush attempts %.3fs (whole attempt: setup, CPU compute, cleanup); "
                             "input copies named in our compute graphs (any source, distinct per call) %llu; reads queued by our hook (a separate count) %llu\n",
                             ns_ext_sync_drains / 1e9, ns_flush_attempts / 1e9, (unsigned long long) split_inputs_read.load(), (unsigned long long) async_in.load());
                 } else {
-                    fprintf(stderr, "moe-cache: sync counters: times and split inputs are not counted (set MOE_CACHE_SEG_TIMES=1)\n");
+                    fprintf(stderr, "njae: sync counters: times and split inputs are not counted (set MOE_CACHE_SEG_TIMES=1)\n");
                 }
             }
-            fprintf(stderr, "moe-cache: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
+            fprintf(stderr, "njae: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
                     evict_t.ns.load() / 1e9, evict_t.ns_dec.load() / 1e9, (unsigned long long) evict_t.calls_dec.load(), ns_prep / 1e9);
             if (defer_evict) {
-                fprintf(stderr, "moe-cache: deferred evict: %llu releases handed to readers (%.3fs there, %.3fs of them from decode), %llu run inline (queue full), "
+                fprintf(stderr, "njae: deferred evict: %llu releases handed to readers (%.3fs there, %.3fs of them from decode), %llu run inline (queue full), "
                                 "%llu cancelled by a reload, %llu reloads waited %.3fs (decode %.3fs), %llu dropped unrun at exit\n",
                         (unsigned long long) defer_st.deferred.load(), defer_st.ns_release.load() / 1e9, defer_st.ns_release_dec.load() / 1e9,
                         (unsigned long long) defer_st.inline_full.load(), (unsigned long long) defer_st.cancelled.load(), (unsigned long long) defer_st.waits.load(),
                         defer_st.ns_wait.load() / 1e9, defer_st.ns_wait_dec.load() / 1e9, (unsigned long long) defer_st.discarded_at_stop.load());
             }
-            fprintf(stderr, "moe-cache: time prep=%.2fs (of which reads %.2fs) cpu_compute=%.2fs total_in_backend=%.2fs\n", ns_prep / 1e9, ns_read / 1e9, ns_cpu / 1e9, ns_total / 1e9);
+            fprintf(stderr, "njae: time prep=%.2fs (of which reads %.2fs) cpu_compute=%.2fs total_in_backend=%.2fs\n", ns_prep / 1e9, ns_read / 1e9, ns_cpu / 1e9, ns_total / 1e9);
             if (n_gap) {
                 static const char * bn[4] = { "<0.2 ms", "<1 ms", "<5 ms", ">=5 ms" };
-                fprintf(stderr, "moe-cache: seg-times: between our graph splits %.2fs over %llu gaps; waiting for async GPU inputs %.2fs; long-prompt GPU blocks %.2fs\n",
+                fprintf(stderr, "njae: seg-times: between our graph splits %.2fs over %llu gaps; waiting for async GPU inputs %.2fs; long-prompt GPU blocks %.2fs\n",
                         ns_gap / 1e9, (unsigned long long) n_gap.load(), ns_sync / 1e9, ns_gpu_seg / 1e9);
                 int top = 0;
                 for (int k = 1; k < 4; k++) { if (top_gap_ns[k] > top_gap_ns[top]) top = k; }
-                fprintf(stderr, "moe-cache: seg-times: page faults of the process: %llu inside the gaps, %llu inside our backend; longest gap %.0f ms (graph %llu, %llu faults)\n",
+                fprintf(stderr, "njae: seg-times: page faults of the process: %llu inside the gaps, %llu inside our backend; longest gap %.0f ms (graph %llu, %llu faults)\n",
                         (unsigned long long) gap_faults.load(), (unsigned long long) in_faults.load(), top_gap_ns[top] / 1e6,
                         (unsigned long long) top_gap_graph[top].load(), (unsigned long long) top_gap_faults[top].load());
                 if (mcenv::env_on("MOE_CACHE_E1_TIMES")) {
-                    fprintf(stderr, "moe-cache: e1: CPU time inside the gaps: process %.2fs, graph thread %.2fs (of %.2fs wall); inside our backend: process %.2fs, graph thread %.2fs (of %.2fs wall)\n",
+                    fprintf(stderr, "njae: e1: CPU time inside the gaps: process %.2fs, graph thread %.2fs (of %.2fs wall); inside our backend: process %.2fs, graph thread %.2fs (of %.2fs wall)\n",
                             e1_gap_cpu_ns / 1e9, e1_gap_tcpu_ns / 1e9, ns_gap / 1e9, e1_in_cpu_ns / 1e9, e1_in_tcpu_ns / 1e9, ns_total / 1e9);
                     for (int k = 0; k < 2; k++) {
                         const double n = (double) e1_blk_n[k].load();
-                        fprintf(stderr, "moe-cache: e1: GPU blocks %s: %llu blocks, %llu parts; prep %.2fs, upload %.2fs (waiting for experts %.2fs, %llu faults), compute %.2fs, read back %.2fs; rows computed %llu, kept %llu (%.0f %%)\n",
+                        fprintf(stderr, "njae: e1: GPU blocks %s: %llu blocks, %llu parts; prep %.2fs, upload %.2fs (waiting for experts %.2fs, %llu faults), compute %.2fs, read back %.2fs; rows computed %llu, kept %llu (%.0f %%)\n",
                                 k ? "split" : "whole", (unsigned long long) e1_blk_n[k].load(), (unsigned long long) e1_parts[k].load(), e1_prep_ns[k] / 1e9, e1_up_ns[k] / 1e9,
                                 e1_wait_ns[k] / 1e9, (unsigned long long) e1_up_faults[k].load(), e1_comp_ns[k] / 1e9, e1_get_ns[k] / 1e9,
                                 (unsigned long long) e1_rows_comp[k].load(), (unsigned long long) e1_rows_use[k].load(), e1_rows_comp[k] ? 100.0 * e1_rows_use[k] / e1_rows_comp[k] : 0.0);
@@ -542,10 +542,10 @@
                     }
                 }
                 for (int b = 0; b < 4; b++) {
-                    fprintf(stderr, "moe-cache: seg-times: gaps %s: %llu, %.2fs\n", bn[b], (unsigned long long) gap_b_n[b].load(), gap_b_ns[b] / 1e9);
+                    fprintf(stderr, "njae: seg-times: gaps %s: %llu, %.2fs\n", bn[b], (unsigned long long) gap_b_n[b].load(), gap_b_ns[b] / 1e9);
                 }
             }
-            fprintf(stderr, "moe-cache: graphs=%llu groups=%llu ops=%llu hits=%llu misses=%llu (hit %.1f%%) read=%.1f MB evictions=%llu resident=%.2f GiB%s%s%s\n",
+            fprintf(stderr, "njae: graphs=%llu groups=%llu ops=%llu hits=%llu misses=%llu (hit %.1f%%) read=%.1f MB evictions=%llu resident=%.2f GiB%s%s%s\n",
                     (unsigned long long) graphs, (unsigned long long) groups, (unsigned long long) ops, (unsigned long long) h, (unsigned long long) m,
                     h + m ? 100.0 * h / (h + m) : 0.0, bytes / 1e6, (unsigned long long) evictions, resident_bytes / (double) (1u << 30),
                     classlru ? (" | policy classlru (" + std::to_string(nclass) + " classes, half-life " + std::to_string((int) classlru_hl) + " tokens): promotions " +
@@ -613,7 +613,7 @@
     // CACHE-693: one line per process the first time a read buffer cannot be allocated; every later one only counts (read_buf_fails)
     void read_buf_failed(const char * what) {
         if (read_buf_fails.fetch_add(1) == 0) {
-            fprintf(stderr, "moe-cache: out of memory for %s: the expert reads that needed it are failed. The request that needs those experts gets an error, the server keeps "
+            fprintf(stderr, "njae: out of memory for %s: the expert reads that needed it are failed. The request that needs those experts gets an error, the server keeps "
                             "running and reads them again on the next request. Free memory, or lower --ram or the context\n", what);
         }
     }
@@ -660,7 +660,7 @@
             if (!plat::file_view_load(j.dst, j.nb2)) {      // Windows file-view cache: bring the expert's file pages into the working set
                 // CACHE-685: the model file is cut short or unreadable here. The expert's bytes must come from the view (compute reads them there), so
                 // there is no buffered fallback; stop with the reason like a failed buffered read does, instead of a SIGBUS in the next touch.
-                fprintf(stderr, "moe-cache: read failed at offset %llu of %s: the model file is cut short or cannot be read (disk error, or the file changed after loading)\n",
+                fprintf(stderr, "njae: read failed at offset %llu of %s: the model file is cut short or cannot be read (disk error, or the file changed after loading)\n",
                         (unsigned long long) j.off, shard_paths[(size_t) j.fdi].c_str());
                 note_read_failed(j);            // CACHE-271: this request fails, the server keeps running
                 return;
@@ -741,12 +741,12 @@
             bool unsupported_unused = false;
             // CACHE-271 option c: the graph that needs this expert fails (be_compute returns GGML_STATUS_FAILED, llama.cpp fails the request); never wrong data
             if (!bfd.ok() || !read_all(bfd, false, buf, need, need, foff, &unsupported_unused)) {
-                fprintf(stderr, "moe-cache: read failed at offset %llu of %s: %s (disk error, or the model file changed after loading): this request fails, the server keeps running\n",
+                fprintf(stderr, "njae: read failed at offset %llu of %s: %s (disk error, or the model file changed after loading): this request fails, the server keeps running\n",
                         (unsigned long long) foff, shard_paths[j.fdi].c_str(), plat::last_error().c_str());
                 return false;
             }
             if (read_fallbacks++ == 0) {
-                fprintf(stderr, "moe-cache: direct read failed, used a buffered read instead (output stays correct; this may be slower)\n");
+                fprintf(stderr, "njae: direct read failed, used a buffered read instead (output stays correct; this may be slower)\n");
             }
             return true;
         };

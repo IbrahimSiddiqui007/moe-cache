@@ -6,7 +6,7 @@ This file is the logic only: the candidates, the pick, the cache file and the te
 passes in (bin/moe_cache.py: autotune_stage), so tests drive it with fake timings.
 
 A candidate is the plan as it is plus ONE or TWO edits ("dims"): ub (-ub), ncmoe (--n-cpu-moe, stored as a delta so a changed GPU memory later cannot
-carry a stale absolute value over), kv (-ctk/-ctv), ramlock (MOE_CACHE_RAM_LOCK + MOE_CACHE_DROP_READAHEAD), np (-np 1). A dimension the user set (flag or
+carry a stale absolute value over), kv (-ctk/-ctv), ramlock (NJAE_RAM_LOCK + NJAE_DROP_READAHEAD), np (-np 1). A dimension the user set (flag or
 environment) is never tuned; --exact and --stock skip the tuner."""
 import hashlib
 import json
@@ -133,13 +133,13 @@ def locked_dims(a, argv, environ, windows=False, agent=False, project=False, eng
         out["np"] = "your -np" if has("-np", "--parallel") else "agent / project mode keeps its slots"
     elif str(environ.get("MOE_CACHE_TUNE_NP1", "")).strip().lower() not in ("1", "on", "true", "yes"):
         # LAUNCHER-1464 (trap 7): one slot makes a second client wait, which a speed probe with one client cannot see: tried only when asked
-        out["np"] = "one slot (-np 1) is tried only with MOE_CACHE_TUNE_NP1=1 (a second client would wait)"
+        out["np"] = "one slot (-np 1) is tried only with NJAE_TUNE_NP1=1 (a second client would wait)"
     if getattr(a, "exact", False) or getattr(a, "mtp", None) is not None or has("--spec-type", "--model-draft", "-md", "--mtp", "--no-mtp"):
         out["mtp"] = "--exact" if getattr(a, "exact", False) else "your --mtp / --no-mtp / --spec-type"
     if getattr(a, "leave_room", False) or has("-t", "--threads"):
         out["threads"] = "your -t" if has("-t", "--threads") else "--leave-room keeps its cores free"
     if "MOE_CACHE_RAM_LOCK" in environ or "MOE_CACHE_DROP_READAHEAD" in environ:
-        out["ramlock"] = "your MOE_CACHE_RAM_LOCK / DROP_READAHEAD"
+        out["ramlock"] = "your NJAE_RAM_LOCK / DROP_READAHEAD"
     elif windows or engine != "plugin":
         out["ramlock"] = "Linux plugin engine only"
     return out
@@ -406,7 +406,7 @@ def layout_lines(res, ran=None):
         src = "the --no-mtp placement could not be measured (see the rows); the MTP plan stays"
     else:
         src = "measured on this machine by the auto-tune" + when
-    return [f"moe-cache: MTP layout: {what}: {src}{nums}. --exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --n-cpu-moe keep the launcher's MTP plan; --retune measures again"]
+    return [f"njae: MTP layout: {what}: {src}{nums}. --exact, NJAE_NO_AUTOTUNE=1 or your own --n-cpu-moe keep the launcher's MTP plan; --retune measures again"]
 
 
 def aborted_result(rows, cid, why, total, budget_s, agent):
@@ -815,31 +815,31 @@ def pick_edits(result, cmd=None, floor=None):
 
 def summary_lines(result, cached=False, skipped=(), locked=None, ran=None):
     """The lines the launcher prints and the control page shows."""
-    head = "moe-cache: auto-tune: " + ("cached result" + (f" from {result.get('tuned_at')}" if result.get("tuned_at") else "") + " for this model, machine and context (--retune measures again)"
+    head = "njae: auto-tune: " + ("cached result" + (f" from {result.get('tuned_at')}" if result.get("tuned_at") else "") + " for this model, machine and context (--retune measures again)"
                                       if cached else f"measured {len([r for r in result['rows'] if r['status'] == 'measured'])} of {len(result['rows'])} plans in {result['total_s']:.0f} s "
                                       f"(budget {result['budget_s']:.0f} s)")
     out = [head]
-    probe = (f"moe-cache: auto-tune probe: a {result.get('prompt_tokens', PROMPT_TOKENS)}-token prompt and {result.get('decode_tokens', DECODE_TOKENS)} generated tokens per plan "
+    probe = (f"njae: auto-tune probe: a {result.get('prompt_tokens', PROMPT_TOKENS)}-token prompt and {result.get('decode_tokens', DECODE_TOKENS)} generated tokens per plan "
              "(it ranks the plans; it is not a 64k figure)")
     if not cached:
         out.append(probe)
     for r in result["rows"]:
-        out.append("moe-cache: auto-tune:   " + row_line(r))
+        out.append("njae: auto-tune:   " + row_line(r))
     if result.get("walk") and not cached:
         w = result["walk"]
-        out.append(f"moe-cache: auto-tune: edge walk from --n-cpu-moe {w['from']}: {w['steps']} load(s), {w.get('layers', w['steps'])} expert layer(s) moved to the GPU at most; ended: {w['end']}")
-    out.append("moe-cache: auto-tune: " + ("picked " + result["picked"] + ": " if result.get("changed") else "") + result.get("why", ""))
+        out.append(f"njae: auto-tune: edge walk from --n-cpu-moe {w['from']}: {w['steps']} load(s), {w.get('layers', w['steps'])} expert layer(s) moved to the GPU at most; ended: {w['end']}")
+    out.append("njae: auto-tune: " + ("picked " + result["picked"] + ": " if result.get("changed") else "") + result.get("why", ""))
     if result.get("changed") and str(result.get("picked", "")).startswith("ub"):
         # LAUNCHER-1464 (trap 7, token-mode row tune-ub): said where it happens, every start that uses the pick
-        out.append("moe-cache: auto-tune: this pick changes the micro-batch (-ub), which changes the rounding: answers can differ slightly from the first start's and "
-                   "plain llama.cpp's (--exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --ub keeps the plan's -ub)")
+        out.append("njae: auto-tune: this pick changes the micro-batch (-ub), which changes the rounding: answers can differ slightly from the first start's and "
+                   "plain llama.cpp's (--exact, NJAE_NO_AUTOTUNE=1 or your own --ub keeps the plan's -ub)")
     if result.get("ub_untested"):
         # LAUNCHER-1563: the probe reads a short prompt, so a bigger micro-batch cannot be told apart from the plan's; say it instead of looking tuned
-        out.append(f"moe-cache: auto-tune: the micro-batch (-ub {result['ub_untested']}) was NOT tuned: the probe prompt has {result.get('prompt_tokens', PROMPT_TOKENS)} tokens, "
+        out.append(f"njae: auto-tune: the micro-batch (-ub {result['ub_untested']}) was NOT tuned: the probe prompt has {result.get('prompt_tokens', PROMPT_TOKENS)} tokens, "
                    f"too short to rank -ub {int(result['ub_untested']) * 2}; the plan's own -ub rule stands (--ub N sets it)")
     if locked:
-        out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
+        out.append("njae: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:
-        out.append("moe-cache: auto-tune: not applied (your flags win): " + ", ".join(skipped))
+        out.append("njae: auto-tune: not applied (your flags win): " + ", ".join(skipped))
     out += layout_lines(result, ran)
     return out

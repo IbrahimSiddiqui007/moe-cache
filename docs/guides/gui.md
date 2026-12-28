@@ -1,7 +1,7 @@
 # Control page: user guide
 
 The control page is a small web page on your own computer. It lists your models, tells you for each one whether it fits in memory and how
-moe-cache would run it (and why), starts and stops the model, and shows how fast it runs. It comes with the launcher: plain Python, nothing to
+njae would run it (and why), starts and stops the model, and shows how fast it runs. It comes with the launcher: plain Python, nothing to
 install, the same on Linux and Windows.
 
 ## 1. Start it
@@ -10,7 +10,7 @@ install, the same on Linux and Windows.
 |---|---|
 | Linux | `bin/moe-cache-server --ui` |
 | Windows | double-click `bin\moe-cache-ui.bat` |
-| Windows, Start menu | run `bin\moe-cache-ui.bat --shortcut` once; then start "moe-cache" from the Start menu |
+| Windows, Start menu | run `bin\moe-cache-ui.bat --shortcut` once; then start "njae" from the Start menu |
 | Either, by hand | `python bin/moe_cache.py ui` (Windows: `python bin\moe_cache.py ui`) |
 
 Your browser opens the page. The terminal shows its address, which looks like `http://127.0.0.1:8070/?t=…`. The part after `?t=` is a password for
@@ -30,8 +30,8 @@ Options (for all ways of starting):
 
 | Piece | Where it looks, in this order |
 |---|---|
-| Python | `MOE_CACHE_PYTHON`, the `py` launcher, a `python.exe` that really runs |
-| The plugin (`MOE_CACHE_LIB`) | `ggml-moe-cache-api3.dll` or `ggml-moe-cache.dll` next to the `.bat` or one folder up, then `build\win-api3\`, `build\win\` |
+| Python | `NJAE_PYTHON`, the `py` launcher, a `python.exe` that really runs |
+| The plugin (`NJAE_LIB`) | `ggml-moe-cache-api3.dll` or `ggml-moe-cache.dll` next to the `.bat` or one folder up, then `build\win-api3\`, `build\win\` |
 | llama-server (`LLAMA_SERVER`) | `LLAMA_SERVER` (the process environment; on Windows also as stored in the registry, user then machine, because `setx` writes there and a program started earlier does not see it), the path the control page saved, the `PATH` (on Windows also the registry's), then the default folders (Windows: `C:\llama*`, `%USERPROFILE%\llama*`, `Downloads\llama-b*-bin-win-*`, the kit folder; Linux: install.sh's build, `~/llama.cpp/build/bin`, the kit folder). Among the folders the newest build whose ggml API a shipped plugin supports wins, and one log line says which one. A `PATH` llama-server whose ggml API no shipped plugin supports (the distro's, next to a kit that ships the API 3 plugin and its own llama.cpp) gives way to a default-folder one that has a supported API, and the log line says so; with none supported anywhere the `PATH` one stays. When none is found the control page asks for the path (checked with `--version`) and remembers it. |
 
 It prints what it found. The same is shown in the page's header when you hold the mouse over it.
@@ -76,17 +76,17 @@ Each model shows its size, its quantisation (for example `Q4_K_M`) and a verdict
 | Verdict | Meaning |
 |---|---|
 | **fits in RAM: stock llama-server (fastest)** | the model plus 1.5 GB fits in the memory it may use and all its experts fit on the card: the launcher runs plain llama-server without the plugin, which is faster when everything fits. If some expert layers stay on the CPU, the plugin runs instead (v0.3.8 default; laptop 8 GB card, release code, paired 40k-token chat: not faster; speed figures follow; with no GPU the plugin runs too (the planner puts every expert layer on the CPU; by design, not measured)) |
-| **runs with moe-cache (bigger than free RAM)** | the model is bigger than that: the plugin keeps the most used experts in RAM and reads the rest from the SSD; with the same settings the plugin's output is the same as stock llama.cpp's (the default Long-prompt mode is the exception, see Mode below). This is how it is meant to run, not an error |
-| **runs with moe-cache --fast** / **--hybrid (bigger than free RAM)** | the same, with the faster but approximate mode you picked in Settings |
+| **runs with njae (bigger than free RAM)** | the model is bigger than that: the plugin keeps the most used experts in RAM and reads the rest from the SSD; with the same settings the plugin's output is the same as stock llama.cpp's (the default Long-prompt mode is the exception, see Mode below). This is how it is meant to run, not an error |
+| **runs with njae --fast** / **--hybrid (bigger than free RAM)** | the same, with the faster but approximate mode you picked in Settings |
 | **all experts fit on the GPU** | every expert fits in your graphics card's memory: nothing for the cache to do |
 | **cannot plan this model** | the planner could not read it (for example not a MoE model); the reason is shown |
 
-Click a model to see **Why**. It starts with one plain sentence that says why this mode (for example "moe-cache: the model (68.0 GB) is 2.9x
+Click a model to see **Why**. It starts with one plain sentence that says why this mode (for example "njae: the model (68.0 GB) is 2.9x
 the 23.0 GB this server may use. Stock llama-server would keep re-reading it from the disk; the cache keeps 52 % of the experts that run on the
 CPU in RAM and reads the rest only when needed."; the same sentence is the tooltip of the verdict in the top bar). Below it are the numbers
 behind the verdict (model size against your memory, how many layers of experts go on the GPU, how much of the experts the cache can hold, the
 micro-batch). On Windows with an AMD graphics card it also lists the launcher's AMD rule (`--ctx-checkpoints 0` for Flash-Next on older
-drivers), in purple. For models we have measured, it also lists the speeds we measured, stock and moe-cache, on the test laptop (Linux, RTX
+drivers), in purple. For models we have measured, it also lists the speeds we measured, stock and njae, on the test laptop (Linux, RTX
 4060 8 GB) and the desktop PC (Windows, Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB; RESULTS 59-60). Yours will differ.
 
 The verdict uses the same rules and planner as the launcher, so it matches what **Start** will do.
@@ -101,7 +101,7 @@ The verdict uses the same rules and planner as the launcher, so it matches what 
 | VRAM | graphics memory (GiB) the planner may use (`--vram`) | auto: detected at start |
 | Context | how much text the model keeps in view: 8k, 32k or 64k tokens | 8k (64k in Agent mode) |
 | Mode | **Default** (no flag, same as the command line): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (`-ub 4096`, f16 KV cache, not measured), MTP off (off by default since 2026-12-28 (a wrong-output guard: in a check, answers with MTP on differed and one got stuck where MTP off answered; held until that is fixed); On turns it on); the KV cache is f16 (q8_0 only when f16 cannot fit the card). Answers can differ slightly from plain llama.cpp. **Exact** (`--exact`): same output as plain llama.cpp; turns all of that off. **Fast** (`--fast`): skips experts that are rarely needed and not in RAM; faster, about 1 token in 40-50 comes out different. **Hybrid** (`--hybrid`, experimental): most used experts on the GPU, the rest on the CPU, answers differ from stock | Default |
-| Run as | **Auto**: stock llama-server when the model fits in RAM and all its experts fit on the card, moe-cache when it does not fit or some expert layers stay on the CPU. **moe-cache** (`--always-plugin`): the plugin even when the model fits. **Stock** (`--stock`): no plugin even when the model does not fit (Mode is Exact then). The last two are for comparing the two on your machine (section 9) | Auto |
+| Run as | **Auto**: stock llama-server when the model fits in RAM and all its experts fit on the card, njae when it does not fit or some expert layers stay on the CPU. **njae** (`--always-plugin`): the plugin even when the model fits. **Stock** (`--stock`): no plugin even when the model does not fit (Mode is Exact then). The last two are for comparing the two on your machine (section 9) | Auto |
 | MTP | multi-token prediction with the model's own draft head (Qwen3.6, GLM-5.3 have one): faster replies; the text is not guaranteed identical to a run without MTP (GLM code text differed in RESULTS 77). **Auto**: off by default since 2026-12-28 (a wrong-output guard: in a check, answers with MTP on differed and one got stuck where MTP off answered; held until that is fixed); from 2026-12-21 to 2026-12-28 Auto was on where the model has the head inside its file and the launcher's forecast for this machine said a whole conversation is not longer with it. **On** (`--mtp`) uses the head when your llama-server supports it / **Off** (`--no-mtp`). The plan's Why list says what will happen; the Status panel shows "+ MTP" when it is on (speed figures follow in a later release; the text of one prompt matched, other prompts were not compared) | Auto |
 | Agent mode | for coding agents (`--agent`): 64k context, tool calls, saved conversations, an API key | off |
 | Don't restore saved agent sessions | starts without the saved conversations (`--no-warm`); then nothing is saved either | off |
@@ -110,12 +110,12 @@ The verdict uses the same rules and planner as the launcher, so it matches what 
 
 Changing a setting updates the verdicts. The page remembers your last settings (not the API key).
 
-**Which model?** (top of Settings; the same rules as `moe_cache.py pick`, bin/moe_cache_pick.py.) Choose what it is for (Agents / coding, Chat, Long
+**Which model?** (top of Settings; the same rules as `njae pick`, bin/moe_cache_pick.py.) Choose what it is for (Agents / coding, Chat, Long
 documents): the page lists what it read (RAM and the server's cap, VRAM, free disk, SSD or HDD, AVX2 / AVX-512, llama-server build), the
 recommended model with size, context and options, the measurement behind it or "untested on this class of machine", and one alternative. **Use it**
-selects the file (when it is in a model folder), the context, Agent mode and writes them to the page's settings, where `moe-cache-server` without a file
+selects the file (when it is in a model folder), the context, Agent mode and writes them to the page's settings, where `njae-server` without a file
 name and `connect hermes|opencode` find them; if the file is not on this machine the page shows the download command (size, source) and never runs it.
-**Download a model** (Settings): pick a model from the catalogue (`models.json`); the card shows its size, what is already on disk, the free disk at the first model folder and what the download needs (bytes still to fetch + 2 GB). Each file to fetch has its own tick box and the Download button works only when all are ticked. One download at a time; a progress bar with speed; Cancel keeps the `.part` file and the next start continues from it (HTTP Range; a lost connection is retried 5 times the same way); each shard is hashed as it downloads and checked before publication when the catalogue provides a checksum. A mismatch is saved as `.bad`. A small lock file in moe-cache's cache folder (`download-locks/`) coordinates the page and CLI across restarts. A complete file whose checksum passed is remembered by path, size and modification time, so Download does not hash it again; a change that keeps both the size and the modification time is not noticed (compare the sha256 by hand, see troubleshooting step 6, or delete the file to fetch it again). POSIX download folders must support hard links for publication without overwriting an existing file. Source: `huggingface.co/<repo>/resolve/<revision>/<file>`; code in `bin/moe_cache_download.py`.
+**Download a model** (Settings): pick a model from the catalogue (`models.json`); the card shows its size, what is already on disk, the free disk at the first model folder and what the download needs (bytes still to fetch + 2 GB). Each file to fetch has its own tick box and the Download button works only when all are ticked. One download at a time; a progress bar with speed; Cancel keeps the `.part` file and the next start continues from it (HTTP Range; a lost connection is retried 5 times the same way); each shard is hashed as it downloads and checked before publication when the catalogue provides a checksum. A mismatch is saved as `.bad`. A small lock file in njae's cache folder (`download-locks/`) coordinates the page and CLI across restarts. A complete file whose checksum passed is remembered by path, size and modification time, so Download does not hash it again; a change that keeps both the size and the modification time is not noticed (compare the sha256 by hand, see troubleshooting step 6, or delete the file to fetch it again). POSIX download folders must support hard links for publication without overwriting an existing file. Source: `huggingface.co/<repo>/resolve/<revision>/<file>`; code in `bin/moe_cache_download.py`.
 
 Ollama's downloaded models are found and listed as local (agents see them under their tag, e.g. `qwen3.6-35b-a3b`). If the disk is too small for the recommended model, the panel says which model it is and how much disk is missing, and offers no download. With no model found at all, the panel opens by itself at the first start.
 
@@ -123,9 +123,9 @@ Ollama's downloaded models are found and listed as local (agents see them under 
 
 <img src="img/gui-status.png" alt="The Live, Context, Files and Agents cards: live numbers, the command that was started" width="600">
 
-*(Granite fits in RAM, so the launcher's Auto choice runs plain llama-server and there is no cache hit rate. The gain of moe-cache is for models bigger than RAM; the stock-against-moe-cache table is in the Benchmark card.)*
+*(Granite fits in RAM, so the launcher's Auto choice runs plain llama-server and there is no cache hit rate. The gain of njae is for models bigger than RAM; the stock-against-moe-cache table is in the Benchmark card.)*
 
-**Start** starts the selected model with your settings, through the launcher (`moe_cache.py server`). **Stop** stops it. The model loads in a
+**Start** starts the selected model with your settings, through the launcher (`njae server`). **Stop** stops it. The model loads in a
 few seconds to a few minutes; the state shows *starting…* until it is ready.
 
 | Number | Meaning |
@@ -139,7 +139,7 @@ few seconds to a few minutes; the state shows *starting…* until it is ready.
 
 The two small charts show speed and hit rate over the last 2 minutes.
 
-**Mode** says what the launcher chose (stock, moe-cache default or exact, …). **What the launcher decided** lists its own messages from before it started
+**Mode** says what the launcher chose (stock, njae default or exact, …). **What the launcher decided** lists its own messages from before it started
 llama-server: stock or plugin and why, GPU layers, micro-batch, CPU pinning; on Windows also the GPU it found, the memory limit and the AMD
 rules (highlighted). **Warnings** collects warning lines from the log (for example "the expert cache shrank", "the plugin disabled itself", why
 the server stopped), each shown once with a count.
@@ -167,7 +167,7 @@ The **📈 Monitor** button in the top bar opens a full-screen view of the runni
 
 **Audit.** The **audit (exact)** chip under the last answer re-scores that answer with an exact-mode server and shows where it could have gone another way: the share of positions where the exact model's most likely next token is the one the answer has, the mean log-loss, the words that differ (hover for both tokens and their probabilities) and a table of the first 30. The page tells you first how it will run: next to your server when the model fits in memory twice, otherwise by pausing your server (it is started again afterwards; allow a few minutes on a big model). The audit takes about as long as the answer took to write. It does not run unless you click, answers that have a thinking part or images are not audited, and an answer over 4096 tokens is audited up to there. It is not a KL number: that needs the approximate run's own probabilities, which a server does not keep.
 
-**Cost.** The view reads data the page already collects; the extra work is one `/metrics` request and one memory reading every 2 seconds. `MOE_CACHE_MONITOR=0` turns the sampling off (the view then shows only the log). The page answers on this machine only: `/api/monitor` is not part of what `--ui-lan` allows.
+**Cost.** The view reads data the page already collects; the extra work is one `/metrics` request and one memory reading every 2 seconds. `NJAE_MONITOR=0` turns the sampling off (the view then shows only the log). The page answers on this machine only: `/api/monitor` is not part of what `--ui-lan` allows.
 
 ## 6. Chat
 
@@ -178,7 +178,7 @@ The middle pane is the page's own chat. Start a model, type, press Enter (Shift+
 | **tok/s** (blue) | how fast this answer was written |
 | **prefill** | how fast the new part of the prompt was read (hover: tokens read and reused) |
 | **MTP … % accepted** (purple) | with MTP on: the share of drafted tokens the model kept |
-| **hit … %** (green) | experts found in RAM during this answer (moe-cache only; stock has no cache) |
+| **hit … %** (green) | experts found in RAM during this answer (njae only; stock has no cache) |
 | tokens · seconds | the length of the answer and how long it took |
 | **Copy**, **↻ Regenerate** | copy the answer (without the thinking); write the last answer again |
 
@@ -190,7 +190,7 @@ lists them and the **Context** card shows how much of the context they use. **Im
 
 **Several servers** (card *Servers on this machine*): besides the main server the page can start up to 2 more on other ports with the same settings (*Start another server*; each loads its own model into memory, so the plan's numbers are for one model alone), stop them, and chat with any of them (*Chat here*). Servers started outside the page on ports 8080-8089 are listed and can be chatted with when they need no API key; the page never sends its key to a server it did not start.
 
-**Saved chats:** every chat is saved after each answer as a file in `~/.cache/moe-cache/ui-chats/` (Windows: in your profile's moe-cache
+**Saved chats:** every chat is saved after each answer as a file in `~/.cache/moe-cache/ui-chats/` (Windows: in your profile's njae
 folder; Settings shows the place), so it is there after a restart, in any browser. **Export** saves a chat as a
 Markdown file; **Trash** moves it to the Trash.
 
@@ -208,7 +208,7 @@ Start the model with **Agent mode** on. The **Agents** tab then shows the base U
 | Button | What it does |
 |---|---|
 | **Preview** | shows what would be written, changes nothing |
-| **Connect OpenCode** | adds a "moe-cache" provider to `~/.config/opencode/opencode.json` and makes it the default model (the old file is kept as `.bak`); shows the block now in the file |
+| **Connect OpenCode** | adds a "njae" provider to `~/.config/opencode/opencode.json` and makes it the default model (the old file is kept as `.bak`); shows the block now in the file |
 | **Connect Hermes** | runs `hermes config set` for provider, URL, model, context and key (needs `hermes` on the PATH) |
 
 Both include the server's API key, so the agent works right away. More on agents (desktop apps, speed): [AGENTS](agents.md).
@@ -239,10 +239,10 @@ The files are in `~/.cache/moe-cache/slots/agent/` (Windows: `%USERPROFILE%\.cac
 ## 9. Quick benchmark and Share my numbers
 
 **Share my numbers** (the Benchmark card, no command line needed) runs `bench-report` for the model selected in the list: it stops a running server (it asks
-first when an agent or the chat is still answering), measures stock llama.cpp and moe-cache (stock, moe-cache, moe-cache, stock; Agent mode on adds the
+first when an agent or the chat is still answering), measures stock llama.cpp and njae (stock, njae, njae, stock; Agent mode on adds the
 agent scenario), shows the progress lines in the log and, at the end, the report in a box with **Copy** and **Open the issue page**. The report is saved
 in `reports` in the cache folder. Nothing is uploaded and the report holds no prompts, answers, user name, host name or folder names. A model that fits in
-RAM is not measured (moe-cache would not be used): pick a bigger one or tick **Measure anyway**. **Cancel** stops it. The server stays stopped afterwards;
+RAM is not measured (njae would not be used): pick a bigger one or tick **Measure anyway**. **Cancel** stops it. The server stays stopped afterwards;
 press Start. The text on the page and the recipe: [SHARE_YOUR_NUMBERS.md](share-your-numbers.md).
 
 ### Quick benchmark
@@ -251,15 +251,15 @@ With a model running, **Quick benchmark** measures it the way our own speed test
 about 3,500 tokens (fixed settings, so runs compare). It takes one to a few minutes and shows decode speed (both answers and the mean), prefill
 speed and, with the plugin, the cache hit rate. Every run is added to `bench.csv` in the cache folder and shown next to earlier runs.
 
-**Compare stock and moe-cache on your machine:** tick **Compare with the other side** and press **Quick benchmark**. The page measures the
-running server, starts it again the other way (stock llama-server if it ran moe-cache, moe-cache if it ran stock; everything else the same),
+**Compare stock and njae on your machine:** tick **Compare with the other side** and press **Quick benchmark**. The page measures the
+running server, starts it again the other way (stock llama-server if it ran njae, njae if it ran stock; everything else the same),
 measures again and at the end starts it once more with your own settings. It takes twice as long; tick **Cold start** too for a fair result.
-(By hand: set **Run as** to **Stock**, start, benchmark; then **moe-cache**, start, benchmark.) A table **Stock vs moe-cache** then shows the
-newest run of each side by side, with how many times faster moe-cache was (decode and prefill, green when faster). It also appears when you
+(By hand: set **Run as** to **Stock**, start, benchmark; then **njae**, start, benchmark.) A table **Stock vs njae** then shows the
+newest run of each side by side, with how many times faster njae was (decode and prefill, green when faster). It also appears when you
 open the page, from the runs saved before, and the model's **Why** list shows the pairs as "Measured on this computer". When the other side
 has nothing for the cache to do (every expert fits on the GPU) the page says so instead of a pair.
 
-A RAM budget limits moe-cache only: stock llama-server still uses all free RAM through the file cache, so a comparison with a RAM number favours
+A RAM budget limits njae only: stock llama-server still uses all free RAM through the file cache, so a comparison with a RAM number favours
 stock (the page says so under the table). The fair test is RAM on **auto** with a model bigger than this computer's RAM.
 
 **Cold start (fair).** A model you used a moment ago is still in the operating system's file cache, which makes stock llama-server look faster
@@ -297,7 +297,7 @@ If you open the page without the password you see a short note: open the address
 | the page says "Open the address the launcher printed" | you opened it without the `?t=…` part: copy the full address from the terminal |
 | "No .gguf models found" | **Add folder** with your models, then **Rescan** |
 | the header says "no GPU found", or the plan says "no GPU with its own memory found" | NVIDIA: does `nvidia-smi` work? AMD or Intel on Windows: the page asks llama-server (`--list-devices`) at start, which takes a few seconds, and needs a Vulkan build of llama.cpp. An integrated GPU is used without dedicated VRAM on purpose. You can also set **VRAM** by hand |
-| warning "the plugin did not load: llama-server is running stock llama.cpp" | the plugin does not match this llama-server or was not found: run `python bin/moe_cache.py check MODEL --llama-server PATH`, which says why; on Windows set `MOE_CACHE_LIB` to the right DLL (api3 for current llama.cpp releases) |
+| warning "the plugin did not load: llama-server is running stock llama.cpp" | the plugin does not match this llama-server or was not found: run `python bin/moe_cache.py check MODEL --llama-server PATH`, which says why; on Windows set `NJAE_LIB` to the right DLL (api3 for current llama.cpp releases) |
 | warning "the plugin loaded but disabled itself" | the warning and the **Log** tab say why |
 | the model stops right after Start (state "ended") | open the **Log** tab: the last lines say why (out of memory, a wrong argument, a crash) |
 | llama-server's own chat page asks for an API key | Agent mode is on: press **Copy key** (Live card) and paste it there; the page's own chat needs no key |
@@ -311,7 +311,7 @@ If you open the page without the password you see a short note: open the address
 - Code: `bin/moe_cache_ui.py` (the page server, standard-library Python) and `ui/index.html` (the page, plain JavaScript).
 - The verdict uses the launcher's own rules: `planner/plan.py --json`, `planner/gguf_plan.py tune()`, the stock rule `moe_cache.decide()`
   (model + 1.5 GB against the memory it may use; the launcher calls the same function) and the MTP rule `moe_cache.mtp_choice()`.
-- Live numbers: the plugin's stats snapshot (`MOE_CACHE_STATS_SIGNAL`: SIGUSR1 on Linux, sent only when llama-server has the plugin's handler;
+- Live numbers: the plugin's stats snapshot (`NJAE_STATS_SIGNAL`: SIGUSR1 on Linux, sent only when llama-server has the plugin's handler;
   the named event `Local\moe-cache-stats-<pid>` on Windows), llama-server's `/slots` and its timing lines. llama.cpp is not changed; the plugin's stats line carries the approximate-mode counters (0.3.8).
 - Scripts can use the page's API with the header `X-MoeCache-Token: <the ?t= value>`.
 - Servers started elsewhere (status only, no page view yet): `GET /api/peek?port=N` says what a llama-server on 127.0.0.1:N reports (up,

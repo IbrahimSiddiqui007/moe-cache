@@ -36,9 +36,9 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
         return []
     ver = win_driver_version(gpu[1])
     if ver and not driver_older(ver):
-        say(f"moe-cache: AMD driver {ver} is {AMD_CHECKPOINT_FIXED} or newer: context checkpoints stay on (older drivers crash when saving one for this model)")
+        say(f"njae: AMD driver {ver} is {AMD_CHECKPOINT_FIXED} or newer: context checkpoints stay on (older drivers crash when saving one for this model)")
         return []
-    say("moe-cache: AMD GPU on Windows + a qwen4exp model (crash seen on Qwen3.8-Flash-Next; others of this architecture not tried): context checkpoints off (--ctx-checkpoints 0; they crash AMD's Vulkan driver"
+    say("njae: AMD GPU on Windows + a qwen4exp model (crash seen on Qwen3.8-Flash-Next; others of this architecture not tried): context checkpoints off (--ctx-checkpoints 0; they crash AMD's Vulkan driver"
         + (f" {ver}" if ver else " (version unknown)") + f" here; AMD driver {AMD_CHECKPOINT_FIXED} or newer fixes it)"
         + ("; agents: the model cannot go back to an earlier point of a conversation, so edited history is processed again (Qwen3.6 keeps checkpoints)"
            if agent else ""))
@@ -110,7 +110,7 @@ def mtp_rule_dense(ram_gib_off, model_gib):
 
 def mtp_rule_line(r):
     """The start line of the LAUNCHER-1641 rule pick (R19: the source of the pick; ends with the flag that undoes it)."""
-    return (f"moe-cache: MTP {'on' if r['on'] else 'off'} by the per-machine rule: {r['why']}; "
+    return (f"njae: MTP {'on' if r['on'] else 'off'} by the per-machine rule: {r['why']}; "
             + ("--no-mtp turns it off" if r["on"] else "--mtp turns it on"))
 
 
@@ -189,9 +189,9 @@ def sampling_decide(meta, filename, extra, agent):
         if arch and not extra_sets_sampling(extra):      # R22 (AUDIT-PUBLIC 6): no card for this architecture: say that llama.cpp's own defaults apply
             carried = sorted({"temp", "top_p", "top_k", "min_p"} & set(meta.get("sampling") or {}))
             if carried:      # critic m6: the GGUF carries its publisher's values, which llama.cpp applies itself
-                return [], (f"moe-cache: sampling: no model card on file for architecture '{arch}'; the GGUF carries its own sampling values "
+                return [], (f"njae: sampling: no model card on file for architecture '{arch}'; the GGUF carries its own sampling values "
                             f"({', '.join('general.sampling.' + k for k in carried)}), which llama.cpp applies; other fields stay at llama.cpp's defaults; --temp, --top-p, --top-k, --min-p after -- set yours")
-            return [], (f"moe-cache: sampling: no model card on file for architecture '{arch}': llama.cpp's own defaults apply "
+            return [], (f"njae: sampling: no model card on file for architecture '{arch}': llama.cpp's own defaults apply "
                         f"({', '.join(LLAMA_SAMPLING_DEFAULTS.values())}); --temp, --top-p, --top-k, --min-p after -- set yours")
         return [], None
     label, modes = fam
@@ -244,9 +244,9 @@ def sampling_decide(meta, filename, extra, agent):
            + ("; with --agent, --reasoning on gives the card's precise-coding values" if agent and "code" in modes else "") if unknown else
            {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
     if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
-        return [], f"moe-cache: sampling ({label} model card, {why}): {left}{fam_note}; --no-sampling-defaults turns this line off"
+        return [], f"njae: sampling ({label} model card, {why}): {left}{fam_note}; --no-sampling-defaults turns this line off"
     # LAUNCHER-1464 (trap 1): llama-server uses these for every request that leaves a field out, so such answers differ from plain llama.cpp's
-    return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
+    return args, (f"njae: sampling from the {label} model card ({why}): {' '.join(args)}"
                   + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "") + fam_note
                   + "; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's "
                   f"({', '.join(LLAMA_SAMPLING_DEFAULTS[f] for f in args[::2] if f in LLAMA_SAMPLING_DEFAULTS)}); requests that send their own values win; "
@@ -269,7 +269,7 @@ def sampling_args(off, agent, model, extra):
                      if not any(t.split("=", 1)[0] in fl for t in extra) and os.environ.get(e) for x in (fl[0], os.environ[e])]
         args, why = sampling_decide(sampling_meta(model), model, extra + env_flags, agent)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (the model-card sampling defaults are skipped)
-        say(f"moe-cache: could not read the model's sampling defaults ({type(e).__name__}: {e}): none are added", err=True)
+        say(f"njae: could not read the model's sampling defaults ({type(e).__name__}: {e}): none are added", err=True)
         return []
     if why:
         say(why)
@@ -317,10 +317,10 @@ def keep_awake(cmd, allow_sleep=False):
     """Keep the machine from sleeping while the server runs, without changing any power setting (idea I47: the PC slept for 7 minutes in the middle of a
     benchmark). Windows: a power request on this process (SetThreadExecutionState, ES_CONTINUOUS | ES_SYSTEM_REQUIRED; the display may still turn off);
     Linux: a helper holds `systemd-inhibit --what=sleep:idle` while the server runs (ends with the launcher, however it ends); skipped quietly when
-    systemd-inhibit is missing or logind refuses. --allow-sleep / MOE_CACHE_ALLOW_SLEEP=1 turn it off. Returns (cmd, release, note); note is the
+    systemd-inhibit is missing or logind refuses. --allow-sleep / NJAE_ALLOW_SLEEP=1 turn it off. Returns (cmd, release, note); note is the
     start-up line, or "" when nothing was done."""
     if allow_sleep or os.environ.get("MOE_CACHE_ALLOW_SLEEP") in ("1", "true", "yes"):
-        return cmd, (lambda: None), "moe-cache: the machine may sleep while the server runs (--allow-sleep)"
+        return cmd, (lambda: None), "njae: the machine may sleep while the server runs (--allow-sleep)"
     if WINDOWS:
         try:
             import ctypes
@@ -330,7 +330,7 @@ def keep_awake(cmd, allow_sleep=False):
             if not k.SetThreadExecutionState(0x80000001):            # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
                 return cmd, (lambda: None), ""
             return cmd, (lambda: k.SetThreadExecutionState(0x80000000)), \
-                "moe-cache: keeping the PC awake while the server runs (no power setting changed; --allow-sleep to allow sleep)"
+                "njae: keeping the PC awake while the server runs (no power setting changed; --allow-sleep to allow sleep)"
         except Exception:
             return cmd, (lambda: None), ""
     inh = shutil.which("systemd-inhibit")
@@ -350,7 +350,7 @@ def keep_awake(cmd, allow_sleep=False):
                     except Exception:
                         h.kill()
                 return cmd, release, \
-                    "moe-cache: keeping the machine awake while the server runs (systemd-inhibit; no power setting changed; --allow-sleep to allow sleep)"
+                    "njae: keeping the machine awake while the server runs (systemd-inhibit; no power setting changed; --allow-sleep to allow sleep)"
         except Exception:
             pass
     return cmd, (lambda: None), ""
@@ -379,7 +379,7 @@ def slot_purge_note(line):
     m = SLOT_PURGE_RE.search(line)
     if not m:
         return None
-    return ("moe-cache: note: the 'failed to find a memory slot' / 'purging slot' lines above are llama-server's normal recovery, not a crash: its slots "
+    return ("njae: note: the 'failed to find a memory slot' / 'purging slot' lines above are llama-server's normal recovery, not a crash: its slots "
             f"share the one --ctx pool, so it dropped an idle conversation (slot {m.group(1)}, {m.group(2)} tokens) to make room and carried on with this "
             "request. That conversation is processed again if it comes back. One conversation at a time: -- -np 1 gives it the whole context")
 
@@ -393,15 +393,15 @@ def slow_path_note(line):
         if kind == "no-mem":
             need, free = int(m.group(1)), int(m.group(2))
             short = need - free
-            return kind, (f"moe-cache: slow path: a long-prompt block ran on the CPU because the GPU had {free} MiB free and it needs {need} MiB"
+            return kind, (f"njae: slow path: a long-prompt block ran on the CPU because the GPU had {free} MiB free and it needs {need} MiB"
                           + (f" (short by {short} MiB: close programs that use the GPU, or --vram / --moe-cache-mib a little lower)" if short <= 64 else
                              " (close programs that use the GPU, or lower --vram / --moe-cache-mib to leave room)")
                           + "; a block on the CPU took about 22 s instead of 9 s in our 128k-prompt measurement")
         return kind, {
-            "no-op": "moe-cache: slow path: this GPU backend cannot compute some expert weights, so those blocks of a long prompt run on the CPU (slower prompts, answers are the same)",
-            "no-ram": "moe-cache: slow path: a long-prompt block stays on the CPU because its experts are not in RAM (a bigger --ram or a smaller context lets the GPU do it)",
-            "alloc": "moe-cache: slow path: the GPU would not give memory for a long-prompt block, so the next blocks run on the CPU for a while (free GPU memory: close programs that use it)",
-            "no-pin": "moe-cache: slow path: no pinned host memory for the long-prompt block's result, so it is read back the plain way (a little slower, answers are the same)",
+            "no-op": "njae: slow path: this GPU backend cannot compute some expert weights, so those blocks of a long prompt run on the CPU (slower prompts, answers are the same)",
+            "no-ram": "njae: slow path: a long-prompt block stays on the CPU because its experts are not in RAM (a bigger --ram or a smaller context lets the GPU do it)",
+            "alloc": "njae: slow path: the GPU would not give memory for a long-prompt block, so the next blocks run on the CPU for a while (free GPU memory: close programs that use it)",
+            "no-pin": "njae: slow path: no pinned host memory for the long-prompt block's result, so it is read back the plain way (a little slower, answers are the same)",
         }[kind]
     return None
 
@@ -504,12 +504,12 @@ def cache_fallback_retry(cmd, tf, tuned, tune_free, record_fail):
         free_txt = "free GPU memory unknown now, using the plan's static layers"
     new = cache_fallback_cmd(cmd, n_new, ub_new) if n_new is not None else None
     if not new:
-        say("moe-cache: llama-server could not load with the GPU expert cache and no plan without it could be made (no free-memory reading, no static plan, or no --n-cpu-moe in the command): "
+        say("njae: llama-server could not load with the GPU expert cache and no plan without it could be made (no free-memory reading, no static plan, or no --n-cpu-moe in the command): "
             "no second try. Use --gpu-cache off or a smaller --gpu-cache", err=True)
         return None
     mib = int(arg_after(cmd, "--moe-cache-mib"))
     saved = bool(tf) and record_fail(mib, tf[1] / 2**20)
-    say(f"moe-cache: llama-server could not load with the GPU expert cache of {mib} MiB (not enough free GPU memory; {free_txt}): starting again once without "
+    say(f"njae: llama-server could not load with the GPU expert cache of {mib} MiB (not enough free GPU memory; {free_txt}): starting again once without "
         f"the cache, with {n_new} layers of experts on the CPU." + (" The next start plans a smaller cache or none." if saved else "") + " --gpu-cache off keeps it off", err=True)
     return new
 
@@ -576,7 +576,7 @@ def apply_cache_record(a, cmd, machine, ls, model, ctx, tuned):
             return None                          # no static plan to fall back to: the cache stays, the out-of-memory retry decides at load
         cmd[:] = nc
         LAUNCHER_CACHE[0] = False
-    say(f"moe-cache: a GPU expert cache of {st['fail_mib']} MiB did not load here before (out of GPU memory; {st['fails']} failed start(s)): " + (f"planning {new} MiB instead" if new else "no cache this time"))
+    say(f"njae: a GPU expert cache of {st['fail_mib']} MiB did not load here before (out of GPU memory; {st['fails']} failed start(s)): " + (f"planning {new} MiB instead" if new else "no cache this time"))
     return new
 
 

@@ -14,16 +14,16 @@ def probe_check(probe, seen, p):
     try:
         ok, why, cached = probe["run"]()
     except Exception as e:                      # the check is a safety net: its own failure is never a reason to stop a server
-        say(f"moe-cache: start check could not run ({type(e).__name__}: {e}); the server starts without it", err=True)
+        say(f"njae: start check could not run ({type(e).__name__}: {e}); the server starts without it", err=True)
         START_CHECK_DONE.set()
         return True
     if ok:
         if why:
-            say(f"moe-cache: start check: {why}", err=True)
+            say(f"njae: start check: {why}", err=True)
         elif not cached and probe.get("say_ok"):
             say(probe["say_ok"], err=True)
         elif not cached:
-            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; about half of it a first request would pay on a cold model anyway)", err=True)
+            say(f"njae: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; about half of it a first request would pay on a cold model anyway)", err=True)
         START_CHECK_DONE.set()
         return True
     seen["probe_bad"] = why
@@ -98,7 +98,7 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
         # limited instead to: an abort before the server was ready, a q8_0 KV cache this launcher chose (kv_retry is None otherwise), and ONE retry. The matched line is logged.
         new = kv_retry()
         if new and not stopped():
-            say(f"moe-cache: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
+            say(f"njae: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added)[0]
     if rc not in (0, None) and not stopped() and oom_retry and seen["oom"] and not seen["ready"]:
         new = oom_retry()
@@ -130,18 +130,18 @@ def _start_without_mtp(probe, cmd, env, why, port, expect_plugin, mem_limit, all
 def block_path_note(blocks):
     """ENGINE-1616 (issue 4): one line naming the plugin's long-prompt block lines of a start whose start check failed, so a report shows which path ran."""
     if blocks:
-        return "moe-cache: the plugin's long-prompt block lines in that start: " + " | ".join(b.replace("moe-cache: ", "", 1) for b in blocks)
-    return ("moe-cache: the plugin printed no long-prompt block line in that start (no prompt block of the check uploaded experts to the GPU, "
+        return "njae: the plugin's long-prompt block lines in that start: " + " | ".join(b.replace("njae: ", "", 1) for b in blocks)
+    return ("njae: the plugin printed no long-prompt block line in that start (no prompt block of the check uploaded experts to the GPU, "
             "or the plugin was not loaded)")
 
 
 def probe_refusal(probe, why, retried, without_mtp=False, blocks=None):
     """The text of a refused start (ENGINE-1617): what happened, with which settings, what to try; with the last start's block lines (ENGINE-1616)."""
-    first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart without MTP" if without_mtp else " again, after the restart at -ub 2048" if retried else "") + \
+    first = f"njae: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart without MTP" if without_mtp else " again, after the restart at -ub 2048" if retried else "") + \
             f" (settings: {probe.get('settings', 'as planned')}). Its answers would be garbage, so it was stopped. "
     tries = ("Try: --exact (plain llama.cpp settings), a smaller --ub, --no-long-prompt, -- -fa off, or a different --n-cpu-moe; if --exact fails too the cause is the model file or "
-             "this llama.cpp build: report it with the model name, the build and the first lines above (the project's GitHub issues). --no-start-check (or MOE_CACHE_START_CHECK=0) starts without the check.")
-    return first + block_path_note(blocks).replace("moe-cache: ", "", 1).rstrip(".") + ". " + tries
+             "this llama.cpp build: report it with the model name, the build and the first lines above (the project's GitHub issues). --no-start-check (or NJAE_START_CHECK=0) starts without the check.")
+    return first + block_path_note(blocks).replace("njae: ", "", 1).rstrip(".") + ". " + tries
 
 
 # Game launchers that keep an embedded browser running. Only the EA app is measured (2026-11-01, paired, Flash-Next 34k: prompts 249 -> 192 tok/s, decode 28 -> 24);
@@ -226,9 +226,9 @@ def warn_heavy_background():
     named = heavy_background_apps(r.stdout)
     for name in named:
         if name == "EA app":
-            say("moe-cache: the EA app is open: close it for full speed (on our test PC with it open decode and long prompts were slower, depending on how much it draws; your machine can differ)", err=True)
+            say("njae: the EA app is open: close it for full speed (on our test PC with it open decode and long prompts were slower, depending on how much it draws; your machine can differ)", err=True)
         else:
-            say(f"moe-cache: {name} is open: if speed is low, close it (not measured for this program; on our test PC the EA app cost up to 23 %)", err=True)
+            say(f"njae: {name} is open: if speed is low, close it (not measured for this program; on our test PC the EA app cost up to 23 %)", err=True)
     if "EA app" in named:
         return
     # audit 2026-12-06 row 8: the busy-programs sample takes 3 s or more (PowerShell start + a 3 s counter); it ran in line before every real Windows start. Now a daemon thread
@@ -236,7 +236,7 @@ def warn_heavy_background():
     def _busy_hint():
         try:
             for item in busy_programs()[:3]:       # not the EA app (already named): programs busy on the GPU or CPU in the last seconds
-                say("moe-cache: " + busy_note(item), err=True)
+                say("njae: " + busy_note(item), err=True)
         except Exception:
             pass
     if not getattr(_TL, "quiet", 0):          # a caller that wants the plan as data (--plan-json, a re-plan) gets no thread that prints on its own
@@ -257,13 +257,13 @@ def file_mtime(path):
 def say_exit(rc, seen, with_ready):
     g = seen.get("guard")
     if g is not None and g.min_free is not None and g.min_free < g.soft:
-        say(f"moe-cache: memory guard: the lowest {g.label} seen while llama-server ran was {g.min_free / 1e9:.1f} GB (warning line {g.soft / 1e9:.1f} GB)", err=True)
+        say(f"njae: memory guard: the lowest {g.label} seen while llama-server ran was {g.min_free / 1e9:.1f} GB (warning line {g.soft / 1e9:.1f} GB)", err=True)
     if g is not None and g.stopped:
-        say("moe-cache: llama-server was stopped by the memory guard (see the WARNING above); it did not crash", err=True)
+        say("njae: llama-server was stopped by the memory guard (see the WARNING above); it did not crash", err=True)
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
     if seen.get("user_escalated") and not quiet:
-        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
+        say("njae: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if seen.get("user_stop") and not WINDOWS and rc in EXIT_CRASH_RCS:       # LAUNCHER-1630: a crash AFTER the stop we asked for, on a machine with the NVIDIA Linux driver
         ln = nvidia_exit_crash_line(seen, nvidia_driver_version())
@@ -272,7 +272,7 @@ def say_exit(rc, seen, with_ready):
             return
     quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
-        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
+        say("njae: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
 
 def meminfo_available():
@@ -306,9 +306,9 @@ def guard_stop(p, env, free, hard, request_save=None, windows=None):
 
 def start_commit_guard(p, env, say_fn=None, probe=None, loading=None):
     """LAUNCHER-991, run-time guard: while llama-server (process p) runs, poll free commit (Windows) or MemAvailable (Linux) every 2 s (every 0.25 s while `loading()` is true: a Vulkan load can take several GB in one call). Under the soft line (max(6 GB, 12.5 % of
-    the commit limit) on Windows) a loud 'moe-cache: WARNING' line goes to the terminal, which the Monitor and the control page lift from the log; under the hard line (2 GB;
+    the commit limit) on Windows) a loud 'njae: WARNING' line goes to the terminal, which the Monitor and the control page lift from the log; under the hard line (2 GB;
     Linux 1 GB) llama-server is stopped cleanly and the reason said, before the system starts killing programs. Windows stops by default; Linux only warns unless
-    MOE_CACHE_COMMIT_GUARD=stop (the Linux line is not measured). =warn only warns, =off is off.
+    NJAE_COMMIT_GUARD=stop (the Linux line is not measured). =warn only warns, =off is off.
     Returns the guard (its .stopped holds the reason after a stop) or None."""
     planner_path()
     import commit_guard as cgd
@@ -320,14 +320,14 @@ def start_commit_guard(p, env, say_fn=None, probe=None, loading=None):
     if WINDOWS:
         limit = win_commit()[0]
         if not limit:
-            say_fn("moe-cache: warning: Windows did not report the commit limit: the memory guard is off for this run")
+            say_fn("njae: warning: Windows did not report the commit limit: the memory guard is off for this run")
             return None
         probe = probe or (lambda: win_commit()[1])
         soft, hard, label = cgd.soft_floor(limit), cgd.HARD_FLOOR, "free commit"
     else:
         tot = mem_total()
         if not tot:
-            say_fn("moe-cache: warning: the machine's memory size is unknown: the memory guard is off for this run")
+            say_fn("njae: warning: the machine's memory size is unknown: the memory guard is off for this run")
             return None
         probe = probe or meminfo_available
         (soft, hard), label = cgd.linux_floors(tot), "available memory"
@@ -380,7 +380,7 @@ def ram_note_probe(pid):
 
 def start_ram_note(p, env, say_fn=None, probe=None):
     """LAUNCHER-1145: while llama-server (process p) runs, ONE plain line (planner/commit_guard.py RamNote) when it holds a big part of the RAM and what is left is low, so the owner knows
-    why the desktop got slow (other programs paged out). Read-only, rate limited (30 min), MOE_CACHE_RAM_NOTE=0 turns it off. Returns the note or None."""
+    why the desktop got slow (other programs paged out). Read-only, rate limited (30 min), NJAE_RAM_NOTE=0 turns it off. Returns the note or None."""
     if env.get("MOE_CACHE_RAM_NOTE", os.environ.get("MOE_CACHE_RAM_NOTE", "")) == "0":
         return None
     planner_path()

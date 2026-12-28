@@ -31,7 +31,7 @@ if "S().gpu_dev != nullptr && S().gpu_min_tokens > 0," not in dv:
 if "if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2" not in ex:
     fails.append("the gpu_memory=shared block-copy word no longer needs the block on")
 if 'mcenv::is_on(v) && gpu_dev && gpu_min_tokens > 0) {' not in st:
-    fails.append("the second card (MOE_CACHE_GPU_DEV2) is picked without the block")
+    fails.append("the second card (NJAE_GPU_DEV2) is picked without the block")
 if "auto igpu_ok = [&] { return gpu_min_tokens > 0; };" not in st or st.count("igpu_ok()") < 3:
     fails.append("an integrated GPU can be picked for the bank alone (block off)")
 for f in fails:

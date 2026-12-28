@@ -9,7 +9,7 @@ still shown, but it is not a chart number until it is measured again.
 | This page | `docs/reference/benchmark-template.md` | the fields, how each is collected on Linux and Windows, the recipes, runs / claims / board |
 | Schema | `docs/reference/bench-record.schema.json` | the record as JSON Schema (required fields, "number or `not recorded`") |
 | Collector | `bin/moe_cache_record.py` (also `python bin/moe_cache.py bench-record ...`) | collects the machine, samples a run (VRAM, process RAM, free RAM, CPU), builds, validates and renders the record; standard library only, Linux and Windows |
-| Report | `python bin/moe_cache.py bench-report MODEL.gguf` | stock against moe-cache in ABBA order; since this template its report carries the record (card lines + JSON) |
+| Report | `python bin/moe_cache.py bench-report MODEL.gguf` | stock against njae in ABBA order; since this template its report carries the record (card lines + JSON) |
 | Runs, claims, board | `benchmarks/`, `bin/moe_cache_claims.py` | every published number is a claim on recorded runs; status computed; `BOARD.md` is what is true now |
 | Issue form | `.github/ISSUE_TEMPLATE/benchmark_report.yml` | where a tester pastes it |
 
@@ -37,7 +37,7 @@ The drive that holds the model matters more than the CPU for the cache's misses:
 
 | Field | Req | How |
 |---|---|---|
-| moe-cache version (`moe_cache_version`) | yes | `VERSION` of `bin/moe_cache.py` |
+| njae version (`moe_cache_version`) | yes | `VERSION` of `bin/moe_cache.py` |
 | git commit (`moe_cache_commit`) | yes | `git rev-parse` in the checkout; a release kit has no `.git`: `not recorded`, so name the kit's file name in the issue |
 | plugin file + sha256 prefix (`plugin_file`, `plugin_sha256_prefix`) | yes | sha256 (12 hex) of `libggml-moe-cache.so` / `ggml-moe-cache*.dll` found next to the launcher; `not recorded` if the launcher runs stock |
 | llama.cpp build, commit (`llama_build`, `llama_commit`) | yes | `llama-server --version` ("version: 11966 (ff0d396e3)") |
@@ -59,8 +59,8 @@ The drive that holds the model matters more than the CPU for the cache's misses:
 
 | Field | Req | How |
 |---|---|---|
-| full command line (`command_line`) | yes | the launcher's own plan: `moe_cache.py server MODEL ... --plan-json` ("command_line"), including its `env MOE_CACHE_...=` prefix. bench-report records it |
-| environment (`environment`) | yes | every `MOE_CACHE_*`, `GGML_*`, `LLAMA_*` variable set in the process or in the command line's `env` prefix (`LLAMA_API_KEY` is never copied) |
+| full command line (`command_line`) | yes | the launcher's own plan: `njae server MODEL ... --plan-json` ("command_line"), including its `env NJAE_...=` prefix. bench-report records it |
+| environment (`environment`) | yes | every `NJAE_*`, `GGML_*`, `LLAMA_*` variable set in the process or in the command line's `env` prefix (`LLAMA_API_KEY` is never copied) |
 | context, `-ub`, `-b` (`ctx`, `ubatch`, `batch`) | yes | parsed from the command line (`-c`, `-ub`, `-b`) |
 | `--n-cpu-moe` and GPU expert layers (`n_cpu_moe`, `gpu_expert_layers`) | yes | `gpu_expert_layers` = model layers (llama-server log `n_layer`) minus `n_cpu_moe`; `not recorded` when the log did not show the layer count |
 | KV type (`kv_type_k`, `kv_type_v`) | yes | `-ctk` / `-ctv`; `not recorded` = llama.cpp's default (f16) was used |
@@ -89,20 +89,20 @@ A published number is **real-use: measured on a working desktop**, so it says wh
 |---|---|
 | `ram_total_gb`, `ram_used_total_gb` | installed RAM; total minus available (Windows: available includes standby; Linux: `MemAvailable` counts clean page cache as available) |
 | `ram_moe_cache_gb` | llama-server and its launcher: working set (Windows) or `VmRSS` (Linux), i.e. private plus the mapped model pages it holds |
-| `ram_rest_of_system_gb`, `top_programs` | used minus moe-cache; the five biggest programs as `[name, GB]` (one program's processes added up; the list is from the top processes gputaskman or `/proc` report, so it can be a lower bound) |
-| `vram_total_gb`, `vram_per_process` | card size; `[name, GB, spill GB]` with moe-cache first, then the biggest others. Spill is the shared (system RAM) memory of that process; `not recorded` when the source gives none |
+| `ram_rest_of_system_gb`, `top_programs` | used minus njae; the five biggest programs as `[name, GB]` (one program's processes added up; the list is from the top processes gputaskman or `/proc` report, so it can be a lower bound) |
+| `vram_total_gb`, `vram_per_process` | card size; `[name, GB, spill GB]` with njae first, then the biggest others. Spill is the shared (system RAM) memory of that process; `not recorded` when the source gives none |
 | `commit_free_gb` | Windows: commit limit minus commit charge; Linux: `CommitLimit - Committed_AS` (advisory when overcommit is on) |
-| `source` | `gputaskman --json` (Windows PC `C:\tools\gputaskman\...`, laptop `gtm`), or `own counters (no gputaskman)`: then `top_programs` is `not recorded` on Windows and the VRAM list is moe-cache and "other programs" |
+| `source` | `gputaskman --json` (Windows PC `C:\tools\gputaskman\...`, laptop `gtm`), or `own counters (no gputaskman)`: then `top_programs` is `not recorded` on Windows and the VRAM list is njae and "other programs" |
 
 Rendering: `bench-record card RECORD --as env` prints the one-line text, the card's detail lines, the RESULTS section, `claim show` and the board's *Working desktop* column carry it:
-`working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: moe-cache 10.9 GB, desktop 1.8 GB`. A run without the block prints `Environment: not recorded` in `claim show` and no line elsewhere. For runs our PC test runner makes outside `Sampler`, `bench-record env-from-gtm FILE.gtm.jsonl --start T --end T [--line]` builds the same block from our PC test runner's GPU sampler lines (`gtm_sampler.ps1`, not shipped) for one run's time window.
+`working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB, desktop 1.8 GB`. A run without the block prints `Environment: not recorded` in `claim show` and no line elsewhere. For runs our PC test runner makes outside `Sampler`, `bench-record env-from-gtm FILE.gtm.jsonl --start T --end T [--line]` builds the same block from our PC test runner's GPU sampler lines (`gtm_sampler.ps1`, not shipped) for one run's time window.
 
 ## 6. Protocol (`protocol`)
 
 | Field | Req | How |
 |---|---|---|
-| arms (`arms`) | yes | stock, moe-cache (and e.g. MTP variants, named in the run's `arm`) |
-| order (`order`) | yes | `ABBA` (stock, moe-cache, moe-cache, stock, per pair) or `single` |
+| arms (`arms`) | yes | stock, njae (and e.g. MTP variants, named in the run's `arm`) |
+| order (`order`) | yes | `ABBA` (stock, njae, njae, stock, per pair) or `single` |
 | runs per arm (`runs_per_arm`) | yes | bench-report `--pairs N` gives 2N |
 | prompt set + sha256 (`prompt_set`, `prompt_sha256`) | yes | a name (`bench-report/chat-v1`) and the sha256 prefix of the prompt text; the prompt is not published, the hash proves two runs used the same one |
 | prompt length (`prompt_tokens`) | yes | from the server's timings |
@@ -121,7 +121,7 @@ Rendering: `bench-record card RECORD --as env` prints the one-line text, the car
 | system RAM available minimum (`system_ram_free_min_mib`; the field name says "free", the value is the *available* RAM, not `MemFree`) | yes | lowest `MemAvailable` | lowest `ullAvailPhys` |
 | CPU % average and peak (`cpu_avg_pct`, `cpu_peak_pct`) | yes | CPU time of the process tree per 0.5 s interval, as % of **all logical CPUs** (100 = every CPU busy); average over the run, highest interval | same, `GetProcessTimes` |
 | system CPU % average, peak (`system_cpu_*`) | optional | `/proc/stat` | `GetSystemTimes`; shows other programs competing |
-| cache hit % (`cache_hit_pct`) | optional | plugin stats (`MOE_CACHE_STATS_SIGNAL`) | same |
+| cache hit % (`cache_hit_pct`) | optional | plugin stats (`NJAE_STATS_SIGNAL`) | same |
 | logical expert loads (`logical_expert_gb`) | optional | plugin `read_bytes`, including warm mappings | same |
 | storage reads (`disk_read_gb`) | optional | process `/proc/<pid>/io` storage bytes | whole model drive PhysicalDisk delta, including other programs |
 | process reads (`disk_read_process_gb`) | optional | same process counter | ReadTransferCount, excluding mapped page-ins |
@@ -193,7 +193,7 @@ A harness that measures tok/s itself keeps its own loop and adds the sampler and
 python3 bin/moe_cache.py bench-record monitor --pid 12345 --seconds 120 --out mon_A1.json     # or: monitor --out mon.json -- <the command>
 # at the end: runs.json = [{"arm": "stock", "decode_tps": 28.4, "prompt_tps": 408.6, "ttft_s": 4.9, "text": "...", "monitor": "mon_A1.json"}, ...]
 python3 bin/moe_cache.py bench-record assemble --runs runs.json --model MODEL.gguf --llama-server LS --backend Vulkan --order ABBA \
-    --command-line "env MOE_CACHE_SIZE_GIB=auto llama-server -m ... -c 65536 --n-cpu-moe 39 -ub 2048" --prompt-file prompt.txt --prompt-tokens 34000 --n-predict 128 \
+    --command-line "env NJAE_SIZE_GIB=auto llama-server -m ... -c 65536 --n-cpu-moe 39 -ub 2048" --prompt-file prompt.txt --prompt-tokens 34000 --n-predict 128 \
     --cache cold --baseline "PASS 49.4 tok/s" --other-programs "none" --model-url https://huggingface.co/... --out record.json
 python3 bin/moe_cache.py bench-record validate record.json            # schema check, and how many fields say "not recorded"
 python3 bin/moe_cache.py bench-record card record.json --as details --section 80    # the four lines for docs/results/benchmark-card.html
@@ -246,7 +246,7 @@ computed values, spread and gaps; `claim list` lists all with their status.
 |---|---|
 | withdrawn | `withdrawn:` has a reason (the only status typed by hand; use it when a run was bad, e.g. the PC slowed down) |
 | superseded | every cell of the claim is covered by a newer claim (same machine, model, setting, arm and metric) |
-| stale | the moe-cache `VERSION` is above `valid_moe_cache`, the llama.cpp pin (`LLAMA_TAG` in `tools/make_windows_kit.sh`) is above `valid_llama_builds`, or the validity was not recorded |
+| stale | the njae `VERSION` is above `valid_moe_cache`, the llama.cpp pin (`LLAMA_TAG` in `tools/make_windows_kit.sh`) is above `valid_llama_builds`, or the validity was not recorded |
 | current | none of the above |
 
 Stale does not mean wrong: it means nobody re-measured since the code or llama.cpp moved. Two claims of the same date with different numbers for one cell are
@@ -262,7 +262,7 @@ fences and `<script>` / `<style>` blocks are skipped. Default exit 1 on a proble
 **Replay**: `bench-record replay ID` prints the conditions to match and the exact commands of the claim's runs (`reproduce.commands`; `not recorded` for a converted run).
 `--run` executes those commands. `--record NEW.json` compares a new record with the claim, cell by cell, inside a noise band: the largest of 5 % (`--band`), the
 claim's own first/second spread and the new record's spread. Exit 1 when a cell is outside its band; then measure again and add a newer claim, or withdraw the old one.
-`--arm-map CLAIMARM=NEWARM` maps arm names when the new record calls them something else (e.g. `v0.3.5=moe-cache`).
+`--arm-map CLAIMARM=NEWARM` maps arm names when the new record calls them something else (e.g. `v0.3.5=njae`).
 
 ## Old RESULTS.md sections (up to 79)
 

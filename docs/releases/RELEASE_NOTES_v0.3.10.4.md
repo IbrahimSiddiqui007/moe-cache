@@ -1,4 +1,4 @@
-# moe-cache v0.3.10.4
+# njae v0.3.10.4
 
 **What this release is.** A point release with one fix to the engine choice. Nothing else changes.
 
@@ -21,4 +21,4 @@ Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k con
 
 ## Upgrade
 
-`moe_cache.py update --apply` (or the installer as before).
+`njae update --apply` (or the installer as before).

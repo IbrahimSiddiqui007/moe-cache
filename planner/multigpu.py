@@ -58,7 +58,7 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     """frees: free bytes per card in the order llama.cpp will list them (pass --device in this order). Returns a dict like gguf_plan.tune() with
     n_cpu_moe, ub, plus tensor_split ("a,b", counts of slots), per_card_gib (planned use per card), ub; or None when no card has memory information.
     layout/kv/compute_mib: for tests (a layout dict as gguf_plan.model_layout returns, KV bytes, the compute buffer in MiB).
-    cut_block: tune()'s switch (LAUNCHER-1303/1236): False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the first card's full long-prompt block room at every context, as before.
+    cut_block: tune()'s switch (LAUNCHER-1303/1236): False (--exact, NJAE_GPU_CHUNKS=0) keeps the first card's full long-prompt block room at every context, as before.
     mtp / mtp_draft_ub / draft_model: MTP drafting and a draft model you gave (LAUNCHER-813): their memory is kept on the card with the last slot (fill_with_draft).
     draft_mib: that memory in MiB (tests)."""
     if not frees:

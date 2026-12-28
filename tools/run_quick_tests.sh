@@ -167,7 +167,7 @@ else
   done
 fi
 # every MOE_CACHE_ name the code reads must be in README.md or docs/reference/configuration.md (DOCS-089, strict since the Critic's round 4); fails the run
-[ "$FIRST" = 0 ] || python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "MOE_CACHE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; failed env_names_check; }
+[ "$FIRST" = 0 ] || python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "NJAE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; failed env_names_check; }
 if [ -n "$FAILED" ]; then
   n=$(echo $FAILED | wc -w)
   echo "quick tests${SHARD_NOTE}: $n FAILED:$FAILED"

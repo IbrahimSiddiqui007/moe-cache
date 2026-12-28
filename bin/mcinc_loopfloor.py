@@ -33,7 +33,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         if not ok:
             why = f"at -ub {LOOP_DEFAULT_UB}: {why512}; the -ub {LOOP_UB_STEP} step did not pass either: {why}"
     elif not ok and room and not mine_ub:
-        why += f" (the -ub {LOOP_UB_STEP} step is off: MOE_CACHE_LOOP_UB_STEP)"
+        why += f" (the -ub {LOOP_UB_STEP} step is off: NJAE_LOOP_UB_STEP)"
     a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
     extra[:] = x0
     n0 = len(notes)
@@ -45,19 +45,19 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 if step:
-                    say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
+                    say(f"njae: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
                         f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} "
                         f"{'was measured at 128k on our test PC in two runs (not paired, a forecast, figures later in this line)' if str(arg_after(plan.cmd, '-c', '--ctx-size')) == '131072' else 'was measured only at 128k (two runs, a forecast), not at context ' + str(arg_after(plan.cmd, '-c', '--ctx-size'))}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
                         "UD-IQ4_XS at 128k, one run, thinking off, against two v0.3.9.2 runs: prompt about 3.8x, decode +40 %, a forecast); the -ub 256 step itself on that PC with 13.2 GiB of GPU room: "
-                        "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
+                        "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; NJAE_LOOP_UB_STEP=0 keeps the old "
                         "rule (the plugin); --always-plugin keeps the plugin")
                     return plan
-                say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
+                say(f"njae: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
                     "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, one run, thinking off, against two v0.3.9.2 runs: prompt about 3.8x, decode +40 %, a forecast; that run had more GPU room, and this default was checked by a plan on that PC only; "
                     "other contexts between 64k and 128k use the same rule and were not run; 128k context quality not measured); op-offload's copies have "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
-            say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
+            say(f"njae: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
                 "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2.5x, decode about +1 % against v0.3.9.2, A B B A, two runs each, thinking off; "
                 "--always-plugin keeps the plugin)")
             return plan
@@ -74,10 +74,10 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         elif getattr(a, "exec_scaled_aside", False):     # ENGINE-1652 L2: never say the executor runs the layers it leaves to llama.cpp
             who = "the plugin runs it (its CPU executor leaves the expert layers with per-expert scales to llama.cpp's own CPU kernels)"
         elif not exec_user_on():                          # W3: your MOE_CACHE_EXEC turned the executor off
-            who = "the plugin runs it (its CPU executor is off: your MOE_CACHE_EXEC)"
+            who = "the plugin runs it (its CPU executor is off: your NJAE_EXEC)"
         else:
             who = "the plugin's expert executor runs it"
-        say(f"moe-cache: looped model: {who}, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
+        say(f"njae: looped model: {who}, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
     return plan
 
 
@@ -211,13 +211,13 @@ def _floor_twin(a0, x0, argv, machine, mtp=False):
 
 
 def _floor_keeps_block_on():
-    """LAUNCHER-1728 fix 1's off flag: MOE_CACHE_FLOOR_KEEPS_BLOCK=0 (or false / no / off) gives the old floor (never more CPU expert layers than llama.cpp's own plan)."""
+    """LAUNCHER-1728 fix 1's off flag: NJAE_FLOOR_KEEPS_BLOCK=0 (or false / no / off) gives the old floor (never more CPU expert layers than llama.cpp's own plan)."""
     return os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _floor_block_layers(plan):
     """LAUNCHER-1728 fix 1: the expert layers the plugin plan's long-prompt block reserve costs (tune's block_cost_layers), or 0 where the block does not run as planned:
-    not the plugin engine, MOE_CACHE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your MOE_CACHE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
+    not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your MOE_CACHE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
     if getattr(plan, "engine", None) != "plugin" or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
         return 0
     if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):
@@ -248,7 +248,7 @@ def _floor_compare(a, extra, ours, twin):
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): on the plugin the layers the long-prompt block's reserve costs stay on the CPU (PC, Qwen3.6-35B-A3B, 58k prompt,
         # n=2: 43.6 s with the block's room vs 90.0 s at the twin's placement with the block off, forecast until twin_pack)
         why.append(f"{n_o} CPU layers where llama.cpp keeps {n_s}: the long-prompt block's room ({_floor_block_layers(ours)} layers; one PC run, forecast; "
-                   "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement)")
+                   "NJAE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement)")
     elif not user_n and n_o is not None and n_s is not None and n_o > n_s:
         bad.append(f"{n_o} expert layers on the CPU where llama.cpp keeps {n_s}")
         pin["ncmoe"] = n_s
@@ -283,7 +283,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
             "slower than without it (one PC run, forecast), so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
     tail = ([(f"took {adopted}" if adopted.startswith(OLD_NEARLY_PLUGIN) else f"took llama.cpp's own {adopted}") + (" (the plugin keeps running)" if engine == "plugin" and not adopted.startswith(OLD_NEARLY_PLUGIN) else "")] if adopted else []) + off + v["notes"] + v["bad"]
-    return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
+    return f"njae: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
 
 
 def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
@@ -320,21 +320,21 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
                 for t, e in mine:
                     say(t, err=e)
                 plan.floor = {"applied": False, "why": skip[0]}
-                say(f"moe-cache: floor: {skip[0]}")
+                say(f"njae: floor: {skip[0]}")
                 return plan
             why_not = getattr(a, "hybrid_not_applied_why", None)
             a.__dict__.clear(); a.__dict__.update(a0.__dict__)
             extra[:] = x0
             plan = _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet)
             if getattr(a, "hybrid_applied", None) is False:
-                say(f"moe-cache: --hybrid NOT applied to this start ({getattr(a, 'hybrid_not_applied_why', None) or why_not}): "
+                say(f"njae: --hybrid NOT applied to this start ({getattr(a, 'hybrid_not_applied_why', None) or why_not}): "
                     "the plan here is our ordinary plan, held to the floor like any other")
             return plan
     if skip is not None:
         plan = _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
         plan.floor = {"applied": False, "why": skip[0]}
         if skip[1]:
-            say(f"moe-cache: floor: {skip[0]}")
+            say(f"njae: floor: {skip[0]}")
         return plan
     return _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet)
 
@@ -346,7 +346,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         fit_budget_for(a)                     # one probe budget for every pass (FitBudget is shared by deepcopy): the twin and the re-plan spend from it, never a fresh one
         a0, x0 = copy.deepcopy(a), list(extra)
     except Exception as e:
-        say(f"moe-cache: floor: not checked: the options could not be copied for the twin plan ({type(e).__name__}: {e})", err=True)
+        say(f"njae: floor: not checked: the options could not be copied for the twin plan ({type(e).__name__}: {e})", err=True)
         return _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
     a.floor_active = a0.floor_active = True        # the nearly-fits rule leaves the plugin running only under a floor that checks the plan (critic d76e9601 B2)
 
@@ -358,7 +358,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         extra[:] = x0
         a.floor_old_nearly = True
         a.floor_counts = counts              # LAUNCHER-1675: (plain llama.cpp's, our first plan's) CPU expert layers, from the twin and the first plan; None when not known
-        say(f"moe-cache: floor: {why}; the model nearly fits the GPU, so the nearly-fits rule picks the engine (its line says which: the plugin's own plan "
+        say(f"njae: floor: {why}; the model nearly fits the GPU, so the nearly-fits rule picks the engine (its line says which: the plugin's own plan "
             "up to the CPU-layer ratio measured as a win, else plain llama-server); a plugin plan that meets the floor here is not built yet", err=True)
         return _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
     mine = []
@@ -393,7 +393,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
         for t, e in mine:
             say(t, err=e)
         plan.floor = {"applied": False, "why": twin_why}
-        say(f"moe-cache: floor: not checked: {twin_why}", err=True)
+        say(f"njae: floor: not checked: {twin_why}", err=True)
         return plan
     adopted = None
     if not v["ok"] and v["pin"]:
@@ -449,7 +449,7 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
                 room_why = (f"the long-prompt block's room ({room} layers) was not kept: " +
                             ("the plan with it would run without its block" if v_r["ok"] else "the plan with it does not meet the floor (" + "; ".join(v_r["bad"]) + ")"))
         elif "ncmoe" in pin and first_engine == "plugin" and not _floor_keeps_block_on():
-            room_why = "the long-prompt block's room is not kept (MOE_CACHE_FLOOR_KEEPS_BLOCK=0)"
+            room_why = "the long-prompt block's room is not kept (NJAE_FLOOR_KEEPS_BLOCK=0)"
         if plan is None:
             plan, re_notes = replan(pin)
             v2 = _floor_compare(a0, x0, plan, twin)
@@ -535,9 +535,9 @@ def plan_placement(a, model, ctx, ncmoe, machine):
             why = str(e) if type(e).__name__ == "PlanError" else f"{type(e).__name__}: {e}"
             planner_info, planner_error = None, why
             if "does not look like a MoE" in why:       # LAUNCHER-732: a dense model has no experts to place; the old line blamed the planner and talked about experts
-                say("moe-cache: this model has no expert tensors (dense): the cache has nothing to manage (llama.cpp places the layers, see below)"); ncmoe = "999"
+                say("njae: this model has no expert tensors (dense): the cache has nothing to manage (llama.cpp places the layers, see below)"); ncmoe = "999"
             else:
-                say(f"moe-cache: planner failed ({why}); keeping all experts on the CPU"); ncmoe = "999"
+                say(f"njae: planner failed ({why}); keeping all experts on the CPU"); ncmoe = "999"
     return ncmoe, planner_info, planner_error
 
 
@@ -584,7 +584,7 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
                 kw["reserve_gb"] = max(LEAVE_ROOM_VRAM_GB - room_reserve_gb, 0.0)
                 desk_kw = kw["reserve_gb"]
                 if say_leave:
-                    say_leave(f"moe-cache: --leave-room: {LEAVE_ROOM_VRAM_GB:.0f} GB of GPU memory kept free for the desktop (the room's own {ROOM_RESERVE_MIB} MiB reserve counts toward them)")
+                    say_leave(f"njae: --leave-room: {LEAVE_ROOM_VRAM_GB:.0f} GB of GPU memory kept free for the desktop (the room's own {ROOM_RESERVE_MIB} MiB reserve counts toward them)")
             elif os.environ.get("MOE_CACHE_ROOM_RESERVE", "").strip().lower() == "single" and getattr(a, "room_fresh", False):
                 # placement-1 (LAUNCHER-1236, opt-in, default OFF): the room figure already holds the other programs and a 300 MiB growth reserve; the tuner's own 0.5 GB on top is a
                 # SECOND growth reserve (n1214l1323 PC plan: room 13.85 GiB, peak use 13795 of ~16300 MiB at 3 CPU layers). One reserve = the room's 300 MiB + 0.25 GB here.
@@ -592,10 +592,10 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
                 kw["reserve_gb"] = ROOM_RESERVE_SINGLE_GB
                 desk_kw = kw["reserve_gb"]
                 if say_desk:
-                    say_desk(f"moe-cache: MOE_CACHE_ROOM_RESERVE=single: the plan keeps {ROOM_RESERVE_SINGLE_GB:.2f} GB free on top of the room's own {ROOM_RESERVE_MIB} MiB growth reserve "
+                    say_desk(f"njae: NJAE_ROOM_RESERVE=single: the plan keeps {ROOM_RESERVE_SINGLE_GB:.2f} GB free on top of the room's own {ROOM_RESERVE_MIB} MiB growth reserve "
                              f"(default {0.5:.2f} GB; source: your setting, forecast: about one more expert layer on the GPU; watch for GPU memory spilling into shared memory)")
             elif os.environ.get("MOE_CACHE_ROOM_RESERVE", "").strip().lower() == "single" and say_desk:
-                say_desk("moe-cache: MOE_CACHE_ROOM_RESERVE=single is not used: the GPU room is a ceiling learned from an earlier start (it holds no fresh growth reserve), so the usual 0.5 GB stays")
+                say_desk("njae: NJAE_ROOM_RESERVE=single is not used: the GPU room is a ceiling learned from an earlier start (it holds no fresh growth reserve), so the usual 0.5 GB stays")
     if a.gpu_margin is None and not use_room:
         # the margin grows with the VRAM other programs (desktop, browser) already hold: their use grows while the server runs
         from gguf_plan import desk_reserve_gb
@@ -607,12 +607,12 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
             if res > 0.5:
                 desk_kw = kw["reserve_gb"] = res
                 if say_desk:
-                    say_desk(f"moe-cache: other programs hold {used:.1f} GiB of the GPU memory: keeping {res:.1f} GB free for them and the long-prompt block "
+                    say_desk(f"njae: other programs hold {used:.1f} GiB of the GPU memory: keeping {res:.1f} GB free for them and the long-prompt block "
                              f"(--gpu-margin GiB to change)")
         if a.leave_room and kw.get("reserve_gb", 0) < LEAVE_ROOM_VRAM_GB:
             desk_kw = kw["reserve_gb"] = LEAVE_ROOM_VRAM_GB
             if say_leave:
-                say_leave(f"moe-cache: --leave-room: {LEAVE_ROOM_VRAM_GB:.0f} GB of GPU memory kept free for the desktop")
+                say_leave(f"njae: --leave-room: {LEAVE_ROOM_VRAM_GB:.0f} GB of GPU memory kept free for the desktop")
     kw["free_source"] = ("user" if getattr(a, "vram_user", a.vram) else "llama-server" if a.vram else
                          (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None))
     if use_room:
@@ -664,7 +664,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             if plan_rule_active(fp):          # MOE_CACHE_PLAN_RULE=1 (default off): reserve measured by llama-fit-params or from the formula, monotone in -ub
                 from gguf_plan import plan_table, plan_table_lines
                 kw["fit_params"] = fp
-                say("moe-cache: plan rule: compute-buffer reserve " + ("measured with " + kw["fit_params"] if kw["fit_params"] else "from the formula (no llama-fit-params found)"))
+                say("njae: plan rule: compute-buffer reserve " + ("measured with " + kw["fit_params"] if kw["fit_params"] else "from the formula (no llama-fit-params found)"))
                 if a.dry_run and free:
                     for line in plan_table_lines(plan_table(model, ctx, free=free, kv_q8=kv_plan, reserve_gb=kw.get("reserve_gb", 0.5), fit_params=kw["fit_params"]), ctx):
                         say(line)
@@ -690,8 +690,8 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             _over_scope = bool(_lrc_off) and getattr(a, "loop_ub_over", False) and bool(lm_) and bool(kw.get("plugin")) and loop_rule_compact_why(a, extra, ls, lm_, over_ok=True)[0]
             if _lrc_off and not _over_scope and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
                 # INKLING-1250 critic d14a8412 (R22): the compact-bias sizing of the plugin path is skipped by a switch: said, not silent
-                say(f"moe-cache: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
-                    "compute buffer by that setting's own rule (see MOE_CACHE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
+                say(f"njae: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
+                    "compute buffer by that setting's own rule (see NJAE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
                 a.loop_compact_note_said = True
             if ld_:
                 kw["loop_n_head"] = 0
@@ -712,7 +712,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_compact"] = True
                 kw["loop_compact_over"] = True
                 if not getattr(a, "loop_over_said", False) and not getattr(a, "lp_retune", False):
-                    say(f"moe-cache: looped model on the plugin engine: your -ub {ub_asked} is above the measured compact range (-ub {LOOP_COMPACT_MAX_UB}); the compute buffer is the compact-bias line carried up linearly in -ub, a forecast, not the dense bias (see the gpu_compute_mib line of the plan)")
+                    say(f"njae: looped model on the plugin engine: your -ub {ub_asked} is above the measured compact range (-ub {LOOP_COMPACT_MAX_UB}); the compute buffer is the compact-bias line carried up linearly in -ub, a forecast, not the dense bias (see the gpu_compute_mib line of the plan)")
                     a.loop_over_said = True
             elif _lrc_on:
                 # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
@@ -733,7 +733,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_compact_fit"], _lcf_why = loop_compact_fit_why(gpu)        # INKLING-1250 critic m-4: the PC fit of the recorded compact-bias loads, inside its scope
                 a.loop_compact_fit = kw["loop_compact_fit"]          # the 128k headroom check counts what that sizing no longer hides (loop_stage_headroom)
                 if _lcf_why and not getattr(a, "loop_compact_fit_said", False) and not getattr(a, "lp_retune", False):
-                    say(f"moe-cache: looped model: compute buffer of the compact bias sized by {_lcf_why}")
+                    say(f"njae: looped model: compute buffer of the compact bias sized by {_lcf_why}")
                     a.loop_compact_fit_said = True
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
             _fp = getattr(a, "floor_pin", None) or {}          # LAUNCHER-1646: the never-slower floor (plain llama.cpp's own plan for this machine) caps layers and -ub
@@ -749,7 +749,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             if not bp["asked"] and cap and tuned.get("ub") and int(tuned["ub"]) > cap:
                 # LAUNCHER-1480 (Codex d061ace4 M): your own batch size caps the micro-batch the launcher picks (llama.cpp would run min(-b, -ub) anyway): planned at what runs
                 u = next((x for x in (4096, 2048, 1024, 512) if x <= cap), cap)
-                say(f"moe-cache: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
+                say(f"njae: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
                 kw["ub"] = u
                 kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"], draft_ub=kw["mtp_draft_ub"], fa=fa_key(extra, "on"))
                 tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
@@ -762,37 +762,37 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                          else "you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
                          else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
                 if not (ub_asked or "").isdigit():
-                    say(f"moe-cache: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")
+                    say(f"njae: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")
                     kw["ub"] = 2048
                     kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], "2048", kw["free_source"], draft_ub=kw["mtp_draft_ub"], fa=fa_key(extra, "on"))
                     tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
                 else:
-                    say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 only and may be short here: --ub 2048 or --no-mtp avoids it", err=True)
+                    say(f"njae: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 only and may be short here: --ub 2048 or --no-mtp avoids it", err=True)
             if kw["mtp"] and (kw["mtp_draft_ub"] or 0) > 2048 and not getattr(a, "cpu_only", False):
                 # critic 54829abb F1: a draft micro-batch you set above 2048 is yours and stays; its GPU memory is the extrapolated estimate. No cap: the target's -ub does not change the draft's size
                 # (the draft is sized by its own micro-batch), so capping the target would not help; the warning names the measured risk instead.
-                say(f"moe-cache: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
+                say(f"njae: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
                     f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (one PC run, with the draft at 512 the same card had none, but those runs also placed a different number of expert layers on the CPU, so the draft size alone is not shown; forecast, n=1 each; numbers: the CHANGELOG row on the MTP draft micro-batch). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
                     f"the plan is not changed here, your value stays", err=True)
             if tuned.get("ub_nofit"):
-                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
+                say(f"njae: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
             if tuned.get("ub_over") and not a.cpu_only:          # stage-2 arm B (main38 12-10): an asked -ub that does not fit even without the block was planned silently
                 o = tuned["ub_over"]
                 blk = bool(o.get("block_mib"))          # a stock plan reserves no long-prompt block: no word about one (Codex aa551d2b note 3)
                 parts = "model weights, KV cache, compute buffer" + (f", {o.get('draft_what') or 'the draft'} ({o['draft_mib']} MiB)" if o.get("draft_mib") else "") + " and reserve"   # DeepSeek 099eedcc note 3
-                a.ub_over_line = (f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan" + (", even without the long-prompt block" if blk else "") + f": {parts} "
+                a.ub_over_line = (f"njae: WARNING: -ub {ub_asked} does not fit on the GPU by this plan" + (", even without the long-prompt block" if blk else "") + f": {parts} "
                     f"are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly"
                     + (", and long prompts are read on the CPU; " if blk else "; ") + (f"-ub {o['fit']} fits" + (" with the block" if blk else "") if o.get("fit") else "no smaller -ub fits either")
                     + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 and not kv_user else " or a smaller context leaves") + " room")
                 # --fast=kv is offered only for an f16 KV cache the launcher chose: your own -ctk / -ctv win over it (q8_0: it does nothing; q4_0: it would be bigger)
             if tuned.get("ub_fit") and lm_:
-                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
+                say(f"njae: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
                     "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
             if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
-                say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
+                say(f"njae: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
             _lay_ub, _lay_fa = layout_record_keys(tuned, kw, ub_asked, extra)
             a.mtp_layout = mtp_layout_alt(a, tuned, kw, lambda **k: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **k),
                                           # critic d6743bfa: the --no-mtp plan reads the load records of MTP-off loads (non_expert_mib / gap_mib are MTP-keyed), same fa and -ub
@@ -800,10 +800,10 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             try:            # the walk's limit never costs the placement (critic F3)
                 a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
-                say(f"moe-cache: the autotune walk-floor could not be computed ({type(e).__name__}: {e}): continuing without it", err=True)       # a bug here must not be invisible
+                say(f"njae: the autotune walk-floor could not be computed ({type(e).__name__}: {e}): continuing without it", err=True)       # a bug here must not be invisible
                 a.walk_floor = None
         except Exception as e:
-            say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
+            say(f"njae: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
     a.planned_compute = None
     try:       # LAUNCHER-1592 B' (R22): the compute buffer this plan used, and whether it came from another build's load: told against the real figure after the load
@@ -816,7 +816,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     import gguf_plan as _gp
     _tb = next((r for r in (tuned.get("inputs") or []) if r.get("setting") == "gpu_compute_mib" and _gp.COMPUTE_TABLE_LABEL in str(r.get("why", ""))), None)
     if _tb:          # LAUNCHER-1784 (main 12-26, z): the one start line when the compute buffer comes from the table of another model; once per plan (critic 7bd1c042 F2)
-        line = f"moe-cache: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {_gp.COMPUTE_TABLE_LABEL}"
+        line = f"njae: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {_gp.COMPUTE_TABLE_LABEL}"
         recs = getattr(_TL, "notes", None) or []
         if not (recs and any(t == line for t, _e in recs[0])):
             say(line)
@@ -829,10 +829,10 @@ def ub_too_big(a, extra, tuned, ub_asked, retune):
     Returns (tuned, ub_asked)."""
     asked, fit = int(ub_asked), int(tuned["ub_fit"])
     if a.exact:
-        say(f"moe-cache: WARNING: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB): long prompts are read on the CPU, "
+        say(f"njae: WARNING: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB): long prompts are read on the CPU, "
             f"much slower; -ub {fit} fits (kept as asked because of --exact)", err=True)
         return tuned, ub_asked
-    say(f"moe-cache: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB), so long prompts would be read on the CPU: "
+    say(f"njae: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB), so long prompts would be read on the CPU: "
         f"using -ub {fit}, the largest that fits (--exact keeps your -ub)", err=True)
     if str(a.ub) != "auto":
         a.ub = str(fit)
@@ -860,7 +860,7 @@ def mtp_layout_alt(a, tuned, kw, retune, remeasure=None):
     unreadable plan (said elsewhere) stay silent here."""
     def no_choice(why):
         if not getattr(a, "mtp_layout_said", False) and not getattr(a, "lp_retune", False):
-            say(f"moe-cache: MTP layout: only the MTP plan is used: {why}", err=True)
+            say(f"njae: MTP layout: only the MTP plan is used: {why}", err=True)
             a.mtp_layout_said = True
         return None
     try:
@@ -884,7 +884,7 @@ def mtp_layout_alt(a, tuned, kw, retune, remeasure=None):
             return no_choice(f"the --no-mtp plan puts as many or more expert layers on the CPU (--n-cpu-moe {n_n} vs {n_m})")
         return {"mtp_ncmoe": n_m, "nomtp_ncmoe": n_n}
     except Exception as e:
-        say(f"moe-cache: MTP layout: the --no-mtp placement could not be planned ({type(e).__name__}: {e}): the MTP plan runs", err=True)       # R22: said, not silent
+        say(f"njae: MTP layout: the --no-mtp placement could not be planned ({type(e).__name__}: {e}): the MTP plan runs", err=True)       # R22: said, not silent
         return None
 
 
@@ -925,7 +925,7 @@ FIT_START_BUDGET_S = 10.0      # critic-opus-25 M2: all fit probes of one start 
 
 
 def fit_probe_tool(ls):
-    """LAUNCHER-1592 B': the llama-fit-params of THIS build for the other-build fit rule: the one next to llama-server (or the one MOE_CACHE_FIT_PARAMS names). A binary found only on
+    """LAUNCHER-1592 B': the llama-fit-params of THIS build for the other-build fit rule: the one next to llama-server (or the one NJAE_FIT_PARAMS names). A binary found only on
     PATH may belong to another build, so it is refused (review M1). None when there is none."""
     planner_path()
     import gguf_plan as gp
@@ -970,7 +970,7 @@ def fit_recipe_now(device, pin):
 
 def fit_probe_for(ls, model, ctx, kv, fa, device=None, pin=None, budget=None):
     """-> a function ub -> (fit figure MiB, probe recipe) from this build's own llama-fit-params with the plan's context, KV types and flash-attention setting, or None
-    (LAUNCHER-1592 B'); None for the whole when the tool is not next to the server or the switch is off (MOE_CACHE_OTHER_BUILD_FIT=0, --exact is checked by the callers)."""
+    (LAUNCHER-1592 B'); None for the whole when the tool is not next to the server or the switch is off (NJAE_OTHER_BUILD_FIT=0, --exact is checked by the callers)."""
     planner_path()
     import load_record as lr
     import gguf_plan as gp
@@ -996,5 +996,5 @@ def fit_probe_for(ls, model, ctx, kv, fa, device=None, pin=None, budget=None):
 
 
 def load_record_on():
-    """Every load is a measurement (planner map fix 1): on unless MOE_CACHE_LOAD_RECORD=0."""
+    """Every load is a measurement (planner map fix 1): on unless NJAE_LOAD_RECORD=0."""
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"

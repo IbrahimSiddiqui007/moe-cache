@@ -23,7 +23,7 @@ static BOOL WINAPI mc_ctrl(DWORD ev) {
 int wmain(void) {
     wchar_t self[32768], real[32768], sysdir[MAX_PATH], cmd[40000];
     DWORD n = GetModuleFileNameW(NULL, self, 32768);
-    if (!n || n >= 32768) { fwprintf(stderr, L"moe-cache: cannot find this program's path\n"); return 1; }
+    if (!n || n >= 32768) { fwprintf(stderr, L"njae: cannot find this program's path\n"); return 1; }
     /* resolve a symlink (winget's Links folder) to the kit's own folder */
     HANDLE h = CreateFileW(self, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     const wchar_t *p = self;
@@ -42,7 +42,7 @@ int wmain(void) {
         if (mc_arg_is(a, L"--version") || mc_arg_is(a, L"-v")) { printf("moe-cache %s\n", MC_VERSION); return 0; }
         if (mc_arg_is(a, L"--help") || mc_arg_is(a, L"-h") || mc_arg_is(a, L"/?")) {
             printf("moe-cache %s\n\n"
-                   "moe-cache.exe starts the moe-cache control page (the same as moe-cache.bat) and passes its arguments on.\n"
+                   "moe-cache.exe starts the njae control page (the same as moe-cache.bat) and passes its arguments on.\n"
                    "  moe-cache.exe --version   print the version and exit\n"
                    "  moe-cache.exe --help      print this and exit\n"
                    "The command line is python\\python.exe bin\\moe_cache.py (add --help to list the commands).\n", MC_VERSION);
@@ -52,13 +52,13 @@ int wmain(void) {
     wchar_t dir[32768];
     wcsncpy(dir, p, 32767); dir[32767] = 0;
     wchar_t *slash = wcsrchr(dir, L'\\');
-    if (!slash) { fwprintf(stderr, L"moe-cache: odd program path %ls\n", p); return 1; }
+    if (!slash) { fwprintf(stderr, L"njae: odd program path %ls\n", p); return 1; }
     slash[1] = 0;
     UINT s = GetSystemDirectoryW(sysdir, MAX_PATH);
     if (!s || s >= MAX_PATH) return 1;
     /* cmd /d /c ""DIR\moe-cache.bat" ARGS": /d skips AutoRun; the outer quotes are the ones cmd /c strips */
     int k = _snwprintf(cmd, 40000, L"\"%ls\\cmd.exe\" /d /c \"\"%lsmoe-cache.bat\" %ls\"", sysdir, dir, mc_skip_program_name(GetCommandLineW()));
-    if (k < 0 || k >= 40000) { fwprintf(stderr, L"moe-cache: command line too long\n"); return 1; }
+    if (k < 0 || k >= 40000) { fwprintf(stderr, L"njae: command line too long\n"); return 1; }
     wchar_t app[MAX_PATH + 16];
     _snwprintf(app, MAX_PATH + 16, L"%ls\\cmd.exe", sysdir);
     STARTUPINFOW si = { sizeof si };
@@ -77,7 +77,7 @@ int wmain(void) {
     }
     SetConsoleCtrlHandler(mc_ctrl, TRUE);    /* before the child starts: a key pressed while it starts must not end this program either */
     if (!CreateProcessW(app, cmd, NULL, NULL, inherit, 0, NULL, dir, &si, &pi)) {
-        fwprintf(stderr, L"moe-cache: cannot start %lsmoe-cache.bat (error %lu)\n", dir, GetLastError());
+        fwprintf(stderr, L"njae: cannot start %lsmoe-cache.bat (error %lu)\n", dir, GetLastError());
         return 1;
     }
     /* Ctrl+C and Ctrl+Break go to the batch file and the launcher; we wait for them and pass their exit code on (mc_ctrl above) */

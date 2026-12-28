@@ -177,7 +177,7 @@ def cache_put(cache_dir, key, result, why=""):
 
 
 def applies(cmd, env, disabled=False):
-    """False for the servers the check does not fit: switched off (--no-probe, MOE_CACHE_PROBE=0), embedding / reranking servers."""
+    """False for the servers the check does not fit: switched off (--no-probe, NJAE_PROBE=0), embedding / reranking servers."""
     for name in ("MOE_CACHE_START_CHECK", "MOE_CACHE_PROBE"):
         if disabled or str(dict(env).get(name, os.environ.get(name, ""))).lower() in ("0", "off", "false", "no"):
             return False

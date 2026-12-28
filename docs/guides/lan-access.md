@@ -1,20 +1,20 @@
-# Reaching moe-cache from another computer (`--lan`, `--ui-lan`)
+# Reaching njae from another computer (`--lan`, `--ui-lan`)
 
 Status 2026-11-04: **built on the branch `lan-016`, not merged, not run on a second computer.** Off by default: nothing listens beyond this PC unless you
 ask. The tests use fake addresses and fake clients (`tests/lan_test.py`).
 
 ## In plain words
 
-By default everything moe-cache starts listens on `127.0.0.1`: only programs on this PC can reach it. Two options open one door to your home network:
+By default everything njae starts listens on `127.0.0.1`: only programs on this PC can reach it. Two options open one door to your home network:
 
 | Option | What it opens | What you get |
 |---|---|---|
-| `moe-cache-server MODEL --lan` | The model server's API on this PC's home-network address (for example `192.168.1.20:8080`) | Another computer's agent or chat program uses the model on this PC. The API key is always on; the exact address is printed; the key is never printed, `python3 bin/moe_cache.py key` shows it |
-| `moe-cache-server --ui --ui-lan` | The control page on the same kind of address | You open the page from a laptop and chat, start and stop. Actions that change this PC's files or settings stay on this PC (table below) |
+| `njae-server MODEL --lan` | The model server's API on this PC's home-network address (for example `192.168.1.20:8080`) | Another computer's agent or chat program uses the model on this PC. The API key is always on; the exact address is printed; the key is never printed, `python3 bin/moe_cache.py key` shows it |
+| `njae-server --ui --ui-lan` | The control page on the same kind of address | You open the page from a laptop and chat, start and stop. Actions that change this PC's files or settings stay on this PC (table below) |
 
 **The risk, in plain words.** The network is plain `http`: anyone who can watch your home network (a guest on your Wi-Fi, an infected device) can read what
 is sent, including the key and the page token, and anyone who gets the key can use the model on your PC and make it work. Use it only on a network you trust.
-Do not forward the port on your router. For use from outside the house use a VPN (WireGuard, Tailscale) and keep `--lan` for the VPN's address; moe-cache
+Do not forward the port on your router. For use from outside the house use a VPN (WireGuard, Tailscale) and keep `--lan` for the VPN's address; njae
 does not set that up.
 
 ## Rules the code keeps
@@ -37,7 +37,7 @@ does not set that up.
 |---|---|---|---|
 | A stranger on the internet uses your model | The PC has a public address, or the port is forwarded | rule 3 (refused when the PC has a public address; a router forward cannot be seen from here: do not do it); key always on | `--allow-public` removes the guard: do not use it without a VPN or a TLS proxy |
 | A neighbour or guest on your Wi-Fi uses the model | They reach the address | API key (random, 0600 file); page token | Anyone who has the key. Put guests on a guest network |
-| Someone on the network reads the key or the chat | Plain `http`, no encryption | none in moe-cache | **Open risk.** A trusted network, or a VPN. TLS is not built (a reverse proxy such as Caddy can add it) |
+| Someone on the network reads the key or the chat | Plain `http`, no encryption | none in njae | **Open risk.** A trusted network, or a VPN. TLS is not built (a reverse proxy such as Caddy can add it) |
 | A web page in your browser attacks the page | Cross-site request to the LAN address | token header, `Sec-Fetch-Site` and `Origin` checks, `Host` check | none known |
 | DNS rebinding | A hostile site resolves its name to your LAN address | rule 6: only the exact `ip:port` and loopback names are accepted | none known |
 | Guessing the page token | Remote guessing | 24 random bytes (192 bits) plus rule 9 | none |
@@ -48,7 +48,7 @@ does not set that up.
 
 ## A reverse proxy on this PC
 
-If you put a reverse proxy (Caddy, nginx, a tunnel client) on **this** PC and point it at moe-cache on `127.0.0.1`, every request moe-cache sees comes from
+If you put a reverse proxy (Caddy, nginx, a tunnel client) on **this** PC and point it at njae on `127.0.0.1`, every request njae sees comes from
 127.0.0.1, so it treats the visitor as this PC: the remote-route limits below (rule 8) do **not** apply, and `/api/key`, start, stop and the path routes are
 open to whoever the proxy lets through. The page token and the API key are then the only gates. Do not do this unless the proxy itself asks for a login
 (and uses TLS); the supported way to reach the page from another computer is `--ui-lan`.
@@ -62,7 +62,7 @@ The page token is needed for all of it. Anything not listed is 403 (so is any ro
 | `GET /`, `/index.html`, `/api/system`, `/api/busy`, `/api/pick`, `/api/downloads`, `/api/download`, `/api/models`, `/api/plan`, `/api/status`, `/api/bench`, `/api/servers`, `/api/chats`, `/api/log` | allowed (read only) |
 | `POST /api/chat` | allowed: the point of `--ui-lan`. It only sends a message to a model server that is already running on this PC (the one the page started, one of its extra servers, or a keyless one on 127.0.0.1:8080-8089); the API key is added on the PC and never sent to the browser. It cannot start, load or configure anything |
 | `POST /api/chats/save` | allowed (saves the conversation next to the others, size-limited) |
-| `GET /api/key` | **403**: the key is typed by hand on the other computer (`moe_cache.py key` on this PC) |
+| `GET /api/key` | **403**: the key is typed by hand on the other computer (`njae key` on this PC) |
 | `GET /api/agents`, `/api/sessions`, `/api/peek`, `/api/share` | 403 (agent config files, saved agent conversations, probing ports, reports) |
 | `POST /api/start`, `/api/stop`, `/api/bench`, `/api/servers/start`, `/api/servers/stop`, `/api/servers/group`, `/api/servers/plan` (the two-model split panel starts servers), `/api/pick/use`, `/api/command` | 403 (they start, stop, load or change settings) |
 | `POST /api/llama`, `/api/folders`, `/api/connect`, `/api/download/start`, `/api/download/cancel`, `/api/chats/trash`, `/api/sessions/trash`, `/api/share`, `/api/share/cancel` | 403 (paths, files, downloads, Trash, reports) |
@@ -76,8 +76,8 @@ that PC. The token and the key travel over plain `http` (no encryption): see the
 ## Use
 
 ```bash
-moe-cache-server MODEL --lan                 # model API on the home-network address, key forced
-moe-cache-server --ui --ui-lan               # control page too (prints the URL with its token)
+njae-server MODEL --lan                 # model API on the home-network address, key forced
+njae-server --ui --ui-lan               # control page too (prints the URL with its token)
 python3 bin/moe_cache.py key                 # the key to type into the other computer
 ```
 

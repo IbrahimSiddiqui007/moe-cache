@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""TRAPS-D: every boolean MOE_CACHE_* switch in src/ is read through mcenv::flag_value / env_flag / env_on / is_off / is_on (src/mc_env.h),
-so 0 / off / false / no (any case) mean off everywhere. Before this many switches tested strcmp(v, "0") only (MOE_CACHE_DISABLE=false disabled
-the plugin, MOE_CACHE_GUARD=off turned the guard on) or only that the variable existed (MOE_CACHE_E1_SAMPLE=0 turned the sampler on).
+"""TRAPS-D: every boolean NJAE_* switch in src/ is read through mcenv::flag_value / env_flag / env_on / is_off / is_on (src/mc_env.h),
+so 0 / off / false / no (any case) mean off everywhere. Before this many switches tested strcmp(v, "0") only (NJAE_DISABLE=false disabled
+the plugin, NJAE_GUARD=off turned the guard on) or only that the variable existed (NJAE_E1_SAMPLE=0 turned the sampler on).
 
 Fails on:
-  1. strcmp(<expr>, "0" | "off" | "false" | "no") where <expr> is getenv("MOE_CACHE_X") or a variable assigned from it in the same file;
-  2. getenv("MOE_CACHE_X") used as a boolean on its own: `if (getenv(..))`, `!getenv(..)`, `getenv(..) ?`, `getenv(..) &&`, `getenv(..) ||`.
+  1. strcmp(<expr>, "0" | "off" | "false" | "no") where <expr> is getenv("NJAE_X") or a variable assigned from it in the same file;
+  2. getenv("NJAE_X") used as a boolean on its own: `if (getenv(..))`, `!getenv(..)`, `getenv(..) ?`, `getenv(..) &&`, `getenv(..) ||`.
 A name in ALLOW (name -> reason) is a legitimate non-boolean use (a number whose presence picks the default, a mode word).
 Limit: a text lint over src/*.h / *.inl / *.cpp / *.c with // comments removed; it does not follow a value passed into another function
 (those functions are checked where they compare), and it reads only the two forms above.
@@ -99,15 +99,15 @@ import tempfile
 with tempfile.TemporaryDirectory() as td:
     bad = os.path.join(td, "bad.inl")
     open(bad, "w").write('''
-        if (const char * dis = getenv("MOE_CACHE_DISABLE"); dis && *dis && strcmp(dis, "0") != 0) { }
-        static const bool on = [] { const char * e = getenv("MOE_CACHE_GUARD"); return e && strcmp(e, "0") != 0; }();
-        if (getenv("MOE_CACHE_E1_SAMPLE")) { }
-        if (!getenv("MOE_CACHE_X_FLAG")) { }
-        const char * off = getenv("MOE_CACHE_CPU_PIN"); if (off && strcmp(off, "off") == 0) { }
-        bool k = getenv("MOE_CACHE_Y") && strcmp(getenv("MOE_CACHE_Y"), "0");
-        // if (getenv("MOE_CACHE_IN_COMMENT")) { }
-        static const int n = getenv("MOE_CACHE_POOL_CLAIM") ? atoi(getenv("MOE_CACHE_POOL_CLAIM")) : 1;
-        if (mcenv::env_on("MOE_CACHE_FINE")) { }
+        if (const char * dis = getenv("NJAE_DISABLE"); dis && *dis && strcmp(dis, "0") != 0) { }
+        static const bool on = [] { const char * e = getenv("NJAE_GUARD"); return e && strcmp(e, "0") != 0; }();
+        if (getenv("NJAE_E1_SAMPLE")) { }
+        if (!getenv("NJAE_X_FLAG")) { }
+        const char * off = getenv("NJAE_CPU_PIN"); if (off && strcmp(off, "off") == 0) { }
+        bool k = getenv("NJAE_Y") && strcmp(getenv("NJAE_Y"), "0");
+        // if (getenv("NJAE_IN_COMMENT")) { }
+        static const int n = getenv("NJAE_POOL_CLAIM") ? atoi(getenv("NJAE_POOL_CLAIM")) : 1;
+        if (mcenv::env_on("NJAE_FINE")) { }
     ''')
     got = lint([bad])
     for name in ("MOE_CACHE_DISABLE", "MOE_CACHE_GUARD", "MOE_CACHE_E1_SAMPLE", "MOE_CACHE_X_FLAG", "MOE_CACHE_CPU_PIN", "MOE_CACHE_Y"):
@@ -119,7 +119,7 @@ check(len(files) > 20, f"{len(files)} source files read")
 problems = lint(files)
 for p in problems:
     print("    " + p)
-check(not problems, "no boolean MOE_CACHE_* switch in src/ bypasses src/mc_env.h")
+check(not problems, "no boolean NJAE_* switch in src/ bypasses src/mc_env.h")
 # every ALLOW entry is still used (a stale entry would hide a new boolean read of that name)
 alltext = "".join(open(f, encoding="utf-8", errors="replace").read() for f in files)
 for name in ALLOW:

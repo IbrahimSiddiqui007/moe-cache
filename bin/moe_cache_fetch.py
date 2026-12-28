@@ -86,7 +86,7 @@ def _safe_open(path):
 
 
 def cache_dir():
-    """moe-cache's cache folder: the running launcher's CACHE_DIR (an install under its own --prefix / -Root keeps <prefix>/cache), else
+    """njae's cache folder: the running launcher's CACHE_DIR (an install under its own --prefix / -Root keeps <prefix>/cache), else
     XDG_CACHE_HOME/moe-cache or ~/.cache/moe-cache."""
     for name in ("moe_cache", "__main__"):
         m = sys.modules.get(name)

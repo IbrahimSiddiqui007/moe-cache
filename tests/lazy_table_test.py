@@ -30,7 +30,7 @@ check(new is None and "stays in the file" in line, "--load-mode none on a discre
 new, line = mc.lazy_table_plan(T, "none", True, True, None)
 check(new == "mmap" and "kept" in line, "the launcher's own none on an integrated GPU: back to mmap, and it says why")
 new, line = mc.lazy_table_plan(T, "none", False, True, None)
-check(new is None and line.startswith("moe-cache: note:") and "read into RAM" in line, "your own --load-mode none on an integrated GPU: kept, with a note")
+check(new is None and line.startswith("njae: note:") and "read into RAM" in line, "your own --load-mode none on an integrated GPU: kept, with a note")
 new, line = mc.lazy_table_plan(T, "auto", False, True, None)
 check(new is None and "read into RAM" in line, "--load-mode auto on an integrated GPU (llama.cpp drops mmap there): a note")
 new, line = mc.lazy_table_plan(T, "mmap", False, False, "off")
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(cmd[cmd.index("--load-mode") + 1] == "none", "the launcher's none on a discrete card: unchanged (the table is lazy there anyway)")
         said.clear(); cmd = ["llama-server", "-m", a1, "--load-mode", "mmap"]
         mc.lazy_table_stage(cmd, ["--load-mode", "none"], a1, M(igpu), "llama-server", by_rule=False)
-        check(cmd[cmd.index("--load-mode") + 1] == "mmap" and any(s.startswith("moe-cache: note:") for s in said), "your -- --load-mode none on an integrated GPU: yours stays (it comes last), a note")
+        check(cmd[cmd.index("--load-mode") + 1] == "mmap" and any(s.startswith("njae: note:") for s in said), "your -- --load-mode none on an integrated GPU: yours stays (it comes last), a note")
     finally:
         mc.say = real_say
 

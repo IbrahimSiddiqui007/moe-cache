@@ -78,8 +78,8 @@ def nvidia_exit_crash_line(seen, driver):
     prof = seen.get("profile")
     tail = (" The cache profile was saved." if prof[1] is not None and prof[1] != prof[0] else
             " The cache profile was NOT saved (the driver crash came first); the cache learns again from the next start.") if prof else ""
-    return (f"moe-cache: llama-server crashed while shutting down after your stop. This is the known crash of the NVIDIA Linux driver at exit (seen with 620.85.02 on Vulkan; yours is {driver}): "
-            f"it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.{tail} If you see this on another driver, please report it.")
+    return (f"njae: llama-server crashed while shutting down after your stop. This is the known crash of the NVIDIA Linux driver at exit (seen with 620.85.02 on Vulkan; yours is {driver}): "
+            f"it is in the driver, not in njae or llama.cpp, and the answers were not affected.{tail} If you see this on another driver, please report it.")
 
 
 def nvidia_driver_version(path="/proc/driver/nvidia/version"):

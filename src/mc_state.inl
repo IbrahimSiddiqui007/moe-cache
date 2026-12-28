@@ -7,8 +7,8 @@ ggml_backend_buffer_t buffer_init_padded(ggml_backend_buffer_type_t buft, const 
 
 // llama-server's own settings that decide where its CPU weights go (read once: environment, then the command line, the last occurrence winning)
 static const mcargs::server_args & server_args() {
-    static const mcargs::server_args a = mcargs::parse_server_args(plat::command_line(), getenv("LLAMA_ARG_REPACK"), getenv("LLAMA_ARG_NO_HOST"),
-                                                                   getenv("LLAMA_ARG_DEVICE"), getenv("LLAMA_ARG_MAIN_GPU"), getenv("LLAMA_ARG_SPLIT_MODE"));
+    static const mcargs::server_args a = mcargs::parse_server_args(plat::command_line(), njae_getenv("LLAMA_ARG_REPACK"), njae_getenv("LLAMA_ARG_NO_HOST"),
+                                                                   njae_getenv("LLAMA_ARG_DEVICE"), njae_getenv("LLAMA_ARG_MAIN_GPU"), njae_getenv("LLAMA_ARG_SPLIT_MODE"));
     return a;
 }
 
@@ -98,7 +98,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         size_t nviews = 0;
         const size_t freed = plat::trim_file_pages(shard_paths, &nviews, views);     // never the file-view cache's own views
         if (nviews) {
-            fprintf(stderr, "moe-cache: released %.2f GiB of model-file pages from the working set (Windows, %zu mapped views)\n", freed / 1073741824.0, nviews);
+            fprintf(stderr, "njae: released %.2f GiB of model-file pages from the working set (Windows, %zu mapped views)\n", freed / 1073741824.0, nviews);
         }
         // the start budget again, now that llama.cpp has allocated everything (weights, KV, compute buffers, an MTP draft context): from what
         // the rest of the process really uses instead of the 3.5 GiB guess, and never more than the system's free commit minus commit_keep()
@@ -108,7 +108,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             return;
         }
         const size_t old = budget;
-        if (!getenv("MOE_CACHE_RAM_GIB")) {
+        if (!njae_getenv("MOE_CACHE_RAM_GIB")) {
             limit_bytes = read_mem_limit(view_bytes);
         }
         const size_t rss = read_rss_anon() + view_bytes;
@@ -122,7 +122,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             nb = std::min(nb, max_budget);
         }
         budget = nb;
-        fprintf(stderr, "moe-cache: memory limit now %.2f GiB, rest of llama-server %.2f GiB, free commit %.2f GiB (keeping %.2f GiB): start budget %.2f GiB "
+        fprintf(stderr, "njae: memory limit now %.2f GiB, rest of llama-server %.2f GiB, free commit %.2f GiB (keeping %.2f GiB): start budget %.2f GiB "
                 "(was %.2f)\n", limit_bytes / 1073741824.0, other / 1073741824.0, ca / 1073741824.0, keep / 1073741824.0, budget / 1073741824.0,
                 old / 1073741824.0);
         update_ws_min();
@@ -144,49 +144,49 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 
     state_t() {
         stats = mcenv::env_on("MOE_CACHE_STATS");
-        fprintf(stderr, "moe-cache: plugin v0.3.10.6 (ggml backend API %d, build api" MC_STR(MC_API_TAG) ", file %s) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, mc_own_file().c_str(), MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
+        fprintf(stderr, "njae: plugin v0.3.10.6 (ggml backend API %d, build api" MC_STR(MC_API_TAG) ", file %s) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, mc_own_file().c_str(), MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
         if (!mctest::from_environment().empty()) {      // TRAPS-E: every MOE_CACHE_TEST_* switch that is set, named once at start
             fprintf(stderr, "%s\n", mctest::warning_line(mctest::from_environment()).c_str());
         }
         if (!moe_cache_tested_ggml(ggml_version())) {
-            fprintf(stderr, "moe-cache: warning: tested with ggml %s only (this is %s); if the server crashes or the plugin misbehaves, rebuild it against your llama.cpp headers (or set MOE_CACHE_DISABLE=1)\n", MOE_CACHE_TESTED_GGML[0] ? MOE_CACHE_TESTED_GGML : "0.29 (API 3) and 1.0 (API 4)", ggml_version());
+            fprintf(stderr, "njae: warning: tested with ggml %s only (this is %s); if the server crashes or the plugin misbehaves, rebuild it against your llama.cpp headers (or set NJAE_DISABLE=1)\n", MOE_CACHE_TESTED_GGML[0] ? MOE_CACHE_TESTED_GGML : "0.29 (API 3) and 1.0 (API 4)", ggml_version());
         }
         plat::env_utf8("MOE_CACHE_PROFILE", profile_path);     // paths: UTF-8 (Windows getenv gives the ANSI code page)
         plat::env_utf8("MOE_CACHE_WARM", warm_path);
-        if (const char * v = getenv("MOE_CACHE_PRELOAD_FRAC")) {
+        if (const char * v = njae_getenv("MOE_CACHE_PRELOAD_FRAC")) {
             const double f = atof(v);
             if (f >= 0.0 && f <= 1.0) {          // also false for nan: a bad value keeps the default instead of loading past the budget (audit N6)
                 preload_frac = f;
             } else {
-                fprintf(stderr, "moe-cache: MOE_CACHE_PRELOAD_FRAC=%s ignored (a fraction 0..1)\n", v);
+                fprintf(stderr, "njae: NJAE_PRELOAD_FRAC=%s ignored (a fraction 0..1)\n", v);
             }
         }
-        if (const char * v = getenv("MOE_CACHE_PROFILE_DECAY")) {
+        if (const char * v = njae_getenv("MOE_CACHE_PROFILE_DECAY")) {
             double d = 0.0;
             if (mcargs::parse_number(v, 0.0, 1.0, d)) {      // a decay is a factor 0..1; nan or text used to be written into the profile
                 profile_decay = d;
             } else {
-                fprintf(stderr, "moe-cache: ignoring MOE_CACHE_PROFILE_DECAY=%s (expected a number 0..1)\n", v);
+                fprintf(stderr, "njae: ignoring NJAE_PROFILE_DECAY=%s (expected a number 0..1)\n", v);
             }
         }
-        if (const char * v = getenv("MOE_CACHE_LAYERS")) {
+        if (const char * v = njae_getenv("MOE_CACHE_LAYERS")) {
             int a = 0, b = 0;
             if (sscanf(v, "%d-%d", &a, &b) == 2) {
                 lo = a;
                 hi = b;
             }
         }
-        const char * gib = getenv("MOE_CACHE_SIZE_GIB");
+        const char * gib = njae_getenv("MOE_CACHE_SIZE_GIB");
         std::string file_s;
         const char * file = plat::env_utf8("MOE_CACHE_GGUF", file_s) ? file_s.c_str() : nullptr;
         auto fail = [&](const std::string & m) {
-            fprintf(stderr, "moe-cache: %s - plugin disabled, the model loads the normal way\n", m.c_str());
+            fprintf(stderr, "njae: %s - plugin disabled, the model loads the normal way\n", m.c_str());
             disabled = true;
         };
         // TRAPS-C: MOE_CACHE_DISABLE and the API/ABI checks come BEFORE the pass-through return (tests/passthrough_order_test.py checks the order):
         // a disabled or mismatched plugin says so and claims nothing (disabled: dev_supports_op returns false) in pass-through mode too
         if (mcenv::env_on("MOE_CACHE_DISABLE")) {      // 0 / off / false / no or empty means "not disabled" (mc_env.h)
-            fail("MOE_CACHE_DISABLE is set");
+            fail("NJAE_DISABLE is set");
             return;
         }
         {
@@ -203,23 +203,23 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 return;
             }
             if (api < 0) {      // PATCH-1336 (H3): a version this plugin does not know is said loudly, not only by the "tested with" line
-                fprintf(stderr, "moe-cache: WARNING: ggml %s is a version this plugin does not know: its op numbers and struct layout match the headers it was "
-                                "built with, so the expert cache runs, but UNTESTED on this ggml; if answers look wrong or the server crashes, set MOE_CACHE_DISABLE=1\n",
+                fprintf(stderr, "njae: WARNING: ggml %s is a version this plugin does not know: its op numbers and struct layout match the headers it was "
+                                "built with, so the expert cache runs, but UNTESTED on this ggml; if answers look wrong or the server crashes, set NJAE_DISABLE=1\n",
                         ggml_version());
             }
         }
         if (!gib) {
-            fprintf(stderr, "moe-cache: pass-through mode (no cache), layers %s\n", layer_range().c_str());
+            fprintf(stderr, "njae: pass-through mode (no cache), layers %s\n", layer_range().c_str());
             return;
         }
         // TOOLS-1738 (rule 8): set but empty (a script's `MOE_CACHE_SIZE_GIB=` or an unset variable expanded) is not pass-through: say exactly that,
         // with both ways out, instead of the generic "'' is not a valid size"
         if (!*gib) {
-            fail("MOE_CACHE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto");
+            fail("NJAE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto");
             return;
         }
         if (!file) {
-            fail("MOE_CACHE_GGUF is not set");
+            fail("NJAE_GGUF is not set");
             return;
         }
 #ifdef _WIN32
@@ -229,13 +229,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // RAM (cache + file cache), but the file-cache copy moves to the standby list, which Windows counts as available and gives back on demand:
         // the budget (available + this process's private memory) does not shrink for it.
         // =2: also FILE_FLAG_RANDOM_ACCESS (no read-ahead around each expert; A/B switch)
-        if (const char * v = getenv("MOE_CACHE_WIN_BUFFERED")) {
+        if (const char * v = njae_getenv("MOE_CACHE_WIN_BUFFERED")) {
             win_buffered = mcenv::flag_value(v, win_buffered);           // TRAPS-D: off / false / no are off too (only "0" was)
             win_random = win_buffered && mcenv::trimmed(v) == "2";
         }
         if (win_buffered) {
             plat::count_file_cache() = true;
-            fprintf(stderr, "moe-cache: MOE_CACHE_WIN_BUFFERED: experts are read through the Windows file cache%s; its %.2f GiB in memory count as available\n",
+            fprintf(stderr, "njae: NJAE_WIN_BUFFERED: experts are read through the Windows file cache%s; its %.2f GiB in memory count as available\n",
                     win_random ? " (random access, no read-ahead)" : "", plat::file_cache_ws() / 1073741824.0);
         }
 #endif
@@ -261,7 +261,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             gguf_init_params ip = { /*no_alloc =*/ true, /*ctx =*/ nullptr };
             gguf_context * g = gguf_init_from_file(shards[si].c_str(), ip);
             if (!g) {
-                fail("cannot read " + shards[si] + " (MOE_CACHE_GGUF must be the model file llama-server loads)");
+                fail("cannot read " + shards[si] + " (NJAE_GGUF must be the model file llama-server loads)");
                 return;
             }
             const size_t data_off = gguf_get_data_offset(g);
@@ -306,7 +306,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                         loop_end = le;
                         loop_count = lc;
                         if (si == 0) {
-                            fprintf(stderr, "moe-cache: layers %d-%d run %d times per token (loop model): decode-token counting skips the re-entries\n", ls, le - 1, lc);
+                            fprintf(stderr, "njae: layers %d-%d run %d times per token (loop model): decode-token counting skips the re-entries\n", ls, le - 1, lc);
                         }
                     }
                 }
@@ -319,7 +319,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 // through the page cache; before, the whole plugin was turned off (audit 2026-10-29 N8)
                 f = plat::file_open(shards[si].c_str(), false, win_random);
                 if (f.ok()) {
-                    fprintf(stderr, "moe-cache: %s: this file system refuses O_DIRECT; reading through the page cache instead\n", shards[si].c_str());
+                    fprintf(stderr, "njae: %s: this file system refuses O_DIRECT; reading through the page cache instead\n", shards[si].c_str());
                 }
             }
 #endif
@@ -341,7 +341,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // File-view pages cost no commit; a hard working-set minimum (update_ws_min) keeps the resident ones in RAM. Which experts are resident,
         // prefetch and the executor work exactly as on Linux; only loading (touch the view instead of reading into private pages) and eviction
         // (drop the pages from the working set; they stay in the file cache) differ.
-        win_view = mcenv::view_value(getenv("MOE_CACHE_WIN_VIEW"));
+        win_view = mcenv::view_value(njae_getenv("MOE_CACHE_WIN_VIEW"));
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }
@@ -350,7 +350,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 size_t n = 0;
                 const char * vb = plat::file_view_map(sp.c_str(), &n);
                 if (!vb) {
-                    fprintf(stderr, "moe-cache: file-view cache: cannot map %s read-only (Windows error %lu): the cache uses private memory\n", sp.c_str(), GetLastError());
+                    fprintf(stderr, "njae: file-view cache: cannot map %s read-only (Windows error %lu): the cache uses private memory\n", sp.c_str(), GetLastError());
                     break;
                 }
                 views.push_back(vb);
@@ -366,13 +366,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
             if (win_view) {
                 plat::count_file_cache() = false;      // the views' pages are counted as the cache's own (view_bytes), not as available file cache
-                fprintf(stderr, "moe-cache: experts are kept in read-only views of the model file (%zu), held in RAM by a hard "
-                                "working-set minimum; they use no commit (RAM + page file; MOE_CACHE_WIN_VIEW=0: private memory)\n", views.size());
+                fprintf(stderr, "njae: experts are kept in read-only views of the model file (%zu), held in RAM by a hard "
+                                "working-set minimum; they use no commit (RAM + page file; NJAE_WIN_VIEW=0: private memory)\n", views.size());
             }
         }
         // Private memory (MOE_CACHE_WIN_VIEW=0, the expert pack, a failed view map): read through the Windows file cache by default too, as the views do.
         // Flash-Next Q2_0 on the PC, ABBA: reader speed 0.26 -> 0.84 GB/s, decode +39 %, prompts 2x, text identical (RESULTS 75). MOE_CACHE_WIN_BUFFERED=0: unbuffered.
-        if (!win_view && !win_buffered && !mcenv::is_set(getenv("MOE_CACHE_WIN_BUFFERED"))) {
+        if (!win_view && !win_buffered && !mcenv::is_set(njae_getenv("MOE_CACHE_WIN_BUFFERED"))) {
             // all shards or none: a mix of buffered and unbuffered handles would make the budget (count_file_cache) wrong for the unbuffered ones
             std::vector<plat::file_t> nf;
             for (size_t si = 0; si < fds.size(); si++) {
@@ -393,10 +393,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 for (plat::file_t & f : nf) {
                     CloseHandle(f.h);
                 }
-                fprintf(stderr, "moe-cache: private-memory cache: cannot reopen the model files through the Windows file cache: reads stay unbuffered\n");
+                fprintf(stderr, "njae: private-memory cache: cannot reopen the model files through the Windows file cache: reads stay unbuffered\n");
             }
             if (win_buffered) {
-                fprintf(stderr, "moe-cache: private-memory cache: experts are read through the Windows file cache (MOE_CACHE_WIN_BUFFERED=0: unbuffered)\n");
+                fprintf(stderr, "njae: private-memory cache: experts are read through the Windows file cache (NJAE_WIN_BUFFERED=0: unbuffered)\n");
             }
         }
 #elif defined(__linux__)
@@ -405,7 +405,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // cache like private memory, so the budget (tune(): RssAnon + view_bytes) is unchanged; no mlock (RLIMIT_MEMLOCK), the kernel may reclaim
         // resident experts. Laptop ABBA (Qwen3.6, 10 GB cgroup): steady decode +4.7 % (every pair +0.8 to +8.4 %), first request +49 %, tokens
         // identical (RESULTS 66); kept under the owner's rule of 2026-10-28 (every repeatable exact gain).
-        win_view = mcenv::view_value(getenv("MOE_CACHE_LINUX_VIEW"));
+        win_view = mcenv::view_value(njae_getenv("MOE_CACHE_LINUX_VIEW"));
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }
@@ -414,7 +414,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 size_t n = 0;
                 const char * vb = plat::file_view_map(sp.c_str(), &n);
                 if (!vb) {
-                    fprintf(stderr, "moe-cache: MOE_CACHE_LINUX_VIEW: cannot map %s read-only (%s): the cache uses private memory\n", sp.c_str(), strerror(errno));
+                    fprintf(stderr, "njae: NJAE_LINUX_VIEW: cannot map %s read-only (%s): the cache uses private memory\n", sp.c_str(), strerror(errno));
                     break;
                 }
                 views.push_back(vb);
@@ -429,43 +429,43 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 view_sizes.clear();
             }
             if (win_view) {
-                fprintf(stderr, "moe-cache: experts are kept in read-only mappings of the model file (%zu, page cache; MOE_CACHE_LINUX_VIEW=0: private memory)\n", views.size());
+                fprintf(stderr, "njae: experts are kept in read-only mappings of the model file (%zu, page cache; NJAE_LINUX_VIEW=0: private memory)\n", views.size());
             }
         }
 #endif
-        if (const char * v = getenv("MOE_CACHE_FAULT_EVERY")) {
+        if (const char * v = njae_getenv("MOE_CACHE_FAULT_EVERY")) {
             fault_every = atoi(v);
         }
-        if (const char * v = getenv("MOE_CACHE_TEST_READ_DELAY_US")) {
+        if (const char * v = njae_getenv("MOE_CACHE_TEST_READ_DELAY_US")) {
             test_read_delay_us = std::max(0, atoi(v));
         }
         test_poison = mcenv::env_on("MOE_CACHE_TEST_POISON_READS");
-        const char * direct_env = getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
+        const char * direct_env = njae_getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
         direct_ok = mcenv::is_set(direct_env) && mcenv::flag_value(direct_env, false);     // TRAPS-D: blank = unset (auto), off / false / no = off
         gpu_check = mcenv::env_flag("MOE_CACHE_GPU_CHECK", true);
         gpu_giveback = mcenv::env_flag("MOE_CACHE_GPU_GIVEBACK", true);
         gpu_device_local = mcenv::env_flag("MOE_CACHE_GPU_DEVICE_LOCAL", true);
-        if (const char * v = getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
+        if (const char * v = njae_getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
             test_poison_gpu = atoi(v);
         }
         // the GPU llama.cpp offloads to: --device none means none; --device A,B the first GPU of that list; else its default choice below
         const mcargs::server_args & sa = server_args();
         {
             // TRAPS-B: MOE_CACHE_GPU_MIN_TOKENS, else llama.cpp's --no-op-offload (no block) and GGML_OP_OFFLOAD_MIN_BATCH, else 32 (mc_env.h)
-            const mcenv::gpu_min_t gm = mcenv::gpu_min_tokens_rule(getenv("MOE_CACHE_GPU_MIN_TOKENS"), sa.no_op_offload, getenv("GGML_OP_OFFLOAD_MIN_BATCH"), gpu_min_tokens);
+            const mcenv::gpu_min_t gm = mcenv::gpu_min_tokens_rule(njae_getenv("MOE_CACHE_GPU_MIN_TOKENS"), sa.no_op_offload, njae_getenv("GGML_OP_OFFLOAD_MIN_BATCH"), gpu_min_tokens);
             gpu_min_tokens = gm.tokens;
             gpu_min_src = gm.source;
             if (gm.clamped) {
                 // 1-token batches on the GPU produce one repeated token (Granite 3.1, T25; 2+ tokens are fine) and would upload whole layers for every
                 // decoded token anyway: the executor handles single tokens
-                fprintf(stderr, "moe-cache: MOE_CACHE_GPU_MIN_TOKENS=1 is not supported (wrong output for single-token batches): using 2\n");
+                fprintf(stderr, "njae: MOE_CACHE_GPU_MIN_TOKENS=1 is not supported (wrong output for single-token batches): using 2\n");
             }
         }
         // TRAPS-B: --split-mode none keeps one device of llama.cpp's list, the one --main-gpu names (mc_devpick.h): the block goes there too
         // LAUNCHER-1806 (rule 8): the GPU device is picked for the long-prompt block (gpu_min_tokens > 0) AND for the --hybrid bank, which needs a device
         // even when the block is off (--no-op-offload, MOE_CACHE_GPU_MIN_TOKENS=0, GGML_OP_OFFLOAD_MIN_BATCH): without it --hybrid built no bank. Every block
         // use stays gated by gpu_min_tokens > 0 (gpu_batch, the active line, the sum claim). --split-mode none with no usable GPU at --main-gpu stays no device.
-        const bool hybrid_dev = mcenv::hybrid_mib(getenv("MOE_CACHE_HYBRID")) > 0;
+        const bool hybrid_dev = mcenv::hybrid_mib(njae_getenv("MOE_CACHE_HYBRID")) > 0;
         auto want_dev = [&] { return gpu_min_tokens > 0 || (hybrid_dev && gpu_pick_why.empty()); };
         // critic 6389dfa9 F3: a device picked only for the bank (block off) is a discrete GPU: an integrated one shares system RAM and the bank is not counted
         // against the cache budget there (shared_gpu_account runs after a block only); with the block on an iGPU is picked as before
@@ -504,7 +504,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 gpu_pick_why = "--split-mode none, --main-gpu " + std::to_string(sa.main_gpu) + ": no usable GPU at that index";
             }
         } else if (sa.main_gpu_set && sa.main_gpu != 0) {
-            fprintf(stderr, "moe-cache: --main-gpu %d with --split-mode %s: llama.cpp keeps every GPU of its list then (main-gpu only picks where row-split "
+            fprintf(stderr, "njae: --main-gpu %d with --split-mode %s: llama.cpp keeps every GPU of its list then (main-gpu only picks where row-split "
                             "intermediate results and KV go), so the long-prompt block keeps its usual GPU; it follows --main-gpu only with --split-mode none\n", sa.main_gpu, sa.split_mode.c_str());
         }
         for (size_t k = 0; k < sa.devices.size() && want_dev() && !gpu_dev; k++) {
@@ -532,7 +532,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         // N3/MG5 (MOE_CACHE_GPU_DEV2=auto|1|DEVICE-NAME, default off): a second card for the long-prompt block. auto: the next discrete GPU of the same backend as the
         // first (an iGPU only when named); a name: that device. Used only for a block that does not fit on the first card but fits on the second. Never run on two discrete cards.
-        if (const char * v = getenv("MOE_CACHE_GPU_DEV2"); mcenv::is_on(v) && gpu_dev && gpu_min_tokens > 0) {   // critic 6389dfa9 F1: a second card only for the block        // TRAPS-D: 0 / off / false / no = off
+        if (const char * v = njae_getenv("MOE_CACHE_GPU_DEV2"); mcenv::is_on(v) && gpu_dev && gpu_min_tokens > 0) {   // critic 6389dfa9 F1: a second card only for the block        // TRAPS-D: 0 / off / false / no = off
             const std::string tv = mcenv::trimmed(v);
             const bool any = tv == "auto" || tv == "1" || tv == "on" || tv == "true" || tv == "yes";
             const mcargs::server_args & sa2 = server_args();
@@ -554,14 +554,14 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 gpu_dev2 = nullptr;
             }
             if (gpu_dev2) {
-                fprintf(stderr, "moe-cache: MOE_CACHE_GPU_DEV2 (PROTOTYPE, not run on two discrete cards): a long-prompt block that does not fit on %s runs on %s when it fits there\n",
+                fprintf(stderr, "njae: NJAE_GPU_DEV2 (PROTOTYPE, not run on two discrete cards): a long-prompt block that does not fit on %s runs on %s when it fits there\n",
                         ggml_backend_dev_name(gpu_dev), ggml_backend_dev_name(gpu_dev2));
             } else {
-                fprintf(stderr, "moe-cache: MOE_CACHE_GPU_DEV2=%s: no second card found: first card only\n", v);
+                fprintf(stderr, "njae: NJAE_GPU_DEV2=%s: no second card found: first card only\n", v);
             }
         }
         {
-            const char * rp = getenv("MOE_CACHE_REPACK");
+            const char * rp = njae_getenv("MOE_CACHE_REPACK");
             const std::string mode = mcenv::is_set(rp) ? mcenv::trimmed(rp) : "auto";
             bool want = mcenv::is_yes_word(rp);       // TRAPS-D: 1 / true / yes as "on"; 0 / off / anything else = off
             if (mode == "auto") {
@@ -590,57 +590,57 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     memset(&empty, 0, sizeof(empty));
                     repack_tag = buffer_init_padded(repack_buft, empty, nullptr, 0);
                 }
-                fprintf(stderr, "moe-cache: CPU weight repacking %s\n", repack_buf && repack_tag ? "on (faster CPU kernels)" : "requested but not available in this llama.cpp");
+                fprintf(stderr, "njae: CPU weight repacking %s\n", repack_buf && repack_tag ? "on (faster CPU kernels)" : "requested but not available in this llama.cpp");
                 if (!repack_buf || !repack_tag) {
                     repack_buf = nullptr;
                     repack_tag = nullptr;
                 }
             }
         }   // off by default: reading straight into place measured no faster than the bounce buffer
-        if (mcargs::prompt_cache_unlimited_default(plat::command_line(), getenv("LLAMA_ARG_CACHE_RAM"), getenv("MOE_CACHE_HOST_RESERVE_MIB"))) {
-            fprintf(stderr, "moe-cache: note: llama-server's own prompt cache (--cache-ram, 8 GiB by default) is not counted in this cache's RAM budget; "
-                            "to limit it pass --cache-ram MiB to llama-server (moe-cache-server does this for you)\n");
+        if (mcargs::prompt_cache_unlimited_default(plat::command_line(), njae_getenv("LLAMA_ARG_CACHE_RAM"), njae_getenv("MOE_CACHE_HOST_RESERVE_MIB"))) {
+            fprintf(stderr, "njae: note: llama-server's own prompt cache (--cache-ram, 8 GiB by default) is not counted in this cache's RAM budget; "
+                            "to limit it pass --cache-ram MiB to llama-server (njae-server does this for you)\n");
         }
         if (strcmp(gib, "auto") == 0) {
             auto_mode = true;
             limit_bytes = read_mem_limit();
             if (ram_cap() != (size_t) -1) {
-                fprintf(stderr, "moe-cache: memory cap %.1f GiB (%.1f GB) for the whole server (%s; MOE_CACHE_MAX_RAM_GB or the launcher's --max-ram changes it)\n",
-                        ram_cap() / 1073741824.0, ram_cap() / 1e9, getenv("MOE_CACHE_MAX_RAM_GB") ? "set" : "physical RAM minus max(4 GiB, 12.5 %)");
+                fprintf(stderr, "njae: memory cap %.1f GiB (%.1f GB) for the whole server (%s; NJAE_MAX_RAM_GB or the launcher's --max-ram changes it)\n",
+                        ram_cap() / 1073741824.0, ram_cap() / 1e9, njae_getenv("MOE_CACHE_MAX_RAM_GB") ? "set" : "physical RAM minus max(4 GiB, 12.5 %)");
             }
-            if (const char * v = getenv("MOE_CACHE_RAM_GIB")) {
+            if (const char * v = njae_getenv("MOE_CACHE_RAM_GIB")) {
                 size_t x = 0;
                 if (parse_gib("MOE_CACHE_RAM_GIB", v, x) && x > 0) {
                     limit_bytes = std::min(x, ram_cap());      // --ram cannot go above the hard cap either
                 }
             }
-            if (const char * v = getenv("MOE_CACHE_MARGIN_GIB")) {
+            if (const char * v = njae_getenv("MOE_CACHE_MARGIN_GIB")) {
                 parse_gib("MOE_CACHE_MARGIN_GIB", v, margin);
             }
-            if (const char * v = getenv("MOE_CACHE_AVAIL_KEEP_GIB")) {      // RAM-LIVE: set by the launcher; 0 or unset = the cache does not follow the system's free RAM
+            if (const char * v = njae_getenv("MOE_CACHE_AVAIL_KEEP_GIB")) {      // RAM-LIVE: set by the launcher; 0 or unset = the cache does not follow the system's free RAM
                 size_t k = 0;
                 if (parse_gib("MOE_CACHE_AVAIL_KEEP_GIB", v, k) && k > 0) {
                     if (!mclive::follows(win_view, plat::is_windows)) {
                         // live_keep stays 0 here: with it set and tune()'s probe skipped, live_avail stays 0 and grow_step(0, keep) = 0 would stop the cache from ever growing (critic 2026-11-23)
-                        fprintf(stderr, "moe-cache: live RAM follow is OFF on this path: the cached experts are read-only file mappings (page cache), which the kernel manages itself "
-                                        "(evicting them only moves pages to the page cache; not measured here), so the cache does not follow available RAM; MOE_CACHE_LINUX_VIEW=0 uses private memory, where it follows (%.2f GiB)\n", k / 1073741824.0);
+                        fprintf(stderr, "njae: live RAM follow is OFF on this path: the cached experts are read-only file mappings (page cache), which the kernel manages itself "
+                                        "(evicting them only moves pages to the page cache; not measured here), so the cache does not follow available RAM; NJAE_LINUX_VIEW=0 uses private memory, where it follows (%.2f GiB)\n", k / 1073741824.0);
                     } else {
                         live_keep = k;
-                        fprintf(stderr, "moe-cache: live RAM follow on: the cache gives experts back when the system's available RAM falls under %.2f GiB and takes them back slowly "
-                                        "above it (MOE_CACHE_AVAIL_KEEP_GIB); it is checked while graphs run, not while the server is idle\n", k / 1073741824.0);
+                        fprintf(stderr, "njae: live RAM follow on: the cache gives experts back when the system's available RAM falls under %.2f GiB and takes them back slowly "
+                                        "above it (NJAE_AVAIL_KEEP_GIB); it is checked while graphs run, not while the server is idle\n", k / 1073741824.0);
                     }
                 }
             }
             // llama-server keeps saved prompt states in host RAM (--cache-ram, MiB): that memory is outside this cache's control and arrives in bursts
             // when a new request starts, so it is added to the margin (a 24 GB limit was OOM-killed at 128k context with the 8 GiB default)
-            if (!getenv("MOE_CACHE_MARGIN_GIB")) {
+            if (!njae_getenv("MOE_CACHE_MARGIN_GIB")) {
                 long cram = -1;
                 const char * from = "the command line";
-                const char * reserve = getenv("MOE_CACHE_HOST_RESERVE_MIB");   // set by moe-cache-server; the command line below is only a fallback
+                const char * reserve = njae_getenv("MOE_CACHE_HOST_RESERVE_MIB");   // set by moe-cache-server; the command line below is only a fallback
                 if (reserve) {
                     cram = atol(reserve);
-                    from = "moe-cache-server (MOE_CACHE_HOST_RESERVE_MIB)";
-                } else if (const char * v = getenv("LLAMA_ARG_CACHE_RAM")) {
+                    from = "njae-server (NJAE_HOST_RESERVE_MIB)";
+                } else if (const char * v = njae_getenv("LLAMA_ARG_CACHE_RAM")) {
                     cram = atol(v);
                     from = "LLAMA_ARG_CACHE_RAM";
                 }
@@ -657,10 +657,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     margin += extra;
                     // critic d76e9601 N1: the reserve is the prompt cache plus the conversation in use (agent slots, context checkpoints), not --cache-ram alone
                     if (reserve) {
-                        fprintf(stderr, "moe-cache: %ld MiB of host RAM kept free for llama-server (its prompt cache and the conversation in use: slots, context checkpoints; from %s): margin now %.2f GiB\n",
+                        fprintf(stderr, "njae: %ld MiB of host RAM kept free for llama-server (its prompt cache and the conversation in use: slots, context checkpoints; from %s): margin now %.2f GiB\n",
                                 cram, from, margin / 1073741824.0);
                     } else {
-                        fprintf(stderr, "moe-cache: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
+                        fprintf(stderr, "njae: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
                     }
                 }
             }
@@ -679,7 +679,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
             const size_t guess = (size_t) 7 << 29;   // 3.5 GiB for everything that is not expert cache, until measured
             budget = limit_bytes > margin + guess + ((size_t) 1 << 30) ? limit_bytes - margin - guess : (size_t) 1 << 30;
-            fprintf(stderr, "moe-cache: auto cache size, memory limit %.2f GiB, margin %.2f GiB, start budget %.2f GiB\n", limit_bytes / 1073741824.0, margin / 1073741824.0, budget / 1073741824.0);
+            fprintf(stderr, "njae: auto cache size, memory limit %.2f GiB, margin %.2f GiB, start budget %.2f GiB\n", limit_bytes / 1073741824.0, margin / 1073741824.0, budget / 1073741824.0);
         } else {
             if (!parse_gib("MOE_CACHE_SIZE_GIB", gib, budget) || budget == 0) {
                 fail(std::string("MOE_CACHE_SIZE_GIB='") + gib + "' is not a valid size");
@@ -709,7 +709,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             if (loaded && fp != 0 && fp != fingerprint && !profile_path.empty()) {
                 // AUD-016: the file at MOE_CACHE_PROFILE belongs to another model: keep it, and learn in (and warm start from) a file of our own next to it
                 const std::string mine = mcprofile::own_path(profile_path, fingerprint);
-                fprintf(stderr, "moe-cache: profile %s belongs to another model: kept as it is; this model uses %s\n", profile_path.c_str(), mine.c_str());
+                fprintf(stderr, "njae: profile %s belongs to another model: kept as it is; this model uses %s\n", profile_path.c_str(), mine.c_str());
                 profile_path = mine;
                 src = mine;
                 learned = usage_t();
@@ -718,112 +718,112 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
             if (loaded) {
                 if (fp != 0 && fp != fingerprint) {
-                    fprintf(stderr, "moe-cache: profile %s belongs to another model, ignored\n", src.c_str());
+                    fprintf(stderr, "njae: profile %s belongs to another model, ignored\n", src.c_str());
                     learned = usage_t();
                 } else {
                     preload_on = true;
-                    fprintf(stderr, "moe-cache: profile %s loaded (%d layers x %d experts)%s\n", src.c_str(), learned.n_layers, learned.n_exp, fp ? "" : " (no model fingerprint)");
+                    fprintf(stderr, "njae: profile %s loaded (%d layers x %d experts)%s\n", src.c_str(), learned.n_layers, learned.n_exp, fp ? "" : " (no model fingerprint)");
                 }
             } else {
-                fprintf(stderr, "moe-cache: no profile at %s yet%s\n", src.c_str(), profile_path.empty() ? "" : " (it will be created at exit)");
+                fprintf(stderr, "njae: no profile at %s yet%s\n", src.c_str(), profile_path.empty() ? "" : " (it will be created at exit)");
             }
         }
         int n_io = 5;   // helper threads; the calling thread reads too, so MOE_CACHE_IO_THREADS=N means N parallel readers in total
-        if (const char * v = getenv("MOE_CACHE_IO_THREADS")) {
+        if (const char * v = njae_getenv("MOE_CACHE_IO_THREADS")) {
             n_io = std::max(0, std::min(63, atoi(v) - 1));
         }
         for (int i = 0; i < n_io; i++) {
             workers.emplace_back([this, i] { mcthr::mark_own(); worker_main(i + 1); });
         }
-        fprintf(stderr, "moe-cache: cache mode, %.2f GiB, %zu tensors in %s, layers %s\n", budget / 1073741824.0, file_tensors.size(), file, layer_range().c_str());
-        if (const char * ex = getenv("MOE_CACHE_EXEC")) {
+        fprintf(stderr, "njae: cache mode, %.2f GiB, %zu tensors in %s, layers %s\n", budget / 1073741824.0, file_tensors.size(), file, layer_range().c_str());
+        if (const char * ex = njae_getenv("MOE_CACHE_EXEC")) {
             exec_on = mcenv::flag_value(ex, exec_on);                       // TRAPS-D: off / false / no are off too (only "0" was)
             exec_force = exec_on && mcenv::trimmed(ex) == "2";              // tests: never step aside, even when everything is resident and bandwidth-bound
         }
-        if (const char * v = getenv("MOE_CACHE_TEST_SKIP_PCT")) {     // TEST-1170: timing only
+        if (const char * v = njae_getenv("MOE_CACHE_TEST_SKIP_PCT")) {     // TEST-1170: timing only
             test_skip_pct = mctestskip::parse_pct(v);
             if (test_skip_pct >= 0) {
                 exec_force = true;       // the executor must run every step (no step-aside), or nothing would be skipped when the experts are resident
-                fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_TEST_SKIP_PCT=%d is ON: %d %% of the CPU expert picks are NOT computed, output is not valid, timing test only "
-                        "(executor forced)%s\n", test_skip_pct, test_skip_pct, exec_on ? "" : "; MOE_CACHE_EXEC=0: the executor is off, so NOTHING is skipped");
+                fprintf(stderr, "njae: WARNING: NJAE_TEST_SKIP_PCT=%d is ON: %d %% of the CPU expert picks are NOT computed, output is not valid, timing test only "
+                        "(executor forced)%s\n", test_skip_pct, test_skip_pct, exec_on ? "" : "; NJAE_EXEC=0: the executor is off, so NOTHING is skipped");
             } else if (*v) {
-                fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_PCT='%s' is not a number from 0 to 100: ignored, switch is OFF\n", v);
+                fprintf(stderr, "njae: NJAE_TEST_SKIP_PCT='%s' is not a number from 0 to 100: ignored, switch is OFF\n", v);
             }
         }
-        if (const char * v = getenv("MOE_CACHE_EXEC_FUSE")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_FUSE")) {
             exec_fuse = mcenv::flag_value(v, true);
         }
-        if (const char * v = getenv("MOE_CACHE_EXEC_CHUNK")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_CHUNK")) {
             exec_chunk = std::max(1, std::min(4096, atoi(v)));
         }
         {
             bool cl = false;
-            if (const char * v = getenv("MOE_CACHE_POLICY")) {
+            if (const char * v = njae_getenv("MOE_CACHE_POLICY")) {
                 if (strcmp(v, "classlru") == 0) {
                     cl = true;
                 } else if (*v && strcmp(v, "lru") != 0) {
-                    fprintf(stderr, "moe-cache: warning: MOE_CACHE_POLICY=%s is not known (lru, classlru): using lru\n", v);
+                    fprintf(stderr, "njae: warning: NJAE_POLICY=%s is not known (lru, classlru): using lru\n", v);
                 }
             }
             rb_on = mcenv::env_flag("MOE_CACHE_IDLE_REBALANCE", rb_on);
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_MS")) {
+            if (const char * v = njae_getenv("MOE_CACHE_IDLE_REBALANCE_MS")) {
                 rb_idle_ms = std::max(0, atoi(v));
                 rb_on = rb_on && rb_idle_ms > 0;      // 0 = off
             }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_MB")) {
+            if (const char * v = njae_getenv("MOE_CACHE_IDLE_REBALANCE_MB")) {
                 rb_cap_bytes = (size_t) std::max(1, atoi(v)) << 20;
             }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_GAIN")) {
+            if (const char * v = njae_getenv("MOE_CACHE_IDLE_REBALANCE_GAIN")) {
                 rb_gain = std::max(1.0, atof(v));
             }
-            const char * kc = getenv("MOE_CACHE_CLASSES");
-            const char * hl = getenv("MOE_CACHE_HALFLIFE");
+            const char * kc = njae_getenv("MOE_CACHE_CLASSES");
+            const char * hl = njae_getenv("MOE_CACHE_HALFLIFE");
             set_policy(cl, kc ? atoi(kc) : 4, hl ? atof(hl) : 128.0);
             if (rb_on) {
                 rb_th = std::thread([this] { mcthr::mark_own(); rb_main(); });
-                fprintf(stderr, "moe-cache: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
+                fprintf(stderr, "njae: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
             }
         }
-        if (const char * v = getenv("MOE_CACHE_ROUTE")) {
+        if (const char * v = njae_getenv("MOE_CACHE_ROUTE")) {
             route_mode = strcmp(v, "skip") == 0 ? 1 : 0;
             if (strcmp(v, "subst") == 0) {      // removed (owner 2026-11-20): it put a different expert's weights in place of the picked one, with no quality gate
-                fprintf(stderr, "moe-cache: MOE_CACHE_ROUTE=subst was removed (it replaced a picked expert by a different one); routing stays exact. MOE_CACHE_ROUTE=skip is the remaining approximate mode\n");
+                fprintf(stderr, "njae: NJAE_ROUTE=subst was removed (it replaced a picked expert by a different one); routing stays exact. NJAE_ROUTE=skip is the remaining approximate mode\n");
             }
         }
-        if (const char * v = getenv("MOE_CACHE_FEWER")) {
+        if (const char * v = njae_getenv("MOE_CACHE_FEWER")) {
             fewer = std::max(0, std::min(64, atoi(v)));
         }
-        if (const char * v = getenv("MOE_CACHE_ROUTE_KEEP")) {
+        if (const char * v = njae_getenv("MOE_CACHE_ROUTE_KEEP")) {
             route_keep = atoi(v);
         }
-        if (const char * v = getenv("MOE_CACHE_ROUTE_DROP")) {
+        if (const char * v = njae_getenv("MOE_CACHE_ROUTE_DROP")) {
             route_drop = std::max(0, atoi(v));
         }
-        if (const char * v = getenv("MOE_CACHE_SCAN_TOKENS")) {
+        if (const char * v = njae_getenv("MOE_CACHE_SCAN_TOKENS")) {
             scan_tokens = std::max(0, atoi(v));
         }
         tiled_cache = mcenv::env_flag("MOE_CACHE_TILED_CACHE", tiled_cache);
         exec_check = mcenv::env_flag("MOE_CACHE_EXEC_CHECK", exec_check);
-        if (const char * v = getenv("MOE_CACHE_EXEC_MAXCOL")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_MAXCOL")) {
             exec_maxcol = std::max(1, std::min(EXEC_MAXCOL, atoi(v)));
         }
-        if (const char * v = getenv("MOE_CACHE_EXEC_THREADS")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_THREADS")) {
             exec_threads = std::max(0, std::min(64, atoi(v)));
         }
-        if (const char * v = getenv("MOE_CACHE_EXEC_ECORES")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_ECORES")) {
             exec_ecores = std::max(0, std::min(32, atoi(v)));
         }
-        if (const char * v = getenv("MOE_CACHE_EXEC_READERS")) {
+        if (const char * v = njae_getenv("MOE_CACHE_EXEC_READERS")) {
             exec_readers = std::max(1, std::min(16, atoi(v)));
         }
         exec_l3hot = mcenv::env_flag("MOE_CACHE_L3_HOT", false);          // ENGINE-1873 P3b: default off until a PC A B B A passes (owner E-497/E-499)
         static std::atomic<bool> lp_said{false};      // ENGINE-1873 P6b: once per process
         if (const std::string lp = plat::large_pages_line(); !lp.empty() && !lp_said.exchange(true)) { fprintf(stderr, "%s\n", lp.c_str()); }
-        exec_ccd = mcccd::split_mode(getenv("MOE_CACHE_CCD_SPLIT"), exec_ccd);   // ENGINE-1767: default pinned (microbench pinned/shared 1.07-1.08 on the 7950X, forecast)
-        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
+        exec_ccd = mcccd::split_mode(njae_getenv("MOE_CACHE_CCD_SPLIT"), exec_ccd);   // ENGINE-1767: default pinned (microbench pinned/shared 1.07-1.08 on the 7950X, forecast)
+        if (const char * v = njae_getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
             defer_evict = mcenv::flag_value(v, false);
         }
-        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT_MB")) {
+        if (const char * v = njae_getenv("MOE_CACHE_DEFER_EVICT_MB")) {
             defer_cap = (size_t) std::max(1, std::min(65536, atoi(v))) << 20;
         }
         if (exec_on) {
@@ -833,13 +833,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             if (defer_evict) {
                 std::lock_guard<std::mutex> lk(mu);
                 defer_live = true;
-                fprintf(stderr, "moe-cache: deferred evict on: the readers give evicted experts' pages back (queue cap %zu MiB)\n", defer_cap >> 20);
+                fprintf(stderr, "njae: deferred evict on: the readers give evicted experts' pages back (queue cap %zu MiB)\n", defer_cap >> 20);
             }
-            fprintf(stderr, "moe-cache: expert executor's reader threads started (%d reader threads, %d extra efficiency-core workers)%s\n", exec_readers, exec_ecores,
+            fprintf(stderr, "njae: expert executor's reader threads started (%d reader threads, %d extra efficiency-core workers)%s\n", exec_readers, exec_ecores,
                     input_scaled_layers.empty() ? "" : (std::string("; the executor does not run the ") + std::to_string(input_scaled_layers.size()) + " of " +
                                                   std::to_string(expert_layers.size()) + " expert layers with input scales").c_str());
         } else if (defer_evict) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_DEFER_EVICT=1 needs the executor's reader threads (MOE_CACHE_EXEC=0 is set): evictions give pages back at once\n");
+            fprintf(stderr, "njae: NJAE_DEFER_EVICT=1 needs the executor's reader threads (NJAE_EXEC=0 is set): evictions give pages back at once\n");
         }
         siblings = mcenv::env_flag("MOE_CACHE_SIBLINGS", siblings);
         std::string trace_path;
@@ -847,10 +847,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             trace_f = fopen_private(trace_path.c_str());
             trace_prompt = trace_f != nullptr && mcenv::env_on("MOE_CACHE_TRACE_PROMPT");      // PREFILL-940: prompt histograms for the hot-bank seed replay
         }
-        if (const char * v = getenv("MOE_CACHE_COALESCE_MIB")) {
+        if (const char * v = njae_getenv("MOE_CACHE_COALESCE_MIB")) {
             coalesce_bytes = (size_t) std::max(0, atoi(v)) << 20;
         }
-        if (const char * v = getenv("MOE_CACHE_COALESCE_ASYNC_MIB")) {      // LINUX-002
+        if (const char * v = njae_getenv("MOE_CACHE_COALESCE_ASYNC_MIB")) {      // LINUX-002
             coalesce_async_bytes = (size_t) std::max(0, std::min(1024, atoi(v))) << 20;
         }
 #ifdef __linux__
@@ -895,7 +895,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     mcthr::mark_own();
                     while (WaitForSingleObject(g_save_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) {
                         if (save_profile()) {
-                            fprintf(stderr, "moe-cache: usage profile saved (on request)\n");
+                            fprintf(stderr, "njae: usage profile saved (on request)\n");
                         }
                     }
                 });
@@ -998,7 +998,7 @@ void fast_exit_handler(int status, void *) {
 
 bool fast_exit_register() {
     const bool nvidia = access("/proc/driver/nvidia/version", R_OK) == 0;
-    const bool wanted = mcexit::fast_exit_wanted(getenv("MOE_CACHE_FAST_EXIT"), nvidia);
+    const bool wanted = mcexit::fast_exit_wanted(njae_getenv("MOE_CACHE_FAST_EXIT"), nvidia);
     fast_wanted = wanted;
     if (!wanted) { return false; }
     if (on_exit(fast_exit_handler, nullptr) != 0) { return false; }
@@ -1081,7 +1081,7 @@ bool crash_report(EXCEPTION_POINTERS * ep, bool experts_only) {
     const char * base = std::max(strrchr(mname, '\\'), strrchr(mname, '/'));
     base = base ? base + 1 : mname;
     const ULONG_PTR kind = er->ExceptionInformation[0];
-    int n = snprintf(buf, sizeof(buf), "moe-cache: crash: access violation at %s+0x%llx, %s address 0x%llx", base,
+    int n = snprintf(buf, sizeof(buf), "njae: crash: access violation at %s+0x%llx, %s address 0x%llx", base,
                      (unsigned long long) (pc - (uintptr_t) mod), kind == 0 ? "reading" : kind == 1 ? "writing" : "executing", (unsigned long long) addr);
     if (hit) {
         const size_t rel = addr - (uintptr_t) hit->data;
@@ -1135,7 +1135,7 @@ bool crash_report(EXCEPTION_POINTERS * ep, bool experts_only) {
     // stack of the faulting thread, module+offset per frame (x64 unwind tables)
     {
         ctx = *ep->ContextRecord;
-        n = mccat::cat(buf, sizeof(buf), n, "moe-cache: crash: stack");
+        n = mccat::cat(buf, sizeof(buf), n, "njae: crash: stack");
         for (int f = 0; f < 20 && ctx.Rip && n < (int) sizeof(buf) - 120; f++) {
             HMODULE fm = nullptr;
             strcpy(fname, "?");
