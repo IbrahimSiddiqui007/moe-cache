@@ -84,8 +84,15 @@ with tempfile.TemporaryDirectory() as tmp:
     said.clear()
     check(mc.mtp_args(None, True, "ls", main, [], dense=False) == [] and "--mtp uses it" in said[-1] and os.path.basename(side) in said[-1], "sidecar: never on by default; agent mode says the file is there")
     said.clear()
-    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and "--mtp uses it" in said[-1] and "measured slower" in said[-1],
-          "sidecar: off by default outside agent mode too (a separate head measured slower), and says the file is there (DEFAULTS-1613: MTP is a default, so its absence is said)")
+    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [], "sidecar: off by default outside agent mode (DECODE-1860 guard: the row mtp is off)")
+    import moe_cache_approx as _ax_mtp
+    _ax_mtp.token_mode("mtp")["status"] = "kept"      # the default-on path, kept tested for when the gate passes (this process only)
+    try:
+        said.clear()
+        check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and said and "--mtp uses it" in said[-1] and "measured slower" in said[-1],
+              "sidecar: off by default outside agent mode too (a separate head measured slower), and says the file is there (DEFAULTS-1613: MTP is a default, so its absence is said)")
+    finally:
+        _ax_mtp.token_mode("mtp")["status"] = "lost"
     check(mc.mtp_args(False, True, "ls", main, [], dense=False) == [], "sidecar: --no-mtp")
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
     d2 = os.path.join(tmp, "draftname")
@@ -107,6 +114,13 @@ with tempfile.TemporaryDirectory() as tmp:
     emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
     check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, emb, [], False) is None,
           "sidecar: the head inside the model file wins")
+    # ---- DECODE-1860 (2026-12-28): the row mtp is off (wrong-output guard): no MTP by default, in agent mode too; --mtp still turns it on ----
+    said.clear()
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == [] and said and "MTP off by default" in said[-1] and "--mtp turns it on" in said[-1], f"guard: qwen4exp head, agent mode: off, said [{said[-1:]}]")
+    said.clear()
+    check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == [] and said and "MTP off by default" in said[-1], f"guard: qwen4exp head, plain server: off, said [{said[-1:]}]")
+    check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS, "guard: --mtp still turns it on")
+    _ax_mtp.token_mode("mtp")["status"] = "kept"      # the default-on checks below, kept for when the gate passes (this process only)
     # ---- the head inside a qwen4exp file: ON by default since DEFAULTS-1613 (owner 2026-12-21; the MODELS-1364 hold is dropped, see MTP_QWEN4_WHY's comment) ----
     said.clear()
     check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == mc.MTP_ARGS and "MTP on: by default" in said[-1], f"qwen4exp head: on by default in agent mode [{said[-1:]}]")
@@ -125,6 +139,7 @@ with tempfile.TemporaryDirectory() as tmp:
     auto, forced = ui.mtp_reason(emb, None, True, "ls"), ui.mtp_reason(emb, True, False, "ls")
     ui.server_has_mtp = has
     check(auto.startswith("MTP on: by default") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
+    _ax_mtp.token_mode("mtp")["status"] = "lost"
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")

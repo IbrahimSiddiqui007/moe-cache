@@ -603,6 +603,16 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     if getattr(a, "exact", False) and (os.environ.get("GGML_VK_MMVQ_IQ") or "").strip() == "1":
         env.append(("GGML_VK_MMVQ_IQ", "0"))
         say("moe-cache: --exact: your GGML_VK_MMVQ_IQ=1 is set to 0 (patch 0112's integer mat-vec quantizes the activations, so its answers are not plain llama.cpp's)")
+    # ENGINE-1767 (main's ruling 12-27, rule 6): the plugin's expert executor splits experts by CCD (MOE_CACHE_CCD_SPLIT, default pinned on CPUs with two or more L3 groups;
+    # the same bytes computed). --exact turns it off unless you set it yourself. The plugin prints its own on / off line; the launcher line only where the plugin runs.
+    if getattr(a, "exact", False):
+        _ccd_user = os.environ.get("MOE_CACHE_CCD_SPLIT")
+        if _ccd_user is None:
+            env.append(("MOE_CACHE_CCD_SPLIT", "0"))
+            if not stock:
+                say("moe-cache: --exact: the expert executor's CCD split off (MOE_CACHE_CCD_SPLIT=0; on by default on CPUs with two or more L3 cache groups, same bytes computed)")
+        elif not stock:
+            say(f"moe-cache: --exact: your MOE_CACHE_CCD_SPLIT={_ccd_user!r} is kept (--exact would set 0); the plugin prints whether its CCD split is on")
     # PREFILL-093 (patch 0111, on in the kit's llama.cpp): with a unified KV cache, an idle conversation too big for --cache-ram keeps its cells when another request
     # starts, instead of being cleared and read again in full. Rule 6: one start line, its own off switch (LLAMA_IDLE_KEEP_UNCACHED=0), and --exact sets it to 0 (stock)
     # unless you set it yourself. Only where the server carries patch 0111; an official llama.cpp ignores the variable.

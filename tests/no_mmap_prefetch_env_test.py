@@ -143,4 +143,21 @@ check(get_ct(["--exact"], True) == [] and "your LLAMA_CKPT_TOOL_TURNS='1' is kep
 os.environ.pop("LLAMA_CKPT_TOOL_TURNS", None)
 open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b13565 + moe-cache patches 0004,0108,0111 built in\n")
 check(get_ct(["--exact"], True) == [] and "tool turns" not in OUT[0], "CT: server without 0119: nothing passed, no line")
+# ENGINE-1767 (main's ruling 12-27): --exact passes MOE_CACHE_CCD_SPLIT=0 (the plugin's CCD split, default pinned on 2+ L3 groups), the user's value wins; no patch-line condition
+def get_ccd(args, win, stock=False, ls="llama-server"):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, ls, "lib.so", "m.gguf", "p", stock, "off", M(win))[3]
+    OUT[0] = buf.getvalue()
+    return [v for k, v in e if k == "MOE_CACHE_CCD_SPLIT"]
+os.environ.pop("MOE_CACHE_CCD_SPLIT", None)
+check(get_ccd([], True, ls=PL) == [] and "CCD split" not in OUT[0], "CCD: default: MOE_CACHE_CCD_SPLIT not passed (the plugin's own default), no launcher line")
+check(get_ccd(["--exact"], True, ls=PL) == ["0"] and "the expert executor's CCD split off (MOE_CACHE_CCD_SPLIT=0" in OUT[0], "CCD: --exact: MOE_CACHE_CCD_SPLIT=0 and the plan line")
+check(get_ccd(["--exact"], False, ls=PL) == ["0"], "CCD: --exact on Linux too")
+check(get_ccd(["--exact"], False, ls=PL, stock=True) == ["0"] and "CCD split" not in OUT[0], "CCD: --exact, stock engine: 0 passed (harmless, no plugin), no line about an executor that does not run")
+os.environ["MOE_CACHE_CCD_SPLIT"] = "pinned"
+check(get_ccd(["--exact"], True, ls=PL) == [] and "your MOE_CACHE_CCD_SPLIT='pinned' is kept" in OUT[0], "CCD: --exact, user set pinned: nothing added and the line says the user's value is kept")
+check(get_ccd([], True, ls=PL) == [] and "CCD split" not in OUT[0], "CCD: no --exact, user set it: nothing added, no launcher line")
+os.environ.pop("MOE_CACHE_CCD_SPLIT", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

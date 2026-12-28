@@ -55,6 +55,34 @@ check(out == "0" and not any(k == "MOE_CACHE_HYBRID" for k, _ in env) and ex == 
       f"-ot placement with --n-cpu-moe 0: no bank asked for, the placement kept [ncmoe {out}, env {env}]")
 check(len(na) == 1 and na[0][1] is True and "-ot rule" in na[0][0] and "--n-cpu-moe 999" in na[0][0], f"-ot placement: one 'not applied' line on stderr with the -ot reason ({na})")
 check(not lines("): ON"), "-ot placement: no ON line")
+check(a.hybrid_not_applied_why == mc.hybrid_not_applied_ot, "your own -ot (no looped-model rule): the plain -ot reason is kept for the floor line")
+# ---- LAUNCHER-1866: the -ot came from the looped-model rule (PC 12-27 050): the reason names it and says how to ask for the bank ----
+said.clear()
+a = types.SimpleNamespace(hybrid=True, loop_ot=OT[1]); env, ex = [], list(OT)
+out = mc.gpu_cache_stage(a, ex, env, "ls", "m.gguf", "", "off", "0", None, False, __file__, None)
+na = lines("--hybrid not applied")
+check(out == "0" and not env and a.hybrid_applied is False and len(na) == 1 and na[0][1] is True and "looped model" in na[0][0]
+      and "--hybrid --n-cpu-moe 999" in na[0][0] and "not tested" in na[0][0] and "about half the decode speed" in na[0][0], f"looped-model -ot: one stderr line naming the looped-model rule and the --n-cpu-moe 999 way ({na})")
+check(a.hybrid_not_applied_why == mc.hybrid_not_applied_loop and "LAUNCHER-" not in mc.hybrid_not_applied_loop, "looped-model -ot: the reason is kept for the floor line, no ticket code")
+_fsrc = open(os.path.join(HERE, "bin", "mcinc_loopfloor.py")).read()
+def _ns(**kw):
+    d = dict(hybrid=True, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="off", multi_gpu=False)
+    d.update(kw)
+    return types.SimpleNamespace(**d)
+for kw, want, what in (({}, True, "--hybrid alone"), ({"no_floor": True}, False, "--hybrid --no-floor (your off flag wins)"),
+                       ({"multi_gpu": True}, False, "--hybrid --multi-gpu (the floor's one-card twin does not apply)"),
+                       ({"gpu_cache": "auto"}, False, "--hybrid with --gpu-cache auto (its own skip)"), ({"hybrid": False, "gpu_cache": "auto"}, False, "no --hybrid")):
+    _a = _ns(**kw); _sk = mc.floor_skip_why(_a, [])
+    check(bool(_sk is not None and mc.hybrid_only_skip(_a, [], _sk)) is want, f"critic a79f1645 F1/F2: {what}: the floor's hybrid-only path {'runs' if want else 'does not run'} ({_sk and _sk[0][:50]})")
+check("if skip is not None and hybrid_only_skip(a, extra, skip):" in _fsrc and "hyb_check" not in _fsrc,
+      "the floor no longer skips --hybrid before the plan: a quiet first plan decides (bank applied = the old skip; not applied = made again under the floor)")
+_k = _fsrc.index("def _floor_plan_checked(")
+check(_fsrc.index("a.floor_active = a0.floor_active = True", _k) > _k and _fsrc.index("if skip is not None and hybrid_only_skip(") < _k
+      and "floor_active" not in _fsrc[_fsrc.index("if skip is not None and hybrid_only_skip("):_k],
+      "critic a79f1645 F3: the bank-applied plan is made without floor_active (the nearly-fits rule sees no floor there, as before)")
+check("--hybrid NOT applied to this start (" in _fsrc and "held to the floor like any other" in _fsrc, "a plan whose --hybrid was not applied says so after the floor line, next to the command")
+_s3 = open(os.path.join(HERE, "bin", "mcinc_stages3.py")).read()
+check('extra += ["-ot", rx]; a.loop_ot = rx' in _s3 and "a.loop_ot = None" in _s3, "the looped-model stage records the -ot rule it adds (and resets it)")
 a, out, env, ex = stage(True, "0", ["--override-tensor=blk\\.(0|1)\\.ffn_up_exps\\.weight=CPU"])
 check(len(lines("-ot rule")) == 1, "your own --override-tensor=...exps...=CPU: the same -ot reason")
 
@@ -77,7 +105,7 @@ k = src.index("    else:\n        ub, ncmoe = inkling_loop_stage(")
 check(src.index("ncmoe = gpu_cache_stage(", k) > k, "the default order: the looped-model stage first, then gpu_cache_stage, which therefore sees its -ot placement")
 # ---- the floor line (decided before the plan) no longer claims hybrid's own placement as a fact ----
 _fl = mc.floor_skip_why(types.SimpleNamespace(hybrid=True, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="off", multi_gpu=False), [])
-check(_fl and _fl[1] and "when it applies" in _fl[0] and "--hybrid not applied" in _fl[0], f"the floor line with --hybrid says the placement is hybrid's only when it applies, and points at the not-applied line ({_fl})")
+check(_fl and _fl[1] and "when it applies" in _fl[0] and "--hybrid NOT applied" in _fl[0] and "below" not in _fl[0] and "the floor checks the plan as usual" in _fl[0], f"the floor line with --hybrid says the placement is hybrid's only when it applies, and points at the not-applied line ({_fl})")
 _fg = mc.floor_skip_why(types.SimpleNamespace(hybrid=False, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="auto", multi_gpu=False), [])
 check(_fg and "--gpu-cache auto" in _fg[0] and "not applied" not in _fg[0], f"the floor line with --gpu-cache is unchanged ({_fg})")
 check("--hybrid not applied" not in mc.hybrid_not_applied_ot and "LAUNCHER-" not in mc.hybrid_not_applied_ot, "the user-facing reason carries no ticket code")
