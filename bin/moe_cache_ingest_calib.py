@@ -1,7 +1,10 @@
 """The calibration text for `moe_cache.py ingest --imatrix build`: llama-imatrix refuses a text under 1024 tokens (two 512-token chunks), so this is about 30,000 tokens
 (measured with the Qwen3-0.6B tokenizer: 30,230). It is our own text: a hand-written mix of prose, code, JSON, a table, a question with its answer and a few languages, and
 passages of this project's own documentation and source (guides, reference pages, launcher modules, the model list). Nothing here comes from another project or
-from a model's training data. It is part of the cache key of an importance matrix built from it, so changing a character makes the next build start again."""
+from a model's training data. It is part of the cache key of an importance matrix built from it, so changing a character makes the next build start again.
+The documentation and source passages are a snapshot taken on 2026-12-26 and are not kept in step with the docs on purpose: they are calibration text, never
+shown to a user, and some of their statements are out of date (for example the MTP default, which is off since 2026-12-28). The current facts are in docs/;
+edit TEXT only to change the calibration, knowing that every importance matrix is built again."""
 TEXT = "\n".join((
     'The harbour town woke slowly. Fishing boats knocked against the quay while gulls argued over the discarded nets, and the baker, already two hours into her day, propped the shop door open to let the smell of warm bread drift down the cobbled street. "You are early," she told the first customer, a schoolteacher carrying a bag of marked exercise books. "So is the weather," he said, nodding at the clouds gathering over the headland. Neither of them mentioned the letter that had arrived the evening before, though both had read it twice.',
     '',

@@ -1,6 +1,7 @@
 // DECODE-923: L3 group parsing (Linux sysfs and Windows buffer fixtures for 1 and 2 groups), thread plan and task split. No ggml, no model.
 //   g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -Isrc tests/ccd_test.cpp -o /tmp/ccd_test && /tmp/ccd_test
 #include "mc_ccd.h"
+#include "mc_args.h"
 #include <numeric>
 #include <random>
 
@@ -14,7 +15,37 @@ static std::vector<linux_cpu_t> linux_7950x() {
     std::vector<linux_cpu_t> v;
     for (int c = 0; c < 32; c++) {
         const int core = c % 16;
-        v.push_back({ c, core < 8 ? "0-7,16-23\n" : "8-15,24-31\n", std::to_string(core) + "," + std::to_string(core + 16) + "\n" });
+        v.push_back({ c, core < 8 ? "0-7,16-23\n" : "8-15,24-31\n", std::to_string(core) + "," + std::to_string(core + 16) + "\n", "3\n", "32768K\n" });
+    }
+    return v;
+}
+
+// ENGINE-1873: the same 16-core layout with other L3 sizes (9950X3D: CCD0 96 MiB V-Cache + CCD1 32 MiB; 9950X3D2: both 96 MiB)
+static std::vector<linux_cpu_t> linux_16c(const char * s0, const char * s1) {
+    std::vector<linux_cpu_t> v = linux_7950x();
+    for (auto & c : v) { c.size = c.cpu % 16 < 8 ? s0 : s1; }
+    return v;
+}
+
+// Ryzen 9 7900X3D (owner E-501, a real tester): 12 cores / 24 CPUs (CPU c and c + 12 are one core), CCD0 = cores 0-5 with V-Cache (96 MiB L3),
+// CCD1 = cores 6-11 (32 MiB)
+static std::vector<linux_cpu_t> linux_7900x3d() {
+    std::vector<linux_cpu_t> v;
+    for (int c = 0; c < 24; c++) {
+        const int core = c % 12, k = core / 6;
+        const std::string l3 = std::to_string(6 * k) + "-" + std::to_string(6 * k + 5) + "," + std::to_string(12 + 6 * k) + "-" + std::to_string(12 + 6 * k + 5);
+        v.push_back({ c, l3, std::to_string(core) + "," + std::to_string(core + 12), "3", k == 0 ? "98304K" : "32768K" });
+    }
+    return v;
+}
+
+// EPYC 9684X: 96 cores / 192 CPUs (CPU c and c + 96 are one core), 12 CCDs of 8 cores, 96 MiB L3 each
+static std::vector<linux_cpu_t> linux_9684x() {
+    std::vector<linux_cpu_t> v;
+    for (int c = 0; c < 192; c++) {
+        const int core = c % 96, k = core / 8;
+        const std::string l3 = std::to_string(8 * k) + "-" + std::to_string(8 * k + 7) + "," + std::to_string(96 + 8 * k) + "-" + std::to_string(96 + 8 * k + 7);
+        v.push_back({ c, l3, std::to_string(core) + "," + std::to_string(core + 96), "3", "98304K" });
     }
     return v;
 }
@@ -38,10 +69,28 @@ static void win_core(std::vector<uint8_t> & b, uint64_t mask, int group = 0) {
     put(b, o, 0, 4); put(b, o + 4, 48, 4); put(b, o + 30, 1, 2); put(b, o + 32, mask, 8); put(b, o + 40, (uint64_t) group, 2);
 }
 
-static void win_cache(std::vector<uint8_t> & b, int level, uint64_t mask, int group = 0, int count = 1) {
+static void win_cache(std::vector<uint8_t> & b, int level, uint64_t mask, int group = 0, int count = 1, uint32_t bytes = 32u << 20) {
     const size_t o = b.size();
     b.resize(o + 56);
-    put(b, o, 2, 4); put(b, o + 4, 56, 4); put(b, o + 8, (uint64_t) level, 1); put(b, o + 38, (uint64_t) count, 2); put(b, o + 40, mask, 8); put(b, o + 48, (uint64_t) group, 2);
+    put(b, o, 2, 4); put(b, o + 4, 56, 4); put(b, o + 8, (uint64_t) level, 1); put(b, o + 12, bytes, 4); put(b, o + 38, (uint64_t) count, 2); put(b, o + 40, mask, 8); put(b, o + 48, (uint64_t) group, 2);
+}
+
+// ENGINE-1873: an L3 record over several processor groups (GroupCount > 1): one GROUP_AFFINITY of 16 bytes per group
+static void win_cache_multi(std::vector<uint8_t> & b, const std::vector<std::pair<uint64_t, int>> & masks, uint32_t bytes) {
+    const size_t o = b.size(), sz = 40 + 16 * masks.size();
+    b.resize(o + sz);
+    put(b, o, 2, 4); put(b, o + 4, sz, 4); put(b, o + 8, 3, 1); put(b, o + 12, bytes, 4); put(b, o + 38, masks.size(), 2);
+    for (size_t k = 0; k < masks.size(); k++) { put(b, o + 40 + 16 * k, masks[k].first, 8); put(b, o + 48 + 16 * k, (uint64_t) masks[k].second, 2); }
+}
+
+// EPYC 9684X as Windows reports it: 192 CPUs in 3 processor groups of 64; per group 32 cores (CPUs 2j, 2j+1) and 4 CCDs of 16 CPUs, 96 MiB each
+static std::vector<uint8_t> win_9684x() {
+    std::vector<uint8_t> b;
+    for (int g = 0; g < 3; g++) {
+        for (int j = 0; j < 32; j++) { win_core(b, 3ull << (2 * j), g); }
+        for (int k = 0; k < 4; k++) { win_cache(b, 3, 0xffffull << (16 * k), g, 1, 96u << 20); }
+    }
+    return b;
 }
 
 // 7950X as Windows reports it: logical CPUs 2c and 2c+1 are one core; L3 masks 0x0000ffff and 0xffff0000
@@ -105,8 +154,8 @@ int main() {
     CHECK(from_windows(w2.data(), 0, 0xffffffffull).empty());
     {
         std::vector<uint8_t> g = w2;
-        win_cache(g, 3, 0xffull, 1);                    // a second processor group
-        CHECK(from_windows(g.data(), g.size(), 0xffffffffull).empty());
+        win_cache(g, 3, 0xffull, 1);                    // ENGINE-1873: an L3 in a second processor group this process may not use: left out
+        CHECK(from_windows(g.data(), g.size(), 0xffffffffull).size() == 2);
         std::vector<uint8_t> n;
         win_core(n, 1); win_core(n, 2); win_cache(n, 3, 1);   // CPU 1 behind no L3
         CHECK(from_windows(n.data(), n.size(), 3).empty());
@@ -202,6 +251,261 @@ int main() {
         pin_tasks(0, 2, [&](int i) { return mat(i); }, out);
         CHECK(out[0].empty() && out[1].empty());
     }
+    // ---- ENGINE-1873 ----
+    // L3 sizes (Linux index3/size, Windows CacheSize) and the start log
+    CHECK(parse_size("32768K\n") == (32ull << 20) && parse_size("96M") == (96ull << 20) && parse_size("1G") == (1ull << 30) && parse_size("512") == 512);
+    CHECK(parse_size("") == 0 && parse_size("K") == 0 && parse_size(" 98304K") == (96ull << 20));
+    CHECK(l2[0].l3_bytes == (32ull << 20) && l2[1].l3_bytes == (32ull << 20));
+    CHECK(describe_topo(l2) == "2 L3 groups: 8 cores / 16 CPUs / 32 MiB | 8 cores / 16 CPUs / 32 MiB");
+    CHECK(t2[0].l3_bytes == (32ull << 20));
+    {
+        const topo_t x3d = from_linux(linux_16c("98304K", "32768K"));              // 9950X3D
+        CHECK(x3d.size() == 2 && x3d[0].l3_bytes == (96ull << 20) && x3d[1].l3_bytes == (32ull << 20));
+        CHECK(describe_topo(x3d) == "2 L3 groups: 8 cores / 16 CPUs / 96 MiB | 8 cores / 16 CPUs / 32 MiB");
+        CHECK((make_plan(x3d, 16).threads == std::vector<int>{ 8, 8 }));
+        const topo_t x3d2 = from_linux(linux_16c("98304K", "98304K"));             // 9950X3D2
+        CHECK(x3d2.size() == 2 && x3d2[0].l3_bytes == (96ull << 20) && x3d2[1].l3_bytes == (96ull << 20));
+        std::vector<linux_cpu_t> nosz = linux_7950x();
+        for (auto & c : nosz) { c.size = ""; }
+        const topo_t ns = from_linux(nosz);
+        CHECK(ns.size() == 2 && ns[0].l3_bytes == 0 && describe_topo(ns) == "2 L3 groups: 8 cores / 16 CPUs / size not reported | 8 cores / 16 CPUs / size not reported");
+        CHECK(describe_topo(topo_t()) == "0 L3 groups");
+        // Windows 9950X3D: CacheSize per L3 record
+        std::vector<uint8_t> b;
+        for (int c = 0; c < 16; c++) { win_core(b, 3ull << (2 * c)); }
+        win_cache(b, 3, 0x0000ffffull, 0, 1, 96u << 20);
+        win_cache(b, 3, 0xffff0000ull, 0, 1, 32u << 20);
+        const topo_t w3d = from_windows(b.data(), b.size(), 0xffffffffull);
+        CHECK(w3d.size() == 2 && w3d[0].l3_bytes == (96ull << 20) && w3d[1].l3_bytes == (32ull << 20));
+    }
+    // EPYC 9684X (12 L3 groups), Linux and Windows (3 processor groups); MAXG is 64 now
+    {
+        const topo_t e = from_linux(linux_9684x());
+        CHECK(e.size() == 12);
+        for (const auto & g : e) { CHECK(g.cores.size() == 8 && g.l3_bytes == (96ull << 20) && g.cores[0].size() == 2); }
+        CHECK((e[1].cores[0] == core_t{ 8, 104 }));
+        const plan_t pe = make_plan(e, 96);
+        CHECK(pe.n_groups() == 12 && (pe.threads == std::vector<int>(12, 8)));
+        CHECK(make_plan(e, 192).n_groups() == 12 && make_plan(e, 193).n_groups() == 0 && make_plan(e, 11).n_groups() == 0);
+        const std::vector<uint8_t> w = win_9684x();
+        const topo_t we = from_windows(w.data(), w.size(), std::vector<uint64_t>{ ~0ull, ~0ull, ~0ull });
+        CHECK(we.size() == 12);
+        for (const auto & g : we) { CHECK(g.cores.size() == 8 && g.l3_bytes == (96ull << 20)); }
+        CHECK((we[4].cores[0] == core_t{ 64, 65 }) && (we[11].cores[7] == core_t{ 190, 191 }));   // group 1 starts at CPU 64; the last CPU is 191
+        const plan_t pw = make_plan(we, 96);
+        CHECK(pw.n_groups() == 12 && *std::max_element(pw.cpu.begin(), pw.cpu.end()) == 190);
+        // only processor group 0 allowed (Windows 10: a process starts in one group): its 4 CCDs
+        const topo_t w0 = from_windows(w.data(), w.size(), 0xffffffffffffffffull);
+        CHECK(w0.size() == 4 && w0[3].cores.back() == (core_t{ 62, 63 }));
+        // groups 0 and 2 allowed: 8 CCDs, none from group 1
+        const topo_t w02 = from_windows(w.data(), w.size(), std::vector<uint64_t>{ ~0ull, 0, ~0ull });
+        CHECK(w02.size() == 8 && w02[4].cores[0] == (core_t{ 128, 129 }));
+        // one L3 over two processor groups (GroupCount 2): one group of 4 + 4 cores
+        std::vector<uint8_t> m;
+        for (int j = 0; j < 4; j++) { win_core(m, 3ull << (2 * j), 0); win_core(m, 3ull << (2 * j), 1); }
+        win_cache_multi(m, { { 0xffull, 0 }, { 0xffull, 1 } }, 64u << 20);
+        const topo_t mt = from_windows(m.data(), m.size(), std::vector<uint64_t>{ ~0ull, ~0ull });
+        CHECK(mt.size() == 1 && mt[0].cores.size() == 8 && mt[0].l3_bytes == (64ull << 20) && (mt[0].cores[4] == core_t{ 64, 65 }));
+        std::vector<uint8_t> cut = m;
+        put(cut, 8 * 48 + 38, 3, 2);                    // GroupCount 3 in a record with room for 2: refused
+        CHECK(from_windows(cut.data(), cut.size(), std::vector<uint64_t>{ ~0ull, ~0ull }).empty());
+        // a core in group 1 behind no L3 while group 1 is allowed: do not guess
+        std::vector<uint8_t> nl = m;
+        win_core(nl, 0x300ull, 1);
+        CHECK(from_windows(nl.data(), nl.size(), std::vector<uint64_t>{ ~0ull, ~0ull }).empty());
+        // 65 L3 groups (more than MAXG): parsed, but no plan
+        topo_t big;
+        for (int g = 0; g < 65; g++) { group_t gr; gr.cores.push_back({ g }); big.push_back(gr); }
+        CHECK(make_plan(big, 65).n_groups() == 0);
+        big.pop_back();
+        CHECK(make_plan(big, 64).n_groups() == 64);
+    }
+    // Codex #15: a worker on the second hardware thread of the caller's core is not in the caller's mask
+    {
+        topo_t s2;
+        for (int g = 0; g < 2; g++) {
+            group_t gr;
+            for (int c = 0; c < 4; c++) { gr.cores.push_back({ g * 4 + c, 8 + g * 4 + c }); }
+            s2.push_back(gr);
+        }
+        for (int nt = 2; nt <= 16; nt++) {
+            const plan_t q = make_plan(s2, nt);
+            CHECK(q.n_groups() == 2 && !q.caller_cpus.empty() && q.caller_cpus[0] == q.cpu[0]);
+            for (int x : q.caller_cpus) { CHECK(std::find(q.cpu.begin() + 1, q.cpu.end(), x) == q.cpu.end()); }
+        }
+        CHECK((make_plan(s2, 8).caller_cpus == core_t{ 0, 8 }) && (make_plan(s2, 9).caller_cpus == core_t{ 0 }));
+        CHECK(make_plan(s2, 9).cpu[8] == 8);           // the ninth thread took CPU 0's sibling
+    }
+    // Codex #8: llama.cpp's -C / -Cr mask: the plan stays inside it; one CCD in the mask = no split, reason said; workers spread over it
+    {
+        plan_t q;
+        std::vector<int> cpus(15, -1);
+        std::vector<int> mask;
+        for (int c = 0; c < 32; c++) { if (c % 16 < 12) { mask.push_back(c); } }        // CCD0 whole + 4 cores of CCD1 (Linux numbering)
+        CHECK(setup(l2, false, 0, nullptr, 12, q, cpus, mask) == nullptr && q.n_groups() == 2);
+        for (int x : q.cpu) { CHECK(std::find(mask.begin(), mask.end(), x) != mask.end()); }
+        for (int x : q.caller_cpus) { CHECK(std::find(mask.begin(), mask.end(), x) != mask.end()); }
+        CHECK((q.threads == std::vector<int>{ 8, 4 }));
+        const std::vector<int> ccd0 = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 };
+        std::vector<int> c2(7, -1);
+        CHECK(std::string(setup(l2, false, 0, nullptr, 8, q, c2, ccd0)) == "llama.cpp's -C / -Cr mask covers one L3 cache group" && !q.n_groups());
+        CHECK((c2 == std::vector<int>(7, -1)));
+        spread_over(ccd0, c2);
+        CHECK((c2 == std::vector<int>{ 1, 2, 3, 4, 5, 6, 7 }));
+        std::vector<int> c3 = { 9, -1 };
+        spread_over({ 4, 5 }, c3);
+        CHECK((c3 == std::vector<int>{ 9, 4 }));         // a pinned worker keeps its CPU; worker 1 -> mask[2 % 2]
+        spread_over({}, c3);
+        CHECK((c3 == std::vector<int>{ 9, 4 }));
+        CHECK((restrict(l2, {}).size() == 2) && restrict(l2, { 40 }).empty());
+        CHECK(restrict(l2, { 0, 16, 8 }).size() == 2 && (restrict(l2, { 0, 16, 8 })[0].cores[0] == core_t{ 0, 16 }) && restrict(l2, { 8 })[0].l3_bytes == (32ull << 20));
+        // reason order: pin off first, then the plugin's own mask, then efficiency cores (#9: mc_compute.inl reads no topology in these cases)
+        CHECK(std::string(setup(t2, true, 4, "off", 16, q, cpus)) == "MOE_CACHE_CPU_PIN=off");
+        CHECK(std::string(setup(t2, true, 4, nullptr, 16, q, cpus)).find("already have a CPU mask") != std::string::npos);
+        CHECK(std::string(setup(topo_t(), false, 0, nullptr, 16, q, cpus, ccd0)) == "the L3 cache groups could not be read");
+    }
+    // Codex #8: decode and batch masks are told apart by the pool's thread count (mcargs::role_cpus, as mc_compute.inl calls it)
+    {
+        using V = std::vector<std::string>;
+        const mcargs::server_args a = mcargs::parse_server_args(V{ "s", "-t", "8", "-tb", "16", "-C", "ff", "-Cb", "ff00" }, nullptr, nullptr, nullptr);
+        CHECK((mcargs::role_cpus(a, 8, MAXCPU) == std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7 }));
+        CHECK((mcargs::role_cpus(a, 16, MAXCPU) == std::vector<int>{ 8, 9, 10, 11, 12, 13, 14, 15 }));
+        const mcargs::server_args r = mcargs::parse_server_args(V{ "s", "-t", "8", "-Cr", "16-23" }, nullptr, nullptr, nullptr);
+        CHECK((mcargs::role_cpus(r, 8, MAXCPU) == std::vector<int>{ 16, 17, 18, 19, 20, 21, 22, 23 }));
+        CHECK(mcargs::role_cpus(mcargs::parse_server_args(V{ "s" }, nullptr, nullptr, nullptr), 8, MAXCPU).empty());
+        plan_t q;
+        std::vector<int> cpus(7, -1);
+        CHECK(setup(l2, false, 0, nullptr, 8, q, cpus, mcargs::role_cpus(a, 8, MAXCPU)) != nullptr);    // -C ff = CPUs 0-7 = one CCD
+        std::vector<int> c16(15, -1);
+        const mcargs::server_args b2 = mcargs::parse_server_args(V{ "s", "-t", "8", "-tb", "16", "-Cb", "ffff" }, nullptr, nullptr, nullptr);
+        CHECK(setup(l2, false, 0, nullptr, 16, q, c16, mcargs::role_cpus(b2, 16, MAXCPU)) == nullptr && q.n_groups() == 2);   // batch: CPUs 0-15 = both CCDs
+        for (int x : q.cpu) { CHECK(x < 16); }
+    }
+
+    // ENGINE-1873 P2: L3 budget and hot-set fill
+    {
+        bool bad = true;
+        CHECK(budget_frac(nullptr, &bad) == 0.80 && !bad && budget_frac("  ") == 0.80);
+        CHECK(budget_frac("0.5", &bad) == 0.5 && !bad && budget_frac("0") == 0.0 && budget_frac("2") == 0.95);
+        CHECK(budget_frac("-1", &bad) == 0.80 && bad && budget_frac("inf", &bad) == 0.80 && bad && budget_frac("0x0.8p0", &bad) == 0.80 && bad);
+        CHECK(budget_frac("8e-1", &bad) == 0.80 && !bad);
+        CHECK(budget_frac("x", &bad) == 0.80 && bad && budget_frac("0.6x", &bad) == 0.80 && bad && budget_frac("nan", &bad) == 0.80 && bad);
+        const uint64_t MiB = 1ull << 20;
+        // 7950X: 2 x 32 MiB, 8 threads each: equal
+        const budget_t b7 = make_budget(l2, { 8, 8 }, 0.80);
+        CHECK(b7.bytes.size() == 2 && b7.bytes[0] == (uint64_t) (32 * MiB * 0.80) && b7.bytes[0] == b7.bytes[1] && !b7.assumed);
+        CHECK(std::abs(b7.share[0] - 0.5) < 1e-9 && b7.total() == 2 * b7.bytes[0]);
+        CHECK(describe_budget(b7, 0.80) == "hot-set budget 0.80 x L3: 25.6 + 25.6 MiB (shares 50 / 50 %)");
+        // 9950X3D: 96 + 32 MiB, equal threads: 3:1
+        const topo_t x3d = from_linux(linux_16c("98304K", "32768K"));
+        const budget_t b3 = make_budget(x3d, { 8, 8 }, 0.80);
+        CHECK(std::abs(b3.share[0] - 0.75) < 1e-6 && std::abs(b3.share[1] - 0.25) < 1e-6);
+        // 9950X3D with 4 threads on the V-Cache CCD and 12 on the other: budget x threads = 1:1
+        const budget_t b3t = make_budget(x3d, { 4, 12 }, 0.80);
+        CHECK(std::abs(b3t.share[0] - 0.5) < 1e-6);
+        // 7900X3D (owner E-501): 6 + 6 cores, 96 + 32 MiB: plan 6 / 6, budget 76.8 + 25.6 MiB, shares 3:1; asymmetric fill puts 3 of 4 equal experts on the V-Cache CCD
+        {
+            const topo_t t79 = from_linux(linux_7900x3d());
+            CHECK(t79.size() == 2 && t79[0].l3_bytes == (96ull << 20) && t79[1].l3_bytes == (32ull << 20));
+            CHECK(describe_topo(t79) == "2 L3 groups: 6 cores / 12 CPUs / 96 MiB | 6 cores / 12 CPUs / 32 MiB");
+            CHECK((make_plan(t79, 12).threads == std::vector<int>{ 6, 6 }));
+            const budget_t b79 = make_budget(t79, { 6, 6 }, 0.80);
+            CHECK(std::abs(b79.share[0] - 0.75) < 1e-6 && std::abs(b79.share[1] - 0.25) < 1e-6 && !b79.assumed);
+            CHECK(describe_budget(b79, 0.80) == "hot-set budget 0.80 x L3: 76.8 + 25.6 MiB (shares 75 / 25 %)");
+            const std::vector<int> a79 = assign_hot({ 10 * MiB, 10 * MiB, 10 * MiB, 10 * MiB }, b79);
+            int on0 = 0;
+            for (int g : a79) { on0 += g == 0; }
+            CHECK(on0 == 3 && std::count(a79.begin(), a79.end(), 1) == 1);
+        }
+        // unknown size: 32 MiB assumed, said
+        std::vector<linux_cpu_t> nosz = linux_7950x();
+        for (auto & c : nosz) { c.size = ""; }
+        const budget_t bu = make_budget(from_linux(nosz), { 8, 8 }, 0.80);
+        CHECK(bu.assumed && bu.bytes[0] == (uint64_t) (32 * MiB * 0.80) && describe_budget(bu, 0.80).find("assumed") != std::string::npos);
+        // frac 0: nothing pinned
+        const budget_t b0 = make_budget(l2, { 8, 8 }, 0.0);
+        CHECK(b0.total() == 0 && b0.share[0] == 0.0);
+        std::vector<int> a0 = assign_hot({ MiB, MiB }, b0);
+        CHECK((a0 == std::vector<int>{ -1, -1 }));
+        // fill: 1 MiB experts on the 7950X: 25 per group (25.6 MiB each), alternating, the rest not hot
+        std::vector<uint64_t> sz(60, MiB);
+        std::vector<int> a = assign_hot(sz, b7);
+        int c0 = 0, c1 = 0, none = 0;
+        for (int h : a) { c0 += h == 0; c1 += h == 1; none += h < 0; }
+        CHECK(c0 == 25 && c1 == 25 && none == 10 && a[0] == 0 && a[1] == 1 && a[50] == -1);
+        // 9950X3D: 3:1 placed, the big group fills to its 76.8 MiB, the small one to 25.6
+        std::vector<int> a3 = assign_hot(std::vector<uint64_t>(120, MiB), b3);
+        c0 = c1 = 0;
+        for (size_t i = 0; i < a3.size(); i++) { c0 += a3[i] == 0; c1 += a3[i] == 1; if (i == 39) { CHECK(c0 == 30 && c1 == 10); } }
+        CHECK(c0 == 76 && c1 == 25);
+        // one expert bigger than any group: skipped, smaller ones after it still placed; deterministic
+        std::vector<int> ab = assign_hot({ 30 * MiB, MiB }, b7);
+        CHECK((ab == std::vector<int>{ -1, 0 }) && (assign_hot({ 30 * MiB, MiB }, b7) == ab));
+        // EPYC 9684X: 12 x 96 MiB, 8 threads each: equal twelfths
+        const budget_t be = make_budget(from_linux(linux_9684x()), std::vector<int>(12, 8), 0.80);
+        CHECK(be.bytes.size() == 12 && std::abs(be.share[11] - 1.0 / 12) < 1e-9 && be.total() == 12 * (uint64_t) (96 * MiB * 0.80));
+    }
+
+    // ENGINE-1873 P3b: a home in range wins, -1 or out of range = by address; every task once, ascending
+    {
+        std::vector<char> mem((size_t) 64 << 20);
+        auto mat = [&](int e) { return (const void *) (mem.data() + (size_t) e * (256 << 10)); };
+        const std::vector<int> hm = { -1, 1, 0, 5, -3, 1, -1, 0 };
+        pin_tasks_home(8, 2, [&](int i) { return mat(i); }, [&](int i) { return hm[(size_t) i]; }, out);
+        std::vector<int> got;
+        for (int g = 0; g < 2; g++) { CHECK(std::is_sorted(out[g].begin(), out[g].end())); got.insert(got.end(), out[g].begin(), out[g].end()); }
+        std::sort(got.begin(), got.end());
+        CHECK((got == std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7 }));
+        auto in = [&](int g, int i) { return std::find(out[g].begin(), out[g].end(), i) != out[g].end(); };
+        CHECK(in(1, 1) && in(0, 2) && in(1, 5) && in(0, 7));
+        for (int i : { 0, 3, 4, 6 }) { CHECK(in(home_group(mat(i), 2), i)); }
+        std::vector<int> ref[MAXG];
+        pin_tasks(8, 2, [&](int i) { return mat(i); }, ref);
+        pin_tasks_home(8, 2, [&](int i) { return mat(i); }, [](int) { return -1; }, out);
+        CHECK(out[0] == ref[0] && out[1] == ref[1]);              // no homes = exactly pin_tasks
+    }
+
+    // ENGINE-1873 P4: hot / shared lists, visit order, guard
+    {
+        std::vector<char> mem((size_t) 64 << 20);
+        auto mat = [&](int e) { return (const void *) (mem.data() + (size_t) e * (256 << 10)); };
+        const std::vector<int> hm = { -1, 1, 0, 5, -1, 1 };
+        pin_tasks_hotcold(6, 2, [&](int i) { return mat(i); }, [&](int i) { return hm[(size_t) i]; }, out);
+        CHECK((out[0] == std::vector<int>{ 2 }) && (out[1] == std::vector<int>{ 1, 5 }));
+        std::vector<int> got = out[2];
+        got.insert(got.end(), out[3].begin(), out[3].end());
+        std::sort(got.begin(), got.end());
+        CHECK((got == std::vector<int>{ 0, 3, 4 }));
+        for (int i : { 0, 3, 4 }) { CHECK(std::find(out[2 + home_group(mat(i), 2)].begin(), out[2 + home_group(mat(i), 2)].end(), i) != out[2 + home_group(mat(i), 2)].end()); }
+        // order: off = groups h, h+1, ...; on = own hot, own shared, others' shared, others' hot
+        CHECK(list_at(false, 3, 1, 0) == 1 && list_at(false, 3, 1, 1) == 2 && list_at(false, 3, 1, 2) == 0 && list_at(false, 3, 1, 3) == -1);
+        std::vector<int> ord;
+        for (int k = 0; list_at(true, 3, 1, k) >= 0; k++) { ord.push_back(list_at(true, 3, 1, k)); }
+        CHECK((ord == std::vector<int>{ 1, 4, 5, 3, 2, 0 }));
+        CHECK(!steal_hot_ok(16, 8) && steal_hot_ok(17, 8) && !steal_hot_ok(2, 0) && steal_hot_ok(3, 0));
+    }
+
+    // ENGINE-1873 P7: the groups outside llama.cpp's mask (EPYC 9684X, 12 groups)
+    {
+        const topo_t e = from_linux(linux_9684x());
+        std::vector<int> m0;
+        for (int c = 0; c < 8; c++) { m0.push_back(c); m0.push_back(96 + c); }   // group 0 (cores 0-7 with their siblings)
+        const topo_t r = outside(e, m0);
+        CHECK(r.size() == 11 && r[0].cores[0][0] == 8);
+        CHECK(outside(e, { 3 }).size() == 11 && outside(e, { 3, 200 }).size() == 11);   // one CPU touches its group; a CPU past the end touches none
+        CHECK(outside(e, {}).size() == 12);
+        std::vector<int> allc;
+        for (int c = 0; c < 192; c++) { allc.push_back(c); }
+        CHECK(outside(e, allc).empty());                       // every group touched (review F27e: a -C mask over all groups = no split)
+        std::vector<int> wa;
+        for (const auto & g : r) { for (const auto & c : g.cores) { wa.insert(wa.end(), c.begin(), c.end()); } }
+        plan_t q;
+        std::vector<int> cpus(87, -1);
+        CHECK(setup(e, false, 0, nullptr, 88, q, cpus, wa) == nullptr && q.n_groups() == 11);
+        for (int x : q.cpu) { CHECK(std::find(m0.begin(), m0.end(), x) == m0.end()); }
+        CHECK(outside(l2, { 0 }).size() == 1 && outside(l2, { 0 })[0].cores[0][0] == 8);   // 7950X: one group left (no split possible inside it)
+    }
+
     // MOE_CACHE_CCD_SPLIT words
     CHECK(split_mode(nullptr, SPLIT_PINNED) == SPLIT_PINNED && split_mode("", SPLIT_PINNED) == SPLIT_PINNED && split_mode("  ", SPLIT_LOAD) == SPLIT_LOAD);
     CHECK(split_mode("0", SPLIT_PINNED) == SPLIT_OFF && split_mode("off", SPLIT_PINNED) == SPLIT_OFF && split_mode(" No ", SPLIT_PINNED) == SPLIT_OFF);

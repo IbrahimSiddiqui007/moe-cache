@@ -400,7 +400,7 @@
     "setting": "mtp",
     "value": false,
     "source": "constant",
-    "why": "off: no MTP head in the model file, a dense model (measured slower), a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on",
+    "why": "off: off by default since 2026-12-28 (a wrong-output guard: answers with MTP on differed in a check); also off for no MTP head in the model file, a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on",
     "class": "quality"
    },
    {
@@ -428,7 +428,7 @@
     "setting": "deep_ckpt",
     "value": 0,
     "source": "probe",
-    "why": "not applied: your own checkpoint flags, a llama-server without --checkpoint-min-step, or fewer than 12 fit in the RAM left",
+    "why": "not applied: this llama-server has no --checkpoint-min-step",
     "class": "placement"
    },
    {

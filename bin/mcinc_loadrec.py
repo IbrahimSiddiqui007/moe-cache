@@ -172,7 +172,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
         try:
             (watch or rr.watch_room)(pid, dev, cache_dir, lambda m: say(m, err=True), alive, lambda: seen.get("ready"),
                                      room_mib=real_room.get("room_mib"), others_mib=real_room.get("others_mib"), on_reading=first_reading,
-                                     **({"pinned": lambda: pinned_now(seen)} if watch is None else {}))
+                                     **({"pinned": lambda: pinned_now(seen), "luid": real_room.get("luid")} if watch is None else {}))
         except Exception as e:
             if only and not done:
                 say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
@@ -486,8 +486,9 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                     return True
                 def others_now():
                     import gguf_plan as gp
-                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid)
+                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid, luid=REAL_ROOM.get("luid"))      # ENGINE-1876 (review item 11): this card only
                 vw.start(p.pid, sayw, alive, ready_v, pinned, thread=thread, room_mib=REAL_ROOM.get("room_mib"), total_mib=REAL_ROOM.get("total_mib"), ncmoe=arg_after(cmds, "--n-cpu-moe", "-ncmoe"),
+                         luid=REAL_ROOM.get("luid"),
                          others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock,
                          demand=({"room": REAL_ROOM, "cache_dir": CACHE_DIR} if REAL_ROOM.get("device") else None))     # LAUNCHER-1839 part 1: the run-side demand record (kind b); no device (learning off): none
             else:

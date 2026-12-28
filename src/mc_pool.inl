@@ -66,6 +66,7 @@ struct exec_task_t {
     ggml_vec_dot_t dot = nullptr;   // idea D04: this task's own kernel and row stride (the job's when null / 0), so ops of different weight types can share one job
     size_t       nb01 = 0;
     exec_multi_t mdot = nullptr;    // DECODE-818: multi-column kernel matching dot (used when ncol > 1)
+    int          home = -1;         // ENGINE-1873 P3b (MOE_CACHE_L3_HOT): the L3 group of a hot expert, set when the task is built; -1 = by address
 };
 
 #ifdef _WIN32
@@ -109,6 +110,11 @@ struct exec_job_t {
     const int * gtask[mcccd::MAXG] = {};   // per group: indices into tasks
     int      gtotal[mcccd::MAXG] = {};     // per group: chunks
     struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
+    // ENGINE-1873 P4: lists 0..ng-1 = each group's hot tasks (own threads only), ng..2ng-1 = its shared ones; steal_hot = the guard opened (once per op)
+    bool     nosteal = false;
+    int      l3pf = 0;             // ENGINE-1873 P5b: 0 = today (T0 2 rows ahead, every row); 1 = cold rows (home < 0) T0 4 rows ahead, hot rows none; 2 = the same with NTA
+    int      gthreads[mcccd::MAXG] = {};
+    alignas(64) std::atomic<bool> steal_hot{false};
 };
 
 inline uint64_t exec_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -132,6 +138,16 @@ struct exec_pool_t {
     exec_job_t jobs[2];
     int which = 0;
     mcccd::plan_t ccd;                              // DECODE-923: empty unless the CCD split is on (then thread 0 = the caller, thread i = worker i - 1)
+    // ENGINE-1873 P3b (MOE_CACHE_L3_HOT, default off): this pool's hot set. Only the caller thread touches it (task build and after each op), never a worker
+    bool l3hot_on = false;
+    int  l3_pf = 0;                                 // ENGINE-1873 P5b: MOE_CACHE_L3_PF=1 (1, x86) / MOE_CACHE_L3_NTA=1 (2, AMD only); opt-in. 0b microbench n1228l3mem (7950X, a
+                                                    // forecast, two runs on two builds): T0 form 1.02-1.08 x today, NTA form 1.04-1.06 x (ahead on the patched kit)
+    bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
+    mcl3hot::hot_t l3hot;
+    mcresctrl::cat_t cat;
+    std::atomic<uint64_t> l3_hot_n{0}, l3_hot_b{0}, l3_refreshes{0}, l3_changes{0};   // ENGINE-1873 P9b: for the stats JSON (written by the caller thread after a refresh)                           // ENGINE-1873 P8: MOE_CACHE_L3_CAT=1 (opt-in, Linux resctrl): set before start(), each worker joins its group
+    mcccd::budget_t l3budget;
+    int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
     std::vector<int> gweight;
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
@@ -150,15 +166,26 @@ struct exec_pool_t {
             pool->n_wake++;
         }
         const int ng = j->ngroups;
-        int g = ng ? home % ng : 0, g_empty = 0;       // DECODE-923: own group first, then help the others (a late expert must not leave a CCD idle)
+        const int hg = ng ? home % ng : 0;
+        int g = ng ? mcccd::list_at(j->nosteal, ng, hg, 0) : 0, g_empty = 0;   // DECODE-923: own group first, then help the others (a late expert must not leave a CCD idle)
         for (;;) {
-            std::atomic<int> & counter = ng ? j->gnext[g].v : j->next;
-            const int limit = ng ? j->gtotal[g] : j->total;
-            const int c0 = counter.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
+            if (ng && j->nosteal && g < ng && g != hg && !j->steal_hot.load(std::memory_order_relaxed)) {
+                // ENGINE-1873 P4: another group's hot list: only when that group is far behind (the guard), then open for the rest of this op
+                if (mcccd::steal_hot_ok(j->gtotal[g] - j->gnext[g].v.load(std::memory_order_relaxed), j->gthreads[g])) {
+                    j->steal_hot.store(true, std::memory_order_relaxed);
+                } else {
+                    const int nx = mcccd::list_at(true, ng, hg, ++g_empty);
+                    if (nx >= 0) { g = nx; continue; }
+                    g = -1;     // nothing left this thread may take
+                }
+            }
+            std::atomic<int> & counter = ng ? j->gnext[g < 0 ? 0 : g].v : j->next;
+            const int limit = ng ? (g < 0 ? 0 : j->gtotal[g]) : j->total;
+            const int c0 = g < 0 ? limit : counter.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
             if (c0 >= limit) {
-                if (ng && ++g_empty < ng) {
-                    g = (g + 1) % ng;
-                    continue;
+                if (ng && g >= 0) {
+                    const int nx = mcccd::list_at(j->nosteal, ng, hg, ++g_empty);
+                    if (nx >= 0) { g = nx; continue; }
                 }
                 if (fin) {
                     j->done.fetch_add(fin, std::memory_order_release);
@@ -172,7 +199,7 @@ struct exec_pool_t {
                 return;
             }
             const int c1 = std::min(c0 + claim_n, limit);
-            if (ng && g_empty && pool) {
+            if (ng && g_empty >= (j->nosteal ? 2 : 1) && pool) {
                 pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
             }
             int ti_idx = c0 / j->nch;
@@ -225,6 +252,10 @@ struct exec_pool_t {
                 }
                 const int ne00 = (int) j->ne00;
                 const char * wr = t.w + (size_t) r0 * nb01;
+                // ENGINE-1873 P5b: the prefetch of this task's rows (prefetch only: same bytes computed). Hot rows sit in this group's L3 already
+                const int64_t pfd = j->l3pf == 0 ? 2 : t.home >= 0 ? 0 : 4;
+                const bool pfn = j->l3pf == 2;
+                (void) pfd; (void) pfn;
 #ifdef _WIN32
                 wh.task = &t;          // idea D16: the task is the same for every row of the chunk, so it is stored once, the row once per row
 #endif
@@ -236,7 +267,7 @@ struct exec_pool_t {
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
 #ifdef _WIN32
                         wh.r = r;
@@ -252,7 +283,7 @@ struct exec_pool_t {
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
                         float * outs[EXEC_MAXCOL];
                         for (int k = 0; k < t.ncol; k++) outs[k] = &t.dsts[k][r];
@@ -265,7 +296,7 @@ struct exec_pool_t {
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
 #if defined(__x86_64__)
-                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+                        if (pfd && r + pfd < r1) { if (pfn) { _mm_prefetch(wr + pfd * nb01, _MM_HINT_NTA); } else { _mm_prefetch(wr + pfd * nb01, _MM_HINT_T0); } }
 #endif
 #ifdef _WIN32
                         wh.r = r;
@@ -290,34 +321,31 @@ struct exec_pool_t {
     }
 
     void start(const std::vector<int> & cpus, int n_workers) {
-#if defined(_WIN32)
-        if (std::any_of(cpus.begin(), cpus.end(), [](int c) { return c >= 64; })) {
-            fprintf(stderr, "moe-cache: note: CPUs 64 and above in the mask are not pinned (Windows processor group 0 only); their threads run unpinned\n");
-        }
-#endif
         for (int i = 0; i < n_workers; i++) {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
             const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
             th.emplace_back([this, cpu, home] {
                 mcthr::mark_own();
-#if defined(__linux__)
-                bool pinned = false;      // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core
-                if (cpu >= 0 && cpu < CPU_SETSIZE) {
-                    cpu_set_t set;
-                    CPU_ZERO(&set);
-                    CPU_SET(cpu, &set);
-                    pinned = sched_setaffinity(0, sizeof(set), &set) == 0;     // the thread is moved before the call returns
-                }
-#elif defined(_WIN32)
-                bool pinned = false;
-                if (cpu >= 0 && cpu < 64) {
-                    pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;   // processor group 0 only
-                    if (pinned) {
-                        SwitchToThread();     // so the thread is surely on that CPU before its type is read
+                // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
+                // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
+                const bool pinned = mcccd::pin_this_thread(cpu);
+                if (cat.on && !cat.join_exec()) {      // ENGINE-1873 P8: the thread into the executor's L3 way group
+                    static std::atomic<int> cat_said{0};
+                    if (cat_said++ == 0) {
+                        fprintf(stderr, "moe-cache: note: an executor thread could not join its L3 way group (%s); such threads keep the rest share\n", strerror(errno));
                     }
                 }
-#else
-                const bool pinned = false;
+                if (cpu >= 0 && !pinned) {      // critic 4f4648fb F1: a plan whose pin the OS refused (a CPU outside this process's limit) is said, not silent
+                    static std::atomic<int> said{0};
+                    if (said++ == 0) {
+                        fprintf(stderr, "moe-cache: note: an executor thread could not be pinned to CPU %d (the system refused it); such threads run unpinned, "
+                                        "the CCD plan in the line above is not fully applied (MOE_CACHE_CCD_SPLIT=0 turns the split off)\n", cpu);
+                    }
+                }
+#if defined(_WIN32)
+                if (pinned) {
+                    SwitchToThread();     // so the thread is surely on that CPU before its type is read
+                }
 #endif
 #if defined(MC_X86_KERNELS)
                 if (pinned) {
@@ -410,12 +438,22 @@ struct exec_pool_t {
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
-            if (ccd.pin_experts) {
-                mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
+            j->nosteal = l3hot_on && l3_nosteal && ccd.pin_experts && 2 * j->ngroups <= mcccd::MAXG;
+            j->l3pf = l3hot_on ? l3_pf : 0;
+            j->steal_hot.store(false, std::memory_order_relaxed);
+            if (j->nosteal) {      // ENGINE-1873 P4: hot lists (own threads) and shared lists per group
+                mcccd::pin_tasks_hotcold(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);
+                for (int g = 0; g < j->ngroups; g++) { j->gthreads[g] = ccd.threads[(size_t) g]; }
+            } else if (ccd.pin_experts) {
+                if (l3hot_on) {      // ENGINE-1873 P3b: hot experts on the group the hot set gave them (off: the same call as before)
+                    mcccd::pin_tasks_home(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, [tasks](int i) { return tasks[i].home; }, gtasks[slot]);
+                } else {
+                    mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
+                }
             } else {
                 mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
             }
-            for (int g = 0; g < j->ngroups; g++) {
+            for (int g = 0; g < (j->nosteal ? 2 : 1) * j->ngroups; g++) {
                 j->gtask[g] = gtasks[slot][g].data();
                 j->gtotal[g] = (int) gtasks[slot][g].size() * j->nch;
                 j->gnext[g].v.store(0, std::memory_order_relaxed);
