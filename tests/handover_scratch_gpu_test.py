@@ -34,7 +34,7 @@ def main():
     ap.add_argument("--control", action="store_true")
     ap.add_argument("--control-one", choices=("presize", "reap"))
     ap.add_argument("--keep", default="")
-    ap.add_argument("--root", default=HERE, help="the njae folder whose bin/moe_cache.py starts the server (default: this checkout; a kit folder on the PC)")
+    ap.add_argument("--root", default=HERE, help="the moe-cache folder whose bin/moe_cache.py starts the server (default: this checkout; a kit folder on the PC)")
     a = ap.parse_args()
     if not os.path.isfile(a.model) or not os.access(a.llama_server, os.X_OK):
         print("SETUP: model or llama-server missing"); return 2

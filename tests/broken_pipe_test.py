@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1710: launcher output piped into a reader that closes early (`njae --version | head -1`) must not print a BrokenPipeError traceback,
+"""LAUNCHER-1710: launcher output piped into a reader that closes early (`moe_cache.py --version | head -1`) must not print a BrokenPipeError traceback,
 and the guard (bin/moe_cache.py run_cli) must not change any other exit. Cases (critic compact-1 on 1bea4f58, F1-F5):
   stdout on a pipe whose reader is gone: --version, --help, server --help -> exit 141 exactly (1 on Windows), stderr silent;
   stdout closed (`>&-`, a daemon): --version -> 0, server --bogus-flag -> 2 with its argparse text on stderr (F1);

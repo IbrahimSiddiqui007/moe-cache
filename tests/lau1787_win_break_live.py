@@ -49,7 +49,7 @@ try:
     while time.time() - t0 < 240 and p.poll() is None and not health():
         time.sleep(1)
     check(health(), "the server came up (%.0f s)" % (time.time() - t0))
-    plan = next((m.group(1).strip() for l in lines for m in [re.search(r"(?:moe-cache|njae): plan file: (.+)$", l)] if m), None)
+    plan = next((m.group(1).strip() for l in lines for m in [re.search(r"moe-cache: plan file: (.+)$", l)] if m), None)
     check(bool(plan) and os.path.isfile(plan), "the launcher wrote its plan file (%s)" % plan)
     kids = children(p.pid)
     check(bool(kids), "llama-server runs as the launcher's child (%s)" % kids)

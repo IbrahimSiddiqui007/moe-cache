@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Joint test: `njae pack --hash` output is accepted by the plugin's verify code (tests/pack_verify_joint.cpp replicating NJAE_PACK_VERIFY=1), a corrupted payload is refused.
+"""Joint test: `moe_cache.py pack --hash` output is accepted by the plugin's verify code (tests/pack_verify_joint.cpp replicating MOE_CACHE_PACK_VERIFY=1), a corrupted payload is refused.
    python3 tests/pack_verify_joint_test.py   (needs g++; skips with a message when it is missing and CI is unset)"""
 import os, shutil, struct, subprocess, sys, tempfile
 
@@ -92,7 +92,7 @@ check(r.returncode == 2 and "REFUSED: no payload hash" in r.stdout,
 
 import shutil; shutil.rmtree(d, ignore_errors=True)
 # TEST-1296: the plugin runs the SAME record loop as this test's helper (mcpack::verify_records); a private copy in the plugin would let them drift
-check("mcpack::verify_records(" in open(os.path.join(ROOT, "src", "mc_state_pack.inl")).read(), "the plugin's NJAE_PACK_VERIFY branch calls mcpack::verify_records")
+check("mcpack::verify_records(" in open(os.path.join(ROOT, "src", "mc_state_pack.inl")).read(), "the plugin's MOE_CACHE_PACK_VERIFY branch calls mcpack::verify_records")
 print(f"pack_verify_joint_test: {len(fails)} failed")
 sys.exit(1 if fails else 0)
 

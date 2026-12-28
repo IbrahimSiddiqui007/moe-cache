@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`njae on-demand --install-autostart / --remove-autostart` (AUD-092) with a FAKE systemctl and a FAKE powershell: no unit is really enabled, no
+"""`moe_cache.py on-demand --install-autostart / --remove-autostart` (AUD-092) with a FAKE systemctl and a FAKE powershell: no unit is really enabled, no
 shortcut is really made. Checks the unit file (ExecStart quoting, Restart, WantedBy), the systemctl calls in order and their failure handling, the
 Windows Startup-shortcut call (environment, no console, no second start when the listener runs), and the removal paths. Linux and Windows code paths
 both run here (the Windows one with the module's WINDOWS flag set and powershell replaced)."""
@@ -56,7 +56,7 @@ unit = od.unit_path()
 check(rc == 0 and err is None and os.path.isfile(unit), f"install: unit written to {unit}")
 text = open(unit).read() if os.path.isfile(unit) else ""
 check("ExecStart=" in text and "on-demand" in text and "moe_cache.py" in text and "Restart=on-failure" in text and "WantedBy=default.target" in text,
-      "unit: ExecStart runs `njae on-demand`, Restart=on-failure, WantedBy=default.target")
+      "unit: ExecStart runs `moe_cache.py on-demand`, Restart=on-failure, WantedBy=default.target")
 check("KillMode=mixed" in text, "unit: KillMode=mixed, so a service stop reaches llama-server once, through the launcher (SERVER-1375)")
 check("KillMode=mixed" in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "reference", "moe-cache-server.service")).read(), "the example service unit has KillMode=mixed too")
 check(f'"{sys.executable}"' in text, "unit: the Python path is quoted (paths with spaces)")

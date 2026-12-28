@@ -116,10 +116,10 @@ c3, _, _, _, ch = cg.apply_layout_to_cmd(dcmd, Ld, dict(Ld, ffn_off=10, fit=Fals
 check(ch and "-ot" in c3 and "-fitt" not in c3 and c3[c3.index("-ngl") + 1] == "99" and "blk\\.(54|55|56|57|58|59|60|61|62|63)\\.ffn_" in c3[c3.index("-ot") + 1], "--fit layout becomes -ngl 99 + FFN of the last 10 layers in RAM")
 check(cg.layout_from_cmd(c3, [], f)["ffn_off"] == 10, "...and reads back as 10 layers")
 Lm = cg.layout_from_cmd([x if x != "mmap" else "none" for x in cmd], [("MOE_CACHE_WIN_VIEW", "0"), ("MOE_CACHE_RAM_GIB", "9")], moe())
-check(Lm["copy_weights"] and Lm["plugin_private_gib"] == 9.0, "--load-mode none is a copy; NJAE_WIN_VIEW=0 makes the plugin cache private memory")
+check(Lm["copy_weights"] and Lm["plugin_private_gib"] == 9.0, "--load-mode none is a copy; MOE_CACHE_WIN_VIEW=0 makes the plugin cache private memory")
 for _v, _want in (("off", 9.0), ("OFF", 9.0), (" no ", 9.0), ("false", 9.0), ("-1", 9.0), ("on", 0.0), ("1", 0.0), ("", 0.0)):
     _L = cg.layout_from_cmd([x if x != "mmap" else "none" for x in cmd], [("MOE_CACHE_WIN_VIEW", _v), ("MOE_CACHE_RAM_GIB", "9")], moe())
-    check(_L["plugin_private_gib"] == _want, f"MOE_CACHE_WIN_VIEW={_v!r} reads NJAE_RAM_GIB like =0 does when it says off (X2): {_L['plugin_private_gib']} vs {_want}")
+    check(_L["plugin_private_gib"] == _want, f"MOE_CACHE_WIN_VIEW={_v!r} reads MOE_CACHE_RAM_GIB like =0 does when it says off (X2): {_L['plugin_private_gib']} vs {_want}")
 
 print("runtime guard")
 class Rig:
@@ -141,7 +141,7 @@ check(len([s for s in r.said if "WARNING" in s]) == 2, "an unchanged shortage re
 r = Rig([5e9, 1.9e9, 1.8e9])
 res = [r.step() for _ in range(3)]
 check(res[:2] == ["soft", "soft"] and res[2] == "hard" and len(r.stops) == 1 and "hard floor" in r.stops[0] and "stopping llama-server" in r.stops[0], "under the hard floor for two samples: llama-server is stopped, with the reason")
-check(any(s.startswith("njae: WARNING") and "fell to 1.8 GB" in s for s in r.said), "the stop line is a 'njae: WARNING' line the Monitor / control page lifts")
+check(any(s.startswith("moe-cache: WARNING") and "fell to 1.8 GB" in s for s in r.said), "the stop line is a 'moe-cache: WARNING' line the Monitor / control page lifts")
 r = Rig([8e9, 0.9e9])
 [r.step() for _ in range(2)]
 check(len(r.stops) == 1, "a fall to under half the hard floor stops at once")
@@ -150,7 +150,7 @@ r = Rig([8e9, 1.9e9, 8e9, 1.9e9, 8e9])
 check(not r.stops, "one dip under the hard floor between healthy samples is not fatal")
 r = Rig([1e9] * 5, mode="warn")
 [r.step() for _ in range(5)]
-check(not r.stops and r.said, "NJAE_COMMIT_GUARD=warn only warns")
+check(not r.stops and r.said, "MOE_CACHE_COMMIT_GUARD=warn only warns")
 r = Rig([None, None, 3e9])
 check([r.step() for _ in range(3)] == [None, None, "soft"], "a failed probe is skipped")
 check(cg.parse_mode(None) == "stop" and cg.parse_mode("OFF") == "off" and cg.parse_mode("nonsense") == "stop", "mode parsing")
@@ -288,7 +288,7 @@ with tempfile.TemporaryDirectory() as tmp:
     lin = run("linux", ["--ctx", "65536"])
     check("commit" not in lin["stderr"], "Linux: no commit lines")
     # the refusal stops the real start
-    pl = mc.LaunchPlan(); pl.commit_refusal = "njae: not starting: test"
+    pl = mc.LaunchPlan(); pl.commit_refusal = "moe-cache: not starting: test"
     pl.a, pl.extra, pl.machine = types.SimpleNamespace(dry_run=False), [], None
     for k in ("model", "ls", "port", "ctx", "host", "cmd", "env", "key_env", "method", "win_limit", "api_key", "alias", "slotdir", "kv_q8", "ncmoe_user"):
         setattr(pl, k, None)
@@ -358,13 +358,13 @@ try:
     check(g is not None and g.soft == cg.soft_floor(48e9) and g.hard == cg.HARD_FLOOR, "Windows guard: soft line is max(6 GB, 12.5 % of the limit), hard line 2 GB")
     g.stopped = None
     g.stop_fn("x"); check(p.terminated, "the guard's stop ends the process (terminate)")
-    check(mc.start_commit_guard(FakeProc(), {"MOE_CACHE_COMMIT_GUARD": "off"}) is None, "NJAE_COMMIT_GUARD=off: no guard")
+    check(mc.start_commit_guard(FakeProc(), {"MOE_CACHE_COMMIT_GUARD": "off"}) is None, "MOE_CACHE_COMMIT_GUARD=off: no guard")
     mc.WINDOWS = False
     mc.meminfo_available = lambda: 10e9
     g2 = mc.start_commit_guard(FakeProc(), {})
     check(g2 is not None and g2.label == "available memory" and g2.hard == GIB and g2.mode == "warn", "Linux guard watches MemAvailable with a 1 GiB hard floor and only warns by default")
     g3 = mc.start_commit_guard(FakeProc(), {"MOE_CACHE_COMMIT_GUARD": "stop"})
-    check(g3 is not None and g3.mode == "stop", "Linux: NJAE_COMMIT_GUARD=stop turns the stop on")
+    check(g3 is not None and g3.mode == "stop", "Linux: MOE_CACHE_COMMIT_GUARD=stop turns the stop on")
     mc.WINDOWS = True
     check(mc.start_commit_guard(FakeProc(), {}, probe=lambda: 50e9).mode == "stop", "Windows: stop is the default")
     said.clear()
@@ -407,8 +407,8 @@ check(cg.ram_note_state(13.1 * GB, 1.8 * GB, 31.2 * GB) and cg.ram_note_state(13
 check(not cg.ram_note_state(13.1 * GB, 9.0 * GB, 31.2 * GB) and not cg.ram_note_state(2.0 * GB, 1.0 * GB, 31.2 * GB) and not cg.ram_note_state(None, 1.0 * GB, 31.2 * GB) and not cg.ram_note_state(13 * GB, None, 31.2 * GB),
       "ram note: plenty available, a small server (it is not the one holding the RAM) or a missing figure: no note")
 check(cg.ram_note_state(8 * GB, 1.5 * GB, 16 * GB) and not cg.ram_note_state(8 * GB, 3.5 * GB, 16 * GB), "ram note: a 16 GB machine: the line is max(3 GiB, 10 %)")
-check("holds 13.1 GB of RAM" in cg.ram_note_line(13.1 * GB, 1.2 * GB, 31.2 * GB) and "available 1.2 GB" in cg.ram_note_line(13.1 * GB, 1.2 * GB, 31.2 * GB) and cg.ram_note_line(1, 1, 2).startswith("njae: warning: ")
-      and "nothing was stopped" in cg.ram_note_line(1, 1, 2), "ram note: one plain line, a 'njae: warning:' line (the Monitor and the page lift those)")
+check("holds 13.1 GB of RAM" in cg.ram_note_line(13.1 * GB, 1.2 * GB, 31.2 * GB) and "available 1.2 GB" in cg.ram_note_line(13.1 * GB, 1.2 * GB, 31.2 * GB) and cg.ram_note_line(1, 1, 2).startswith("moe-cache: warning: ")
+      and "nothing was stopped" in cg.ram_note_line(1, 1, 2), "ram note: one plain line, a 'moe-cache: warning:' line (the Monitor and the page lift those)")
 clock = [0.0]; said = []; samples = [(13.1 * GB, 1.8 * GB, 31.2 * GB)]
 rn = cg.RamNote(lambda: samples[0], said.append, repeat=cg.RAM_NOTE_REPEAT_S, clock=lambda: clock[0])
 check(rn.poll() is True and len(said) == 1, "ram note: the first sample over the line says it")

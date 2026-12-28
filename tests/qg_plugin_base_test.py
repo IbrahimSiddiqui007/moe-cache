@@ -14,8 +14,8 @@ def check(ok, what):
     if not ok:
         FAILS.append(what)
 
-ACTIVE = "njae: cache mode\nMean KLD: 0.0 ± 0.0\nSame top p: 100.0 ± 0.0 %\nMaximum KLD: 0.0\nMean PPL(Q): 5.0\nMean PPL(base): 5.0\nMean PPL(Q)/PPL(base): 1.0\n"
-OFF = ACTIVE.replace("njae: cache mode\n", "")      # a stock run: the same numbers, no plugin line
+ACTIVE = "moe-cache: cache mode\nMean KLD: 0.0 ± 0.0\nSame top p: 100.0 ± 0.0 %\nMaximum KLD: 0.0\nMean PPL(Q): 5.0\nMean PPL(base): 5.0\nMean PPL(Q)/PPL(base): 1.0\n"
+OFF = ACTIVE.replace("moe-cache: cache mode\n", "")      # a stock run: the same numbers, no plugin line
 
 def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf", stock_active=False, floor=False, ppl="ppl"):
     runs, served, buf, code = [], [], io.StringIO(), None
@@ -36,7 +36,7 @@ def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf",
         e = {k: v for k, v in os.environ.items() if k not in drop}; e.update(env)
         served.append((tag, e))
         p = os.path.join(a.out, f"tasks_{tag}.json"); json.dump({"tag": tag}, open(p, "w"))
-        return p, ("njae: cache mode" if (plugin_seen or tag == "candidate") and ("MOE_CACHE_GGUF" in e or stock_active) else "")
+        return p, ("moe-cache: cache mode" if (plugin_seen or tag == "candidate") and ("MOE_CACHE_GGUF" in e or stock_active) else "")
     saved = (qg.subprocess.run, qg.machine_limit_gb, qg.serve_and_run_tasks, sys.argv, dict(os.environ), sys.modules.get("quality_yardstick"))
     qg.subprocess.run, qg.machine_limit_gb, qg.serve_and_run_tasks = fake, (lambda *_: 20.0), fake_serve
     sys.modules["quality_yardstick"] = types.SimpleNamespace(summary=lambda d: {"task_ok": 10, "task_n": 10, "loops": 0})
@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory() as t:
                                                                  "LD_PRELOAD": "/x/libggml-moe-cache.so:/lib/libfoo.so"})
     be = runs[0][1]
     check(len(runs) == 2 and "GGML_BACKEND_PATH" not in be and "MOE_CACHE_ROUTE" not in be and be.get("LD_PRELOAD") == "/lib/libfoo.so" and "stock arms: inherited" in txt,
-          "stock base: an exported plugin loader (GGML_BACKEND_PATH, our LD_PRELOAD entry) and NJAE_* never reach it; other preloads stay; printed")
+          "stock base: an exported plugin loader (GGML_BACKEND_PATH, our LD_PRELOAD entry) and MOE_CACHE_* never reach it; other preloads stay; printed")
     K2 = os.path.join(t, "k2")
     gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0"})
     runs, _, txt, code = gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0.8"})
@@ -219,9 +219,9 @@ with tempfile.TemporaryDirectory() as t:
     check(qg.is_secret("SECRET_KEY") and qg.is_secret("PRIVATE_KEY") and qg.is_secret("aws_secret_access_key") and not qg.is_secret("MOE_CACHE_SORT_KEY")
           and gj and "sk-dummy-val" not in bs + gj and "aws-dummy-val" not in bs + gj, "SECRET_KEY and *_ACCESS_KEY are kept out of the console and gate.json (a bare _KEY ending is not)")
     check(qg.is_secret("API_KEY") and qg.is_secret("TOKEN") and qg.is_secret("SECRET") and qg.is_secret("PASSWORD") and qg.is_secret("MOE_CACHE_API_KEY")
-          and qg.is_secret("GGML_X_TOKEN"), "is_secret: bare API_KEY / TOKEN / SECRET / PASSWORD, and credentials under NJAE_ / GGML_")
+          and qg.is_secret("GGML_X_TOKEN"), "is_secret: bare API_KEY / TOKEN / SECRET / PASSWORD, and credentials under MOE_CACHE_ / GGML_")
     _, _, bt, _ = gate(HO + ["--env", "API_KEY=demo-cred", "--env", "TOKEN=sample-cred", "--env", "MOE_CACHE_API_KEY=mc-cred"], os.path.join(t, "bare"))
-    check("demo-cred" not in bt and "sample-cred" not in bt and "mc-cred" not in bt, "the gate prints none of API_KEY, TOKEN, NJAE_API_KEY")
+    check("demo-cred" not in bt and "sample-cred" not in bt and "mc-cred" not in bt, "the gate prints none of API_KEY, TOKEN, MOE_CACHE_API_KEY")
     nsc = types.SimpleNamespace(model="m.gguf", lib="", text=None)
     check("MOE_CACHE_API_KEY" not in qg.fingerprint("k", nsc, {"MOE_CACHE_API_KEY": "x", "MOE_CACHE_SCAN_TOKENS": "64"}, ["x"])["env"]
           and "MOE_CACHE_SCAN_TOKENS" in qg.fingerprint("k", nsc, {"MOE_CACHE_SCAN_TOKENS": "64"}, ["x"])["env"], "fingerprint: a credential out, an allow-listed compute key in")
@@ -229,7 +229,7 @@ with tempfile.TemporaryDirectory() as t:
     names = set(re.findall(r"\b(?:MOE_CACHE|GGML)_[A-Z0-9_]+", _sp.run(["git", "-C", HERE, "grep", "-h", "-o", "-E", r"\b(MOE_CACHE|GGML)_[A-Z0-9_]+", "--", "src", "bin", "planner", "tools"],
                                                                          capture_output=True, text=True).stdout))
     flagged = sorted(n for n in names if qg.is_secret(n))
-    check(flagged == ["MOE_CACHE_API_KEY"], f"every engine setting name read in code is classified: only NJAE_API_KEY counts as a credential ({flagged})")
+    check(flagged == ["MOE_CACHE_API_KEY"], f"every engine setting name read in code is classified: only MOE_CACHE_API_KEY counts as a credential ({flagged})")
     # critic b16e4ae9 high 5: a gate that runs nothing cannot pass
     _, _, nt, ncode = gate(["--no-kl"], os.path.join(t, "none"))
     check(ncode and "checks nothing" in str(ncode), f"--no-kl with --no-tasks is refused ({ncode})")

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """track3_fixes_test (PREFILL-1640 L1 / L3, ENGINE-1639): three small fixes of track 3, CPU only, no model, no GPU.
-  3a  a deliberate short-prompt skip (NJAE_GPU_MIN_EXPERT_REUSE) is not a GPU fallback: source checks of the plugin (the code needs a GPU build to run);
-  3b  NJAE_PREFILL_NO_LAYER_LOSS=1 never sets block_cap_mib to 0 (0 = uncapped): synthetic header twin of Qwen3.6-35B-A3B, a sweep of free GPU room;
-  3c  NJAE_INKLING_PLUGIN_UB is gone from the launcher (its branch could never be reached)."""
+  3a  a deliberate short-prompt skip (MOE_CACHE_GPU_MIN_EXPERT_REUSE) is not a GPU fallback: source checks of the plugin (the code needs a GPU build to run);
+  3b  MOE_CACHE_PREFILL_NO_LAYER_LOSS=1 never sets block_cap_mib to 0 (0 = uncapped): synthetic header twin of Qwen3.6-35B-A3B, a sweep of free GPU room;
+  3c  MOE_CACHE_INKLING_PLUGIN_UB is gone from the launcher (its branch could never be reached)."""
 import os, re, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -108,7 +108,7 @@ check("\n-        if (door_pending) {\n" in p0109 and "\n+        if (!async_rec
 # ---- 3c: the unreachable option is removed
 import launcher_src  # noqa: E402
 mc_src = launcher_src.read_launcher_src()      # bin/moe_cache.py with its include files (CLEANUP-1697)
-check("MOE_CACHE_INKLING_PLUGIN_UB" not in re.sub(r"#[^\n]*", "", mc_src), "3c: no code of the launcher reads NJAE_INKLING_PLUGIN_UB")
+check("MOE_CACHE_INKLING_PLUGIN_UB" not in re.sub(r"#[^\n]*", "", mc_src), "3c: no code of the launcher reads MOE_CACHE_INKLING_PLUGIN_UB")
 
 print("track3_fixes_test: " + ("all passed" if not fails else f"FAILED {len(fails)}"))
 sys.exit(1 if fails else 0)

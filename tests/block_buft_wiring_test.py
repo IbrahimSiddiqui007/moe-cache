@@ -55,11 +55,11 @@ for word in (" gpu_block_buffer=device_local(VRAM only, not host-visible: Window
 check(bool(re.search(r"ggml_backend_buffer_get_type\(src->buffer\)\s*!=\s*ggml_backend_get_default_buffer_type\(backend_src\)", rd("mc_compute.inl"))),
       "be_cpy_tensor_async still compares with ggml_backend_get_default_buffer_type(backend_src)")
 # (g) PLUGIN-1869: the placement line the spill watch reads (agreed with codexfix-1 12-28; planner/vram_watch.py parses exactly this text)
-fmt = '"njae: GPU block buffer: %.1f MiB in %s memory (%s)\\n"'
+fmt = '"moe-cache: GPU block buffer: %.1f MiB in %s memory (%s)\\n"'
 check(fmt in be, "placement line format is exactly the agreed text")
-WATCH_RE = re.compile(r"(?:moe-cache|njae): GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory \(([^)]*)\)")
+WATCH_RE = re.compile(r"moe-cache: GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory \(([^)]*)\)")
 for w in ("device_local", "host_visible", "host", "unknown"):
-    line = "njae: GPU block buffer: 1186.0 MiB in %s memory (Vulkan0_DeviceLocal)" % w
+    line = "moe-cache: GPU block buffer: 1186.0 MiB in %s memory (Vulkan0_DeviceLocal)" % w
     check(bool(WATCH_RE.fullmatch(line)) and WATCH_RE.fullmatch(line).group(2) == w, f"the watch's regex reads the word {w}")
     check(f'"{w}"' in be, f"block_placement_word can return {w}")
 pw = be[be.find("static const char * block_placement_word("):]

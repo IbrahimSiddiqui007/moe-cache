@@ -36,10 +36,10 @@ def resolves(r, records, model=MODEL, dense=False):
 # --- exact and fast: nothing approximate, nothing left out ---
 r = pr.preset_settings("exact", MODEL, records=[])
 check((r["preset"], r["exact"], r["approx"], r["approx_off"], r["left_out"]) == ("exact", True, None, [], []), "exact: exact=True, no approx, nothing off, nothing left out")
-check(r["lines"] == ["njae: --preset exact: every speed feature off; the output is the same as plain llama.cpp (= --exact)"], "exact: the one line says the output equals stock")
+check(r["lines"] == ["moe-cache: --preset exact: every speed feature off; the output is the same as plain llama.cpp (= --exact)"], "exact: the one line says the output equals stock")
 r = pr.preset_settings("fast", MODEL, records=[])
 check((r["preset"], r["exact"], r["approx"], r["approx_off"], r["left_out"]) == ("fast", False, None, [], []), "fast: exact=False, no approx, nothing off, nothing left out")
-check(r["lines"] == ["njae: --preset fast: the default plan (every built speed feature that passed its check)"], "fast: the one line says it is the default plan")
+check(r["lines"] == ["moe-cache: --preset fast: the default plan (every built speed feature that passed its check)"], "fast: the one line says it is the default plan")
 
 # --- unknown name refuses with ApproxError ---
 try:
@@ -51,8 +51,8 @@ except ax.ApproxError as e:
 r = mx([rec(kv8=True, fast1=True, fast2=True)])
 check(r["approx"] == "aggressive" and r["approx_off"] == [], "all verified: aggressive tier, nothing off")
 check(r["left_out"] == [("fast1", "a stronger expert mode is used")], "all verified: only fast1 is left out, as the weaker expert")
-check(r["lines"][0] == "njae: --preset max: aggressive tier (fast2, spec-exact)", "all verified: the first line names the tier and its modes")
-check(r["lines"][1] == "njae: --preset max: fast1 left out: a stronger expert mode is used", "all verified: the left-out line says fast1's reason")
+check(r["lines"][0] == "moe-cache: --preset max: aggressive tier (fast2, spec-exact)", "all verified: the first line names the tier and its modes")
+check(r["lines"][1] == "moe-cache: --preset max: fast1 left out: a stronger expert mode is used", "all verified: the left-out line says fast1's reason")
 check(resolves(r, [rec(kv8=True, fast1=True, fast2=True)]), "all verified: ax.resolve accepts the aggressive plan")
 
 # --- fast2 failed, fast1 + kv8 verified -> careful; fast2 left out as FAILED ---
@@ -67,7 +67,7 @@ check(r["approx"] == "safe" and r["approx_off"] == ["kv8"], "kv8 unverified: saf
 check(r["left_out"] == [("fast2", "needs kv8 (8-bit KV cache), which has no passing gate record for this model"),
                         ("fast1", "needs kv8 (8-bit KV cache), which has no passing gate record for this model"),
                         ("kv8", "no gate record for this model")], "kv8 unverified: both experts left out as needing kv8, kv8 as unrecorded")
-check(r["lines"][0] == "njae: --preset max: safe tier (spec-exact)", "kv8 unverified: only spec-exact stays on")
+check(r["lines"][0] == "moe-cache: --preset max: safe tier (spec-exact)", "kv8 unverified: only spec-exact stays on")
 check(resolves(r, [rec(fast1=True, fast2=True)]), "kv8 unverified: ax.resolve accepts safe with kv8 off")
 
 # --- only kv8 verified -> safe; both experts left out as unrecorded ---
@@ -81,7 +81,7 @@ check(resolves(r, [rec(kv8=True)]), "only kv8: ax.resolve accepts the safe plan"
 recs = [rec(**{"spec-exact": False})]
 r = mx(recs)
 check(r["approx"] is None and r["approx_off"] == [] and not r["exact"], "nothing passes: no tier, nothing off (the default plan)")
-check(r["lines"][0] == "njae: --preset max: no accelerator has a passing gate record for this model; the plan is the default (fast)", "nothing passes: the first line says so")
+check(r["lines"][0] == "moe-cache: --preset max: no accelerator has a passing gate record for this model; the plan is the default (fast)", "nothing passes: the first line says so")
 check(r["left_out"] == [("fast2", "no gate record for this model"), ("fast1", "no gate record for this model"), ("kv8", "no gate record for this model"),
                         ("spec-exact", "its gate record FAILED for this model")], "nothing passes: all four modes left out with their reasons")
 
@@ -109,7 +109,7 @@ try:
     check(True, "listed model: ax.resolve accepts the plan mode_status picked")
 except ax.ApproxError:
     check(False, "listed model: ax.resolve accepts the plan mode_status picked")
-check(r["lines"][0].startswith("njae: --preset max:"), "listed model: the first line is a --preset max line")
+check(r["lines"][0].startswith("moe-cache: --preset max:"), "listed model: the first line is a --preset max line")
 
 # --- the launcher's parse step (bin/moe_cache.py parse_server): --preset exact is --exact; a preset next to the switches it sets is refused ---
 import moe_cache as mc  # noqa: E402
@@ -131,7 +131,7 @@ check(pr.flag_map(["ls", "-m", "x", "-ub", "2048", "--no-warmup", "-ot", "a", "-
       {"-m": "x", "-ub": "2048", "--no-warmup": None, "-ot": "a b", "--n-gpu-layers": "-1"}, "flag_map: values, bare flags, repeats, a negative number is a value")
 rows = [{"setting": "ub", "source": "probe", "why": "room for 2048"}, {"setting": "engine", "source": "probe", "why": "does not fit"}]
 d = pr.diff_lines("max", ["ls", "-m", "x", "--port", "1", "-ub", "2048", "-fa", "on", "--no-warmup"], ["ls", "-m", "y", "--port", "2", "-ub", "512", "-fa", "on"], rows, "plugin", "stock")
-check(d[0].startswith("njae: --preset max vs stock") and "  engine: plugin (stock: stock)  [probe: does not fit]" in d, "diff: the engine line with its source")
+check(d[0].startswith("moe-cache: --preset max vs stock") and "  engine: plugin (stock: stock)  [probe: does not fit]" in d, "diff: the engine line with its source")
 check("  -ub 2048 (stock: 512)  [probe: room for 2048]" in d and "  --no-warmup on (stock: (not set))  [source not recorded for this flag]" in d, "diff: a changed value with its source, a flag stock does not set")
 check(not any(x.startswith("  -m ") or x.startswith("  --port ") or x.startswith("  -fa ") for x in d), "diff: the model, the port and equal flags are not listed")
 check(pr.diff_lines("fast", ["ls", "-ub", "512"], ["ls", "-ub", "512"], [])[1:] == ["  none: the same llama-server flags as stock"], "diff: no difference is said")
@@ -175,13 +175,13 @@ try:
     txt = " ".join(str(x) for x in (res.get("lines") if isinstance(res, dict) else getattr(res, "lines", [res])))
 except ax_.ApproxError as e:
     txt = str(e)
-first = [l for l in txt.split("njae:") if "--approx safe:" in l][:1]
+first = [l for l in txt.split("moe-cache:") if "--approx safe:" in l][:1]
 check(first and "8-bit KV cache" not in first[0] and "only spec-exact runs (kv8 taken out by --approx-off)" in first[0], f"N3: the --approx line with kv8 off does not say 8-bit KV cache ({first[0][:160] if first else txt[:160]})")
 
 # --- critic a68a5b7b N1 / a184d6ea N1 follow-up ---
 res = ax_.resolve("safe", "Qwen3.8-Flash-Next-IQ3_XXS.gguf", off=["kv8", "spec-exact"], records=[])
 check(any("nothing of this tier runs" in l for l in res["lines"]) and not any("only  runs" in l for l in res["lines"]), "every mode of the tier taken out: said plainly, no empty list")
-d = pr.diff_lines("max", ["ls", "--top-k", "20"], ["ls"], [], notes=["njae: sampling from the Qwen3.6 model card (thinking ...)"])
+d = pr.diff_lines("max", ["ls", "--top-k", "20"], ["ls"], [], notes=["moe-cache: sampling from the Qwen3.6 model card (thinking ...)"])
 check("  --top-k 20 (stock: (not set))  [the launcher's sampling defaults: sampling from the Qwen3.6 model card]" in d, f"a sampling flag names the launcher's sampling line as its source ({d[1:]})")
 d = pr.diff_lines("max", ["ls", "--top-k", "20"], ["ls"], [], notes=[])
 check("  --top-k 20 (stock: (not set))  [source not recorded for this flag]" in d, "with no sampling line, the source is still said to be unrecorded")

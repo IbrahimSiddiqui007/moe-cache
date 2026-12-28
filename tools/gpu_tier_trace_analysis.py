@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analysis of a recorded decode routing trace (NJAE_TRACE_IDS .bin) for the hybrid GPU bank: ceilings, drift, per-layer value.
+"""Analysis of a recorded decode routing trace (MOE_CACHE_TRACE_IDS .bin) for the hybrid GPU bank: ceilings, drift, per-layer value.
 usage: gpu_tier_trace_analysis.py TRACE.bin SHIPPED.usage [--bank 4104] [--cpu-us 122] [--layer-us 270] [--window 48]
 (a) ceilings for a bank of --bank experts with the per-layer slot counts of the profile's global top (what the plugin builds):
     fixed (the profile bank), MIN (offline optimum per layer with swaps on any miss: Belady with bypass), rate-limited oracle (every R tokens up to S swaps, future knowledge of the next 8 tokens)

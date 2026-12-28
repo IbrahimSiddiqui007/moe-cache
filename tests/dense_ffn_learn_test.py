@@ -57,7 +57,7 @@ check(rr.dense_k(s, DEV, other, now=T0) is None, "another context does not reuse
 rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0)
 check(rr.dense_k(s, DEV, CFG, now=T0) is None and rr.dense_k(s, DEV, other, n_layers=65, now=T0)[0] == 19, "a new config replaces the entry")
 os.environ["MOE_CACHE_REAL_ROOM"] = "0"
-check(rr.dense_k(s, DEV, other, now=T0) is None and rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0) is False, "NJAE_REAL_ROOM=0: nothing read or written")
+check(rr.dense_k(s, DEV, other, now=T0) is None and rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0) is False, "MOE_CACHE_REAL_ROOM=0: nothing read or written")
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"
 
 print("the -ot the launcher builds from the count (MTP block left out)")
@@ -73,7 +73,7 @@ try:
     a.no_ffn_ram = False
     check(mc.dense_ffn_override(a, "m.gguf", 65536, True, None, None, ["-ot", "x=CPU"]) is None, "your own -ot after -- stands")
     print("critic a56dc14c F1: the record learns the count that really runs")
-    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19, dense_ffn_line="njae: dense model: the FFN weights of the last 19 layers go to RAM ...")
+    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19, dense_ffn_line="moe-cache: dense model: the FFN weights of the last 19 layers go to RAM ...")
     said.clear()
     room = {"dense_learn": True}
     check(mc.dense_k_ran(a, ot, [], room) == 19 and room["dense_k"] == 19 and said == [a.dense_ffn_line], "our learned -ot: 19, and its start line is said here")
