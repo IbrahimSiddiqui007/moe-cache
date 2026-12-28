@@ -8,6 +8,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace mcsplit {
 
@@ -48,6 +50,21 @@ inline bool part_ids(const int32_t * v, int n_ids, size_t lo, size_t hi, size_t 
         out[u] = next++;
     }
     return true;
+}
+
+
+// ENGINE-1923 (PREFILL-1786 follow-up, 12-28): a split block re-reads its inputs from host memory for every part and used to write each part's output
+// rows into `out` between parts. llama.cpp's graph allocator frees an input after its last reader and may put a later node there: in a gate, up,
+// GLU, down block the input x is last read by the gate and up multiplies, so the down output (`out`) can start at x's own address (CPU check with
+// the real allocator: 9 of 28 such layouts). Part 2 then read x rows part 1 had overwritten. When `out` overlaps any memory the parts read, the parts
+// write into a staging copy of `out` and it is copied into `out` once, after the last part. reads: (address, bytes) of every tensor the parts read.
+inline bool stage_out_needed(uintptr_t out_at, size_t out_bytes, const std::vector<std::pair<uintptr_t, size_t>> & reads) {
+    for (const auto & r : reads) {
+        if (r.second && out_bytes && out_at < r.first + r.second && r.first < out_at + out_bytes) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace mcsplit

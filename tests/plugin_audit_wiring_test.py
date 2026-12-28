@@ -49,12 +49,15 @@ GOLDEN = ["static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph
           "    c->galloc_in_alloc = c->galloc;",
           "    const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);",
           "    c->galloc_in_alloc = nullptr;",
+          "    if (ok) {",
+          "        say_block_placement(c, g);",      # PLUGIN-1869: the placement line the spill watch reads
+          "    }",
           "    if (!ok) {",
           "        try {",
           "            ggml_backend_synchronize(c->gpu);",
           "        } catch (...) {",
           "        }",
-          "        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);",
+          "        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);",
           "    }",
           "    return ok;",
           "}"]

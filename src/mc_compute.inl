@@ -19,7 +19,7 @@ void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
         c->tmpls.clear();
         ggml_backend_synchronize(c->gpu);
         ggml_gallocr_free(c->galloc);
-        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->galloc = ggml_gallocr_new(block_buft(c->gpu));
         c->blocks_ran = false;
     } catch (...) {
         c->blocks_ran = false;
@@ -98,11 +98,371 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
     c->inflight.clear();
 }
 
+// PREFILL-1786: the block's nodes (first..last) and the router-weight multiply, its views and the expert sum right after them, as copies for the
+// tokens [t0, t0 + len): each copy keeps the strides of its node, its data pointer moves t0 rows down the token dim (mc_tok_slice.h). The expert weights
+// stay the original tensors (the expert cache and its waits know them by pointer). Returns false when a tensor's tokens are not its outermost dim.
+struct tok_slice_graph_t {
+    ggml_context * ctx = nullptr;
+    ggml_cgraph * g = nullptr;
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> orig;     // copy -> the node it was made from
+};
+
+// The nodes a token slice copies: first..last, then the claimed tail (same test as gpu_segment's GPU_SUM tail); -1 when the block cannot be sliced (0 is a real end: a block that is node 0 alone).
+// The tensor that stopped the last slice check (op, input slot, shape), for the "cannot run in token slices" line.
+static thread_local char tok_why_detail[192];
+static void tok_why_note(const ggml_tensor * n, int k, const ggml_tensor * t, int64_t n_tok) {
+    snprintf(tok_why_detail, sizeof(tok_why_detail), "; %s %s, %s%d [%lld, %lld, %lld, %lld], %lld tokens", ggml_op_name(n->op), n->name,
+             k < 0 ? "the node itself" : "input ", k < 0 ? 0 : k, (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+             (long long) n_tok);
+}
+
+static int tok_slice_end(ggml_cgraph * cg, int first, int last, int64_t & n_tok, const char *& why) {
+    tok_why_detail[0] = 0;
+    const int n_all = ggml_graph_n_nodes(cg);
+    n_tok = 0;
+    why = nullptr;
+    for (int i = first; i <= last; i++) {
+        const ggml_tensor * n = ggml_graph_node(cg, i);
+        if (n->op == GGML_OP_MUL_MAT_ID && n->src[2]) {
+            n_tok = n->src[2]->ne[1];
+            break;
+        }
+    }
+    if (n_tok == 0) {
+        why = "the block has no expert multiply with expert ids";
+        return -1;
+    }
+    if (n_tok < 2 * std::max<int64_t>(mctok::MIN_SLICE_TOKENS, S().gpu_min_tokens)) {
+        why = "the batch is too short to slice";          // under two slices of the minimum length: expected, said once
+        snprintf(tok_why_detail, sizeof(tok_why_detail), "; %lld tokens, under 2 x %lld", (long long) n_tok,
+                 (long long) std::max<int64_t>(mctok::MIN_SLICE_TOKENS, S().gpu_min_tokens));
+        return -1;
+    }
+    int end = last;
+    ggml_tensor * out = ggml_graph_node(cg, last);
+    if (last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
+        const ggml_tensor * mul = ggml_graph_node(cg, last + 1);
+        end = last + 1;
+        for (int i = last + 2; i < n_all; i++) {
+            const ggml_tensor * n = ggml_graph_node(cg, i);
+            if ((n->op == GGML_OP_VIEW && n->view_src == mul) || (is_expert_sum(n) && n->src[1] && n->src[1]->view_src == mul)) {
+                end = i;
+            } else {
+                break;
+            }
+        }
+    }
+    std::unordered_set<const ggml_tensor *> inside;
+    for (int i = first; i <= end; i++) {
+        inside.insert(ggml_graph_node(cg, i));
+    }
+    for (int i = first; i <= end; i++) {
+        const ggml_tensor * n = ggml_graph_node(cg, i);
+        if (mctok::tok_dim(n->ne, n_tok) < 0 || !n->data) {
+            why = !n->data ? "a node of the block has no memory yet" : "a node of the block does not hold the tokens in its outermost dim";
+            tok_why_note(n, -1, n, n_tok);
+            return -1;
+        }
+        for (int k = 0; k < GGML_MAX_SRC; k++) {
+            const ggml_tensor * src = n->src[k];
+            if (!src || inside.count(src)) {
+                continue;
+            }
+            if (n->op == GGML_OP_MUL_MAT_ID && k == 0) {
+                if (src->ne[2] == n_tok) {       // an expert count equal to the token count: the token dim cannot be told apart, so no slices
+                    why = "the expert count equals the token count";
+                    tok_why_note(n, k, src, n_tok);
+                    return -1;
+                }
+                continue;
+            }
+            if (n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)) {      // the weights' scales: whole in every slice
+                continue;
+            }
+            if (mctok::tok_dim(src->ne, n_tok) < 0 || !src->data || src->view_src) {
+                why = src->view_src ? "an input of the block is a view" : (!src->data ? "an input of the block has no memory yet" : "an input of the block does not hold the tokens in its outermost dim");
+                tok_why_note(n, k, src, n_tok);
+                return -1;
+            }
+        }
+    }
+    return end;
+}
+
+// moved: block inputs whose memory a node of the block shares (tok_slice_copies): the slices read them from these copies
+static bool tok_slice_build(tok_slice_graph_t & tg, ggml_cgraph * cg, int first, int end, int64_t n_tok, int64_t t0, int64_t len,
+                            const std::unordered_map<const ggml_tensor *, char *> & moved) {
+    const size_t n_nodes = (size_t) (end - first + 1);
+    const size_t n_slots = mcctx::slots(n_nodes, GGML_MAX_SRC);
+    ggml_init_params ip = { n_slots * ggml_tensor_overhead() + ggml_graph_overhead_custom(n_slots, false) + 4096, nullptr, true };
+    tg.ctx = ggml_init(ip);
+    if (!tg.ctx) {
+        return false;
+    }
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> copy;       // original -> slice copy
+    auto cut = [&](const ggml_tensor * t, char * base) -> ggml_tensor * {
+        const int d = mctok::tok_dim(t->ne, n_tok);
+        int64_t ne[GGML_MAX_DIMS] = { t->ne[0], t->ne[1], t->ne[2], t->ne[3] };
+        ne[d] = len;
+        ggml_tensor * x = ggml_new_tensor(tg.ctx, t->type, GGML_MAX_DIMS, ne);
+        if (!x) {
+            return nullptr;
+        }
+        for (int i = 0; i < GGML_MAX_DIMS; i++) {
+            x->nb[i] = t->nb[i];
+        }
+        x->data = base + (size_t) t0 * t->nb[d];
+        x->buffer = t->buffer;
+        x->flags = t->flags;
+        ggml_set_name(x, t->name);
+        tg.orig[x] = const_cast<ggml_tensor *>(t);
+        return x;
+    };
+    for (int i = first; i <= end; i++) {
+        ggml_tensor * n = ggml_graph_node(cg, i);
+        ggml_tensor * x = cut(n, (char *) n->data);
+        if (!x) {
+            return false;
+        }
+        x->op = n->op;
+        memcpy(x->op_params, n->op_params, sizeof(x->op_params));
+        for (int k = 0; k < GGML_MAX_SRC; k++) {
+            const ggml_tensor * src = n->src[k];
+            if (!src) {
+                continue;
+            }
+            auto it = copy.find(src);
+            if (it != copy.end()) {
+                x->src[k] = it->second;
+            } else if (n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)) {
+                x->src[k] = n->src[k];            // the expert weights and their scales: the original tensors
+            } else {
+                const auto mv = moved.find(src);
+                ggml_tensor * y = cut(src, mv != moved.end() ? mv->second : (char *) src->data);
+                if (!y) {
+                    return false;
+                }
+                copy[src] = y;
+                x->src[k] = y;
+            }
+        }
+        if (n->view_src) {                         // the expert sum's views of the weighted experts: a view of the copy, same offset
+            auto it = copy.find(n->view_src);
+            if (it == copy.end()) {
+                return false;
+            }
+            x->view_src = it->second;
+            x->view_offs = n->view_offs;
+            x->data = (char *) x->view_src->data + n->view_offs;
+        }
+        copy[n] = x;
+    }
+    tg.g = ggml_new_graph_custom(tg.ctx, n_slots, false);
+    if (!tg.g) {
+        return false;
+    }
+    for (int i = first; i <= end; i++) {
+        ggml_graph_add_node(tg.g, copy[ggml_graph_node(cg, i)]);
+    }
+    return true;
+}
+
+// PREFILL-1786 (mctok::inputs_to_copy): the block's inputs (as tok_slice_build cuts them) whose memory overlaps a node of the block are copied into
+// `keep`; `moved` maps each to its copy. Weights are never written by the block and are not looked at.
+static void tok_slice_copies(ggml_cgraph * cg, int first, int end, std::vector<std::vector<char>> & keep,
+                             std::unordered_map<const ggml_tensor *, char *> & moved, std::vector<const ggml_tensor *> & moved_src) {
+    std::unordered_set<const ggml_tensor *> inside;
+    std::vector<mctok::byte_range> nodes;
+    for (int i = first; i <= end; i++) {
+        const ggml_tensor * n = ggml_graph_node(cg, i);
+        inside.insert(n);
+        nodes.push_back({ (uintptr_t) n->data, (uintptr_t) n->data + ggml_nbytes(n) });
+    }
+    std::vector<const ggml_tensor *> ins;
+    std::vector<mctok::byte_range> in_r;
+    for (int i = first; i <= end; i++) {
+        const ggml_tensor * n = ggml_graph_node(cg, i);
+        for (int k = 0; k < GGML_MAX_SRC; k++) {
+            const ggml_tensor * src = n->src[k];
+            if (!src || inside.count(src) || (n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)) ||
+                std::find(ins.begin(), ins.end(), src) != ins.end()) {
+                continue;
+            }
+            ins.push_back(src);
+            in_r.push_back({ (uintptr_t) src->data, (uintptr_t) src->data + ggml_nbytes(src) });
+        }
+    }
+    for (size_t i : mctok::inputs_to_copy(in_r, nodes)) {
+        const ggml_tensor * t = ins[i];
+        keep.emplace_back((const char *) t->data, (const char *) t->data + ggml_nbytes(t));
+        moved[t] = keep.back().data();
+        moved_src.push_back(t);
+    }
+}
+
+// Runs the block in k token slices, each as a GPU block of its own (gpu_segment, which may still split a slice by experts if the memory fell since).
+// Any slice that stays on the CPU ends it: the CPU then computes the whole block again (its rows overwrite the slices already written). seg gets the
+// original nodes every slice took (the expert sum only if every slice took it: else the CPU sums all tokens from the experts' rows, all written).
+template <class RunOne>     // run_one(graph, first, last, seg): gpu_segment, called by gpu_segment_guarded's guarded lambda (tests/guard_wiring_test.py)
+static bool tok_slices_run(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, int end, int64_t n_tok, size_t k, std::vector<ggml_tensor *> & seg, RunOne run_one) {
+    const int64_t len = mctok::slice_len(n_tok, k);
+    std::unordered_map<ggml_tensor *, size_t> taken;      // original node -> number of slices that took it
+    size_t n_run = 0;
+    const uint64_t seg_before = s.gpu_segments.load(), split_before = s.gpu_split_blocks.load();
+    bool counted = false;
+    auto uncount = mcguard::make_undo([&] {     // critic e5a7d0bc F3: a failed slice run books no GPU block (the CPU computes it)
+        if (!counted) {
+            s.gpu_segments -= s.gpu_segments.load() - seg_before;
+            s.gpu_split_blocks -= s.gpu_split_blocks.load() - split_before;
+        }
+    });
+    c->in_tok_slice = true;
+    auto undo = mcguard::make_undo([&] { c->in_tok_slice = false; });
+    std::vector<std::vector<char>> keep;
+    std::unordered_map<const ggml_tensor *, char *> moved;
+    std::vector<const ggml_tensor *> moved_src;
+    tok_slice_copies(cg, first, end, keep, moved, moved_src);
+    bool slices_done = false;
+    auto restore = mcguard::make_undo([&] {      // a failed run: the CPU computes the whole block again from its inputs, which slices may have overwritten
+        if (!slices_done) {
+            for (const ggml_tensor * t : moved_src) {
+                memcpy(t->data, moved.at(t), ggml_nbytes(t));
+            }
+        }
+    });
+    for (int64_t t0 = 0; t0 < n_tok; t0 += len) {
+        const int64_t l = std::min(len, n_tok - t0);
+        tok_slice_graph_t tg;
+        auto free_ctx = mcguard::make_undo([&] { if (tg.ctx) { ggml_free(tg.ctx); } });
+        if (!tok_slice_build(tg, cg, first, end, n_tok, t0, l, moved)) {
+            c->seg_why = "a token slice of the block could not be built";
+            return false;
+        }
+        std::vector<ggml_tensor *> sseg;
+        c->seg_why = nullptr;
+        c->seg_nomem = false;
+        if (!run_one(tg.g, 0, last - first, sseg)) {
+            if (!c->seg_why) {
+                c->seg_why = "a token slice of the block stayed on the CPU";
+            }
+            return false;
+        }
+        for (ggml_tensor * x : sseg) {
+            auto it = tg.orig.find(x);
+            if (it == tg.orig.end()) {
+                c->seg_why = "a token slice took a node it was not given";
+                return false;
+            }
+            taken[it->second]++;
+        }
+        n_run++;
+    }
+    seg.clear();
+    for (int i = first; i <= end; i++) {
+        ggml_tensor * n = ggml_graph_node(cg, i);
+        const size_t t = taken.count(n) ? taken[n] : 0;
+        if (!mctok::node_agrees(t, n_run, i <= last)) {      // critic e5a7d0bc F1: the CPU then computes the whole block again
+            c->seg_why = i <= last ? "a token slice did not take every expert node" : "the token slices did not all take the expert sum";
+            return false;
+        }
+        if (t == n_run) {
+            seg.push_back(n);
+        }
+    }
+    // one block in the counters, not one per slice (critic e5a7d0bc F3: the split count too; on failure, none: the CPU runs the block)
+    counted = true;
+    slices_done = true;
+    s.gpu_segments -= s.gpu_segments.load() - seg_before;
+    s.gpu_segments++;
+    const bool any_split = s.gpu_split_blocks.load() > split_before;
+    s.gpu_split_blocks -= s.gpu_split_blocks.load() - split_before;
+    if (any_split) {
+        s.gpu_split_blocks++;
+    }
+    s.gpu_tok_slice_blocks++;
+    s.gpu_tok_slices += n_run;
+    static std::atomic<int> said{0};
+    if (said++ == 0) {
+        if (c->tok_slice_parts > 1) {      // LAUNCHER-1817: neither slices with whole weights nor an expert split alone fit
+            fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs in %zu token slices of %lld tokens, "
+                            "each split into about %zu expert parts, instead of on the CPU or in more expert parts (MOE_CACHE_TOKEN_SLICE=0 turns this off; shown once)\n",
+                    c->tok_slice_need, c->tok_slice_free, n_run, (long long) len, c->tok_slice_parts);
+        } else {
+            fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free): it runs whole in %zu token slices of %lld tokens "
+                            "instead of splitting its experts (MOE_CACHE_TOKEN_SLICE=0 turns this off; shown once)\n", c->tok_slice_need, c->tok_slice_free, n_run, (long long) len);
+        }
+    }
+    return true;
+}
+
+// PREFILL-1786 helpers of gpu_segment_guarded (kept out of it so its guard and sum-claim wiring stay short and checked: tests/guard_wiring_test.py, sum_claim_wiring_test.py)
+static void tok_slice_reset(moe_cache_backend_ctx * c, bool ok_to_ask) {
+    c->tok_slice_k = 0;
+    c->tok_slice_parts = 0;
+    c->tok_slice_probed = false;
+    c->tok_slice_ok = ok_to_ask;
+}
+
+static size_t tok_slice_take(moe_cache_backend_ctx * c, std::vector<ggml_tensor *> & seg) {
+    const size_t k = c->tok_slice_k;
+    c->tok_slice_k = 0;
+    seg.clear();
+    c->seg_why = nullptr;
+    c->seg_nomem = false;
+    return k;
+}
+
+// rule 8: a block that stays on the CPU when slices could have helped says why, each reason once
+static void tok_slice_say(moe_cache_backend_ctx * c, bool ok, bool asked, int end, const char * no_slice, int first, int last, std::vector<ggml_tensor *> & seg) {
+    if (ok) {
+        return;
+    }
+    static std::mutex mu;
+    static std::unordered_set<std::string> said;
+    std::lock_guard<std::mutex> lk(mu);
+    if (asked) {
+        seg.clear();
+        const char * w = c->seg_why ? c->seg_why : "no reason recorded";
+        if (said.insert(std::string("ran:") + w).second) {
+            fprintf(stderr, "moe-cache: a long-prompt block's token slices did not all run on the GPU (%s): the CPU computes the whole block (shown once per reason)\n", w);
+        }
+        return;
+    }
+    if (!c->seg_nomem) {
+        return;
+    }
+    if (!no_slice && end >= 0) {
+        no_slice = c->tok_slice_probed ? "no slice count fits, with or without an expert split" : "the block never reached the slice check (its expert ids or output shape differ)";
+    }
+    if (!no_slice) {      // rule 8: never silent (critic 9dbef843 follow-up: Inkling-2-Mini blocks fell to the CPU with no line)
+        no_slice = c->in_tok_slice ? "the block is itself a token slice" : "the slice check gave no reason";
+    }
+    if (no_slice && said.insert(no_slice).second) {
+        fprintf(stderr, "moe-cache: a long-prompt block that does not fit the free GPU memory cannot run in token slices: %s (graph nodes %d-%d%s; shown once per reason)\n",
+                no_slice, first, last, tok_why_detail);
+    }
+}
+
 bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
     static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
     static bool injected = false;
+    static const bool tok_env = mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true);     // PREFILL-1786
     return mcguard::guarded(catch_mode, injected, [&] {
-        const bool ok = gpu_segment(c, s, cg, first, last, seg);
+        int64_t n_tok = 0;
+        const char * no_slice = nullptr;
+        const int end = tok_env && !c->in_tok_slice ? tok_slice_end(cg, first, last, n_tok, no_slice) : -1;
+        if (!tok_env) {
+            no_slice = "MOE_CACHE_TOKEN_SLICE=0 turns token slices off";      // E4 gate 12-28: this said "the slice check gave no reason"
+        }
+        tok_slice_reset(c, end >= 0);
+        bool ok = gpu_segment(c, s, cg, first, last, seg);
+        c->tok_slice_ok = false;
+        const bool asked = c->tok_slice_k > 1;
+        if (!ok && asked) {     // PREFILL-1786: the block asked for token slices: run them (each through gpu_segment, still inside this guard)
+            ok = tok_slices_run(c, s, cg, first, last, end, n_tok, tok_slice_take(c, seg), seg,
+                                [&](ggml_cgraph * g, int a, int b, std::vector<ggml_tensor *> & sg) { return gpu_segment(c, s, g, a, b, sg); });
+        }
+        tok_slice_say(c, ok, asked, end, no_slice, first, last, seg);
         if (!ok) {
             s.sum_unclaim.store(true, std::memory_order_relaxed);      // PATCH-127: every block that stays on the CPU (allocation failure, rejected output, cancel, ...) stops the sum claim until a block runs on the GPU again
         }

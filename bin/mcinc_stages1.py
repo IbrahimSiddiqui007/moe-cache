@@ -696,6 +696,10 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are asked for from the system in the background while the model loads (a hint) when the model file fits "
                 "the RAM limit; the plugin prints its decision (built, not measured at this version); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
                 "MOE_CACHE_PREFETCH_EXPERTS yourself (your value wins)")
+    # PREFILL-1786: token slices change a long-prompt block's batch shape, and the laptop check (12-27, Qwen3.6-35B-A3B-UD-IQ3_XXS) showed the first token's
+    # probabilities move a little (same top token): --exact turns them off explicitly, unless you set MOE_CACHE_TOKEN_SLICE yourself (your value wins)
+    if not stock and getattr(a, "exact", False) and os.environ.get("MOE_CACHE_TOKEN_SLICE") is None:
+        env.append(("MOE_CACHE_TOKEN_SLICE", "0"))
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))
@@ -913,3 +917,58 @@ def pinned_block_stage(a, env, tuned, stock, ncmoe_user, ncmoe, exact=False, ext
     say(f"moe-cache: long-prompt GPU block capped at {room} MiB: {where} that much is left of its {full} MiB room, so a block splits instead of growing into the layers "
         f"(MOE_CACHE_GPU_BLOCK_CAP_MIB). Your --n-cpu-moe stands")
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(room))]
+
+
+def head_fit_rule(a, r, ctx, mm_bytes=0):
+    """LAUNCHER-1916 (rule 8): the head rule on the --fit path, only when the plan r (dense_gpu_fit with the head moved) then puts EVERY layer on the GPU, margin included.
+    llama.cpp's --fit refuses to run beside any tensor override, so a head rule there turns --fit off and llama.cpp loads every layer on the GPU: a plan that still does not fit
+    would spill into shared GPU memory (LAUNCHER-1889 PC 030: 1157 MiB at 120k). Then the head stays where --fit puts it and one line says why. -> the rule or None.
+    mm_bytes (critic ffff126a F1): a vision projector's weights sit in the same VRAM, with its compute headroom (as the FFN path counts them); dense_gpu_fit does not see it."""
+    mm_gib = (mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30 if mm_bytes else 0.0
+    if r and r.get("head_cpu") and (not r.get("fits") or r["need_gib"] + mm_gib > r["free_gib"]):
+        need = r["need_gib"] + mm_gib
+        say(f"moe-cache: output head: stays where llama.cpp's --fit puts it: even with the head in host RAM the model and its KV cache"
+            f"{' and the vision projector' if mm_gib else ''} need {need:.1f} GiB of {r['free_gib']:.1f} GiB free at {ctx} tokens, and an -ot of ours would turn --fit off "
+            "(llama.cpp refuses to fit beside any tensor override); --fit places the layers")
+        return None
+    return head_cpu_part(a, r)
+
+
+def head_cpu_part(a, r):
+    """LAUNCHER-1067 / LAUNCHER-1889: the -ot rule for the output head when the dense plan r (dense_ffn_split or dense_gpu_fit) moved it to host RAM, with its start line; None otherwise.
+    On by default: a plan with nothing to do says why only when you asked for it yourself (--head-cpu, MOE_CACHE_HEAD_CPU=1; R22: never a silent ignore of your flag)."""
+    if not head_cpu_on(a):
+        return None
+    if not r or not r.get("head_cpu"):
+        h = (r or {}).get("head") or {}
+        why = (r.get("head_skip_why") if r and r.get("head_skip_why") else
+               "the model and its KV cache fit the GPU" if r and (r.get("fits_all") or r.get("fits")) else
+               "the model has no output head tensor" if r and not h.get("bytes") else "no dense GPU plan was made")
+        if head_cpu_asked(a) or (r and r.get("head_skip_why")):
+            say(f"moe-cache: {'--head-cpu' if head_cpu_asked(a) else 'output head'}: the output head stays where llama.cpp puts it ({why})")
+        return None
+    h = r["head"]
+    planner_path()
+    from gguf_plan import head_cpu_rule
+    say(f"moe-cache: output head in host RAM ({'--head-cpu' if head_cpu_asked(a) else 'on by default for a dense model that does not fit the GPU'}): {h['tensor']}"
+        f"{', tied to the input embedding' if h['tied'] else ''}, {h['bytes'] / 2**20:.0f} MiB, memory-mapped from the GGUF, before any layer or FFN weight leaves the GPU: "
+        "decode reads it from RAM every token, a prompt only for its logits rows (-ot; --no-head-cpu or MOE_CACHE_HEAD_CPU=0 turns it off)")
+    return head_cpu_rule(h["tensor"])
+
+
+def planned_kv(a, extra, kv_q8):
+    """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
+    (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
+    k, v = kv_given(extra)
+    if k is not None or v is not None:
+        return k, v
+    t = getattr(a, "dense_kv_types", None)
+    if t:
+        return tuple(t)
+    return ("q8_0", "q8_0") if kv_q8 else (None, None)
+
+
+def dense_ram_side_warn(a, machine, ctx, gib):
+    """LAUNCHER-1889 (rule 8): the RAM check of a dense plan that sends weights to RAM by rule (FFN weights, the output head): gib = what this plan keeps in RAM besides the input embedding."""
+    if gib and gib > 0:
+        dense_weights_ram_warn(gib, machine, ctx, ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False))

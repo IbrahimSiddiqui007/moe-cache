@@ -380,6 +380,26 @@ st, _ = req("/api/status", headers={"Host": "attacker.example:80"})
 check(st == 403, "a foreign Host header is refused (DNS rebinding)")
 st, _ = req("/api/stop", {}, headers={"Origin": "http://attacker.example"})
 check(st == 403, "a POST from a foreign origin is refused")
+# TOOLS-1913: a refused POST has its body read before the answer, so Windows does not reset the connection on the unread bytes (WinError 10053 in this test)
+import io as _io
+class _Stub:
+    def __init__(self, n, got):
+        self.headers, self.rfile, self.close_connection, self.sent = {"Content-Length": str(n)} if got is not None else {}, _io.BytesIO(b"x" * (got or 0)), False, None
+    def send(self, code, body):
+        self.sent = code
+        return code
+for _n, _closes in ((100, False), (0, False), (ui.MAX_BODY, False), (ui.MAX_BODY + 1, True)):
+    _s = _Stub(_n, _n)
+    check(ui.Handler.refuse_post(_s, 403, {}) == 403 and _s.close_connection == _closes and (_s.rfile.tell() == (0 if _closes else _n)),
+          f"TOOLS-1913: a refused POST of {_n} bytes: answered 403, body read {'not ' if _closes else ''}before it, connection {'closed' if _closes else 'kept'} {(_s.sent, _s.close_connection, _s.rfile.tell())}")
+_s = _Stub(5, None)
+_s.headers = {"Content-Length": "abc"}
+check(ui.Handler.refuse_post(_s, 403, {}) == 403 and _s.close_connection, "TOOLS-1913: a refused POST with an unreadable length is answered and the connection is closed")
+for _i in range(20):
+    st, _ = req("/api/stop", {"x": "y" * 3000}, headers={"Origin": "http://attacker.example"})
+    if st != 403:
+        break
+check(st == 403 and _i == 19, f"TOOLS-1913: 20 refused POSTs with a body in a row all get their 403 ({st}, {_i})")
 st, _ = req("/api/stop", {}, headers={"Content-Type": "text/plain"})
 check(st == 403, "a POST that is not JSON is refused (no simple cross-site form posts)")
 check(srv.server_address[0] == "127.0.0.1", "listens on 127.0.0.1 only")
@@ -433,6 +453,26 @@ check(st == 400 and "agent key" in body, "on-demand: a typed API key is refused 
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777})
 time.sleep(1.5)
 odx = json.loads(req("/api/status")[1]); check(odx["state"] == "exited", f"on-demand: the listener is not started when the remember step is refused ({st} {body[:80]} {odx['state']})")
+# TOOLS-1902: the page has no route for model-server words (only a group start sets llama_extra, with core-slice flags): words sent in the body are not used, so a
+# key or token in them reaches neither the on-demand step's command line nor the page's log
+st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777, "llama_extra": ["--api-key", "K-UI1902", "--hf-token", "hf_UI1902"]})
+time.sleep(1.5)
+_od_calls = json.dumps(json.load(open(os.path.join(TMP, "od_calls.json"))))
+_od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
+check("K-UI1902" not in _od_calls and "hf_UI1902" not in _od_calls and "--api-key" not in _od_calls, "TOOLS-1902: words a request sends as llama_extra are not passed to the on-demand step")
+check("K-UI1902" not in _od_log and "hf_UI1902" not in _od_log, "TOOLS-1902: and are not in the page log")
+_real_oda = ui.on_demand_args
+ui.on_demand_args = lambda s: [s["model"], "--api-key", "K-UI1902-2", "--ctx", "777", "--remember-only", "--", "--hf-token=hf-UI1902-2"]     # a later route that lets words through
+try:
+    st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777})
+    time.sleep(1.5)
+finally:
+    ui.on_demand_args = _real_oda
+_od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
+check("ui: moe-cache on-demand" in _od_log and "K-UI1902-2" not in _od_log and "hf-UI1902-2" not in _od_log and "(hidden)" in _od_log, "TOOLS-1902: the on-demand log line hides a key and a token that reach it")
+_mw = ui.masked_words(["m.gguf", "--port", "1", "--", "--api-key", "K-UI1902", "--hf-token=hf_UI1902", "--alias", "a", "--hf-token", "hf2"])
+check(_mw == ["m.gguf", "--port", "1", "--", "--api-key", "(hidden)", "--hf-token=(hidden)", "--alias", "a", "--hf-token", "(hidden)"], f"TOOLS-1902: the log line hides the value of --api-key and --hf-token in both forms ({_mw})")
+check(ui.masked_words(["--api-key"]) == ["--api-key"] and ui.masked_words([]) == [], "TOOLS-1902: a trailing --api-key with no value and an empty list are left alone")
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 8192, "mode": "exact"})
 check(st == 200 and json.loads(req("/api/system")[1])["on_demand"] is True, f"on-demand: Start on first request is accepted; /api/system says so ({st})")
 deadline, odst = time.time() + 20, ""

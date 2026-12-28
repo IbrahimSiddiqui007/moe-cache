@@ -28,6 +28,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -84,6 +85,7 @@
 #include "mc_release_rule.h"
 #include "mc_pack_rule.h"
 #include "mc_split_ids.h"
+#include "mc_tok_slice.h"
 #include "mc_block_check.h"
 #include "mc_compact_shape.h"
 #include "mc_expert_scale.h"

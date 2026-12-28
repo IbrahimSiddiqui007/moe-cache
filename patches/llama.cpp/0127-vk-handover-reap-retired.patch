@@ -1,0 +1,129 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index f635e4b..4b53806 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1604,8 +1604,13 @@ struct ggml_backend_vk_context {
+     // 0107 (CACHE-1518): set by the scheduler's hand-over for the current graph (cleared at the graph's synchronize): async copies stay on
+     // the compute queue, so the hand-over's compute-queue events and gate also cover them (AMD discrete cards use a separate transfer queue)
+     bool handover_graph = false;
+-    // 0098: scratch buffers replaced while a submission waits for the host; freed at the next synchronize
++    // 0098: scratch buffers replaced while a submission waits for the host (filled during one ggml_vk_preallocate_buffers call)
+     std::vector<vk_buffer> handover_retired;
++    // 0127 (ENGINE-1705): each gated growth's retired buffers with the fence of the submission made right before they were replaced.
++    // That fence signals once every earlier command on the queue is done, so the buffers are freed at the next growth after it signals,
++    // not only at the graph's synchronize (a long prefill has none between ubatches, so 16 MiB scratch steps piled up until the GPU ran out).
++    struct retired_batch { vk::Fence fence; std::vector<vk_buffer> bufs; };
++    std::vector<retired_batch> handover_retired_batches;
+     // ENGINE-1673 (F1b): gated submissions not yet given to the driver. A gate-waiting submission in a driver queue can block
+     // vkCreateComputePipeline on NVIDIA Linux (seen 12-25: 11 queued, compile #44 never returns), and the host that would signal the gate is
+     // the thread that compiles. So gated submissions are kept here while the next GPU split is recorded (lazy compiles happen then) and go to
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 14a0d20..cdff45e 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -11506,6 +11506,13 @@ static bool ggml_vk_flash_attn_cm2_bias_stage_shmem_support(const vk_device& dev
+     return uint64_t(bias_sh) + iq_shmem + device->coopmat2_reserved_shmem <= device->properties.limits.maxComputeSharedMemorySize;
+ }
+ 
++// 0127 (ENGINE-1705): GGML_VK_HANDOVER_LOG=<file> appends the hand-over scratch lines (grow, presize, retire, reap) there (the launcher filters llama-server's stderr)
++static FILE * ggml_vk_ho_scratch_log() {
++    static FILE * f = [] { const char * e = getenv("GGML_VK_HANDOVER_LOG"); return e && e[0] ? fopen(e, "a") : (FILE *) nullptr; }();
++    return f;
++}
++#define HO_SCRATCH_LOG(...) do { if (FILE * f_ = ggml_vk_ho_scratch_log()) { fprintf(f_, __VA_ARGS__); fflush(f_); } } while (0)
++
+ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
+     VK_LOG_DEBUG("ggml_vk_flash_attn((" << q << ", name=" << q->name << ", type=" << q->type << ", ne0=" << q->ne[0] << ", ne1=" << q->ne[1] << ", ne2=" << q->ne[2] << ", ne3=" << q->ne[3] << ", nb0=" << q->nb[0] << ", nb1=" << q->nb[1] << ", nb2=" << q->nb[2] << ", nb3=" << q->nb[3];
+     std::cerr << "), (" << k << ", name=" << k->name << ", type=" << k->type << ", ne0=" << k->ne[0] << ", ne1=" << k->ne[1] << ", ne2=" << k->ne[2] << ", ne3=" << k->ne[3] << ", nb0=" << k->nb[0] << ", nb1=" << k->nb[1] << ", nb2=" << k->nb[2] << ", nb3=" << k->nb[3];
+@@ -12078,6 +12085,11 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ 
+     if (use_dequant_kv) {
+         if (ctx->prealloc_size_x < dequant_kv_sz) {
++            if (ggml_vk_ho_scratch_log()) {   // GGML_VK_HANDOVER_LOG
++                HO_SCRATCH_LOG("HO scratch fa grow: gated %d kv_rows %d dequant_cache %d rows %u nek1 %lld neq3 %lld size %llu need %llu\n",
++                        (int)(bool)ctx->handover_wait.s, (int)(kv_rows != nullptr), (int)dequant_cache, kv_scratch_rows, (long long)nek1,
++                        (long long)neq3, (unsigned long long)ctx->prealloc_size_x, (unsigned long long)dequant_kv_sz);
++            }
+             // Growing scratch waits for the GPU. Grow in 16 MiB steps to avoid a wait on every ubatch.
+             constexpr uint64_t step = 16 * 1024 * 1024;
+             ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step), kv_scratch_limit);
+@@ -16367,6 +16379,33 @@ void ggml_vk_leaky_relu(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_LEAKY_RELU, std::move(p));
+ }
+ 
++// 0127 (ENGINE-1705): free the retired scratch batches whose fence has signalled (all: every batch; only after a synchronize or a device wait-idle)
++static void ggml_vk_handover_reap(ggml_backend_vk_context * ctx, bool all) {
++    // GGML_VK_HANDOVER_REAP=0: the old behaviour (retired buffers live until the graph's synchronize), kept for a control arm
++    static const bool on = [] { const char * e = getenv("GGML_VK_HANDOVER_REAP"); return !(e && e[0] == '0' && e[1] == 0); }();
++    if (!on && !all) {
++        return;
++    }
++    auto & v = ctx->handover_retired_batches;
++    size_t k = 0;
++    for (size_t i = 0; i < v.size(); i++) {
++        if (all || ctx->device->device.getFenceStatus(v[i].fence) == vk::Result::eSuccess) {
++            static const bool ho_debug = ggml_vk_ho_scratch_log() != nullptr;   // GGML_VK_HANDOVER_LOG
++            if (ho_debug && !all) {
++                HO_SCRATCH_LOG("HO scratch reap: batch %zu of %zu freed (%zu buffers)\n", i, v.size(), v[i].bufs.size());
++            }
++            ctx->device->device.destroyFence(v[i].fence);
++            v[i].bufs.clear();
++        } else {
++            if (k != i) {
++                v[k] = std::move(v[i]);
++            }
++            k++;
++        }
++    }
++    v.resize(k);
++}
++
+ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx) {
+ #if defined(GGML_VULKAN_RUN_TESTS)
+     const std::vector<size_t> vals {
+@@ -16462,9 +16501,14 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+         ctx->active_capture_graph->capture_aborted = true;
+     }
+     // 0098 sched-handover: while a submission waits for the host, waiting here would never end (the host is this thread).
+-    // Submit what is recorded, keep the old buffers alive until the next synchronize, and carry on in a new gated submission.
++    // Submit what is recorded, keep the old buffers alive until that submission is done (0127: its fence), and carry on in a new gated submission.
+     const bool retire = subctx && ctx->handover_wait.s;
++    vk::Fence retire_fence {};
+     if (retire) {
++        if (ggml_vk_ho_scratch_log()) {   // GGML_VK_HANDOVER_LOG
++            HO_SCRATCH_LOG("HO scratch retire: x %llu, %zu batches waiting\n", (unsigned long long)ctx->prealloc_size_x, ctx->handover_retired_batches.size());
++        }
++        ggml_vk_handover_reap(ctx, false);   // 0127: first free what earlier growths retired and the GPU is past
+         static const bool ho_debug = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
+         if (ho_debug) {
+             fprintf(stderr, "HO vk: scratch buffers grow while gated: old buffers retired until the graph ends\n");
+@@ -16474,7 +16518,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+             memcpy(cpy.dst, cpy.src, cpy.n);
+         }
+         subctx->in_memcpys.clear();
+-        ggml_vk_submit(subctx, {});
++        retire_fence = ctx->device->device.createFence({});
++        ctx->handover_retired_batches.push_back({ retire_fence, {} });   // registered before the submit, so a submit or create that throws cannot leak the fence (critic F2; freed at the cleanup)
++        ggml_vk_submit(subctx, retire_fence);   // held with the fence while gated (0126), so the fence keeps its place in the queue order
+         ctx->submit_pending = true;
+         ggml_vk_ctx_begin(ctx->device, subctx);
+         ggml_vk_handover_gate_begin(subctx, ctx->handover_wait);
+@@ -16537,6 +16583,10 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+         }
+         ctx->prealloc_add_rms_partials = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_add_rms_partials);
+     }
++    if (retire_fence) {   // 0127: the buffers replaced above live until retire_fence signals (an exception above leaves them in handover_retired, freed at the cleanup)
++        ctx->handover_retired_batches.back().bufs = std::move(ctx->handover_retired);
++        ctx->handover_retired.clear();
++    }
+ }
+ 
+ // Whether node overlaps in memory with any of unsynced_nodes (the nodes since the last barrier).
+@@ -17269,6 +17319,7 @@ static void ggml_vk_graph_retire(ggml_backend_vk_context * ctx, vk_cached_graph
+ 
+ void ggml_vk_graph_cleanup(ggml_backend_vk_context * ctx) {
+     VK_LOG_DEBUG("ggml_vk_graph_cleanup()");
++    ggml_vk_handover_reap(ctx, true);   // 0127: every caller has synchronized (or waited idle), so every retire fence is done
+     ctx->handover_retired.clear();
+     ctx->handover_graph = false;
+     ctx->prealloc_y_last_pipeline_used = {};

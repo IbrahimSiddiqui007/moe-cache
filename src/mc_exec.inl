@@ -1078,6 +1078,9 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     if (po_threshold() > 0) {
         o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
     }
+    if (s.gpu_dev) {      // PREFILL-1786 (critic e5a7d0bc F2): the start line names token slicing and its off switch
+        o += mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true) ? " token_slice=on(MOE_CACHE_TOKEN_SLICE=0 turns it off)" : " token_slice=off(MOE_CACHE_TOKEN_SLICE=0)";
+    }
     {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
         const bool dflt_src = !strcmp(s.gpu_min_src, "default");
         if (s.gpu_dev && s.gpu_min_tokens > 0) {          // LAUNCHER-1806: a device picked only for --hybrid is no long-prompt block
@@ -1097,6 +1100,9 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     o += " exec_scales=applied";          // ENGINE-1652 2.1: the executor applies scale_as itself (and refuses scale_b); a build without this word refused every scaled node
     if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start (LAUNCHER-1806: block on only)
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
+        // PLUGIN-1869: which buffer type the block graphs get (mc_backend.inl)
+        o += block_buft_for_dev(s.gpu_dev) ? " gpu_block_buffer=device_local(VRAM only, not host-visible: Windows cannot move it to shared memory; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off)"
+                                           : (!s.gpu_device_local ? " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)" : " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)");
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }
     if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
