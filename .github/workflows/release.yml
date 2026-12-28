@@ -171,6 +171,8 @@ jobs:
             case "$syms" in *__libc_start_main*) ;; *) echo "FAIL: $t's libmoe-cache-exit.so does not export __libc_start_main"; exit 1;; esac
             n=$(printf '%s\n' "$syms" | grep -c ' DF .text' || true)
             [ "$n" = 1 ] || { echo "FAIL: $t's libmoe-cache-exit.so has $n defined exported functions in .text, expected only __libc_start_main"; exit 1; }
+            extra=$(objdump -p "$ex" | awk '/NEEDED/ {print $2}' | grep -vE '^(libc\.so\.6|libdl\.so\.2)$' || true)      # critic de6b9feb F3: it is preloaded into every child process
+            [ -z "$extra" ] || { echo "FAIL: $t's libmoe-cache-exit.so needs more than libc (and libdl): $extra"; exit 1; }
             rm -rf "$d"
           done
 

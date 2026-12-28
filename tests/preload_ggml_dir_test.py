@@ -67,6 +67,11 @@ with tempfile.TemporaryDirectory() as t:
                           ("no NVIDIA driver", {"nvidia": False}, {}), ("Windows", {"windows": True}, {})):
         out, line = mc.exit_preload(base, plug, environ=env, **{"nvidia": True, "windows": False, **kw})
         check(out == base and line is None, f"{name}: load unchanged, no line")
+    # critic de6b9feb N1: your LD_PRELOAD is kept in preload mode on every machine, also with no driver (no exit library then)
+    l6, line6 = mc.exit_preload([("LD_PRELOAD", plug), ("MOE_CACHE_PRELOAD", "1")], plug, environ={"LD_PRELOAD": "/opt/u.so"}, nvidia=False, windows=False)
+    check(line6 is None and dict(l6).get("LD_PRELOAD") == plug + ":/opt/u.so", "preload mode, no NVIDIA driver: plugin, then your LD_PRELOAD (no exit library)")
+    l7, _ = mc.exit_preload([("GGML_BACKEND_PATH", plug)], plug, environ={"LD_PRELOAD": "/opt/u.so"}, nvidia=False, windows=False)
+    check(l7 == [("GGML_BACKEND_PATH", plug)], "path mode, no NVIDIA driver: nothing added (your LD_PRELOAD is inherited as it is)")
     # the exit library is already in your LD_PRELOAD: not added twice
     l5, line5 = mc.exit_preload([("GGML_BACKEND_PATH", plug)], plug, environ={"LD_PRELOAD": "/opt/u.so:" + ex}, **on)
     check(line5 is None and dict(l5).get("LD_PRELOAD") == "/opt/u.so:" + ex, "the exit library already in your LD_PRELOAD: no duplicate")

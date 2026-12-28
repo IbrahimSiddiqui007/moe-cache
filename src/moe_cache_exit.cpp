@@ -33,24 +33,36 @@ using after_main_fn = int (*)(int);
 
 static mcexit::main_fn real_main;
 
-// dl_iterate_phdr: the plugin's hook in the object called info->dlpi_name, if it has one. RTLD_NOLOAD loads nothing new: it only hands out a handle
-// for a library that is mapped already, which is how a plugin that ggml dlopen'ed with RTLD_LOCAL is reached (dlsym(RTLD_DEFAULT, ...) does not see
-// those). The handle is closed again at once; the library stays mapped, its owner still holds it.
-static int find_hook_in(struct dl_phdr_info * info, size_t, void * data) {
-    if (!info->dlpi_name || !*info->dlpi_name) {
-        return 0;                       // the executable itself has no file name
+// dl_iterate_phdr: collect the loaded objects' names (critic de6b9feb Q1: dlopen is called after the walk, not inside the loader's callback).
+// The names belong to the loader's own link map and stay valid while the objects stay loaded.
+struct names_t { const char * name[512]; int n; };
+static int collect_names(struct dl_phdr_info * info, size_t, void * data) {
+    names_t * s = (names_t *) data;
+    if (info->dlpi_name && *info->dlpi_name && s->n < 512) {
+        s->name[s->n++] = info->dlpi_name;      // the executable itself has no file name
     }
-    void * h = dlopen(info->dlpi_name, RTLD_NOW | RTLD_NOLOAD);
-    if (!h) {
-        return 0;
+    return 0;
+}
+
+// The plugin's hook in one of the loaded objects. RTLD_NOLOAD loads nothing new: it only hands out a handle for a library that is mapped
+// already, which is how a plugin that ggml dlopen'ed with RTLD_LOCAL is reached (dlsym(RTLD_DEFAULT, ...) does not see those). Each handle
+// is closed again at once; the library stays mapped, its owner still holds it.
+static void * find_hook() {
+    static names_t s;
+    s.n = 0;
+    dl_iterate_phdr(collect_names, &s);
+    for (int i = 0; i < s.n; i++) {
+        void * h = dlopen(s.name[i], RTLD_NOW | RTLD_NOLOAD);
+        if (!h) {
+            continue;
+        }
+        void * f = dlsym(h, "moe_cache_after_main");
+        dlclose(h);
+        if (f) {
+            return f;
+        }
     }
-    void * f = dlsym(h, "moe_cache_after_main");
-    dlclose(h);
-    if (!f) {
-        return 0;
-    }
-    *(void **) data = f;
-    return 1;                           // found: stop the walk
+    return nullptr;
 }
 
 // The wrapper main's after_main hook: the plugin's answer (true: it has run its teardown and the log drain, leave with _exit now); false when the
@@ -58,7 +70,7 @@ static int find_hook_in(struct dl_phdr_info * info, size_t, void * data) {
 static bool after_main(int rc) {
     void * f = dlsym(RTLD_DEFAULT, "moe_cache_after_main");
     if (!f) {
-        dl_iterate_phdr(find_hook_in, &f);
+        f = find_hook();
     }
     if (!f) {
         return false;
