@@ -38,6 +38,7 @@ jobs:
         run: |
           for H in third_party/ggml third_party/ggml-v3; do g++ -std=c++17 -Wall -Werror -Wno-unused-function -I$H/include -I$H/src -fsyntax-only src/moe_cache_plugin.cpp; done
           if grep -nE '\w*(buffer|buf)->(buft|context|size|usage|iface)\b|->buffer->|\w*buf\w*->iface|->iface\.get_name' src/*.inl src/*.cpp; then echo "FAIL: read ggml buffer fields through the public API"; exit 1; fi
+          g++ -std=c++17 -fPIC -shared -fvisibility=hidden -Wall -Werror -Isrc src/moe_cache_exit.cpp -o /tmp/libmoe-cache-exit.so -ldl && test "$(objdump -T --defined-only /tmp/libmoe-cache-exit.so | grep -c ' DF .text')" = 1 && objdump -T --defined-only /tmp/libmoe-cache-exit.so | grep -q __libc_start_main    # ENGINE-1863 round 3: the exit library builds and exports __libc_start_main and nothing else
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/args_test.cpp -o /tmp/args_test && /tmp/args_test
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/exit_test.cpp -o /tmp/exit_test && /tmp/exit_test    # the exit guard choice and the ENGINE-1863 fast exit (path, start line, the wrapped main's fork test)
           g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -Isrc tests/ccd_test.cpp -o /tmp/ccd_test && /tmp/ccd_test    # ENGINE-1873: L3 groups (7950X, 9950X3D, 9950X3D2, EPYC 9684X, Windows multi-group), -C mask, SMT caller

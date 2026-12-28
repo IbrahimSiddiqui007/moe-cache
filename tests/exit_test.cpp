@@ -1,5 +1,6 @@
 // AUD-013: the exit guard leaves the state alone while a graph is active, even when the cache lock happens to be free.
-// ENGINE-1863 round 2: the fast exit path choice, its start line, and the wrapped main (fork test).
+// ENGINE-1863 round 3: the fast exit path choice, its start line, and the wrapped main (fork test; the wrapper itself lives in libmoe-cache-exit.so,
+// src/moe_cache_exit.cpp, and calls the plugin's moe_cache_after_main).
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/exit_test.cpp -o /tmp/exit_test && /tmp/exit_test
 #include "mc_exit.h"
 #include <cstdio>
@@ -76,8 +77,8 @@ int main() {
     CHECK(!mcexit::fast_exit_wanted("no", true));
     CHECK(!mcexit::fast_exit_wanted("false", true));
     CHECK(!mcexit::fast_exit_wanted("N", true));
-    // ENGINE-1863 round 2: the way out. Not wanted: off, whatever the start; wanted and preloaded: leave right after main returns; wanted and not
-    // preloaded (dlopen): the on_exit fallback
+    // ENGINE-1863 round 3: the way out. Not wanted: off, whatever the start; wanted and the exit library preloaded: leave right after main returns;
+    // wanted and the exit library not preloaded: the on_exit fallback
     using mcexit::fast_path;
     CHECK(mcexit::choose_fast_path(false, false) == fast_path::off);
     CHECK(mcexit::choose_fast_path(false, true) == fast_path::off);
@@ -91,16 +92,19 @@ int main() {
     const char * fallback = mcexit::fast_exit_line(fast_path::on_exit_fallback, true);
     const char * fallback_nodrain = mcexit::fast_exit_line(fast_path::on_exit_fallback, false);
     CHECK(wrap != nullptr && strstr(wrap, "start-main wrap") != nullptr);
+    CHECK(wrap != nullptr && strstr(wrap, "start-main wrap (libmoe-cache-exit.so)") != nullptr);      // round 3: the wrapper is a library of its own
     CHECK(wrap != nullptr && strstr(wrap, "the llama.cpp log drain") != nullptr);
     CHECK(wrap != nullptr && strstr(wrap, "MOE_CACHE_FAST_EXIT=0") != nullptr);
     CHECK(wrap != nullptr && wrap[strlen(wrap) - 1] == '\n');
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "start-main wrap") != nullptr);
+    CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "start-main wrap (libmoe-cache-exit.so)") != nullptr);
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "no llama.cpp log drain (symbols not found)") != nullptr);
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "the llama.cpp log drain") == nullptr);          // the drain is not claimed
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "MOE_CACHE_FAST_EXIT=0") != nullptr);
     CHECK(wrap_nodrain != nullptr && wrap_nodrain[strlen(wrap_nodrain) - 1] == '\n');
     CHECK(fallback != nullptr && strstr(fallback, "on_exit fallback") != nullptr);
-    CHECK(fallback != nullptr && strstr(fallback, "the plugin is not preloaded") != nullptr);
+    CHECK(fallback != nullptr && strstr(fallback, "libmoe-cache-exit.so is not preloaded") != nullptr);
+    CHECK(fallback != nullptr && strstr(fallback, "which can still be too late") != nullptr);
     CHECK(fallback != nullptr && strstr(fallback, "MOE_CACHE_FAST_EXIT=0") != nullptr);
     CHECK(fallback != nullptr && fallback[strlen(fallback) - 1] == '\n');
     CHECK(fallback_nodrain == fallback);         // the fallback does not drain: the flag changes nothing
@@ -111,7 +115,7 @@ int main() {
     CHECK(!mcexit::leave_after_main(false, false));
 
 #if defined(__linux__) && defined(__GLIBC__)
-    // ENGINE-1863 round 2: a child runs a fake main through run_main_then_leave. The hook says leave: status 5, the hook ran, the atexit handler
+    // ENGINE-1863: a child runs a fake main through run_main_then_leave (what the exit library's wrapper does). The hook says leave: status 5, the hook ran, the atexit handler
     // did not (that is the fix: the library destructors and the exit handlers after the plugin state are skipped)
     char dir[] = "/tmp/moe_cache_exit_test_XXXXXX";
     if (!mkdtemp(dir)) {

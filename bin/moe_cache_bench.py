@@ -832,7 +832,7 @@ def plan_plugin_lib(plan_line, llama_server=None):
     pre = re.search(r"\bLD_PRELOAD=(?:\"([^\"]*)\"|(\S+))", plan_line or "")          # not one of the MOE_CACHE_* / GGML_* / LLAMA_* names env_in_line reads
     parts = [env.get("GGML_BACKEND_PATH", "")] + ((pre.group(1) or pre.group(2)).split(":") if pre else [])       # LD_PRELOAD is a list; a backend path is one file
     for part in parts:
-        if part and "moe-cache" in os.path.basename(part) and os.path.isfile(part):
+        if part and "moe-cache" in os.path.basename(part) and not os.path.basename(part).startswith("libmoe-cache-exit") and os.path.isfile(part):   # ENGINE-1863: not the exit library
             return part
     if llama_server:
         try:

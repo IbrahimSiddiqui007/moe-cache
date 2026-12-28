@@ -32,16 +32,17 @@ inline const char * leave_line(bool lock_free, int graph_active, bool on_own_thr
 // ENGINE-1863 (ENGINE-1852: NVIDIA driver 620.85.02's shader-compiler thread reads memory the libc exit path has freed: llama-server aborts at
 // exit about 6 runs in 8 on that laptop, stock too): on Linux with the NVIDIA proprietary driver the plugin leaves the process with _exit(status)
 // instead of going through the library destructors. Round 1 registered an on_exit handler, which ran last and was too late (aborted 1 of 2 on
-// 12-28: everything registered after the plugin state had already run); round 2 leaves right after main returns when the plugin is LD_PRELOADed,
-// and keeps on_exit only as the fallback (see the ENGINE-1863 round 2 design note).
+// 12-28: everything registered after the plugin state had already run); round 3 leaves right after main returns when libmoe-cache-exit.so is
+// preloaded (src/moe_cache_exit.cpp; round 2 had the wrapper inside the plugin, which only ran when the plugin itself was preloaded), and keeps
+// on_exit only as the fallback (see the ENGINE-1863 design notes).
 // fast_exit_wanted: the off switch (MOE_CACHE_FAST_EXIT=0, any value starting with 0 / n / N / f / F) and the driver check, given as plain inputs.
 inline bool fast_exit_wanted(const char * env_value, bool nvidia_proprietary) {
     if (env_value && (env_value[0] == '0' || env_value[0] == 'n' || env_value[0] == 'N' || env_value[0] == 'f' || env_value[0] == 'F')) { return false; }
     return nvidia_proprietary;
 }
 
-// ENGINE-1863 round 2: which way the plugin leaves. wanted: fast_exit_wanted(); main_wrapped: the executable's main came through the plugin's
-// __libc_start_main, which happens only when the plugin is LD_PRELOADed.
+// ENGINE-1863 round 3: which way the plugin leaves. wanted: fast_exit_wanted(); main_wrapped: this process's __libc_start_main is the exit library's
+// (libmoe-cache-exit.so, which the launcher preloads in both load modes).
 enum class fast_path { off, main_wrap, on_exit_fallback };
 
 inline fast_path choose_fast_path(bool wanted, bool main_wrapped) {
@@ -56,13 +57,13 @@ inline const char * fast_exit_line(fast_path p, bool log_drain) {
         return nullptr;
     }
     if (p == fast_path::on_exit_fallback) {
-        return "moe-cache: fast exit on (on_exit fallback: the plugin is not preloaded, so it leaves with _exit after the plugin's own teardown only; "
-               "an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n";
+        return "moe-cache: fast exit on (on_exit fallback: libmoe-cache-exit.so is not preloaded, so it leaves with _exit after the plugin's own teardown only, "
+               "which can still be too late; an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n";
     }
     return log_drain
-        ? "moe-cache: fast exit on (start-main wrap: after main returns, the plugin's teardown, the llama.cpp log drain, then _exit; "
+        ? "moe-cache: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, the llama.cpp log drain, then _exit; "
           "an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n"
-        : "moe-cache: fast exit on (start-main wrap: after main returns, the plugin's teardown, no llama.cpp log drain (symbols not found), then _exit; "
+        : "moe-cache: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, no llama.cpp log drain (symbols not found), then _exit; "
           "an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n";
 }
 
