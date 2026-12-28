@@ -547,11 +547,18 @@ def guard_pairs(env, block=True, exe=True):
     return out
 
 
-def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None):
+def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None, exact=False):
     """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (block and executor, each decided apart)
     and its lines. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/scale_guard_plan_test.py fails
-    when bin/ calls load_env anywhere else. Returns (load, method)."""
+    when bin/ calls load_env anywhere else. ENGINE-1863 round 3: libmoe-cache-exit.so on LD_PRELOAD (exit_preload) and its line, in both load modes.
+    Returns (load, method)."""
     load, method = (machine.load_env if machine is not None else load_env)(ls, lib, method)
+    load, exit_line = exit_preload(load, lib, exact=exact, nvidia=machine.nvidia_driver() if machine is not None else None)      # ENGINE-1863 round 3: the wrapper that leaves right after main returns; the driver fact through the Machine (fixed in tests)
+    if exit_line is not None:
+        if notes is not None:
+            notes.append(exit_line)
+        else:
+            say(exit_line)          # also with say_line=False (a server start): main's condition, one line when the exit library is missing
     if not model:                  # no model (a device probe): nothing to guard
         return load, method
     block, exe, lines = scale_guard_note(model, lib, stock)

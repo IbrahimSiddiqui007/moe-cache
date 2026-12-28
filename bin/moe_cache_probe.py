@@ -135,7 +135,8 @@ def cache_key(model, cmd, env):
         args.append(file_sig(x) if i > 0 and cmd[i - 1] in ("-m", "--model") else x)
         i += 1
     envs = sorted((k, v) for k, v in env.items() if k.startswith(ENV_PREFIX) and k not in ENV_SKIP)
-    plug = [file_sig(v) for k, v in envs if k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "MOE_CACHE_LIB") and v]
+    plug = [file_sig(p) for k, v in envs if k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "MOE_CACHE_LIB") and v
+            for p in (v.split(":") if k == "LD_PRELOAD" else [v]) if p]      # ENGINE-1863 round 3: LD_PRELOAD is a list (plugin:exit library); each file is signed
     parts = {"server": file_sig(cmd[0]), "args": args, "env": envs, "plugin": plug, "shards": shard_sigs(model)}
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
