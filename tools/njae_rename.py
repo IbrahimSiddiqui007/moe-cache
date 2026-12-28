@@ -14,6 +14,7 @@ Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, C
 Standard library only (python 3.12+: f-string tokens)."""
 import argparse
 import io
+import json
 import os
 import re
 import subprocess
@@ -205,22 +206,41 @@ def lit_transform(src, path, corpus=None):
     return "".join(out)
 
 
+ROOT_FOR_GOLDEN = [None]
 GOLDEN_FILES = ("tests/launch_plan_golden.json", "tests/launch_plan_golden_synth.json")
 GOLDEN_STR = re.compile(r'"(stdout|stderr)": "((?:[^"\\]|\\.)*)"')
 
 
-def golden_transform(text):
+USAGE_OLD = re.compile(r"usage: moe_cache\.py server .*?(?=moe_cache\.py server: error)", re.S)
+
+
+def server_usage(root):
+    """the usage block of `njae server` as argparse wraps it now (80 columns): the shorter command name changes the wrapping, so the goldens cannot be edited by text."""
+    env = dict(os.environ, COLUMNS="80")
+    r = subprocess.run([sys.executable, os.path.join(root, "bin", "moe_cache_entry.py"), "server", "--help"], capture_output=True, text=True, env=env, cwd=root)
+    out = r.stdout.split("\n\n", 1)[0]
+    return out + "\n" if out.startswith("usage: ") else None
+
+
+def golden_transform(text, root=None):
     """the recorded `--dry-run` output of the launcher: a line that starts with the old prefix is a launcher message and changes as the code's message literals do; env / argv lines stay."""
     def fix(m):
         lines = m.group(2).split("\\n")
         lines = [rewrite_text(l, code=True) if l.startswith("moe-cache:") else l for l in lines]
         return '"%s": "%s"' % (m.group(1), "\\n".join(lines))
-    return GOLDEN_STR.sub(fix, text)
+    text = GOLDEN_STR.sub(fix, text)
+    if root and USAGE_OLD.search(text):
+        new = server_usage(root)
+        if new:
+            esc = json.dumps(new)[1:-1]
+            text = USAGE_OLD.sub(lambda m: esc, text)
+            text = text.replace("moe_cache.py server: error", "njae server: error")
+    return text
 
 
 def transform(path, text, corpus=None):
     if path in GOLDEN_FILES:
-        return golden_transform(text)
+        return golden_transform(text, ROOT_FOR_GOLDEN[0])
     if path.endswith(DOC_EXT):
         return rewrite_text(text)
     if path.endswith(PY_EXT):
@@ -245,6 +265,7 @@ def read_text(root, p):
 def run(root, write):
     """phase 1: every file that is not a test; its new text joins the corpus of source text. phase 2: the tests, which keep a literal that quotes source text the tool left alone."""
     changed, newtext = {}, {}
+    ROOT_FOR_GOLDEN[0] = root
     files = tracked(root)
     eligible = lambda p: p.endswith(DOC_EXT + PY_EXT + LIT_EXT) or p in GOLDEN_FILES
     corpus = None
