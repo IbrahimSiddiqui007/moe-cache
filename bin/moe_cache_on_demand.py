@@ -135,15 +135,26 @@ def masked_args(args):
     return out
 
 
+def minutes_arg(s):
+    """argparse type for --idle and --idle-release: minutes >= 0; inf means never stop (as in every earlier version). What the saved-file validator keeps, so the command never saves a value that is dropped on the next load."""
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of minutes: {s!r}")
+    if v != v or v < 0:
+        raise argparse.ArgumentTypeError(f"minutes are 0 or more (inf = never): {s!r}")
+    return v
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
                                         "--agent is always on. The choice is kept in " + CHOICE_FILE,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="model to serve (remembered; leave out to use the remembered one)")
-    ap.add_argument("--port", type=int, help="the agents' port (default 8080; remembered)")
-    ap.add_argument("--idle", type=float, help="stop the model after this many minutes without a request (default 15; remembered)")
-    ap.add_argument("--idle-release", type=float, help="before that, give the expert cache's RAM back after this many minutes without a request "
+    ap.add_argument("--port", type=mc.port_arg, help="the agents' port (default 8080; remembered)")
+    ap.add_argument("--idle", type=minutes_arg, help="stop the model after this many minutes without a request (default 15; remembered)")
+    ap.add_argument("--idle-release", type=minutes_arg, help="before that, give the expert cache's RAM back after this many minutes without a request "
                                                       "(the server keeps running, the next request needs no restart; default 5, 0 = off; remembered)")
     ap.add_argument("--concurrent", action="store_true", help="PROTOTYPE: keep all added models running at once, each with a fixed share of the memory cap, "
                                                             "the VRAM and its own CPU cores (default off: one at a time; not speed-tested; remembered)")

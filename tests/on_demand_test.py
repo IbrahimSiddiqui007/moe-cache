@@ -579,7 +579,11 @@ _RISK = " (an API key in what was dropped is not used; the file is rewritten now
 _W = "'args' is not a list of words"
 _shapes = [
     # (name, file, the exact phrase(s) after the prefix, what the cleaned default choice must hold or None)
-    ("a number among the args is read as text", dict(_base, args=["--ram", 8, "--ctx", "65536"]), "word 2 of 'args' is a number: read as text", {"args": ["--ram", "8", "--ctx", "65536"]}),
+    ("a number among the args is read as text", dict(_base, args=["--ram", 8, "--ctx", "65536"]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ram", "8", "--ctx", "65536"]}),
+    ("a whole-number float among the args is read as '65536', not '65536.0' (H9)", dict(_base, args=["--ctx", 65536.0]), "=holds numbers among its options, read as text and written as text when the file is next saved: word 2 of 'args'", {"args": ["--ctx", "65536"]}),
+    ("a dropped word right after --api-key drops that --api-key too (H6)", dict(_base, args=["--ram", "8", "--api-key", ["K-zz"]]),
+     "word 4 of 'args' is not text: dropped; the --api-key before it has no value: dropped" + _RISK, {"args": ["--ram", "8"]}),
+    ("a huge int as idle (H1)", dict(_base, idle=int("1" + "0" * 400)), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
     ("a bool and a list among the args are dropped alone", dict(_base, args=["--ram", True, "8", ["x"]]), "word 2 of 'args' is not text: dropped; word 4 of 'args' is not text: dropped", {"args": ["--ram", "8"]}),
     ("args as a string", dict(_base, args="--ram 8"), _W, {"args": None}),
     ("args as a string holding a key", dict(_base, args="--api-key K-zz --ram 8"), _W + _RISK, {"args": None}),
@@ -592,7 +596,6 @@ _shapes = [
     ("port NaN", dict(_base, port=float("nan")), "'port' is not a port number (1-65535)", {"port": None}),
     ("idle negative", dict(_base, idle=-1), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
     ("idle NaN", dict(_base, idle=float("nan")), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
-    ("idle_release infinite", dict(_base, idle_release=float("inf")), "'idle_release' is not a number of minutes (0 or more)", {"idle_release": None}),
     ("idle as a bool", dict(_base, idle=True), "'idle' is not a number of minutes (0 or more)", {"idle": None}),
     ("seen as a list", dict(_base, seen=[1]), "'seen' is not an object of objects", {"seen": None}),
     ("seen with a list value", dict(_base, seen={"/v1/models": [1]}), "'seen' is not an object of objects", {"seen": None}),
@@ -607,7 +610,7 @@ _shapes = [
     ("a junk entry holding a key is dropped, the file rewritten", dict(_base, extra=[{"args": ["--api-key", "K-zz"]}]), "entry 1 of 'extra' is not an added model" + _RISK, {"extra": []}),
     ("an entry with args as a number", dict(_base, extra=[{"model": _O, "args": 5}]), "entry 1 of 'extra': " + _W, {}),
     ("an entry with args as a string", dict(_base, extra=[{"model": _O, "args": "--ram 9"}]), "entry 1 of 'extra': " + _W, {}),
-    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "entry 1 of 'extra': word 2 of 'args' is a number: read as text", {}),
+    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "=holds numbers among its options, read as text and written as text when the file is next saved: entry 1 of 'extra': word 2 of 'args'", {}),
     ("args and port both bad", dict(_base, args=5, port=[]), _W + "; 'port' is not a port number (1-65535)", {"args": None, "port": None}),
 ]
 for _name, _file, _want, _holds in _shapes:
@@ -623,15 +626,34 @@ for _name, _file, _want, _holds in _shapes:
             od.status(_c)
             _p = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])
             od.load_choice()                                  # a second load: no second line
-            _n_lines = _buf.getvalue().count(_P)
+            _n_lines = _buf.getvalue().count(od.CHOICE_FILE + " holds ")
             od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command
     except BaseException as e:
         _err = repr(e)
     check(f"E1-E3/E7: {_name}: nothing raises, the listener's pool builds, the recovery command works", not _err and _c is not None and len(_p.bs) == 1 + len(_c.get("extra") or []), _err or _buf.getvalue())
-    check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _P + _want) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
+    _full = _want[1:] if _want.startswith("=") else _P + _want
+    check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _full) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
     check(f"G5/G6: {_name}: the valid options are kept, the bad one is out", _c is not None and all(_c.get(k) == v for k, v in _holds.items()), (_c, _holds))
     if "K-zz" in str(_file):
         check(f"E5/G2/G7: {_name}: the key is not in the file straight after the load, and not used", _raw_after_load is not None and "K-zz" not in _raw_after_load and od.custom_key() != "K-zz", _raw_after_load)
+# critic b848307f H2: the command saves only what the validator keeps (idle inf = never stop stays valid); H8: connect and the launcher read the port by the same rule
+for _args in (["--port", "70000"], ["--port", "-5"], ["--idle", "-1"], ["--idle", "nan"], ["--idle-release", "-2"], ["--idle", "soon"]):
+    _refused = False
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            od.on_demand([_M, "--ram", "8", "--status"] + _args)
+    except SystemExit:
+        _refused = True
+    check(f"H2: the command refuses {' '.join(_args)} (the validator would drop it)", _refused)
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.on_demand([_M, "--ram", "8", "--status", "--idle", "inf", "--idle-release", "inf", "--port", "8123"])
+    _c = od.load_choice()
+check("H2: --idle inf (never stop) is saved and kept on the next load, with no line", _c["idle"] == float("inf") and _c["idle_release"] == float("inf") and _c["port"] == 8123 and od.CHOICE_FILE + " holds " not in _buf.getvalue(), (_c, _buf.getvalue()))
+for _port, _want_url in ((8123, "http://127.0.0.1:8123"), (70000, "http://127.0.0.1:8080"), (8123.5, "http://127.0.0.1:8080"), (float("inf"), "http://127.0.0.1:8080"), ("x", "http://127.0.0.1:8080")):
+    open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, port=_port)))
+    check(f"H8: default_agent_url reads port {_port!r} by the validator's rule", mc.default_agent_url() == _want_url, mc.default_agent_url())
 # G3: the rewrite fails: the line says so (no false "rewritten now"), the key stays in the file, nothing raises
 od._LOGGED_ONCE.clear()
 open(od.CHOICE_FILE, "w").write(json.dumps(dict(_base, args="--api-key K-zz --ram 8")))
@@ -662,6 +684,7 @@ for _name, _text in (("invalid JSON", "{not json"), ("nested too deep", "[" * 20
 for _name, _text, _want in (("a top level without a model", json.dumps({"args": []}), "does not hold a choice (no model file name): ignored"),
                             ("a top level with a number as model", json.dumps({"model": 5}), "does not hold a choice (no model file name): ignored"),
                             ("a top level without a model holding a key", json.dumps({"args": ["--api-key", "K-zz"], "port": 9}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
+                            ("a top level without a model with a key in another field (H5)", json.dumps({"port": "x --api-key K-zz", "args": []}), "does not hold a choice (no model file name): ignored; a possible API key in it is not used and was removed from the file"),
                             ("a list at the top", "[1]", "does not hold a choice (not a JSON object): ignored")):
     od._LOGGED_ONCE.clear()
     open(od.CHOICE_FILE, "w").write(_text)

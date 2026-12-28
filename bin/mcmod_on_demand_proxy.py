@@ -52,18 +52,25 @@ def _is_port(v):
 
 
 def _is_minutes(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    """Minutes: a number >= 0; infinity means never stop (as in every earlier version). NaN, negatives, bools and an int too big for a float (it would overflow `idle / 60`) are not."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        f = float(v)
+    except OverflowError:
+        return False
+    return f == f and f >= 0
 
 
 def _mentions_key(v):
-    return "--api" in str(v)
+    return "--api" in str(v) or "API_KEY" in str(v)
 
 
-def _clean_fields(e, where, problems, risk):
+def _clean_fields(e, where, problems, risk, converted):
     """A copy of the choice entry e with each field of the wrong type dropped (the entry needs a string "model": checked by the caller). args = a list of words: a number word is read
-    as its text, any other word that is not text is dropped alone (a value that is no list is dropped whole); env = an object of text; seen = an object of objects; port = a whole
-    number 1-65535; idle and idle_release = finite numbers of minutes >= 0; concurrent and peers = true or false. null means unset. Each change adds a phrase to problems;
-    when what was dropped mentions an API key, risk gets a mark."""
+    as its text (a whole number without ".0"), any other word that is not text is dropped alone (and an --api-key left without its value with it), a value that is no list is dropped
+    whole; env = an object of text; seen = an object of objects; port = a whole number 1-65535; idle and idle_release = minutes (>= 0, infinity = never stop); concurrent and peers =
+    true or false. null means unset. Each drop adds a phrase to problems, each number read as text one to converted; when what was dropped mentions an API key, risk gets a mark."""
     out = dict(e)
     for k in [k for k in ("args", "env", "seen", "port", "idle", "idle_release", "concurrent", "peers") if k in out]:
         v = out[k]
@@ -79,12 +86,16 @@ def _clean_fields(e, where, problems, risk):
             for i, w in enumerate(v, 1):
                 if isinstance(w, str):
                     words.append(w)
-                elif isinstance(w, (int, float)) and not isinstance(w, bool):
-                    problems.append(f"{where}word {i} of 'args' is a number: read as text")
-                    words.append(str(w))
+                elif isinstance(w, (int, float)) and not isinstance(w, bool) and (isinstance(w, int) or math.isfinite(w)):
+                    converted.append(f"{where}word {i} of 'args'")
+                    words.append(str(int(w)) if isinstance(w, float) and w.is_integer() and abs(w) < 1e15 else str(w))
                 else:
                     problems.append(f"{where}word {i} of 'args' is not text: dropped")
                     risk.append(_mentions_key(w))
+                    if words and words[-1] == "--api-key":
+                        words.pop()
+                        problems.append(f"{where}the --api-key before it has no value: dropped")
+                        risk.append(True)
             out[k] = words
         else:
             ok, what = {"env": (lambda v: isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items()), "an object of text"),
@@ -102,21 +113,22 @@ def _clean_fields(e, where, problems, risk):
 def clean_choice(c):
     """The single validator of the saved choice file: what the listener and every command may use, or None. The file is hand-editable, so every field is checked (see
     _clean_fields): the choice and each added model need a non-empty string "model", extra is a list. Anything else is dropped (the entry, the field or the word), with ONE line
-    saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start ...). When what was dropped mentions an API
-    key, the key is never used, and the cleaned file is written at once (the line says whether that worked)."""
+    saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start ...). A number among the options is read
+    as text (the line says so). When what was dropped mentions an API key, the key is never used, and the cleaned file is written at once (the line says whether that worked)."""
     if not isinstance(c, dict) or not isinstance(c.get("model"), str) or not c.get("model"):
         why = "not a JSON object" if not isinstance(c, dict) else "no model file name"
         line = f"{CHOICE_FILE} does not hold a choice ({why}): ignored"
         if _mentions_key(c):
+            kept = {k: v for k, v in c.items() if k not in ("args", "extra") and not _mentions_key(v)} if isinstance(c, dict) else {}
             try:
-                save_choice({k: v for k, v in c.items() if k not in ("args", "extra")} if isinstance(c, dict) else {})
+                save_choice(kept)
                 line += "; a possible API key in it is not used and was removed from the file"
-            except OSError:
+            except (OSError, RecursionError, ValueError):
                 line += "; a possible API key in it is not used, but the file could not be rewritten: the key stays in it"
         log_once(line)
         return None
-    problems, risk = [], []
-    out = _clean_fields(c, "", problems, risk)
+    problems, risk, converted = [], [], []
+    out = _clean_fields(c, "", problems, risk, converted)
     if "extra" in out:
         raw = out["extra"]
         if raw is not None and not isinstance(raw, list):
@@ -129,15 +141,19 @@ def clean_choice(c):
                 problems.append(f"entry {n} of 'extra' is not an added model")
                 risk.append(_mentions_key(e))
                 continue
-            good.append(_clean_fields(e, f"entry {n} of 'extra': ", problems, risk))
+            good.append(_clean_fields(e, f"entry {n} of 'extra': ", problems, risk, converted))
         out["extra"] = good
-    if problems:
-        line = f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
+    if problems or converted:
+        line = ""
+        if problems:
+            line = f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
+        if converted:
+            line += ("; and " if line else f"{CHOICE_FILE} holds ") + "numbers among its options, read as text and written as text when the file is next saved: " + "; ".join(converted)
         if any(risk):
             try:
                 save_choice(out)
                 line += " (an API key in what was dropped is not used; the file is rewritten now)"
-            except OSError:
+            except (OSError, RecursionError, ValueError):
                 line += " (an API key in what was dropped is not used, but the file could not be rewritten: the key stays in it)"
         log_once(line)
     return out
@@ -173,7 +189,7 @@ def migrate_choice(c):
             log(f"moved the API key saved in {CHOICE_FILE} to {CUSTOM_KEY_FILE}")
         if dead:
             log(f"removed the API key of an added model from {CHOICE_FILE} (the default model's key is used for every model)")
-    except OSError as e:
+    except (OSError, RecursionError, ValueError) as e:
         log_once(f"could not rewrite {CHOICE_FILE} or {CUSTOM_KEY_FILE} to take an API key out of the saved options ({e.__class__.__name__}); it stays there and the move is tried again at the next load")
     return c
 
@@ -445,7 +461,7 @@ class Backend:
                         e["seen"] = seen
                         save_choice(c)
                         break
-            except OSError:
+            except (OSError, RecursionError, ValueError):
                 pass
 
     def _life(self, port, got, ready):
