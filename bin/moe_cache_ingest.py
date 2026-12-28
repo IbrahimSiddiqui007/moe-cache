@@ -453,6 +453,19 @@ def memo_trusted(st, m, windows=None):
     return not ((os.name == "nt" if windows is None else windows) and st.st_size < WIN_MEMO_MIN)
 
 
+# LAUNCHER-1858: a file changed within RACY_NS of the time it is hashed is not remembered ("racily clean", as git does). Its size, times, inode and
+# change time can all stay the same through an in-place rewrite inside one timestamp tick (Linux: a few ms; FAT / exFAT: 2 s mtime, no real change
+# time), so its remembered hash could be trusted for different content. Such a file is hashed again next time, then remembered. The clock is the
+# local one: on a network share (NFS, SMB) whose server clock runs more than RACY_NS behind, the old flaw comes back (not handled).
+RACY_NS = 3 * 10**9
+now_ns_fn = time.time_ns      # the clock racy() is measured against (tests move it)
+
+
+def racy(st, now_ns):
+    """True when the file's last change (mtime or change time) is within RACY_NS of now_ns, or in the future."""
+    return now_ns - max(st.st_mtime_ns, st.st_ctime_ns) < RACY_NS
+
+
 def hash_inputs(folder, cache_models, memo_only=False, windows=None):
     """({file: sha256}, key): the SHA-256 of every input file and the key = SHA-256 of their (name, sha) list. A hash is remembered (see memo_trusted) so a second
     run does not read 100 GB again; a changed file is hashed again. memo_only: never read a big file; None when one would have to be hashed. On Windows the small
@@ -465,7 +478,13 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
         memo = {}
     names = input_files(folder)
     todo = [n for n in names if not memo_trusted(os.stat(os.path.join(folder, n)), memo.get(os.path.abspath(os.path.join(folder, n))), win)]
-    if memo_only and any(not (win and os.path.getsize(os.path.join(folder, n)) < WIN_MEMO_MIN) for n in todo):
+    # memo_only: a small file that is not trusted is hashed anyway (cheap): on Windows always, and since LAUNCHER-1858 on every system, because a small file
+    # changed just before an ingest is not remembered (racy) and must not make check / doctor say 'not ingested yet'. Off Windows only a file the memo
+    # has seen before (its path is listed): a new folder is still never hashed by check / doctor
+    # a racy-listed file (no stat: entry[0] is None) was hashed in under RACY_NS last time, so hashing it again here is cheap whatever its size (critic 039e397b)
+    racy_listed = lambda n: (memo.get(os.path.abspath(os.path.join(folder, n))) or [0])[0] is None
+    small_ok = lambda n: racy_listed(n) or (os.path.getsize(os.path.join(folder, n)) < WIN_MEMO_MIN and (win or os.path.abspath(os.path.join(folder, n)) in memo))
+    if memo_only and any(not small_ok(n) for n in todo):
         return None
     if todo and not memo_only:
         tot = sum(os.path.getsize(os.path.join(folder, n)) for n in todo)
@@ -479,7 +498,12 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
             out[n] = memo[os.path.abspath(p)][4]
             continue
         out[n] = sha256_file(p)
-        memo[os.path.abspath(p)] = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns, out[n]]
+        # LAUNCHER-1858: racy is judged after the hash (critic c776d763 F1): stat again; unchanged and settled for RACY_NS by the end of the hash = trusted.
+        # A big file takes seconds to hash, so a just-converted big file is normally settled by then; a small one hashed at once stays racy (small_ok below).
+        st_after = os.stat(p)
+        same = [st_after.st_size, st_after.st_mtime_ns, st_after.st_ino, st_after.st_ctime_ns] == [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
+        # a racy file is listed with no stat (never trusted: memo_trusted compares the stat), so a memo-only lookup knows it was seen and hashes it again if small
+        memo[os.path.abspath(p)] = ([None] * 4 if not same or racy(st, now_ns_fn()) else [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]) + [out[n]]
     if todo and not memo_only:
         try:
             os.makedirs(cache_models, exist_ok=True)

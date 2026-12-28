@@ -428,7 +428,7 @@
     "setting": "deep_ckpt",
     "value": 0,
     "source": "probe",
-    "why": "not applied: your own checkpoint flags, a llama-server without --checkpoint-min-step, or fewer than 12 fit in the RAM left",
+    "why": "not applied: this llama-server has no --checkpoint-min-step",
     "class": "placement"
    },
    {

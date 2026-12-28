@@ -118,6 +118,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         open(mark + ".req", "a").write("1\\n")
+        if os.environ.get("FAKE_BLOCKLINE") == ub: print("moe-cache: long-prompt block for 112 tokens: uploading whole expert tensors (shown once)", file=sys.stderr, flush=True)
         body = json.dumps(answer()).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 srv = HTTPServer(("127.0.0.1", port), H); srv.timeout = 0.2
@@ -175,6 +176,17 @@ rc, out, mark = go("garbage_4096", name="guser", ub_user=True)
 check(rc == 3 and lines(mark + ".ub") == ["4096"] and "start check FAILED" in out and "--no-start-check" in out,
       f"your own -ub 4096 that gives garbage: no silent change, refused at once (rc {rc})")
 
+# ENGINE-1616 (issue 4): a failed start says which long-prompt block path it took; the refusal quotes the last start's block lines
+os.environ["FAKE_BLOCKLINE"] = "4096"
+rc, out, mark = go("garbage_always", name="gall_blk")
+check(rc == 3 and "the plugin's long-prompt block lines in that start: long-prompt block for 112 tokens: uploading whole expert tensors" in out,
+      f"block lines: the failed -ub 4096 start's block line is said before the restart (rc {rc})")
+check("printed no long-prompt block line in that start" in out.split("start check FAILED")[-1], "block lines: the refusal after the -ub 2048 start (no block line there) says the plugin printed none")
+del os.environ["FAKE_BLOCKLINE"]
+check(mc.block_path_note(["moe-cache: a", "moe-cache: b"]) == "moe-cache: the plugin's long-prompt block lines in that start: a | b", "block_path_note: lines joined, prefix dropped")
+check("printed no long-prompt block line" in mc.block_path_note(None) and "printed no long-prompt block line" in mc.block_path_note([]), "block_path_note: none")
+check("plugin printed no long-prompt block line in that start" in mc.probe_refusal({}, "an empty answer", retried=False) and "Try: --exact" in mc.probe_refusal({}, "x", retried=False),
+      "probe_refusal: without block lines it still names the fix to try")
 
 # the two shapes of issue 4, review H1: pure repetition ("windows" x 8) and the 6-token "log log log log.:"
 rc, out, mark = go("windows_4096", name="windows"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "repeated" in out, f"issue 4 shape 1 (one word repeated): restart at 2048 passes (rc {rc})")

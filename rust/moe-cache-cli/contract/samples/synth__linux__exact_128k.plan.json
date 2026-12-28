@@ -72,6 +72,10 @@
    "0"
   ],
   [
+   "GGML_K_AVX512",
+   "0"
+  ],
+  [
    "MOE_CACHE_PREFETCH_EXPERTS",
    "0"
   ],
@@ -84,7 +88,7 @@
    "localhost"
   ]
  ],
- "command_line": "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0",
+ "command_line": "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 GGML_K_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0",
  "reasons": [
   "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
   "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
@@ -211,7 +215,7 @@
   "moe-cache: auto-tune: off (--exact)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
-  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0"
+  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 GGML_K_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0"
  ],
  "autotune": {
   "state": "off",

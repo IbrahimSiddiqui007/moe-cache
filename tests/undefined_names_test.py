@@ -8,11 +8,10 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bad = []
 for rel in ("bin/moe_cache.py", "bin/moe_cache_connect.py", "bin/moe_cache_subcmds.py", "bin/moe_cache_draft.py", "bin/moe_cache_probe_util.py", "bin/moe_cache_ui.py", "bin/moe_cache_on_demand.py", "bin/moe_cache_launch.py"):
     path = os.path.join(HERE, rel)
-    src = open(path, encoding="utf-8").read()
-    if rel == "bin/moe_cache.py":      # CLEANUP-1697: its include files bin/mcinc_*.py run in its globals: check the spliced whole as one namespace
-        sys.path.insert(0, os.path.join(HERE, "tests"))
-        import launcher_src
-        src = launcher_src.splice(src)
+    # CLEANUP-1697, CLEANUP-1709: moe_cache.py and a split module run their include files in their globals: check the spliced whole as one namespace
+    sys.path.insert(0, os.path.join(HERE, "tests"))
+    import launcher_src
+    src = launcher_src.read_bin(os.path.basename(rel))
     top = symtable.symtable(src, path, "exec")
     module_names = set(top.get_identifiers()) | set(dir(builtins)) | {"__file__", "__name__", "__doc__"}
     def walk(t):
@@ -29,7 +28,7 @@ import ast  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as _mc  # noqa: E402
 for rel in ("bin/moe_cache_subcmds.py", "bin/moe_cache_connect.py", "bin/moe_cache_draft.py"):
-    tree = ast.parse(open(os.path.join(HERE, rel), encoding="utf-8").read())
+    tree = ast.parse(launcher_src.read_bin(os.path.basename(rel)))
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "_mc" and isinstance(n.ctx, ast.Load) and not hasattr(_mc, n.attr):
             bad.append(f"{rel}:{n.lineno}: _mc.{n.attr} does not exist in moe_cache")

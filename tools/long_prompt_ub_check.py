@@ -5,6 +5,7 @@ answers pass the garbage and loop checks (empty, one word repeated, 2 words loop
 -ub and not at another it fails; a readable but different text is only a note, and so is "no -ub continued the count". A model, a build or a kernel that gives garbage, a loop or the wrong meaning only at -ub 4096 fails here, on CPU, in CI.
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list, kept outside this repository, does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
+   python3 tools/long_prompt_ub_check.py --llama-server ... --model your.gguf --gpu --bisect-block [--env KEY=VALUE ...]   (ENGINE-1616 / issue 4: the plugin's block or llama.cpp at the top -ub?)
 Exit 0 = pass, 1 = garbage, no count with --require-count, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
 import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,7 +59,7 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
     port = free_port()
     place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
     cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
-    log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False)
+    log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False, encoding="utf-8", errors="replace")   # Windows: not the locale code page
     # TEST-1643: a process started from a background job (nohup, `cmd &`, a CI step) has SIGINT ignored and passes that on; the server then never reacted to the SIGINT below and every start
     # cost the whole 60 s wait (34 starts = about 30 min in tests/long_prompt_ub_check_test.py). The server gets the default SIGINT back.
     kw = {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)} if hasattr(os, "fork") else {}
@@ -92,10 +93,15 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         res["blocks"] = res["block_counts"][-1] if res["block_counts"] else 0
         res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l and "uploading only" not in l][:8]
         res["block_problems"] = block_problems(txt, res["long"]["prompt_tokens"], ub)
+        # --bisect-block: did the plugin's long-prompt GPU block run at all (an upload line, packed or whole, or a VRAM line with blocks)?
+        res["block_ran"] = any("long-prompt block for" in l and "uploading" in l for l in txt.splitlines()) or any(c > 0 for c in res["block_counts"])
         res["log"] = log.name
         return res
     finally:
-        p.send_signal(signal.SIGINT)          # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
+        if os.name == "nt":
+            p.terminate()                     # Windows: Popen.send_signal takes no SIGINT (ValueError); the tool ships in the Windows kit for issue 4
+        else:
+            p.send_signal(signal.SIGINT)      # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
         try:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
@@ -108,6 +114,79 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         for l in log.read().splitlines():
             if "fell back to the CPU" in l or "computed on the GPU" in l or FALLBACK_NOTE in l or "ran on the CPU instead" in l:
                 print("    plugin exit summary: " + l)
+
+
+# ENGINE-1616 (issue 4): --bisect-block runs three arms on the user's own machine and model and reads them against this table, written before any run.
+# a = the top -ub with the plugin's long-prompt GPU block on, b = the same -ub with the block off (MOE_CACHE_GPU_MIN_TOKENS=0), c = the lowest -ub with the block on.
+# Arm b keeps the plugin loaded (only its long-prompt GPU block is off), so no reading here can blame llama.cpp alone; and every arm puts all experts on the
+# CPU with the context and flags given here, so "not reproduced" is about these arms only (critic 8a64b7ae F3, F4).
+BISECT_TABLE = {
+    (True, False): ("the plugin's long-prompt GPU block at -ub {A} gives garbage on this machine: the same -ub with the block off and -ub {C} with the block are fine", 1),
+    (True, True): ("-ub {A} gives garbage with the plugin's long-prompt GPU block off too: not the block (llama.cpp at -ub {A}, or the plugin's other paths)", 1),
+    (False, False): ("not reproduced with these arms (all experts on the CPU, the context and flags given here); a launcher plan that differs (experts on the GPU, "
+                     "another context) is not covered: add its flags after --", 0),
+    (False, True): ("only the block-off arm failed: unexpected; please attach the three logs", 1),
+}
+BISECT_C_GARBAGE = {     # arm c (the lower -ub) gave garbage; keyed on arm a (critic N2)
+    True: ("-ub {C} gives garbage too: not a -ub effect; run once with MOE_CACHE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
+    False: ("-ub {C} gives garbage and -ub {A} does not: not the -ub {A} effect of issue 4; please attach the three logs", 1),
+}
+NO_BLOCK = ("arm a shows no sign that the plugin's long-prompt GPU block ran (no block line from the plugin in its log): the plugin is not loaded, or its "
+            "block did not run. On Windows the kit's ggml-moe-cache-apiN.dll must match its llama.cpp (the kit's own llama.cpp needs -api4.dll): no reading", 2)
+
+
+def run_garbage(r):
+    """An arm's result: True = garbage (its start check failed, its long answer failed the judge, or it loops), False = clean, None = it did not run."""
+    if "error" in r:
+        return None
+    return (not r["start_check"][0]) or (not r["long"]["judge"][0]) or bool(r["long"].get("loop"))
+
+
+def bisect_reading(results, a_ub, c_ub):
+    """results: {"a": run, "b": run, "c": run} (BISECT_TABLE). Returns (reading text, exit code): 0 not reproduced, 1 garbage found, 2 an arm did not run."""
+    g = {k: run_garbage(results[k]) for k in ("a", "b", "c")}
+    for k in ("a", "b", "c"):
+        if g[k] is None:
+            return f"arm {k} did not run ({results[k]['error']}): no reading", 2
+    if not results["a"].get("block_ran"):
+        return NO_BLOCK[0], NO_BLOCK[1]          # critic 8a64b7ae F2: three plain llama.cpp starts would read as a confident answer
+    text, rc = BISECT_C_GARBAGE[g["a"]] if g["c"] else BISECT_TABLE[(g["a"], g["b"])]
+    return text.format(A=a_ub, C=c_ub), rc
+
+
+def bisect_block(a, envx, run=None):
+    """--bisect-block: arms a, b, c (BISECT_TABLE), each a fresh server start through run_one; prints each arm and the reading. Returns the exit code.
+    Each arm gets its own env dict: os.environ is never changed."""
+    run = run or run_one
+    ubs = sorted({int(u) for u in a.ubs.split(",")})
+    if not a.gpu:
+        print("long_prompt_ub_check: --bisect-block needs --gpu (the plugin's long-prompt block runs only on a GPU)", file=sys.stderr)
+        return 2
+    if len(ubs) < 2:
+        print("long_prompt_ub_check: --bisect-block needs two different -ub values in --ubs (for example 2048,4096)", file=sys.stderr)
+        return 2
+    top, low = ubs[-1], ubs[0]
+    arms = [("a", top, dict(envx), "block on"), ("b", top, dict(envx, MOE_CACHE_GPU_MIN_TOKENS="0"), "block off"), ("c", low, dict(envx), "block on")]
+    results = {}
+    for name, ub, env, label in arms:
+        try:
+            r = run(a.llama_server, a.model, ub, a.ctx, a.extra, a.load_timeout, a.gpu, env, a.long_tokens, a.post_timeout)
+        except Exception as e:             # critic 8a64b7ae F1: a crash or a timeout in one arm is "no reading" (exit 2), never "garbage found" (exit 1)
+            r = {"ub": ub, "error": f"{type(e).__name__}: {e}"}
+        results[name] = r
+        g = run_garbage(r)
+        if g is None:
+            print(f"arm {name} (-ub {ub}, {label}): did not run: {r['error']}")
+        else:
+            sc = "ok" if r["start_check"][0] else "FAILED: " + str(r["start_check"][1])
+            print(f"arm {name} (-ub {ub}, {label}): {'GARBAGE' if g else 'clean'} (start check {sc}; long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long'].get('text')!r})")
+        for l in r.get("block_lines", []):
+            print("    " + l)
+    reading, rc = bisect_reading(results, top, low)
+    print("reading: " + reading)
+    if a.json:
+        json.dump({"mode": "bisect-block", "arms": results, "reading": reading, "exit": rc}, open(a.json, "w", encoding="utf-8"), indent=1)
+    return rc
 
 
 def main():
@@ -124,12 +203,15 @@ def main():
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
     ap.add_argument("--require-count", action="store_true", help="fail when no -ub value continued the count with 41 (for CI: a model that knows the count; without it that case is only a note)")
     ap.add_argument("--require-block", action="store_true", help="fail unless the plugin's long-prompt GPU block ran for the LONG prompt at every -ub (its own VRAM line shows >= ceil(tokens/ub) x the probe's blocks) and no 'instead of the GPU' line appears")
+    ap.add_argument("--bisect-block", action="store_true", help="GitHub issue 4: three arms (top -ub block on, top -ub block off, lowest -ub block on) and one reading: the plugin's block or llama.cpp at the top -ub; needs --gpu and two -ub values")
     ap.add_argument("extra", nargs="*", help="extra llama-server arguments after --")
     a = ap.parse_args()
     if not (os.path.isfile(a.llama_server) and os.path.isfile(a.model)):
         print("long_prompt_ub_check: llama-server or model missing", file=sys.stderr)
         return 2
     envx = dict(e.split("=", 1) for e in a.env)
+    if a.bisect_block:
+        return bisect_block(a, envx)
     runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout, a.gpu, envx, a.long_tokens, a.post_timeout) for u in a.ubs.split(",")]
     bad = []
     for r in runs:

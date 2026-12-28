@@ -121,6 +121,7 @@ def agent_stage(a, extra, model):
         if arg_after(extra, "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
             # models with recurrent layers keep a copy of that state per checkpoint in host RAM (about 60 MiB on Qwen3.6-35B), outside the cache's budget
             # idea S03 (MOE_CACHE_CKPT=N, default 8): how many recurrent checkpoints each conversation keeps; more cost host RAM, fewer cost reprocessing
+            # LAUNCHER-1848: a numeric MOE_CACHE_CKPT already reached extra in deep_ckpt_stage (every mode), so this branch only runs without it (or non-numeric)
             ck = os.environ.get("MOE_CACHE_CKPT", "8")
             extra += ["--ctx-checkpoints", ck if ck.isdigit() else "8"]
             if not os.environ.get("MOE_CACHE_CKPT", "").isdigit():
