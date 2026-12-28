@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-1067: the output head (output.weight, or a tied model's token_embd copy that llama.cpp loads as the output layer) in the dense planners, and the opt-in
---head-cpu / MOE_CACHE_HEAD_CPU=1 that keeps it in host RAM before any FFN layer when the plan does not fit the GPU.
+--head-cpu / NJAE_HEAD_CPU=1 that keeps it in host RAM before any FFN layer when the plan does not fit the GPU.
    python3 tests/head_cpu_test.py   (no model: sparse GGUF headers)"""
 import os, re, struct, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -124,12 +124,12 @@ with tempfile.TemporaryDirectory() as tmp:
         re_ = lp.run_case("linux", ["--vram", vram, "--ram", "24"], [], untied, tmp, call=lambda: os.environ.__setitem__("MOE_CACHE_HEAD_CPU", "1"))
     finally:
         os.environ.pop("MOE_CACHE_HEAD_CPU", None)
-    check("^output\\.weight$=CPU" in cmdline(re_), "MOE_CACHE_HEAD_CPU=1 turns it on like --head-cpu")
+    check("^output\\.weight$=CPU" in cmdline(re_), "NJAE_HEAD_CPU=1 turns it on like --head-cpu")
     try:
         r_off = lp.run_case("linux", ["--vram", f"{float(vram) - head_gib:.2f}", "--ram", "24"], [], untied, tmp, call=lambda: os.environ.__setitem__("MOE_CACHE_HEAD_CPU", "0"))
     finally:
         os.environ.pop("MOE_CACHE_HEAD_CPU", None)
-    check("output\\.weight$=CPU" not in cmdline(r_off), "MOE_CACHE_HEAD_CPU=0 turns the default off")
+    check("output\\.weight$=CPU" not in cmdline(r_off), "NJAE_HEAD_CPU=0 turns the default off")
     rn = run(untied, ["--head-cpu", "--no-head-cpu"])
     check("output\\.weight$=CPU" not in cmdline(rn) and "--no-head-cpu wins" in rn["stdout"] + rn.get("stderr", ""), "--no-head-cpu wins over --head-cpu, and the conflict line says so")
     rx = run(untied, ["--head-cpu", "--exact"])

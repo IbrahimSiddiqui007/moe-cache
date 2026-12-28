@@ -30,7 +30,7 @@ make_twin(Q)                                        # the header twin: model_lay
 CFG = rr.demand_config(Q, 65536, "f16", "f16", 2048)
 LAY = gp.model_layout(Q)["expert_bytes_per_layer"] / 1048576     # one expert layer as the plan sizes it (the record rounds it)
 CMD = ["llama-server", "-m", Q, "-c", "65536", "-ub", "2048", "--n-cpu-moe", "6", "--port", "8080"]
-NOT_JUDGED = "moe-cache: GPU demand: not judged for this start (llama.cpp's buffer lines were not seen)"
+NOT_JUDGED = "njae: GPU demand: not judged for this start (llama.cpp's buffer lines were not seen)"
 
 # our test PC's two 35B starts at 64k (the ledger row), as llama-server prints them at verbosity 4
 BUF6 = ["load_tensors: offloaded 41/41 layers to GPU",                  # 6 CPU expert layers: buffers 12679.1 MiB, held 12392.7 (286 under)
@@ -88,9 +88,9 @@ print("the off flags: with the learning off nothing new runs and nothing new pri
 d0 = os.path.join(TMP, "off")
 said, st = watch(d0, 12392.7, BUF6, learn="0")
 check(said == [] and dem(d0) == {} and "demand_mib" not in st and not os.path.exists(rr._store_file(d0)),
-      "MOE_CACHE_LEARN_ROOM=0: no line, no record, no stash")
+      "NJAE_LEARN_ROOM=0: no line, no record, no stash")
 said, st = watch(d0, 12392.7, BUF6, real_room_env="")
-check(said == [] and dem(d0) == {} and "demand_mib" not in st, "without MOE_CACHE_REAL_ROOM=1 (the default): the same nothing")
+check(said == [] and dem(d0) == {} and "demand_mib" not in st, "without NJAE_REAL_ROOM=1 (the default): the same nothing")
 
 print("an iGPU listed beside the card (our test PC: Vulkan0 = the iGPU, Vulkan1 = the card): only the planned device's buffers count")
 BUF7_IGPU = [l.replace("Vulkan0", "Vulkan1") for l in BUF7] + ["load_tensors:        Vulkan0 model buffer size =   600.00 MiB"]
@@ -100,7 +100,7 @@ check(not any("GPU spill at load" in x for x in said) and abs(st.get("demand_mib
       f"the card is Vulkan1, the iGPU holds 600 MiB on Vulkan0: the clean 7-layer start stays clean, its ask is the card's 12417.1 MiB ({said}, {st.get('demand_mib')})")
 dg2 = os.path.join(TMP, "igpu_unknown")
 said, st = watch(dg2, 12636.8, BUF7_IGPU, real_room=state())
-check(said == ["moe-cache: GPU demand: not judged for this start (llama.cpp's buffers sit on several GPUs and the planned one is not among them)"] and dem(dg2) == {},
+check(said == ["njae: GPU demand: not judged for this start (llama.cpp's buffers sit on several GPUs and the planned one is not among them)"] and dem(dg2) == {},
       f"buffers on two GPUs and the planned device not known: not judged, one line, nothing learned ({said})")
 dg3 = os.path.join(TMP, "igpu_one")
 said, st = watch(dg3, 12392.7, [l.replace("Vulkan0", "Vulkan1") for l in BUF6], real_room=state())
@@ -198,9 +198,9 @@ print("the paging start at load (6 CPU expert layers, nothing learned yet): one 
 d3 = os.path.join(TMP, "page")
 said, st = watch(d3, 12392.7, BUF6)
 ln = next((x for x in said if "spill at load" in x), "")
-check(len(said) == 1 and ln.startswith("moe-cache: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to 12679.1 MiB but llama-server holds 12392.7 MiB")
+check(len(said) == 1 and ln.startswith("njae: warning: GPU spill at load: llama.cpp's buffers on the GPU add up to 12679.1 MiB but llama-server holds 12392.7 MiB")
       and "(none learned yet), so about 286 MiB sit in shared system memory, which slows decode and prompts" in ln
-      and "the next start of this model, context and KV plans a smaller GPU room (rules of ours: 128 MiB; MOE_CACHE_LEARN_ROOM=0 turns the learning off)" in ln,
+      and "the next start of this model, context and KV plans a smaller GPU room (rules of ours: 128 MiB; NJAE_LEARN_ROOM=0 turns the learning off)" in ln,
       f"one line: the measured figures, the shortfall, the rule label and the off flag ({ln[:100]})")
 check(dem(d3).get("bad", {}).get("demand") == 12679 and dem(d3)["bad"]["spilled"] == 286 and dem(d3)["bad"]["room"] == 13998
       and dem(d3)["bad"]["layer"] == round(LAY) and dem(d3)["bad"].get("others_mib") == 1127 and dem(d3).get("config") == CFG and "overhead_mib" not in dem(d3),
@@ -264,7 +264,7 @@ vw.run(9, said.append, lambda: bool(rows.rows), lambda: True, pin0(), room_mib=1
 check(dem(d6).get("bad", {}).get("spilled") == 267 and dem(d6)["bad"]["demand"] == 12417 and dem(d6)["bad"]["room"] == 13998
       and dem(d6)["bad"].get("others_mib") == 1127 and dem(d6).get("config") == CFG and rr.demand_overhead(d6, DEV) == 219.7,
       f"the 267 MiB move became a bad record at the buffers' ask, the overhead kept ({dem(d6).get('bad')})")
-check(sum(1 for m in said if m.startswith("moe-cache: warning: GPU spill:")) == 1 and not any("demand" in m for m in said),
+check(sum(1 for m in said if m.startswith("njae: warning: GPU spill:")) == 1 and not any("demand" in m for m in said),
       "the watch's own warning is the only line: the record says nothing of its own")
 r6 = rr.demand_room(d6, DEV, 13993, 1127, CFG)
 check(r6 is not None and r6[0] == 13998 - round(LAY), f"this record too lowers the next start's room ({r6 and r6[0]} MiB)")
@@ -275,7 +275,7 @@ rows = Rows(SPILL_ROWS)
 said = []
 vw.run(9, said.append, lambda: bool(rows.rows), lambda: True, pin0(), room_mib=13998, sampler=rows, sleep=lambda s: None, clock=lambda: 0.0,
        others=lambda: 1127.0 + 1025.0, demand={"room": room_state(d7), "cache_dir": d7})
-check(dem(d7) == {} and sum(1 for m in said if m.startswith("moe-cache: warning: GPU spill:")) == 1,
+check(dem(d7) == {} and sum(1 for m in said if m.startswith("njae: warning: GPU spill:")) == 1,
       "others up by more than 1024 MiB: the warning stands, nothing is learned")
 d7b = os.path.join(TMP, "noothers")
 rows = Rows(SPILL_ROWS)
@@ -325,7 +325,7 @@ finally:
     os.environ.pop("MOE_CACHE_LEARN_ROOM", None)
     if sv_learn is not None:
         os.environ["MOE_CACHE_LEARN_ROOM"] = sv_learn
-check(dem(d9c) == {}, "MOE_CACHE_LEARN_ROOM=0: the spill is warned (the watch's own line) but no record is written")
+check(dem(d9c) == {}, "NJAE_LEARN_ROOM=0: the spill is warned (the watch's own line) but no record is written")
 
 
 # ---- the launcher's wiring: watches_start hands the watch the shared state and the store ----
@@ -357,7 +357,7 @@ finally:
     mc.REAL_ROOM.clear()
 check(dem(d10).get("bad", {}).get("spilled") == 267 and dem(d10)["bad"]["demand"] == 12417 and dem(d10).get("config") == CFG,
       f"the wired watch wrote the record into the launcher's cache dir ({dem(d10).get('bad')})")
-check(sum(1 for m in said2 if m.startswith("moe-cache: warning: GPU spill:")) == 1 and not any("demand" in m for m in said2),
+check(sum(1 for m in said2 if m.startswith("njae: warning: GPU spill:")) == 1 and not any("demand" in m for m in said2),
       "and said only its own warning")
 
 print("no device in the shared state (the learning off): the wired watch writes nothing")

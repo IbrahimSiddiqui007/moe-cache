@@ -8,7 +8,7 @@ shared library and a stub ggml library made from the plugin's own undefined ggml
   - only the typed stubs are called on these paths: every other ggml symbol is a counting `void * f(void)` stub (ABI-wrong if it were called), and
     the test asserts none of them is;
   - moe_cache_api_tag and ggml_backend_init() carry the backend API the plugin was built for;
-  - the LD_PRELOAD constructor registers the backend only when MOE_CACHE_PRELOAD is on and MOE_CACHE_DISABLE is not
+  - the LD_PRELOAD constructor registers the backend only when NJAE_PRELOAD is on and NJAE_DISABLE is not
     (the TRAPS-D booleans at run time: DISABLE=false / off no longer disables, PRELOAD=off does not register);
   - a ggml of another backend API (ggml 0.20, API 2) is refused with a line, not registered.
 Linux only (dlopen, nm); needs g++ and nm (CI has both). Model-free and GPU-free."""
@@ -124,9 +124,9 @@ def main():
         check(got.get("GENERIC") == "0", f"no untyped stub was called (only ggml_version, ggml_backend_register and the three layout accessors) [{got.get('GENERIC')}]")
         check(got.get("TAG", "").startswith("moe-cache-api="), f"moe_cache_api_tag is exported [{got.get('TAG')}]")
         check(got.get("INIT_API") == str(api), f"ggml_backend_init() carries backend API {api} [{got.get('INIT_API')}]")
-        check(got.get("REGISTERED") == "0", "no MOE_CACHE_PRELOAD: the constructor registers nothing")
+        check(got.get("REGISTERED") == "0", "no NJAE_PRELOAD: the constructor registers nothing")
         rc, got, err = run({"MOE_CACHE_PRELOAD": "1"})
-        check(rc == 0 and got.get("REGISTERED") == "1" and got.get("SAME_REG") == "1", f"MOE_CACHE_PRELOAD=1: registered once, the same reg ggml_backend_init returns [{got}]")
+        check(rc == 0 and got.get("REGISTERED") == "1" and got.get("SAME_REG") == "1", f"NJAE_PRELOAD=1: registered once, the same reg ggml_backend_init returns [{got}]")
         for v, want in (("1", "0"), ("on", "0"), ("false", "1"), ("off", "1"), ("0", "1"), ("", "1")):
             rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_DISABLE": v})
             check(rc == 0 and got.get("REGISTERED") == want, f"MOE_CACHE_DISABLE={v!r}: registered {want} (TRAPS-D: off / false / blank do not disable) [{got.get('REGISTERED')}]")
@@ -137,7 +137,7 @@ def main():
         check(rc == 0 and "ggml_backend_buffer_type.device" in err and "plugin not loaded" in err and got.get("GENERIC") == "0",
               f"a ggml whose buft accessor reads another slot: the layout check refuses it with a line [{err[-220:]}]")
         rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_DISABLE": "1"})
-        check(got.get("GENERIC") == "0", "no untyped stub was called with MOE_CACHE_DISABLE=1 either")
+        check(got.get("GENERIC") == "0", "no untyped stub was called with NJAE_DISABLE=1 either")
         rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "STUB_GGML_VERSION": "0.20.0"})
         check(rc == 0 and got.get("REGISTERED") == "0" and "not loaded" in err, f"ggml 0.20 (backend API 2): refused with a line, not registered [{err[-200:]}]")
     finally:

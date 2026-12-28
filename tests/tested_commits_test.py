@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-674: the launcher's list of tested llama.cpp commits (check / doctor) agrees with what CI tests (identity.yml, tested "yes") and with the plugin's
-   MOE_CACHE_TESTED_GGML (src/moe_cache_plugin.cpp). No llama-server needed.
+   NJAE_TESTED_GGML (src/moe_cache_plugin.cpp). No llama-server needed.
    python3 tests/tested_commits_test.py"""
 import os, re, sys
 

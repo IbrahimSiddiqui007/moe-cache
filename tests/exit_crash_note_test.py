@@ -57,7 +57,7 @@ if os.name != "nt":
         rc = server_rc(how)
         check(rc == -getattr(signal, how), f"the fake server dies with {how} after our SIGTERM (rc {rc})")
         out = said(rc, seen_from(VK_NV), "620.85.02")
-        check(out.count(DRV) == 1 and "answers were not affected" in out and "not in moe-cache or llama.cpp" in out and "620.85.02" in out and "exited after it was ready" not in out and "was stopped" not in out,
+        check(out.count(DRV) == 1 and "answers were not affected" in out and "not in njae or llama.cpp" in out and "620.85.02" in out and "exited after it was ready" not in out and "was stopped" not in out,
               f"{how}: driver 620.85.02, Vulkan, only an NVIDIA card: one plain line, no 'exited' line")
         for what, seen, drv in (("no stop asked", seen_from(VK_NV, user_stop=False), "620.85.02"),
                                 ("no NVIDIA driver", seen_from(VK_NV), None),
@@ -103,7 +103,7 @@ if os.name != "nt":
     FAKE_CHILD = os.path.join(tmp, "fake_child.py")
     open(FAKE_CHILD, "w").write(PRELUDE +
         "import os, signal, sys, time\n"
-        "prof = os.environ.get('MOE_CACHE_PROFILE')\n"
+        "prof = os.environ.get('NJAE_PROFILE')\n"
         "def die(s, f):\n"
         "    if prof and '--exit-save' in sys.argv:\n"
         "        open(prof, 'w').write('exit')\n"

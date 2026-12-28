@@ -54,16 +54,17 @@ def excluded(path):
 ENV_CODE_RE = re.compile(r"(?<![A-Za-z0-9_$:{%])" + ENV_RE.pattern.replace("(?<![A-Za-z0-9_])", "", 1))
 
 
-def rewrite_text(s, code=False):
+def rewrite_text(s, code=False, env=True):
     """the full rule set on prose (docs, message literals)."""
-    s = (ENV_CODE_RE if code else ENV_RE).sub("NJAE_", s)
+    if env:
+        s = (ENV_CODE_RE if code else ENV_RE).sub("NJAE_", s)
     s = CMD_RE.sub(r"njae-\1", s)
     s = PYCMD_RE.sub("njae ", s)
     s = re.sub(r"(?<=\\[nrt])moe-cache(?=:)", "njae", s)      # "\nmoe-cache: ..." in a C / Python string
     return WORD_RE.sub("njae", s)
 
 
-def rewrite_literal(body, raw=False):
+def rewrite_literal(body, raw=False, shell=False):
     """one string literal body -> new body. Bare words stay; messages change."""
     if KEEP_STR.search(body):
         return body
@@ -71,7 +72,8 @@ def rewrite_literal(body, raw=False):
         return PREFIX_RE.sub("(?:moe-cache|njae):", body) if "(?:moe-cache|njae):" not in body else body
     if not (re.search(r"\s", body) or "moe-cache:" in body):
         return body
-    return rewrite_text(body, code=True)
+    # a shell string that RUNS something (env -u X, a command substitution, export) names real variables: they stay
+    return rewrite_text(body, code=True, env=not (shell and re.search(r"[$][(]|\benv\b|\bexport\b|\bunset\b|[`]", body)))
 
 
 def keep_for_source(body, nb, corpus):
@@ -160,17 +162,18 @@ LIT_RE = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'")
 
 
 def lit_transform(src, path, corpus=None):
+    shell = path.endswith((".sh", ".ps1", ".bat"))
     sq = path.endswith((".sh", ".ps1", ".js", ".html"))      # single quotes are strings there (not in C/C++: character constants)
 
     def f(m):
         if m.group(1) is not None:
-            nb = rewrite_literal(m.group(1))
+            nb = rewrite_literal(m.group(1), shell=shell)
             if keep_for_source(m.group(1), nb, corpus):
                 nb = m.group(1)
             return '"' + nb + '"' if nb != m.group(1) else m.group(0)
         if not sq:
             return m.group(0)
-        nb = rewrite_literal(m.group(2))
+        nb = rewrite_literal(m.group(2), shell=shell)
         if keep_for_source(m.group(2), nb, corpus):
             nb = m.group(2)
         return "'" + nb + "'" if nb != m.group(2) else m.group(0)

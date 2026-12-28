@@ -49,25 +49,25 @@ def stage(avail=24 * GIB, ncmoe="4", method="none (stock)", extra=("--cache-ram"
 
 
 mode, say = stage()
-check(mode == "none" and "moe-cache: load: --load-mode none (default on the stock path with CPU-side experts)" in say and "--load-mode mmap after --" in say and "a forecast" in say and "drafting off" in say and "1.3 GiB higher" in say and " GB" not in say.split("--load-mode none (default")[1].split("\n")[0],
+check(mode == "none" and "njae: load: --load-mode none (default on the stock path with CPU-side experts)" in say and "--load-mode mmap after --" in say and "a forecast" in say and "drafting off" in say and "1.3 GiB higher" in say and " GB" not in say.split("--load-mode none (default")[1].split("\n")[0],
       f"stock path, 4 expert layers on the CPU, 12.3 GiB file, 24 GiB for the server: --load-mode none and one start line ({mode})")
-check(say.count("moe-cache: load: --load-mode none") == 1, "the start line is printed once")
+check(say.count("njae: load: --load-mode none") == 1, "the start line is printed once")
 mode, say = stage(windows=False)
 check(mode == "mmap" and "--load-mode mmap kept on Linux" in say and "Windows only" in say and "a forecast" in say, f"Linux: mmap stays and the start line says why (main 12-25: the laptop measured none slower and with less free RAM) ({mode})")
 mode, say = stage(ncmoe="0")
-check(mode == "mmap" and "moe-cache: load:" not in say, f"all experts on the GPU (--n-cpu-moe 0): mmap stays, nothing measured there ({mode})")
+check(mode == "mmap" and "njae: load:" not in say, f"all experts on the GPU (--n-cpu-moe 0): mmap stays, nothing measured there ({mode})")
 mode, say = stage(method="preload")
-check(mode == "mmap" and "moe-cache: load:" not in say, f"the plugin path: mmap stays (the plugin maps the experts itself; a model bigger than RAM must not be read whole) ({mode})")
+check(mode == "mmap" and "njae: load:" not in say, f"the plugin path: mmap stays (the plugin maps the experts itself; a model bigger than RAM must not be read whole) ({mode})")
 mode, say = stage(avail=16 * GIB)
 check(mode == "mmap", f"12.3 GiB file + 2 GiB prompt cache + 4 GiB reserve does not fit 16 GiB: mmap stays ({mode})")
 mode, say = stage(args=["--exact"])
 check(mode == "mmap", f"--exact keeps mmap ({mode})")
 mode, say = stage(extra=("--cache-ram", "2048", "--load-mode", "mmap"))
-check(mode == "mmap" and "moe-cache: load:" not in say, f"--load-mode mmap after -- (the off switch) keeps mmap ({mode})")
+check(mode == "mmap" and "njae: load:" not in say, f"--load-mode mmap after -- (the off switch) keeps mmap ({mode})")
 mode, say = stage(extra=("--cache-ram", "2048", "-ot", "blk\\.0\\.ffn_.*=CPU"))
 check(mode == "mmap", f"an -ot of yours: mmap stays ({mode})")
 mode, say = stage(extra=("--cache-ram", "2048", "--no-mmap"))
-check("moe-cache: load:" not in say, "--no-mmap of yours: the rule says nothing")
+check("njae: load:" not in say, "--no-mmap of yours: the rule says nothing")
 check(mc.LOAD_NONE_BY_RULE[0] is False, "not locked for the commit check: on Windows it may still step back to mmap (none raises private commit: 15.1 -> 16.4 GiB on the PC)")
 # End to end (main 12-25): the whole launch plan on launch_plan_test's fake Windows and Linux machines with the Qwen3.6-35B-A3B header twin; the plugin is unavailable,
 # so the engine pick gives plain llama-server with expert layers on the CPU (the golden cases keep the plugin and never reach this rule)

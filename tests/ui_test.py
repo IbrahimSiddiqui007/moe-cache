@@ -60,14 +60,14 @@ check(m[3].startswith("PC, 32 GB RAM"), f"measured: the PC's row too ({m[3]})")
 fnx = os.path.join(TMP, "fnx-blob")
 gguf_header(fnx, [("general.architecture", "qwen4exp"), ("qwen4exp.block_count", 48), ("qwen4exp.expert_count", 512), ("general.file_type", 15)])
 mf = ui.measured(fnx, 68.0e9)
-check(any("stock 14.89 tok/s, moe-cache 21.94" in r for r in mf) and any(r.startswith("PC, 16 GB RAM") and "stock" not in r for r in mf),
+check(any("stock 14.89 tok/s, njae 21.94" in r for r in mf) and any(r.startswith("PC, 16 GB RAM") and "stock" not in r for r in mf),
       f"measured: Flash-Next IQ2_XS on the PC, and the --ram 16 row without a stock number ({mf})")
 mq = ui.measured(fnx, 66.4e9)
-check(len(mq) == 1 and "stock 18.41 tok/s, moe-cache 22.16" in mq[0] and "Q2_0" in mq[0], f"measured: Flash-Next Q2_0 gets its own row, not IQ2_XS's (closest size; {mq})")
+check(len(mq) == 1 and "stock 18.41 tok/s, njae 22.16" in mq[0] and "Q2_0" in mq[0], f"measured: Flash-Next Q2_0 gets its own row, not IQ2_XS's (closest size; {mq})")
 check(any("moe-cache 21.94" in r for r in ui.measured(fnx, 67.5e9)), "measured: a size nearer IQ2_XS still gets IQ2_XS")
 m122 = os.path.join(TMP, "q122-blob")
 gguf_header(m122, [("general.architecture", "qwen35moe"), ("qwen35moe.block_count", 48), ("qwen35moe.expert_count", 256)])
-check(any("stock 15.95 tok/s, moe-cache 19.73" in r and "RESULTS 61" in r for r in ui.measured(m122, 36.6e9)), "measured: the 122B row is RESULTS 61's re-measure (+24 %)")
+check(any("stock 15.95 tok/s, njae 19.73" in r and "RESULTS 61" in r for r in ui.measured(m122, 36.6e9)), "measured: the 122B row is RESULTS 61's re-measure (+24 %)")
 ui.catalogue.SHOW_MEASURED_SPEED = False
 check(ui.measured(blob, 30e9) == [], "no measured speeds for another size of the same family")
 
@@ -98,7 +98,7 @@ check(p["summary"].startswith("Stock llama-server: the model") and "keeps stock 
 # fits in RAM, some expert layers stay on the CPU: the launcher runs the plugin, the page says so with README's evidence
 _partial[0] = True
 p = ui.plan_model(small["path"], ram="2")
-check(p["kind"] == "cache" and "fits in RAM" in p["verdict"] and "stay on the CPU" in p["verdict"], f"fits in RAM, experts on the CPU: runs with moe-cache ({p['verdict']})")
+check(p["kind"] == "cache" and "fits in RAM" in p["verdict"] and "stay on the CPU" in p["verdict"], f"fits in RAM, experts on the CPU: runs with njae ({p['verdict']})")
 check(any("+10 to +29" not in r and "did not reproduce" in r and "our test laptop" in r and "1.06x" not in r and "%" not in r for r in p["reasons"]) and not any("+10 to +29" in r for r in p["reasons"] + [p["summary"]]),
       "partial offload: reasons carry the honest evidence (no +10 to +29 % claim, labelled our test laptop / PC)")
 check("fits in" in p["summary"] and "expert executor" in p["summary"] and "1.07x" not in p["summary"] and "likely be faster" not in p["summary"], f"partial offload: summary ({p['summary']})")
@@ -110,11 +110,11 @@ check(p["kind"] == "stock" and "every expert fits the GPU" in p["verdict"] and "
 TUNE["n_cpu_moe"] = 38
 _partial[0] = False
 p = ui.plan_model(small["path"], ram="1")
-check(p["kind"] == "cache" and p["verdict"] == "runs with moe-cache (bigger than free RAM)", f"over the budget: runs with moe-cache, said as what happens ({p['verdict']})")
+check(p["kind"] == "cache" and p["verdict"] == "runs with njae (bigger than free RAM)", f"over the budget: runs with njae, said as what happens ({p['verdict']})")
 check(any("10 of 48 layers keep their experts on the GPU" in r for r in p["reasons"]), "reasons: GPU layers from the tuner (as the launcher)")
 check(any("holds 33 %" in r for r in p["reasons"]), "reasons: share of the CPU experts the cache holds")
 check(any(r.startswith("tuner: ") for r in p["reasons"]), "reasons: the tuner's own lines")
-check(p["summary"].startswith("moe-cache: the model") and "keeps 33 %" in p["summary"] and "not byte-identical" in p["summary"] and "same as stock" not in p["summary"], f"summary: why moe-cache, Default mode ({p['summary']})")
+check(p["summary"].startswith("njae: the model") and "keeps 33 %" in p["summary"] and "not byte-identical" in p["summary"] and "same as stock" not in p["summary"], f"summary: why njae, Default mode ({p['summary']})")
 p = ui.plan_model(small["path"], ram="1", mode="exact")
 check("same as stock" in p["summary"] and any("exact (--exact)" in r for r in p["reasons"]), f"summary + reason: Exact mode keeps the stock promise ({p['summary']})")
 p = ui.plan_model(small["path"], ram="1", mode="default")
@@ -185,11 +185,11 @@ check("KEY" in ui.shown_command({"model": "m.gguf", "api_key": "secret"}) and "s
 # AUD-044: the shown command runs in the user's shell (PowerShell on Windows: quoting for & ( ) ^ and spaces, the key as $env:, not NAME=value)
 _sc = {"model": "C:\\Users\\Ann & Bob (x)\\m^1.gguf", "api_key": "secret"}
 _w, _p = ui.shown_command(_sc, windows=True), ui.shown_command(_sc, windows=False)
-check(_w.startswith("$env:LLAMA_API_KEY = 'KEY'; moe-cache-server ") and "'C:\\Users\\Ann & Bob (x)\\m^1.gguf'" in _w and "secret" not in _w and "LLAMA_API_KEY=KEY" not in _w,
+check(_w.startswith("$env:LLAMA_API_KEY = 'KEY'; njae-server ") and "'C:\\Users\\Ann & Bob (x)\\m^1.gguf'" in _w and "secret" not in _w and "LLAMA_API_KEY=KEY" not in _w,
       f"AUD-044: Windows form quotes & ( ) ^ and spaces, key as $env: ({_w})")
 check("$env" not in ui.shown_command({"model": "m.gguf"}, windows=True), "AUD-044: no key, no prefix")
 check("it''s a.gguf" in ui.shown_command({"model": "it's a.gguf"}, windows=True), "AUD-044: a single quote is doubled in the Windows form")
-check(_p.startswith("LLAMA_API_KEY=KEY moe-cache-server ") and '"C:\\Users\\Ann & Bob (x)\\m^1.gguf"' in _p, f"AUD-044: other systems keep NAME=value and double quotes ({_p})")
+check(_p.startswith("LLAMA_API_KEY=KEY njae-server ") and '"C:\\Users\\Ann & Bob (x)\\m^1.gguf"' in _p, f"AUD-044: other systems keep NAME=value and double quotes ({_p})")
 
 # --dry-run must reach the launcher, not llama-server (it went after the -- once)
 seen = []
@@ -239,22 +239,22 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 import os
 print("fake: argv has the key: %s, LLAMA_API_KEY set: %s" % (any("sekrit" in x for x in sys.argv), bool(os.environ.get("LLAMA_API_KEY"))), flush=True)
 print("fake: agent snippet apiKey auto-key-ABCDEFGH", flush=True)
-print("moe-cache: GPU AMD Radeon RX 9070 XT (Vulkan0): 15.00 GiB free (test)", flush=True)
-print("moe-cache: AMD GPU on Windows, driver older than 32.0.32015.7029: --ctx-checkpoints 0 (test)", flush=True)
+print("(?:moe-cache|njae): GPU AMD Radeon RX 9070 XT (Vulkan0): 15.00 GiB free (test)", flush=True)
+print("(?:moe-cache|njae): AMD GPU on Windows, driver older than 32.0.32015.7029: --ctx-checkpoints 0 (test)", flush=True)
 if "--stock" in sys.argv:
-    print("moe-cache: --stock: running stock llama-server (test)", flush=True)
+    print("(?:moe-cache|njae): --stock: running stock llama-server (test)", flush=True)
 else:
-    print("moe-cache: experts of 38 layers stay on the CPU and are managed by the cache; profile /tmp/x.usage; plugin loaded by preload", flush=True)
-print("moe-cache: prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots, 8 checkpoints per slot. To change it: moe-cache-server ... -- --cache-ram MiB (test)", flush=True)
-print("moe-cache: MTP on: the model has an MTP head (1 layer) and llama-server has draft-mtp: --spec-type draft-mtp --spec-draft-n-max 2 (test)", flush=True)
-print(f"moe-cache: web UI and API will be at http://127.0.0.1:{port}", flush=True)
+    print("(?:moe-cache|njae): experts of 38 layers stay on the CPU and are managed by the cache; profile /tmp/x.usage; plugin loaded by preload", flush=True)
+print("(?:moe-cache|njae): prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots, 8 checkpoints per slot. To change it: moe-cache-server ... -- --cache-ram MiB (test)", flush=True)
+print("(?:moe-cache|njae): MTP on: the model has an MTP head (1 layer) and llama-server has draft-mtp: --spec-type draft-mtp --spec-draft-n-max 2 (test)", flush=True)
+print(f"(?:moe-cache|njae): web UI and API will be at http://127.0.0.1:{port}", flush=True)
 time.sleep(0.5)
 print("prompt eval time =     100.00 ms /    50 tokens (    2.00 ms per token,   500.00 tokens per second)", flush=True)
 print("       eval time =    1000.00 ms /    25 tokens (   40.00 ms per token,    25.00 tokens per second)", flush=True)
-print("moe-cache: warm session: restored a saved agent conversation (4096 tokens) into slot 0 in 1.0 s", flush=True)
-print("moe-cache: warm session: saved slot 0 (4096 tokens, 120 MB) in 0.5 s", flush=True)
+print("(?:moe-cache|njae): warm session: restored a saved agent conversation (4096 tokens) into slot 0 in 1.0 s", flush=True)
+print("(?:moe-cache|njae): warm session: saved slot 0 (4096 tokens, 120 MB) in 0.5 s", flush=True)
 for _ in range(2):
-    print("0.01.002.003 W moe-cache: warning: the expert cache shrank from 10.0 to 8.0 GiB because the rest of llama-server now uses 3.0 GiB", flush=True)
+    print("0.01.002.003 W (?:moe-cache|njae): warning: the expert cache shrank from 10.0 to 8.0 GiB because the rest of llama-server now uses 3.0 GiB", flush=True)
 print('moe-cache-stats {"hits":90,"misses":10,"read_bytes":0,"resident_bytes":6000000000,"budget":7000000000}', flush=True)
 time.sleep(1.0)
 print('moe-cache-stats {"hits":170,"misses":30,"read_bytes":50000000,"resident_bytes":6500000000,"budget":7000000000}', flush=True)
@@ -469,7 +469,7 @@ try:
 finally:
     ui.on_demand_args = _real_oda
 _od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
-check("ui: moe-cache on-demand" in _od_log and "K-UI1902-2" not in _od_log and "hf-UI1902-2" not in _od_log and "(hidden)" in _od_log, "TOOLS-1902: the on-demand log line hides a key and a token that reach it")
+check("ui: njae on-demand" in _od_log and "K-UI1902-2" not in _od_log and "hf-UI1902-2" not in _od_log and "(hidden)" in _od_log, "TOOLS-1902: the on-demand log line hides a key and a token that reach it")
 _mw = ui.masked_words(["m.gguf", "--port", "1", "--", "--api-key", "K-UI1902", "--hf-token=hf_UI1902", "--alias", "a", "--hf-token", "hf2"])
 check(_mw == ["m.gguf", "--port", "1", "--", "--api-key", "(hidden)", "--hf-token=(hidden)", "--alias", "a", "--hf-token", "(hidden)"], f"TOOLS-1902: the log line hides the value of --api-key and --hf-token in both forms ({_mw})")
 check(ui.masked_words(["--api-key"]) == ["--api-key"] and ui.masked_words([]) == [], "TOOLS-1902: a trailing --api-key with no value and an empty list are left alone")
@@ -509,7 +509,7 @@ while time.time() < deadline:
         break
     time.sleep(0.3)
 check(status.get("state") == "ready", f"the server becomes ready ({status.get('state')})")
-check(status.get("mode") == "moe-cache exact + MTP", f"mode (and MTP) from the launcher's log ({status.get('mode')})")
+check(status.get("mode") == "njae exact + MTP", f"mode (and MTP) from the launcher's log ({status.get('mode')})")
 check(status.get("last", {}).get("decode_tps") == 25.0 and status["last"].get("prefill_tps") == 500.0, "decode and prefill tok/s from the timing lines")
 c = status.get("cache", {})
 check(abs((c.get("hit_rate") or 0) - 0.8) < 1e-9, f"recent hit rate from two snapshots: 80/100 ({c.get('hit_rate')})")
@@ -522,7 +522,7 @@ check(len(d) == 5 and d[0].startswith("GPU AMD Radeon") and d[1].startswith("AMD
       f"what the launcher decided, up to its URL line, without the prefix ({d})")
 import re as _re
 w = [x for x in status.get("warnings", []) if not _re.match(r"ERROR: ld\.so: object '/usr/NX/lib/libnxegl\.so' from LD_PRELOAD cannot be preloaded \(cannot open shared object file\): ignored\.$", x["line"])]   # TEST-678: only this laptop's NoMachine library message (/usr/NX/lib/libnxegl.so); any other LD_PRELOAD failure, e.g. the plugin's own, stays a warning
-check(len(w) == 1 and w[0]["count"] == 2 and w[0]["line"].startswith("moe-cache: warning: the expert cache shrank"),
+check(len(w) == 1 and w[0]["count"] == 2 and w[0]["line"].startswith("njae: warning: the expert cache shrank"),
       f"the shrink warning is lifted out of the log, once, counted, without llama-server's prefix ({w})")
 check("sekrit" not in json.dumps(status), "the API key is not in the status")
 check(status.get("api_key") == {"in_use": True, "source": "typed on this page", "ends": "-123"}, f"API key in use, masked, typed on the page ({status.get('api_key')})")
@@ -753,7 +753,7 @@ check(st == 200 and j["rc"] == 0 and h["model.provider"] == "custom" and h["mode
 check("before: provider auto, model anthropic/claude-x, URL https://openrouter.ai/api/v1" in j["output"]
       and json.load(open(hcfg + ".bak"))["model.provider"] == "auto", "and keeps the user's own model as config.yaml.bak, saying what it was")
 req("/api/connect", {"agent": "hermes", "write": True})
-check(json.load(open(hcfg + ".bak"))["model.provider"] == "auto", "a second Connect Hermes keeps that backup (not replaced by the moe-cache one)")
+check(json.load(open(hcfg + ".bak"))["model.provider"] == "auto", "a second Connect Hermes keeps that backup (not replaced by the njae one)")
 os.remove(hcfg + ".bak")      # audit 2026-10-29: the user's own local server (Ollama) and no backup yet: it is backed up, not lost
 json.dump({"model.provider": "custom", "model.default": "qwen3:32b", "model.base_url": "http://localhost:11434/v1"}, open(hcfg, "w"))
 st, body = req("/api/connect", {"agent": "hermes", "write": True})
@@ -787,7 +787,7 @@ while time.time() < deadline:
 r = b.get("result", {})
 check(b["state"] == "done" and r.get("decode_tokens") == "256/256" and float(r["decode_mean"]) > 0, f"two decode runs of 256 tokens even when the model would stop early (ignore_eos) ({b.get('error') or r.get('decode_1')} / {r.get('decode_2')})")
 check(3000 <= int(r.get("prefill_tokens") or 0) <= 4500 and r.get("prefill") == "300.0", f"one prefill of about 3.5k tokens ({r.get('prefill_tokens')})")
-check(r.get("mode") == "moe-cache exact + MTP" and r.get("model") == "Small-MoE-Q4_K_M.gguf" and "sekrit" not in r.get("command", ""), "the row names model and mode, no key")
+check(r.get("mode") == "njae exact + MTP" and r.get("model") == "Small-MoE-Q4_K_M.gguf" and "sekrit" not in r.get("command", ""), "the row names model and mode, no key")
 rows = json.loads(req("/api/bench")[1])["rows"]
 check(len(rows) == 2 and rows[0]["model"] == "Old.gguf" and rows[0]["start"] == "warm" and os.path.isfile(old_csv + ".bak")
       and open(old_csv, encoding="utf-8").readline().strip() == ",".join(ui.BENCH_FIELDS), "an older bench.csv gets the new columns, its rows kept, a .bak copy")
@@ -838,15 +838,15 @@ while time.time() < deadline:
 check("idle" not in states, f"compare: the page never sees the benchmark idle while the server restarts ({sorted(set(states))})")
 res = b.get("results") or []
 check(b["state"] == "done" and len(res) == 2 and res[0]["mode"].startswith("moe-cache") and res[1]["mode"].startswith("stock llama-server (--stock"),
-      f"compare: one moe-cache run, then one stock run ({b.get('error')}; {[r['mode'] for r in res]})")
+      f"compare: one njae run, then one stock run ({b.get('error')}; {[r['mode'] for r in res]})")
 check(float(res[1]["decode_mean"]) < float(res[0]["decode_mean"]) and flushed == [] and all(r["start"] == "warm" for r in res), "compare without Cold start: no flush, both warm")
 check(any(x.startswith("run 2 of 2: ") for x in steps), f"compare: the steps say which run ({sorted(steps)[:4]})")
 check(runner.state == "ready" and runner.settings.get("engine") in (None, "", "auto") and (runner.mode or "").startswith("moe-cache"),
       f"compare: back to the user's settings at the end ({runner.settings.get('engine')}, {runner.mode})")
 cmp_rows = json.loads(req("/api/bench")[1])["compare"]
-check(any(r["model"] == "Small-MoE-Q4_K_M.gguf" and r["decode_x"] and r["decode_x"] > 1 for r in cmp_rows), "compare: the pair shows in the Stock vs moe-cache table")
+check(any(r["model"] == "Small-MoE-Q4_K_M.gguf" and r["decode_x"] and r["decode_x"] > 1 for r in cmp_rows), "compare: the pair shows in the Stock vs njae table")
 here = ui.measured_here(small["path"])
-check(len(here) >= 1 and "stock " in here[0] and "x)" in here[0], f"plan: this computer's stock vs moe-cache pair next to the verdict ({here})")
+check(len(here) >= 1 and "stock " in here[0] and "x)" in here[0], f"plan: this computer's stock vs njae pair next to the verdict ({here})")
 check(ui.measured_here(os.path.join(TMP, "Other.gguf")) == [], "plan: no lines for a model never benchmarked here")
 ui.flush_model_cache = real_flush
 cs = ui.cold_start_support()
@@ -960,8 +960,8 @@ check(saved["last"]["model"] == bolt and saved["pick"]["use"] == "agents", "/api
 st, j = preq("/api/system")
 check(st == 200 and (j.get("pick") or {}).get("id") == "bolt" and j["last"]["model"] == bolt, "/api/system: the page sees the pick at load")
 check("pickuse" in open(ui.PAGE, encoding="utf-8").read(), "the page has the Which model? panel")
-check(j.get("version") == ui.mc.version_label() and j["version"].startswith(ui.mc.VERSION), f"/api/system: version + commit as `moe-cache --version` prints them, no server needed ({j.get('version')})")
-check('$("sys").textContent = "moe-cache " + s.version' in open(ui.PAGE, encoding="utf-8").read(), "the page header shows it (source check)")
+check(j.get("version") == ui.mc.version_label() and j["version"].startswith(ui.mc.VERSION), f"/api/system: version + commit as `njae --version` prints them, no server needed ({j.get('version')})")
+check('$("sys").textContent = "njae " + s.version' in open(ui.PAGE, encoding="utf-8").read(), "the page header shows it (source check)")
 
 # "llama.cpp not found" dialog: /api/system says so, /api/llama checks the path with --version and remembers it in ui.json (no setx)
 import subprocess as _sp, shutil as _sh
@@ -1006,18 +1006,18 @@ import os, sys, time
 a = sys.argv[1:]
 model, out = a[0], a[a.index("--out") + 1]
 name = os.path.basename(model)
-print("moe-cache bench-report: about 5-20 minutes; leave the machine alone", flush=True)
+print("njae bench-report: about 5-20 minutes; leave the machine alone", flush=True)
 if name.startswith("Fail"):
     print("bench-report: the doctor found a problem; fix it first:", file=sys.stderr, flush=True)
     print("  [FAIL] llama-server not found", file=sys.stderr, flush=True); sys.exit(2)
 if name.startswith("Fits") and "--force-plugin" not in a:
-    print("bench-report: this model fits in your RAM, so moe-cache would not be used (the launcher runs stock llama.cpp). Pick a bigger model (`moe_cache.py pick`) or pass --force-plugin.", file=sys.stderr, flush=True); sys.exit(3)
+    print("bench-report: this model fits in your RAM, so njae would not be used (the launcher runs stock llama.cpp). Pick a bigger model (`njae pick`) or pass --force-plugin.", file=sys.stderr, flush=True); sys.exit(3)
 for i in range(1, 5):
-    print("bench-report: run %d/4: %s ..." % (i, "stock" if i in (1, 4) else "moe-cache"), flush=True)
+    print("bench-report: run %d/4: %s ..." % (i, "stock" if i in (1, 4) else "njae"), flush=True)
     time.sleep(30 if name.startswith("Slow") else 0.2)
 os.makedirs(out, exist_ok=True)
 base = os.path.join(out, "moe-cache-report-20261030-1200")
-md = "# moe-cache report\\n\\n| decode tok/s | 12.3 |\\n|---|---|\\nargs: " + " ".join(x for x in a[1:] if not os.path.isabs(x)) + "\\n"
+md = "# njae report\\n\\n| decode tok/s | 12.3 |\\n|---|---|\\nargs: " + " ".join(x for x in a[1:] if not os.path.isabs(x)) + "\\n"
 open(base + ".md", "w").write(md); open(base + ".json", "w").write('{"scrubbed": {"home folder": 2, "user name or host name": 1}}')
 print(md, flush=True)
 print("bench-report: written %s.md and .json. Paste the .md into a new issue: https://example.invalid" % base, flush=True)
@@ -1060,7 +1060,7 @@ check(full["path"].startswith(ui.REPORT_DIR) and os.path.isfile(full["path"]) an
       "the report file is in the reports folder; the issue page link is the benchmark template")
 lg = [l for _, l in json.loads(req("/api/log?since=0")[1])["lines"]]
 check(any(l.startswith("ui: share my numbers") and "fair comparison" not in l for l in lg), "one pair: no --pairs in the child's command")
-check(any(l == "share: bench-report: run 2/4: moe-cache ..." for l in lg) and any(l.startswith("ui: share my numbers") for l in lg), "the child's lines are in the log pane")
+check(any(l == "share: bench-report: run 2/4: njae ..." for l in lg) and any(l.startswith("ui: share my numbers") for l in lg), "the child's lines are in the log pane")
 # Fair comparison: 2 pairs reach bench-report as --pairs 2; out-of-range values are refused; the panel's checks come from /api/ready
 st, body = req("/api/share", {"model": big_one, "pairs": 9}); check(st == 400 and "pairs" in body, f"share: pairs above 4: 400 ({st})")
 req("/api/share", {"model": big_one, "pairs": 2}); sh = share_state({"done", "failed"})
@@ -1149,7 +1149,7 @@ if node:
         check("1.91x" in s0 or "1.90x" in s0 or "1.89x" in s0, "card 0: the ratio is written on the bars")
         check(r_["facts"][0]["claim"] is True and "Larger than the noise" in s0 and "#666666" in s0, "card 0: 1.9x with tight runs: 'Larger than the noise' in the ok colour")
         check(r_["facts"][1]["claim"] is False and "Within noise" in s1 and "#777777" in s1, "card 1: +4 % reads 'Within noise ... no claim' in the warning colour")
-        check("No ratio" in s2, "card 2: a record without moe-cache runs says no ratio")
+        check("No ratio" in s2, "card 2: a record without njae runs says no ratio")
         check(all(c in s0 for c in ("#111111", "#222222", "#333333", "#444444", "#555555")) and not re.search(r"#[0-9a-fA-F]{3,6}", re.sub(r"#[0-7]{6}", "", s0)),
               "card: every colour comes from the page's variables (the stub's six), none of its own")
         check("RX 9070 XT" in s0 and "31 GB RAM" in s0 and "COLD start" in s0 and "2 pairs" in s0 and "ctx 65536" in s0 and "v0.3.7.1" in s0, "card: machine, RAM, cold start, pairs, context and version are on it")
@@ -1186,7 +1186,7 @@ if node:
     harness = ("const esc = s => String(s).replace(/[&<>\"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;'}[c]));\n" + fn +
                "const COL = {stock:'#444444', moe:'#555555', gpu:'#666666', ok:'#777777', warn:'#888888', bad:'#999999', text:'#333333', muted:'#444444', line:'#222222', panel:'#111111'};\n"
                "const rec = " + json.dumps(rec_res) + ";\nconst specs = resultCharts(rec);\n"
-               "console.log(JSON.stringify({titles: specs.map(s => s.title), types: specs.map(s => s.type), svgs: specs.map(s => chartSvg(s, COL, new Set())), hid: chartSvg(specs[0], COL, new Set(['moe-cache'])),\n"
+               "console.log(JSON.stringify({titles: specs.map(s => s.title), types: specs.map(s => s.type), svgs: specs.map(s => chartSvg(s, COL, new Set())), hid: chartSvg(specs[0], COL, new Set(['njae'])),\n"
                "  turns: turnsHtml(rec.runs[1]), none: turnsHtml({}), empty: resultCharts({runs: []}).length, ratio: specs[0].series.map(s => s.values)}));\n")
     hf = os.path.join(TMP, "charts.js"); open(hf, "w", encoding="utf-8").write(harness)
     o = subprocess.run([node, hf], capture_output=True, text=True, encoding="utf-8", timeout=30)
@@ -1205,10 +1205,10 @@ if node:
             except Exception as e:
                 okx = False; print(e)
         check(okx, "charts: every SVG is well-formed XML")
-        check("1.97x" in r_["svgs"][0], "charts: the bar chart prints the moe-cache / stock ratio")
+        check("1.97x" in r_["svgs"][0], "charts: the bar chart prints the njae / stock ratio")
         check(r_["hid"].count("<rect") < r_["svgs"][0].count("<rect"), "charts: a hidden series (legend click) is not drawn")
         allsv = "".join(r_["svgs"])
-        check(not re.search(r"#[0-9a-fA-F]{3,6}", re.sub(r"#[0-9]{6}", "", allsv)) and "#555555" in allsv and "#444444" in allsv, "charts: stock is the muted colour, moe-cache the accent; all colours come from the page's tokens (none of their own)")
+        check(not re.search(r"#[0-9a-fA-F]{3,6}", re.sub(r"#[0-9]{6}", "", allsv)) and "#555555" in allsv and "#444444" in allsv, "charts: stock is the muted colour, njae the accent; all colours come from the page's tokens (none of their own)")
         check("<script>" not in r_["turns"] and "<b>" not in r_["turns"].replace("<br>", "") .replace("<th", "").replace("</th", "") and "code&lt;b&gt;" in r_["turns"], "charts: text from a record is escaped in the per-turn table")
         check("Expert MB per token" in r_["turns"] and ">5.00<" in r_["turns"] and "80.0 %" in r_["turns"] and "no per-turn numbers" in r_["none"], "per-turn table: Expert MB per token (0.5 GB / 100 tokens = 5.00), expert hits, and a clear line for a run without turns")
     _cc = re.search(r"function chartColours\(\) \{.*?\n\}\n", page, re.S).group(0)
@@ -1269,7 +1269,7 @@ si = ui.system_info()
 check(si["gpu"] == "AMD Radeon RX 7900 XT" and si["vram_free"] == 15 * 2**30 and si["vram_total"] == 20 * 2**30, "the status uses it when nvidia-smi and sysfs have nothing")
 
 # warnings: llama-server's "no usable GPU found" only repeats the plan; real warnings still show
-check(not ui.is_warning("warning: no usable GPU found, --gpu-layers option will be ignored") and ui.is_warning("moe-cache: WARNING: the plugin did not load: test")
+check(not ui.is_warning("warning: no usable GPU found, --gpu-layers option will be ignored") and ui.is_warning("njae: WARNING: the plugin did not load: test")
       and ui.is_warning("error: invalid argument: --foo"), "warnings: 'no usable GPU found' left out, real warnings kept")
 # LAUNCHER-1145: the RAM note is a 'moe-cache: warning:' line, so the page and the Monitor (top) lift it; the probes and the thread on this machine
 import commit_guard as _cgd
@@ -1287,22 +1287,22 @@ for _i in range(40):
     time.sleep(0.05)
 _alive[0] = False
 check(_n is not None and len(_said) == 1 and _said[0] == _note, f"RAM note: the thread says the line once for a squeezed machine ({len(_said)} lines)")
-check(ui.mc.start_ram_note(types.SimpleNamespace(pid=1, poll=lambda: 0), {"MOE_CACHE_RAM_NOTE": "0"}, say_fn=_said.append) is None, "RAM note: MOE_CACHE_RAM_NOTE=0 turns it off")
+check(ui.mc.start_ram_note(types.SimpleNamespace(pid=1, poll=lambda: 0), {"MOE_CACHE_RAM_NOTE": "0"}, say_fn=_said.append) is None, "RAM note: NJAE_RAM_NOTE=0 turns it off")
 
 # benchmark comparison: stock and moe-cache runs of one model side by side
 R0 = {"model": "Q.gguf", "ram_gb": "12", "ctx": "8192", "start": "warm", "gpu": "G", "os": "Linux", "hit_rate": ""}
 rows = [dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="5.00", prefill="100.0", time="t1"),
         dict(R0, mode="moe-cache exact", decode_mean="20.00", prefill="150.0", hit_rate="0.950", time="t2"),
         dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="10.00", prefill="100.0", time="t3"),      # newer stock run wins
-        dict(R0, mode="moe-cache --fast", decode_mean="22.00", prefill="", time="t4"),
+        dict(R0, mode="njae --fast", decode_mean="22.00", prefill="", time="t4"),
         dict(R0, ram_gb="24", mode="moe-cache exact", decode_mean="30.00", prefill="200.0", time="t5"),                 # no stock at 24 GB: no pair
         dict(R0, mode="all experts on the GPU", decode_mean="50.00", prefill="300.0", time="t6")]
 cmp_ = ui.bench_compare(rows)
-check(len(cmp_) == 2 and cmp_[0]["mode"] == "moe-cache --fast" and cmp_[1]["mode"] == "moe-cache exact", f"compare: one row per moe-cache mode that has a stock run ({cmp_})")
+check(len(cmp_) == 2 and cmp_[0]["mode"] == "njae --fast" and cmp_[1]["mode"] == "moe-cache exact", f"compare: one row per njae mode that has a stock run ({cmp_})")
 check(cmp_[1]["decode_x"] == 2.0 and cmp_[1]["prefill_x"] == 1.5 and cmp_[1]["stock_time"] == "t3" and cmp_[0]["prefill_x"] is None,
       "compare: ratio against the newest stock run; a missing number gives no ratio")
 mrows = [dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="10.00", prefill="100.0", time="t1"),
-         dict(R0, mode="moe-cache exact + MTP", decode_mean="30.00", prefill="100.0", time="t2")]
+         dict(R0, mode="njae exact + MTP", decode_mean="30.00", prefill="100.0", time="t2")]
 check(ui.bench_compare(mrows) == [] and len(ui.bench_compare(mrows + [dict(mrows[0], mode="stock llama-server (--stock, to compare) + MTP")])) == 1,
       "compare: an MTP run pairs only with an MTP run")
 check(ui.bench_compare([]) == [] and ui.bench_compare([{"mode": "stock", "decode_mean": "x"}]) == [], "compare: empty or bad rows give nothing")
@@ -1321,7 +1321,7 @@ check(ui.mc.decide(small["path"], "0.1", stock_wanted=True)[0], "decide(): --sto
 p = ui.plan_model(small["path"], ram="0.1", engine="stock")
 check(p["kind"] == "stock" and "as asked" in p["verdict"] and any("--stock" in r for r in p["reasons"]), f"Run as Stock, model bigger than RAM: said plainly ({p['verdict']})")
 p = ui.plan_model(small["path"], ram="64", engine="plugin")
-check(p["kind"] == "cache" and "--always-plugin" in p["verdict"], f"Run as moe-cache, model fits: the plugin, and why ({p['verdict']})")
+check(p["kind"] == "cache" and "--always-plugin" in p["verdict"], f"Run as njae, model fits: the plugin, and why ({p['verdict']})")
 _r = " ".join(p["reasons"])
 check("long-prompt mode off: the model fits in RAM" in _r and "long-prompt mode from 32k" not in _r,
       f"--always-plugin on a model that fits in RAM: the page says long-prompt is off ({_r[:200]})")
@@ -1329,7 +1329,7 @@ base = {"model": "/m.gguf", "port": 8080}
 check("--stock" in ui.server_args(dict(base, engine="stock", mode="fast")) and "--fast" not in ui.server_args(dict(base, engine="stock", mode="fast")),
       "server args: Stock wins over Fast (they cannot go together)")
 check("--always-plugin" in ui.server_args(dict(base, engine="plugin")) and "--always-plugin" not in ui.server_args(dict(base, engine="plugin", mode="fast")),
-      "server args: moe-cache adds --always-plugin (not needed with --fast)")
+      "server args: njae adds --always-plugin (not needed with --fast)")
 check("--exact" not in ui.server_args(dict(base)) and "--exact" not in ui.server_args(dict(base, mode="default")) and "--exact" in ui.server_args(dict(base, mode="exact"))
       and "--exact" in ui.server_args(dict(base, mode="exact", engine="plugin")) and "--exact" not in ui.server_args(dict(base, mode="fast"))
       and "--exact" not in ui.server_args(dict(base, engine="stock")), "Default mode passes no --exact (the launcher's defaults), Exact passes it; fast and stock do not")
@@ -1437,7 +1437,7 @@ check("qwen3.6-35b" not in ui.picker.find_local([hm], []), "an mtp- file named l
 # verdict wording: what will happen, no 'does not fit', and the colour of the 'cache' class is not a warning colour
 for md_, ram_ in (("exact", "1"), ("fast", "1"), ("hybrid", "1")):
     pv = ui.plan_model(small["path"], ram=ram_, mode=md_)
-    check(pv["verdict"].startswith("runs with moe-cache") and "does not fit" not in pv["verdict"] and "bigger than free RAM" in pv["verdict"], f"verdict ({md_}): {pv['verdict']}")
+    check(pv["verdict"].startswith("runs with njae") and "does not fit" not in pv["verdict"] and "bigger than free RAM" in pv["verdict"], f"verdict ({md_}): {pv['verdict']}")
 check("does not fit" not in ui.plan_model(small["path"], ram="1", engine="stock")["verdict"], "verdict (--stock, bigger than RAM): no 'does not fit'")
 
 # colours: WCAG contrast of the segmented buttons and the card colours, in the light and the dark theme (parsed from the page's CSS)
@@ -1488,7 +1488,7 @@ for nm, t in (("light", light), ("dark", dark)):
     full = lambda h: "#" + "".join(ch * 2 for ch in h[1:]) if len(h) == 4 else h
     c = contrast(full(resolve(r_["background"], t)), full(resolve(r_["color"], t)))
     check(c >= 4.5, f"{nm} theme, button.danger (Stop): text on the red: contrast {c:.1f} (>= 4.5)")
-check(resolve(rule(".cache")["color"], light) == light["text"], "the 'runs with moe-cache' class is neutral text, not the warning colour")
+check(resolve(rule(".cache")["color"], light) == light["text"], "the 'runs with njae' class is neutral text, not the warning colour")
 check("seg button.on { background:var(--accent); color:#fff" not in html and "color:var(--bg)" not in rule(".seg button.on").get("color", ""), "no leftover selected rule with the page background as text colour")
 
 # the Mode texts: Default says what the launcher's defaults do; Exact says it turns them off; Fast says what it changes
@@ -1695,7 +1695,7 @@ if hasattr(os, "symlink") and not mc.WINDOWS:
 
 # update --check (scout 13 R13-4): advice lines from release tags, no network in the test
 adv = mc.update_advice("0.3.2", "v0.3.3", 11669, "b12010")
-check("0.3.3 is out" in adv[0] and "build 11669" in adv[1] and "341 builds newer" in adv[1], "update advice: a newer moe-cache and how far llama-server is behind")
+check("0.3.3 is out" in adv[0] and "build 11669" in adv[1] and "341 builds newer" in adv[1], "update advice: a newer njae and how far llama-server is behind")
 check("newest release" in mc.update_advice("0.3.2", "v0.3.2", None, None)[0] and len(mc.update_advice("0.3.2", "v0.3.2", None, None)) == 1, "update advice: up to date, no llama-server")
 check("offline" in mc.update_advice("0.3.2", None, None, None)[0] and mc.version_tuple("v0.3.10") > mc.version_tuple("0.3.9"), "update advice: offline; versions compare as numbers")
 
@@ -1782,7 +1782,7 @@ try:
     check("7629 MiB, less than the 8554 MiB it needs" in clip and "limited by a quarter of the memory" in clip and "without being read again" not in clip.split("needs")[0]
           and "comes back" not in clip, f"cache fit clipped: need 8554, allocation 7629 and the limit are said, no full-context promise ({clip})")
     check("19 checkpoints (3 per chat prompt plus one per 8192 tokens, at most 32)" in clip, f"cache fit: the line explains the checkpoint count it gives (critic 7d636f2a low 1: 3 + 131072 / 8192 = 19) ({clip})")
-    check(any(m.startswith("moe-cache: prompt cache 7629 MiB holds a conversation of") for m in _pc_said_fit), "cache fit clipped: the reach line says about how long a conversation the cache holds")
+    check(any(m.startswith("njae: prompt cache 7629 MiB holds a conversation of") for m in _pc_said_fit), "cache fit clipped: the reach line says about how long a conversation the cache holds")
     # a lower --checkpoint-min-step keeps more checkpoints of a multi-turn chat: the fit budget counts them (Codex 65e992aa)
     lo = mc.prompt_cache_fit_info((100.0, 0.05), 131072, ["--checkpoint-min-step", "2048"], None)
     df = mc.prompt_cache_fit_info((100.0, 0.05), 131072, [], None)

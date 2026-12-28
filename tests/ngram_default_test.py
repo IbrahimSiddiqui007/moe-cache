@@ -2,7 +2,7 @@
 """DECODE-1612 (owner box "Yes, build it" 12-21; plan_1612.md v3, R21 review F1/F5/F7): prompt n-gram drafting (--spec-type ngram-simple) as a launcher default for a dense Qwen3 model that
 fits the GPU whole. Pure decision table, the user-spec spellings, the GPU fit with the flag's output buffers counted, and the REAL launch path (lp.run_case with the real stage chain, fake
 machine probes only). DEFAULTS-1613 (owner 2026-12-21): NGRAM_DEFAULT_ON is True in the built commit, so a default start in scope gets --spec-type ngram-simple and says so; --no-ngram,
-MOE_CACHE_NGRAM=0 (set through a stage wrapper, run_case clears MOE_CACHE_*) and --exact turn it off.   python3 tests/ngram_default_test.py"""
+NJAE_NGRAM=0 (set through a stage wrapper, run_case clears NJAE_*) and --exact turn it off.   python3 tests/ngram_default_test.py"""
 import os, struct, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -70,7 +70,7 @@ check(not on and say is True and "mixture-of-experts" in why and "--ngram turns 
 on, why, say = mc.ngram_decide(True, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False})
 check(on and say and "because you asked for it" in why and "NOT measured on a mixture-of-experts" in why, "DEFAULTS-1703: --ngram on a MoE model is honoured, and the line says it is not measured there")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1", "recurrent": True, "in_scope_hint": False})
-check(on and say and "NOT measured on a recurrent" in why, "DEFAULTS-1703: MOE_CACHE_NGRAM=1 on a recurrent model is honoured, and said")
+check(on and say and "NOT measured on a recurrent" in why, "DEFAULTS-1703: NJAE_NGRAM=1 on a recurrent model is honoured, and said")
 on, why, say = mc.ngram_decide(None, {**base, "recurrent": True, "in_scope_hint": False})
 check(not on and say and "recurrent" in why, "DEFAULTS-1703: a recurrent model by default: off, said")
 on, why, say = mc.ngram_decide(None, {**base, "exact": True})
@@ -79,11 +79,11 @@ on, why, say = mc.ngram_decide(False, dict(base))
 check(not on and say and "--no-ngram" in why, "DEFAULTS-1703: --no-ngram: off, said")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(None, dict(base))
-check(not on and say and "off by default" in why and why.startswith("moe-cache: "), "DEFAULTS-1703: a build with NGRAM_DEFAULT_ON False: off, and said")
+check(not on and say and "off by default" in why and why.startswith("njae: "), "DEFAULTS-1703: a build with NGRAM_DEFAULT_ON False: off, and said")
 on, why, say = mc.ngram_decide(True, dict(base))
 check(on, "--ngram turns it on while the default is off")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
-check(on, "MOE_CACHE_NGRAM=1 turns it on while the default is off")
+check(on, "NJAE_NGRAM=1 turns it on while the default is off")
 for _dflt in (True, False):
     mc.NGRAM_DEFAULT_ON = _dflt
     on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False, "user_spec": "your own --spec-type"})
@@ -127,7 +127,7 @@ for _lab, _kw, _model, _help, _needle in (("--cpu-only", dict(cpu_only=True), _q
           f"DEFAULTS-1703 (compact-1 a10210de N1): --ngram with {_lab}: the n-gram line gives the true reason, not 'MTP is on' ({_said})")
 # compact-1 cc2d555e N1: the same a planned again on a server with ngram-simple decides afresh
 _said.clear(); mc.ls_help = lambda ls: "--spec-type ngram-simple"
-_a2 = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, ngram_blocked_why="moe-cache: n-gram drafting off: stale")
+_a2 = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, ngram_blocked_why="njae: n-gram drafting off: stale")
 mc.ngram_over_mtp(_a2, ["-c", "8192"], env={}, ls="ls", model=_q, ctx=8192, machine=_mach)
 check(_a2.mtp is False and not _a2.ngram_blocked_why and mc.ngram_args(_a2, "ls", _q, ["-c", "8192"], 8192, _mach) != [], "DEFAULTS-1703 (compact-1 cc2d555e N1): no reason carried over from an earlier plan")
 mc.say, mc.mtp_will_run, mc.ls_help = _rs, _rw, _rh
@@ -155,7 +155,7 @@ for _ng, _env, _want in ((None, {}, False), (True, {}, True), (None, {"MOE_CACHE
     check(mc._ngram_asked(types.SimpleNamespace(ngram=_ng), env=_env) is _want, f"TEST-1789 (N2): _ngram_asked(ngram={_ng}, env={_env}) is {_want}")
 _a = types.SimpleNamespace(ngram=None, mtp=None, exact=False, stock=False)
 mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"}, will_ngram=True)
-check(_a.mtp is False, "DEFAULTS-1703 (main N1): MOE_CACHE_NGRAM=1 turns the MTP default off")
+check(_a.mtp is False, "DEFAULTS-1703 (main N1): NJAE_NGRAM=1 turns the MTP default off")
 _a = types.SimpleNamespace(ngram=True, mtp=True, exact=False, stock=False)
 try:
     mc.ngram_over_mtp(_a, [], env={}); _ref = None
@@ -166,7 +166,7 @@ try:
     mc.ngram_over_mtp(_a2, [], env={"MOE_CACHE_NGRAM": "1"}); _ref2 = None
 except SystemExit as e:
     _ref2 = str(e)
-check(_ref2 and "--mtp and MOE_CACHE_NGRAM=1 both" in _ref2, f"DEFAULTS-1703 (compact-1 3956a2ca N2): MOE_CACHE_NGRAM=1 with --mtp: refused, names the variable ({str(_ref2)[:70]})")
+check(_ref2 and "--mtp and NJAE_NGRAM=1 both" in _ref2, f"DEFAULTS-1703 (compact-1 3956a2ca N2): NJAE_NGRAM=1 with --mtp: refused, names the variable ({str(_ref2)[:70]})")
 check(_ref and "--mtp and --ngram both" in _ref, f"DEFAULTS-1703 (main N1): --mtp with --ngram: refused, said ({str(_ref)[:80]})")
 for _kw, _lab in ((dict(ngram=None, mtp=None), "no --ngram"), (dict(ngram=True, mtp=False), "--no-mtp"), (dict(ngram=True, mtp=None, exact=True), "--exact")):
     _a = types.SimpleNamespace(**{"exact": False, "stock": False, **_kw}); _m = _a.mtp
@@ -318,7 +318,7 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, ["--no-ngram"])
     check("--spec-type" not in c and "n-gram drafting off (--no-ngram)" in o, "--no-ngram on a default start: off, said")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "0"})
-    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "MOE_CACHE_NGRAM=0 on a default start: off, said")
+    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "NJAE_NGRAM=0 on a default start: off, said")
     o, c, r = go(q, ["--exact"])
     check("--spec-type" not in c, "--exact on a default start: off")
     o, c, r = go(q, free_mib=1500)
@@ -328,7 +328,7 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, ["--ngram"])
     check("--spec-type ngram-simple" in c and "n-gram drafting on" in o, f"--ngram: the command carries --spec-type ngram-simple and the start line says why ({c[-100:]})")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "1"})
-    check("--spec-type ngram-simple" in c, "MOE_CACHE_NGRAM=1: on")
+    check("--spec-type ngram-simple" in c, "NJAE_NGRAM=1: on")
     o, c, r = go(q, ["--ngram", "--no-ngram"])
     check("--spec-type" not in c, "--no-ngram after --ngram: off")
     o, c, r = go(q, ["--ngram"], env={"MOE_CACHE_NGRAM": "0"})
