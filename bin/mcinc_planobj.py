@@ -867,10 +867,11 @@ def server(argv):
         final = approx_canary(plan)
         if final and final != a.approx:
             argv_full = list(full_argv)
-            i = next((k for k, t in enumerate(argv_full) if t == "--approx" or t.startswith("--approx=")), None)
+            import moe_cache_preset as mp_
+            i = mp_.approx_index(argv_full)        # Codex cfc5c2fa #10: the launcher's own --approx, never a word forwarded after "--"
             if i is None and getattr(a, "preset", None) == "max":      # LAUNCHER-1770: --preset max has no --approx to step down; the stepped-down tier replaces the preset
-                import moe_cache_approx as ax_, moe_cache_preset as mp_
-                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = len(argv_full) - 1
+                import moe_cache_approx as ax_
+                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = mp_.approx_index(argv_full)   # its --approx=TIER sits before any "--"
             if i is not None:
                 argv_full[i:i + (1 if "=" in argv_full[i] else 2)] = [f"--approx={final}"]
                 a2, extra2, argv2 = parse_server(argv_full)
