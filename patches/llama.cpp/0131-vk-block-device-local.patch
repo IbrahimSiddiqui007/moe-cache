@@ -1,0 +1,216 @@
+moe-cache patch 0131 (PLUGIN-1869): a Vulkan buffer type whose buffers are VRAM only (never host-visible), and a query of the memory an allocated buffer really got; both looked up by name through get_proc_address, used by the plugin for its long-prompt block. GGML_VK_DISABLE_DEVICE_LOCAL_BUFT turns the buffer type off.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+index 88d3fd9..28075eb 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -36,7 +36,7 @@ ggml_backend_buffer_type_i ggml_backend_vk_buffer_type_interface = {
+     /* .is_host             = */ NULL,
+ };
+ 
+-static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDeviceMemoryProperties* mem_props, vk::MemoryRequirements* mem_req, vk::MemoryPropertyFlags flags) {
++static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDeviceMemoryProperties* mem_props, vk::MemoryRequirements* mem_req, vk::MemoryPropertyFlags flags, bool avoid_host_visible = false) {
+     std::vector<uint32_t> indices;
+ 
+     for (uint32_t i = 0; i < mem_props->memoryTypeCount; ++i) {
+@@ -47,11 +47,19 @@ static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDe
+             indices.push_back(i);
+         }
+     }
++
++    if (avoid_host_visible) {
++        // memory that is not host-visible first, the host-visible types stay as a last resort
++        std::stable_partition(indices.begin(), indices.end(), [&](uint32_t i) {
++            return !(mem_props->memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible);
++        });
++    }
++
+     return indices;
+ }
+ 
+ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std::initializer_list<vk::MemoryPropertyFlags> & req_flags_list,
+-                                       void *import_ptr = nullptr) {
++                                       void *import_ptr = nullptr, bool avoid_host_visible = false) {
+     VK_LOG_DEBUG("ggml_vk_create_buffer(" << device->name << ", " << size << ", " << to_string(req_flags_list.begin()[0]) << ", " << to_string(req_flags_list.begin()[req_flags_list.size()-1]) << ")");
+     if (size > device->max_buffer_size) {
+         throw vk::OutOfDeviceMemoryError("Requested buffer size exceeds device buffer size limit");
+@@ -147,7 +155,7 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
+         for (auto it = req_flags_list.begin(); it != req_flags_list.end(); it++) {
+             const auto & req_flags = *it;
+ 
+-            const std::vector<uint32_t> memory_type_indices = ggml_vk_find_memory_properties(&mem_props, &mem_req, req_flags);
++            const std::vector<uint32_t> memory_type_indices = ggml_vk_find_memory_properties(&mem_props, &mem_req, req_flags, avoid_host_visible);
+ 
+             if (memory_type_indices.empty()) {
+                 continue;
+@@ -255,6 +263,20 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
+     return buf;
+ }
+ 
++vk_buffer ggml_vk_create_buffer_device_local_only(vk_device& device, size_t size) {
++    // UMA needs host-visible memory
++    if (device->uma || device->prefer_host_memory) {
++        return ggml_vk_create_buffer_device(device, size);
++    }
++
++    try {
++        return ggml_vk_create_buffer(device, size, {vk::MemoryPropertyFlagBits::eDeviceLocal}, nullptr, /*avoid_host_visible=*/true);
++    } catch (const vk::SystemError& e) {
++        // VRAM-only memory is exhausted, behave like the normal buffer type
++        return ggml_vk_create_buffer_device(device, size);
++    }
++}
++
+ void ggml_vk_destroy_buffer(vk_buffer& buf) {
+     if (buf == nullptr) {
+         return;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index a5eee9c..d1a032a 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -52,6 +52,7 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
+ // buffers
+ vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::MemoryPropertyFlags req_flags, vk::MemoryPropertyFlags fallback_flags = vk::MemoryPropertyFlags(0));
+ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size);
++vk_buffer ggml_vk_create_buffer_device_local_only(vk_device& device, size_t size);
+ void ggml_vk_destroy_buffer(vk_buffer& buf);
+ void * ggml_vk_host_malloc(size_t size);
+ void ggml_vk_host_free(void * ptr);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 59251fc..218b376 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -403,6 +403,7 @@ typedef std::weak_ptr<vk_buffer_struct> vk_buffer_ref;
+ struct ggml_backend_vk_buffer_type_context {
+     std::string name;
+     vk_device device;
++    bool device_local_only = false;
+ };
+ 
+ struct vk_command_buffer {
+@@ -1223,6 +1224,8 @@ struct vk_device_struct {
+     vk_buffer iq_grid_buf;
+ 
+     ggml_backend_buffer_type buffer_type;
++    // moe-cache 0131: buffers never host-visible (ggml_backend_vk_device_local_buffer_type)
++    ggml_backend_buffer_type buffer_type_device_local;
+ 
+     bool disable_fusion;
+     std::atomic<bool> fusion_stats_enabled {false};
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 3077ed6..faf7699 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6821,6 +6821,13 @@ vk_device ggml_vk_get_device(size_t idx) {
+             /* .context  = */ new ggml_backend_vk_buffer_type_context{ device->name, device },
+         };
+ 
++        // moe-cache 0131: same iface, so ggml_backend_buffer_is_vk and supports_buft still recognise it
++        device->buffer_type_device_local = {
++            /* .iface    = */ ggml_backend_vk_buffer_type_interface,
++            /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_vk_reg(), idx),
++            /* .context  = */ new ggml_backend_vk_buffer_type_context{ device->name + "_DeviceLocal", device, true },
++        };
++
+         device->idx = idx;
+ 
+         device->serialize_submissions = getenv("GGML_VK_SERIALIZE_SUBMISSIONS") != nullptr;
+@@ -17533,7 +17540,11 @@ ggml_backend_buffer_t ggml_backend_vk_buffer_type_alloc_buffer(ggml_backend_buff
+ 
+     vk_buffer dev_buffer = nullptr;
+     try {
+-        dev_buffer = ggml_vk_create_buffer_device(ctx->device, size);
++        if (ctx->device_local_only) {
++            dev_buffer = ggml_vk_create_buffer_device_local_only(ctx->device, size);
++        } else {
++            dev_buffer = ggml_vk_create_buffer_device(ctx->device, size);
++        }
+     } catch (const vk::SystemError& e) {
+         return nullptr;
+     }
+@@ -17658,11 +17669,18 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
+     return &ctx->device->buffer_type;
+ }
+ 
++// 0131: the device's VRAM-only buffer type (buffer_type_device_local) holds the same vk buffers as the default one, so the async
++// copy paths accept both (the plugin's block graphs read their output back with tensor_get_async from that buffer type).
++static bool ggml_backend_vk_buft_is_device(ggml_backend_t backend, ggml_backend_buffer_type_t buft) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    return buft == &ctx->device->buffer_type || buft == &ctx->device->buffer_type_device_local;
++}
++
+ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17725,7 +17743,7 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_get_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17786,7 +17804,7 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+         return true;
+     }
+ 
+-    if (dst->buffer->buft != ggml_backend_vk_get_default_buffer_type(backend_dst)) {
++    if (!ggml_backend_vk_buft_is_device(backend_dst, dst->buffer->buft)) {
+         return false;
+     }
+ 
+@@ -20445,6 +20463,34 @@ static ggml_backend_buffer_type_t ggml_backend_vk_device_get_buffer_type(ggml_ba
+     return ggml_backend_vk_buffer_type(ctx->device);
+ }
+ 
++// moe-cache 0131: buffers never host-visible, looked up by name through get_proc_address
++static ggml_backend_buffer_type_t ggml_backend_vk_device_local_buffer_type(ggml_backend_dev_t dev) {
++    if (dev == nullptr || dev->reg != ggml_backend_vk_reg()) {
++        return nullptr;
++    }
++    if (getenv("GGML_VK_DISABLE_DEVICE_LOCAL_BUFT") != nullptr) {
++        return nullptr;
++    }
++
++    ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
++    vk_device device = ggml_vk_get_device(ctx->device);
++
++    return &device->buffer_type_device_local;
++}
++
++// moe-cache 0131: the memory property flags of the memory an allocated buffer really got (a fallback shows), looked up by name
++static bool ggml_backend_vk_buffer_memory_flags(ggml_backend_buffer_t buffer, uint32_t * flags) {
++    if (buffer == nullptr || flags == nullptr || !ggml_backend_buffer_is_vk(buffer)) {
++        return false;
++    }
++    ggml_backend_vk_buffer_context * ctx = (ggml_backend_vk_buffer_context *) buffer->context;
++    if (!ctx->dev_buffer) {
++        return false;
++    }
++    *flags = (uint32_t) ctx->dev_buffer->memory_property_flags;
++    return true;
++}
++
+ static ggml_backend_buffer_type_t ggml_backend_vk_device_get_host_buffer_type(ggml_backend_dev_t dev) {
+     UNUSED(dev);
+     return ggml_backend_vk_host_buffer_type();
+@@ -21482,6 +21528,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+     if (strcmp(name, "ggml_backend_fusion_set_enabled") == 0) {
+         return (void *) ggml_backend_vk_fusion_set_enabled;
+     }
++    if (strcmp(name, "ggml_backend_vk_device_local_buffer_type") == 0) {
++        return (void *) ggml_backend_vk_device_local_buffer_type;
++    }
++    if (strcmp(name, "ggml_backend_vk_buffer_memory_flags") == 0) {
++        return (void *) ggml_backend_vk_buffer_memory_flags;
++    }
+     return nullptr;
+ }
+ 
