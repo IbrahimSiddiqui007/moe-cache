@@ -340,7 +340,7 @@ STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
-def dense_placement_line(buf_lines):
+def dense_placement_line(buf_lines, who="llama.cpp's --fit"):
     """DENSE-PLACE: the start line that says where llama.cpp's --fit put a dense model, from the load's buffer lines (planner/real_room.py parse_load_buffers): layers on the GPU,
     model weights in GPU memory and in system RAM (the token embedding always stays in RAM). None when no buffer line was seen."""
     try:
@@ -356,7 +356,7 @@ def dense_placement_line(buf_lines):
     gm, cm = b["gpu"].get("model"), b["cpu"].get("model")
     off = b.get("offloaded")
     layers = f"{off[0]} of {off[1]} layers on the GPU, " if off else ""
-    return (f"moe-cache: llama.cpp's --fit placed this dense model: {layers}weights in GPU memory {mib(gm)} and in system RAM {mib(cm)} "
+    return (f"moe-cache: {who} placed this dense model: {layers}weights in GPU memory {mib(gm)} and in system RAM {mib(cm)} "
             f"(the token embedding stays in RAM by design; more than that in RAM means part of the model runs on the CPU and decodes slower); "
             f"KV cache {mib(b['gpu'].get('kv'), b['cpu'].get('kv'))}, compute buffers on the GPU {mib(b['gpu'].get('compute'))}")
 
@@ -776,8 +776,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 pass
             if place_watch and b"model loaded" in line and not seen.get("place_said"):
                 seen["place_said"] = True
-                pl = dense_placement_line(seen.get("buf", []))
-                say(pl or ("moe-cache: llama.cpp's --fit chose the layer split, but llama-server printed no buffer sizes (verbosity set by you, or an older build): "
+                who = DENSE_PLACEMENT_WATCH[0] if isinstance(DENSE_PLACEMENT_WATCH[0], str) else "llama.cpp's --fit"          # LAUNCHER-1916: whose placement it was
+                pl = dense_placement_line(seen.get("buf", []), who)
+                say(pl or (f"moe-cache: {who} chose the layer split, but llama-server printed no buffer sizes (verbosity set by you, or an older build): "
                            "the split is not shown"), err=True)
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
             if out is not None and not (hide_extra and not shown.show(line.decode(errors="replace"))):

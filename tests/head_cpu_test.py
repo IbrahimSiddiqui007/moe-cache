@@ -150,6 +150,25 @@ with tempfile.TemporaryDirectory() as tmp:
           "LAUNCHER-1889: without head=True (the KV ladder, the -ub rule, MTP, the tuner) the head stays on the GPU in the sizing: moving it never changes the KV type picked")
     rfd = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], [], hyb, tmp)
     check("^output\\.weight$=CPU" in cmdline(rfd) and "on by default for a dense model that does not fit the GPU" in rfd["stdout"], "--fit branch, default: the head rule (a layer split would move whole layers)")
+    # LAUNCHER-1916: llama.cpp's --fit refuses to run beside any -ot (b13565 fit.cpp "tensor_buft_overrides already set by user, abort") and then loads every layer on the GPU,
+    # so the head rule on this path comes only with a plan of ours that fits every layer, and with -ngl 999; otherwise no rule and --fit runs
+    for rr_case, what in ((rf, "--head-cpu"), (rfd, "default")):
+        c_ = cmdline(rr_case)
+        check(" -ngl 999" in c_ and " -fitt " not in c_ and "every layer on the GPU (-ngl 999) with the output head in host RAM: our plan needs" in rr_case["stdout"]
+              and "llama.cpp's --fit is off for this start" in rr_case["stdout"] and "llama.cpp's --fit places the layers by free GPU memory" not in rr_case["stdout"],
+              f"LAUNCHER-1916, --fit branch, the head closes the gap ({what}): -ngl 999 with the head rule, no --fit-target, and the line says this plan places the layers, --fit is off")
+    for opts_, what in ((["--head-cpu"], "--head-cpu"), ([], "default")):
+        rs = lp.run_case("linux", ["--vram", "2.2", "--ram", "24", "--ctx", "8192"] + opts_, [], hyb, tmp)      # 2.68 GiB needed even without the head: it cannot close the gap
+        c_ = cmdline(rs)
+        check("output\\.weight$=CPU" not in c_ and " -ngl " not in c_ and " -fitt " in c_ and "llama.cpp's --fit places the layers by free GPU memory" in rs["stdout"]
+              and "stays where llama.cpp's --fit puts it: even with the head in host RAM" in rs["stdout"] and "output head in host RAM (" not in rs["stdout"],
+              f"LAUNCHER-1916, --fit branch, short by more than the head ({what}): no head rule (it would turn --fit off and spill), --fit runs, one line says why")
+    ru = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], ["-ot", "blk\\.3\\.ffn_up\\.weight=CPU"], hyb, tmp)
+    check("output\\.weight$=CPU" not in cmdline(ru) and "your -ot after -- turns llama.cpp's --fit off" in ru["stdout"] and "llama.cpp's --fit places the layers by free GPU memory" not in ru["stdout"],
+          "LAUNCHER-1916: your own -ot on the --fit branch: no head rule of ours, and one line says your -ot turns --fit off (never 'llama.cpp's --fit places the layers')")
+    rn9 = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192", "--no-head-cpu"], [], hyb, tmp)
+    check("output\\.weight$=CPU" not in cmdline(rn9) and " -ngl " not in cmdline(rn9) and "llama.cpp's --fit places the layers by free GPU memory" in rn9["stdout"],
+          "LAUNCHER-1916: --no-head-cpu on the --fit branch: --fit places the layers, as before")
     # LAUNCHER-1889 (rule 8): the RAM check counts what goes to RAM by rule: the head on the --fit path, FFN weights plus the head on the FFN path
     seen = []
     orig_warn = mc.dense_weights_ram_warn

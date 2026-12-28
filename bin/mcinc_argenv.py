@@ -203,6 +203,17 @@ def head_cpu_part(a, r):
     return head_cpu_rule(h["tensor"])
 
 
+def head_fit_rule(a, r, ctx):
+    """LAUNCHER-1916 (rule 8): the head rule on the --fit path, only when the plan r (dense_gpu_fit with the head moved) then puts EVERY layer on the GPU, margin included.
+    llama.cpp's --fit refuses to run beside any tensor override, so a head rule there turns --fit off and llama.cpp loads every layer on the GPU: a plan that still does not fit
+    would spill into shared GPU memory (LAUNCHER-1889 PC 030: 1157 MiB at 120k). Then the head stays where --fit puts it and one line says why. -> the rule or None."""
+    if r and r.get("head_cpu") and not r.get("fits"):
+        say(f"moe-cache: output head: stays where llama.cpp's --fit puts it: even with the head in host RAM the model and its KV cache need {r['need_gib']:.1f} GiB of "
+            f"{r['free_gib']:.1f} GiB free at {ctx} tokens, and an -ot of ours would turn --fit off (llama.cpp refuses to fit beside any tensor override); --fit places the layers")
+        return None
+    return head_cpu_part(a, r)
+
+
 def planned_kv(a, extra, kv_q8):
     """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
     (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
@@ -584,6 +595,7 @@ def drafting_warmup(cmd, user_args):
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0, user_extra=None):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     a.head_cpu_done, a.head_cpu_rule = False, None          # LAUNCHER-1067: per plan (a re-plan builds the command again)
+    head_ngl = False          # LAUNCHER-1916: -ngl 999 is ours (the head plan on the --fit path), so the placement read-back still runs
     if head_cpu_asked(a) and head_cpu_on(a) and not dense:          # LAUNCHER-1889: on by default, so said only when you asked for it
         say("moe-cache: --head-cpu: not used on a MoE model (an expert layer of the same size costs far less per token on the CPU, so experts leave the GPU first)")
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
@@ -601,38 +613,56 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         if ot:
             cmd += ["-ot", ot]
             EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0] = True, False     # LAUNCHER-1234 row 18: module globals, a plan returning here must not read the previous plan's values
+            DENSE_PLACEMENT_WATCH[0] = False          # LAUNCHER-1916: -ngl 99 places this plan, not --fit (a re-plan must not keep the last plan's "--fit placed" line)
             return cmd, extra
         del cmd[cmd.index("-ngl"):cmd.index("-ngl") + 2]
-        if head_cpu_on(a) and not any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
-            # LAUNCHER-1067: --fit places the layers; the output head goes to host RAM first when the plan does not fit with it on the GPU (llama.cpp's fit counts the -ot rule)
+        user_ot = any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
+        hrule, hplan = None, None
+        if head_cpu_on(a) and not user_ot:
+            # LAUNCHER-1067 / 1916: llama.cpp's --fit refuses to run beside ANY tensor override (b13565 common/fit.cpp: "tensor_buft_overrides already set by user, abort") and then
+            # loads every layer on the GPU. So the head goes to host RAM on this path only when OUR plan puts every layer on the GPU with the head out (fits, with its margin):
+            # then -ngl 999 says so and this plan, not --fit, places the layers. Otherwise no -ot, and --fit places the layers as before.
             if getattr(a, "head_cpu_done", False):
                 hrule = getattr(a, "head_cpu_rule", None)
             else:
                 pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra), head=True)
-                hrule = head_cpu_part(a, kv_fit_entry(pair, *planned_kv(a, extra, kv_q8), model))      # critic a42560d4 F1: at the KV type kv_stage picked
+                hplan = kv_fit_entry(pair, *planned_kv(a, extra, kv_q8), model)      # critic a42560d4 F1: at the KV type kv_stage picked
+                hrule = head_fit_rule(a, hplan, ctx)
             if hrule:
-                cmd += ["-ot", hrule]
+                cmd += ["-ot", hrule, "-ngl", "999"]
+                head_ngl = True
                 a.head_cpu_rule = hrule          # LAUNCHER-1889: the RAM check below finds the plan by its rule
-        margin = ""
-        try:
-            if any(x in ("-fitt", "--fit-target", "--fit", "-fit") or x.startswith(("--fit-target=", "--fit=")) for x in extra):
-                margin = " (your own --fit / --fit-target after -- stands)"
-            elif isinstance((fit_help := ls_help(ls, machine.run)), FailedHelp):
-                margin = " (the llama-server's help could not be read: no --fit-target of ours; its own 1 GiB margin applies)"      # critic fda6e34e L7: not "has no --fit-target"
-            elif "--fit-target" not in fit_help:
-                margin = " (this llama-server has no --fit-target: its own 1 GiB margin applies)"
-            else:
-                mib = int(a.gpu_margin * 1024) if a.gpu_margin is not None else DENSE_FIT_TARGET_MIB
-                cmd += ["-fitt", str(mib)]; margin = f" and keeps {mib} MiB of GPU memory free (--fit-target; --gpu-margin GiB changes it)"
-        except Exception:
-            margin = " (the llama-server's help could not be read: no --fit-target of ours)"
-        # AUDIT-PUBLIC 8: the margin text above is built from what was really added to cmd (never printed for a flag that is not on the command line)
-        say("moe-cache: dense model, no experts: no -ngl 99 (it makes a file bigger than the GPU abort at load); llama.cpp's --fit places the layers by free GPU memory" + margin
-            + ("" if a.auto_fit else ". --no-auto-fit brings -ngl 99 back")
-            + ". Nothing else to tune for a dense model: no experts, so --n-cpu-moe, the cache and --fast do not apply; --ctx N changes how much context (KV cache) must fit")
+        if hrule:
+            need_ = f"{hplan['need_gib']:.1f} GiB of {hplan['free_gib']:.1f} GiB free" if hplan else "the plan above"
+            say(f"moe-cache: dense model, no experts: every layer on the GPU (-ngl 999) with the output head in host RAM: our plan needs {need_} at {ctx} tokens, margin included; "
+                "llama.cpp's --fit is off for this start (it refuses to run beside any tensor override, -ot), so this plan, not --fit, places the layers (--no-head-cpu brings --fit back)")
+        elif user_ot:          # (no -ngl of yours: this branch runs only without one)
+            say("moe-cache: dense model: your -ot after -- turns llama.cpp's --fit off (llama.cpp refuses to fit beside any tensor override): llama.cpp's default then puts every layer "
+                "on the GPU, whatever the free GPU memory; add -ngl N after -- to choose how many")       # LAUNCHER-1916: never a silent --fit off
+        else:
+            margin = ""
+            try:
+                if any(x in ("-fitt", "--fit-target", "--fit", "-fit") or x.startswith(("--fit-target=", "--fit=")) for x in extra):
+                    margin = " (your own --fit / --fit-target after -- stands)"
+                elif isinstance((fit_help := ls_help(ls, machine.run)), FailedHelp):
+                    margin = " (the llama-server's help could not be read: no --fit-target of ours; its own 1 GiB margin applies)"      # critic fda6e34e L7: not "has no --fit-target"
+                elif "--fit-target" not in fit_help:
+                    margin = " (this llama-server has no --fit-target: its own 1 GiB margin applies)"
+                else:
+                    mib = int(a.gpu_margin * 1024) if a.gpu_margin is not None else DENSE_FIT_TARGET_MIB
+                    cmd += ["-fitt", str(mib)]; margin = f" and keeps {mib} MiB of GPU memory free (--fit-target; --gpu-margin GiB changes it)"
+            except Exception:
+                margin = " (the llama-server's help could not be read: no --fit-target of ours)"
+            # AUDIT-PUBLIC 8: the margin text above is built from what was really added to cmd (never printed for a flag that is not on the command line)
+            say("moe-cache: dense model, no experts: no -ngl 99 (it makes a file bigger than the GPU abort at load); llama.cpp's --fit places the layers by free GPU memory" + margin
+                + ("" if a.auto_fit else ". --no-auto-fit brings -ngl 99 back")
+                + ". Nothing else to tune for a dense model: no experts, so --n-cpu-moe, the cache and --fast do not apply; --ctx N changes how much context (KV cache) must fit")
     # LAUNCHER-983: tell the log scan whether work on the CPU is part of this plan (experts on the CPU by design, FFN weights in RAM, CPU-only, a dense model the estimate says is over the GPU)
     expect = bool(cpu_only or (not dense and ncmoe not in (None, "0")) or (dense and ("-ot" in cmd or "--override-tensor" in cmd)))
-    DENSE_PLACEMENT_WATCH[0] = bool(dense and not cpu_only and "-ngl" not in cmd)       # --fit decides the layers: read and print what it chose
+    # --fit decides the layers: read and print what it chose; LAUNCHER-1916: with a tensor override of yours --fit does not run, and the line says whose placement it was
+    DENSE_PLACEMENT_WATCH[0] = (("llama.cpp's default placement (your -ot turned --fit off)" if any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
+                                 else "llama.cpp's --fit") if dense and not cpu_only and "-ngl" not in cmd
+                                else "this plan (-ngl 999, the output head in host RAM; --fit off)" if head_ngl else False)
     r = None
     _hrule = getattr(a, "head_cpu_rule", None)
     head_only = bool(dense and _hrule and [cmd[i + 1] for i, x in enumerate(cmd[:-1]) if x in ("-ot", "--override-tensor")] == [_hrule])     # LAUNCHER-1889: --fit plus our head rule only
