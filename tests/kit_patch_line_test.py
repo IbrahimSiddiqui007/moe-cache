@@ -27,8 +27,8 @@ on = ",".join(n for n in nums.split(",") if n in ("0108", "0111", "0117", "0118"
 readme = open(os.path.join(HERE, "patches", "llama.cpp", "README.md"), encoding="utf-8").read()
 said_on = sorted(set(re.findall(r"^## (\d{4})-[^\n]*\(on by default", readme, re.M)))
 check(set(said_on) <= {"0108", "0111", "0117", "0118", "0119", "0131"}, f"every patch the README calls on by default is named in the kit line ({said_on})")
-check(line == f"llama.cpp b13565 + njae patches {nums} built in, switches off except {on} (on by default)", f"the helper's line for the patch folder ({line})")
-check(subprocess.run(["bash", helper, "b1", "0004,0097"], capture_output=True, text=True).stdout.strip() == "llama.cpp b1 + njae patches 0004,0097 built in, switches all off",
+check(line == f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except {on} (on by default)", f"the helper's line for the patch folder ({line})")
+check(subprocess.run(["bash", helper, "b1", "0004,0097"], capture_output=True, text=True).stdout.strip() == "llama.cpp b1 + moe-cache patches 0004,0097 built in, switches all off",
       "with neither default-on patch: the old 'switches all off' line")
 
 with tempfile.TemporaryDirectory() as d:

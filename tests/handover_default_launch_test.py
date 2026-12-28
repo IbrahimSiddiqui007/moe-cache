@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CACHE-1421 hand-over as a launcher default (owner box E-169 12-20; plan v2 (kept outside this repository), R21 review F1-F14).
 The REAL launch path (lp.run_case = launch_plan with its real stage chain, the real device probe code and the real room / fit stages); only the machine probes are fake: the Windows PC of launch_plan_test with
-an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears NJAE_* from the environment).
+an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
 Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
 import hashlib, io, json, types, os, re, sys, tempfile, contextlib
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -28,13 +28,13 @@ with tempfile.TemporaryDirectory() as kd:
     ls_fake = os.path.join(kd, "llama-server")
     man = os.path.join(kd, "PATCHES-moe-cache.txt")
     nums = "0004,0020,0099,0101,0107,0108"
-    open(man, "w").write(f"llama.cpp b12969 + njae patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch 0108 content {'b' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch 0108 content {'b' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
     check(mc.llama_handover_digest(ls_fake) == mc.HANDOVER_PATCH_DIGEST and mc.handover_kit_why(ls_fake) is None, "a kit with 0099 + 0101 + 0107 and the reviewed digest passes the kit gate")
-    open(man, "w").write(f"llama.cpp b12969 + njae patches 0004,0099,0101 built in, switches all off\npatch content {'a' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches 0004,0099,0101 built in, switches all off\npatch content {'a' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
     check("0107" in (mc.handover_kit_why(ls_fake) or ""), "a kit without 0107 (the NaN fix) is refused, and the reason names it")
-    open(man, "w").write(f"llama.cpp b12969 + njae patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch handover content {'c' * 16}\n")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch handover content {'c' * 16}\n")
     check("not the reviewed" in (mc.handover_kit_why(ls_fake) or ""), "a kit whose hand-over patches have other content is refused")
-    open(man, "w").write(f"llama.cpp b12969 + njae patches {nums} built in, switches all off\n")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\n")
     check("digest missing" in (mc.handover_kit_why(ls_fake) or ""), "a manifest without the digest line is refused")
     os.remove(man)
     check("missing or unreadable" in (mc.handover_kit_why(ls_fake) or ""), "no manifest file: refused")

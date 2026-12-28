@@ -52,7 +52,7 @@ try:
     extra = []
     kv_q8 = mc.kv_stage(a, extra, 8192, "llama-server", "", FakeM(), stock=False, dense=True)
     check(not kv_q8 and a.fast is None and any("keeping f16 KV cache" in n for n in notes),
-          f"PREFILL-1640 L2: NJAE_DENSE_KV_FIT_ONLY=1 keeps f16 when q8_0 saves 0.23 GiB and still spills ({notes})")
+          f"PREFILL-1640 L2: MOE_CACHE_DENSE_KV_FIT_ONLY=1 keeps f16 when q8_0 saves 0.23 GiB and still spills ({notes})")
 
     # When q8_0 actually FITS, MOE_CACHE_DENSE_KV_FIT_ONLY=1 still upgrades to q8_0
     notes.clear()
@@ -63,7 +63,7 @@ try:
                                ub="auto", partial_offload=False, forced_plugin_fits=False)
     extra2 = []
     mc.kv_stage(a2, extra2, 8192, "llama-server", "", FakeM(), stock=False, dense=True)
-    check(a2.fast == "kv", "PREFILL-1640 L2: NJAE_DENSE_KV_FIT_ONLY=1 still takes q8_0 when q8_0 actually fits")
+    check(a2.fast == "kv", "PREFILL-1640 L2: MOE_CACHE_DENSE_KV_FIT_ONLY=1 still takes q8_0 when q8_0 actually fits")
 finally:
     os.environ.pop("MOE_CACHE_DENSE_KV_FIT_ONLY", None)
     mc.dense_gpu_fit_pair = orig_pair
@@ -94,7 +94,7 @@ try:
     os.environ["MOE_CACHE_INKLING_PLUGIN_UB"] = "1"
     ex_opt = ["-ub", "2048"]
     ub_opt, _ = mc.inkling_loop_stage(a3, ex_opt, "m.gguf", "2048", "12", None, False, ctx=8192, tuned=None, ls="ls", dense=False)
-    check(ub_opt == "128" and ex_opt[:2] == ["-ub", "128"], f"ENGINE-1639: NJAE_INKLING_PLUGIN_UB=1 is ignored now (got {ub_opt}, {ex_opt[:2]})")
+    check(ub_opt == "128" and ex_opt[:2] == ["-ub", "128"], f"ENGINE-1639: MOE_CACHE_INKLING_PLUGIN_UB=1 is ignored now (got {ub_opt}, {ex_opt[:2]})")
 finally:
     os.environ.pop("MOE_CACHE_INKLING_PLUGIN_UB", None)
     mc.say = orig_say

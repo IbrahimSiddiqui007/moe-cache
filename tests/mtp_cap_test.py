@@ -112,7 +112,7 @@ finally:
 os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
 try:
     pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
-    check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"NJAE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
+    check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"MOE_CACHE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
 finally:
     os.environ.pop("MOE_CACHE_NO_AUTOTUNE")
 # 10. P4 (critic 24d15b7c): a config.ini spec-type is your own MTP flag too: no --spec-draft-n-ubatch added, so the cap fires with the cause "your own MTP settings"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bank hit replay on a REAL decode routing trace (NJAE_TRACE_IDS .bin) with the shipped usage profile and with a decode-only profile.
+"""Bank hit replay on a REAL decode routing trace (MOE_CACHE_TRACE_IDS .bin) with the shipped usage profile and with a decode-only profile.
 usage: gpu_tier_flash_replay.py TRACE.bin COUNTS.json SHIPPED.usage [--fracs 0.073,0.125,0.167] [--window 161]
 COUNTS.json: tokens per request, in order (the .bin has no request marks). Leave-one-request-out for the decode-only profile; the shipped profile is used as is.
 The bank is chosen from the profile (global top by count, as the plugin does), then optionally adapted with the plugin's rule; hit rate = share of decode picks served by the bank.

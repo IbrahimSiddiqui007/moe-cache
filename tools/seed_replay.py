@@ -2,7 +2,7 @@
 """Seed replay: seed the hot bank from the conversation's own prompt routing instead of the global usage profile.
 usage: seed_replay.py TRACE.bin [TRACE2.bin ...] [--usage PROFILE.usage] [--fracs 0.073,0.125] [--windows 256,1024,4096] [--halflife 4096] [--json OUT]
 
-TRACE: a NJAE_TRACE_IDS recording made with NJAE_TRACE_PROMPT=1. Records (all int16, little endian):
+TRACE: a MOE_CACHE_TRACE_IDS recording made with MOE_CACHE_TRACE_PROMPT=1. Records (all int16, little endian):
   decode step  layer >= 0, n, then n expert ids              (one record per MoE layer per decoded token, layers ascend within a token)
   prompt batch -1 - layer, m, then m pairs (expert, count)   (one record per MoE layer per prompt batch: the batch's histogram)
 A request starts at the first prompt record after a decode record (or at the start of the file). One file = one conversation.
@@ -219,7 +219,7 @@ def main():
         n_prompt = sum(1 for r in reqs if r["prompt"])
         print(f"{p}: {len(reqs)} requests ({n_prompt} with prompt records), {sum(len(r['dec']) for r in reqs)} decode tokens")
         if not n_prompt:
-            print("  no prompt records: record with NJAE_TRACE_PROMPT=1; prompt, prompt1 and blend then equal an empty bank")
+            print("  no prompt records: record with MOE_CACHE_TRACE_PROMPT=1; prompt, prompt1 and blend then equal an empty bank")
     fracs = [float(x) for x in a.fracs.split(",")]
     windows = [int(x) for x in a.windows.split(",") if x]
     n_exp = None

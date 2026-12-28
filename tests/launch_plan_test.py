@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XA-2 golden test: `njae server --dry-run` must print the same lines (argv, environment, reasons, warnings) before and after the launch decisions
+"""XA-2 golden test: `moe_cache.py server --dry-run` must print the same lines (argv, environment, reasons, warnings) before and after the launch decisions
 move into one LaunchPlan. A matrix of option sets runs in-process on two FAKE machines (a Linux box with an 8 GB NVIDIA card, a Windows PC with a 16 GB AMD
 card); every outside fact (memory, GPU list, commit, driver, CPU topology, the planner and llama-server child processes) is replaced, so the output depends
 only on the launcher's code and on the model's GGUF header.
@@ -360,7 +360,7 @@ def vk_pin_test(model):
 
 
 def lib_env_test(model):
-    """A4-01: NJAE_LIB (moe-cache.bat sets it to the api3 DLL) built for another backend API than llama-server uses gives way to the matching build."""
+    """A4-01: MOE_CACHE_LIB (moe-cache.bat sets it to the api3 DLL) built for another backend API than llama-server uses gives way to the matching build."""
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         for f in ("llama-server", "libggml-moe-cache.so", "api2.so", "api3.so"):

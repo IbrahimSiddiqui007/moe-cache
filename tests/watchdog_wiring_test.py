@@ -18,7 +18,7 @@ check("~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(slot); } }" in 
 check(".detach()" in h and "start_detached" in c, "the watcher thread is detached (never joined at unload)")
 check("MOE_CACHE_GRAPH_WATCHDOG_S" in c and "MOE_CACHE_GRAPH_WATCHDOG_ACTION" in c, "both switches are read")
 d = rd("docs", "reference", "configuration.md") if os.path.isfile(os.path.join(R, "docs", "reference", "configuration.md")) else ""
-check("NJAE_GRAPH_WATCHDOG_S" in d and "NJAE_GRAPH_WATCHDOG_ACTION" in d, "docs/reference/configuration.md documents both switches")
+check("MOE_CACHE_GRAPH_WATCHDOG_S" in d and "MOE_CACHE_GRAPH_WATCHDOG_ACTION" in d, "docs/reference/configuration.md documents both switches")
 t = tempfile.mkdtemp(); exe = os.path.join(t, "wd")
 r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "watchdog_test.cpp"), "-o", exe, "-lpthread"], capture_output=True, text=True)
 check(r.returncode == 0, "watchdog_test.cpp builds" + ((": " + r.stderr[:200]) if r.returncode else ""))

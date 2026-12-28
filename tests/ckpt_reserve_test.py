@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                   ckpt=mc.ckpt_reserve_mib(ink, 8192, False, ex), stock=stock)
         return dict(env), out.getvalue()
     env, said = stage(False)
-    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == str(r8[0]), f"plugin: NJAE_HOST_RESERVE_MIB={env.get('MOE_CACHE_HOST_RESERVE_MIB')} (the checkpoints)")
+    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == str(r8[0]), f"plugin: MOE_CACHE_HOST_RESERVE_MIB={env.get('MOE_CACHE_HOST_RESERVE_MIB')} (the checkpoints)")
     check("context checkpoints: up to 8 per conversation" in said and "kept free for them before the expert cache is sized" in said, "plugin: the start line says the reservation")
     env, said = stage(True)
     check("context checkpoints: up to" not in said, "stock: no reservation line (no expert cache)")
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # LAUNCHER-1650 (rule 6): the reserve's own off flag puts agent mode back to its old 1 GiB and says so at start
     env, said = stage(False, off=True)
-    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == "1024", f"--no-ckpt-reserve, agent: the old 1 GiB (NJAE_HOST_RESERVE_MIB={env.get('MOE_CACHE_HOST_RESERVE_MIB')})")
+    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == "1024", f"--no-ckpt-reserve, agent: the old 1 GiB (MOE_CACHE_HOST_RESERVE_MIB={env.get('MOE_CACHE_HOST_RESERVE_MIB')})")
     check("no host RAM kept free for them (--no-ckpt-reserve)" in said and "kept free for them before" not in said, "--no-ckpt-reserve: its own start line, no reservation line")
     env, said = stage(True, off=True)
     check("--no-ckpt-reserve" not in said, "--no-ckpt-reserve with stock: no line (nothing to turn off)")

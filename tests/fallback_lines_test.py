@@ -70,7 +70,7 @@ mc._SAID_ONCE.clear()
 n3, e3 = capture(mc.physical_cores)
 mc.win_cores, mc.WINDOWS = orig_wc, False
 check("more than 64 logical CPUs" in e3 and "could not be read" not in e3, f"more than 64 CPUs: its own line, not 'could not be read' ({e3.strip()[:70]})")
-check('"plan.py:' not in open(os.path.join(HERE, "planner", "plan.py"), encoding="utf-8").read(), "plan.py fallback lines start with njae:")
+check('"plan.py:' not in open(os.path.join(HERE, "planner", "plan.py"), encoding="utf-8").read(), "plan.py fallback lines start with moe-cache:")
 import tempfile, shutil, subprocess
 tmp = tempfile.mkdtemp()
 try:
