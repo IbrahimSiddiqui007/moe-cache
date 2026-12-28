@@ -69,9 +69,6 @@ struct pool_t {
     std::vector<int32_t> mruc, lruc;
     std::vector<int64_t> rv;          // resident keys, dense (O(1) random draws)
     size_t n_res = 0;
-    std::vector<float> prior;         // Mode B probe: an offline use rate per expert (uses per token, from other traces); empty = off
-    float prior_beta = 0.0f;
-    int prior_mode = 0;               // 1: the class tails compete by age / 2^class / (1 + beta * prior); 2: the class comes from count + beta * prior
     uint32_t tok = 0;
 
     pool_t(int L_, int E_, int nclass_, size_t slots_) : L(L_), E(E_), nclass(nclass_), slots(slots_) {
@@ -110,7 +107,7 @@ struct pool_t {
             const uint32_t dt = tok - crf_tok[s];
             crf[s] = crf[s] * (dt < decay_tab.size() ? decay_tab[dt] : 0.0f) + 1.0f;
             crf_tok[s] = tok;
-            c = (uint8_t) std::min(nclass - 1, std::ilogb(crf[s] + (prior_mode == 2 && !prior.empty() ? prior_beta * prior[s] : 0.0f)));
+            c = (uint8_t) std::min(nclass - 1, std::ilogb(crf[s]));
         }
         if (in_list) unlink(s);
         cls[s] = c;
@@ -126,7 +123,6 @@ struct pool_t {
             if (v < 0) continue;
             if (nclass == 1) return v;
             double sc = (double) (uint32_t) (tok - last_tok[v]) / (double) (1 << c);
-            if (prior_mode == 1 && !prior.empty()) sc /= 1.0 + prior_beta * prior[v];
             if (sc > best_sc) { best_sc = sc; best = v; }
         }
         return best;
