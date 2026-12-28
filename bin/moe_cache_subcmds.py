@@ -743,7 +743,7 @@ def diffusion(argv):
 
 def pack_cmd(argv):
     """moe_cache.py pack MODEL.gguf: write MODEL.moepack (one block per expert; the plugin reads a missing expert with one large unbuffered read)."""
-    sys.path.insert(0, os.path.join(_mc.HERE, "bin"))
+    _mc.path_first(os.path.join(_mc.HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_pack import pack_main
     return pack_main(argv)
 
@@ -830,7 +830,7 @@ def room_cmd(argv):
     ap = _mc.argparse.ArgumentParser(prog="moe_cache.py room", description="show (or with --reset forget) what moe-cache learned about this GPU's real memory room; MOE_CACHE_LEARN_ROOM=0 turns the learning off")
     ap.add_argument("--reset", action="store_true", help="delete the learned ceilings and the stored load measurements")
     a = ap.parse_args(argv)
-    sys.path.insert(0, os.path.join(_mc.HERE, "planner"))
+    _mc.path_first(os.path.join(_mc.HERE, "planner"))      # LAUNCHER-1906
     import real_room as rr
     if a.reset:
         print(f"forgot {rr.reset_learned(_mc.CACHE_DIR)} file(s) in {_mc.CACHE_DIR}")
