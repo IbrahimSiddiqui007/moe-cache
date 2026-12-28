@@ -433,6 +433,14 @@ check(st == 400 and "agent key" in body, "on-demand: a typed API key is refused 
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777})
 time.sleep(1.5)
 odx = json.loads(req("/api/status")[1]); check(odx["state"] == "exited", f"on-demand: the listener is not started when the remember step is refused ({st} {body[:80]} {odx['state']})")
+# TOOLS-1902: the page has no route for model-server words (only a group start sets llama_extra, with core-slice flags): words sent in the body are not used, so a
+# key or token in them reaches neither the on-demand step's command line nor the page's log
+st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777, "llama_extra": ["--api-key", "K-UI1902", "--hf-token", "hf_UI1902"]})
+time.sleep(1.5)
+_od_calls = json.dumps(json.load(open(os.path.join(TMP, "od_calls.json"))))
+_od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
+check("K-UI1902" not in _od_calls and "hf_UI1902" not in _od_calls and "--api-key" not in _od_calls, "TOOLS-1902: words a request sends as llama_extra are not passed to the on-demand step")
+check("K-UI1902" not in _od_log and "hf_UI1902" not in _od_log, "TOOLS-1902: and are not in the page log")
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 8192, "mode": "exact"})
 check(st == 200 and json.loads(req("/api/system")[1])["on_demand"] is True, f"on-demand: Start on first request is accepted; /api/system says so ({st})")
 deadline, odst = time.time() + 20, ""
