@@ -566,6 +566,8 @@ _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 _seen = {}
 _ALLOW_TWICE = {('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'): 2}      # the same repo-doc read line appears twice in this file (lines 39 and 90): allowed exactly twice
 _ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
+    ('tools/njae_rename.py', 'with open(fp, encoding="utf-8", newline="") as f:'),      # RELEASE-1853: the rename tool reads the repo's own tracked files (a BOM stays in the text and is written back)
+    ('tools/njae_rename.py', 'compile(open(os.path.join(root, p), encoding="utf-8").read(), p, "exec")'),
     ('bin/mcmod_record_probe.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),      # CLEANUP-1709: the record tool's code is in its include files
     ('bin/mcmod_record_build.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
     ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),

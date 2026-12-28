@@ -144,7 +144,22 @@ def lit_transform(src, path):
     return "".join(out)
 
 
+GOLDEN_FILES = ("tests/launch_plan_golden.json", "tests/launch_plan_golden_synth.json")
+GOLDEN_STR = re.compile(r'"(stdout|stderr)": "((?:[^"\\]|\\.)*)"')
+
+
+def golden_transform(text):
+    """the recorded `--dry-run` output of the launcher: a line that starts with the old prefix is a launcher message and changes as the code's message literals do; env / argv lines stay."""
+    def fix(m):
+        lines = m.group(2).split("\\n")
+        lines = [rewrite_text(l, code=True) if l.startswith("moe-cache:") else l for l in lines]
+        return '"%s": "%s"' % (m.group(1), "\\n".join(lines))
+    return GOLDEN_STR.sub(fix, text)
+
+
 def transform(path, text):
+    if path in GOLDEN_FILES:
+        return golden_transform(text)
     if path.endswith(DOC_EXT):
         return rewrite_text(text)
     if path.endswith(PY_EXT):
@@ -161,7 +176,7 @@ def tracked(root):
 def run(root, write):
     changed = {}
     for p in tracked(root):
-        if not p.endswith(DOC_EXT + PY_EXT + LIT_EXT):
+        if not p.endswith(DOC_EXT + PY_EXT + LIT_EXT) and p not in GOLDEN_FILES:
             continue
         fp = os.path.join(root, p)
         try:
