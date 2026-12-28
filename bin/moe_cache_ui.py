@@ -2821,13 +2821,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500, {"error": f"{type(e).__name__}: {e}"})
         self.send(404, {"error": "not found"})
 
+    def refuse_post(self, code, body):
+        """TOOLS-1913: answer a POST that is refused before its body is read. A server that answers and closes with the body still unread makes Windows
+        reset the connection, and the client sees a connection abort (WinError 10053) instead of the 403 (flaky ui_test). So the body is read first (the
+        handler's timeout bounds a client that sends less), when it is small; a larger or unreadable one closes the connection after the answer."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if 0 < n <= MAX_BODY:
+            try:
+                self.rfile.read(n)
+            except OSError:
+                self.close_connection = True
+        elif n != 0:
+            self.close_connection = True
+        return self.send(code, body)
+
     def do_POST(self):
         if self.locked_out():
-            return self.send(429, {"error": "too many wrong tokens from this address: wait a minute"})
+            return self.refuse_post(429, {"error": "too many wrong tokens from this address: wait a minute"})
         if not self.allowed() or not (self.headers.get("Content-Type") or "").startswith("application/json") or not self.token_ok():
-            return self.send(403, {"error": "forbidden"})
+            return self.refuse_post(403, {"error": "forbidden"})
         if self.remote() and self.path not in REMOTE_POST:
-            return self.send(403, {"error": REMOTE_REFUSED})
+            return self.refuse_post(403, {"error": REMOTE_REFUSED})
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
