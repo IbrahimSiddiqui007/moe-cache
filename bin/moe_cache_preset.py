@@ -128,23 +128,37 @@ def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engi
     return lines
 
 
+def split_at_separator(argv):
+    """(the launcher's own words, the forwarded tail from the first "--" on, the "--" kept) (Codex cfc5c2fa #10)."""
+    argv = [str(t) for t in argv]
+    i = argv.index("--") if "--" in argv else len(argv)
+    return argv[:i], argv[i:]
+
+
 def without_preset(argv):
-    """The launcher's argv with its --preset taken out."""
+    """The launcher's argv with its --preset taken out; words after "--" go to llama-server and are kept as they are (Codex cfc5c2fa #10)."""
+    head, tail = split_at_separator(argv)
     out, i = [], 0
-    while i < len(argv):
-        t = str(argv[i])
+    while i < len(head):
+        t = head[i]
         if t == "--preset":
             i += 2; continue
         if t.startswith("--preset="):
             i += 1; continue
         out.append(t); i += 1
-    return out
+    return out + tail
+
+
+def with_launcher_args(argv, more):
+    """argv with launcher words added before the "--" separator, so they are not forwarded to llama-server (Codex cfc5c2fa #10)."""
+    head, tail = split_at_separator(argv)
+    return head + list(more) + tail
 
 
 def stock_diff(preset, plan, full_argv, parse_server, launch_plan):
     """The diff lines against the --stock plan of the same arguments (same machine facts; nothing printed while it plans)."""
     try:
-        a2, e2, v2 = parse_server(without_preset(full_argv) + ["--stock"])
+        a2, e2, v2 = parse_server(with_launcher_args(without_preset(full_argv), ["--stock"]))
         sp = launch_plan(a2, e2, v2, machine=plan.machine, quiet=True)
     except SystemExit as e:
         return [f"moe-cache: --preset {preset} vs stock: the stock plan could not be made for these arguments ({e})"]
@@ -154,4 +168,10 @@ def stock_diff(preset, plan, full_argv, parse_server, launch_plan):
 def canary_argv(full_argv, final_tier, approx_off, tiers):
     """--preset max stepped down by the start canary (bin/moe_cache.py approx_canary step-down): the same launch with --approx FINAL and the preset's --approx-off for the modes of that tier."""
     off = [m for m in approx_off if m in tiers.get(final_tier, {}).get("modes", [])]      # "exact": every tier failed its canary (critic a184d6ea F1)
-    return without_preset(full_argv) + [x for m in off for x in ("--approx-off", m)] + [f"--approx={final_tier}"]      # --approx=TIER last: the caller points at it
+    return with_launcher_args(without_preset(full_argv), [x for m in off for x in ("--approx-off", m)] + [f"--approx={final_tier}"])      # before any "--" (Codex cfc5c2fa #10)
+
+
+def approx_index(argv):
+    """The index of the launcher's own --approx word (before any "--"), or None."""
+    head, _ = split_at_separator(argv)
+    return next((k for k, t in enumerate(head) if t == "--approx" or t.startswith("--approx=")), None)

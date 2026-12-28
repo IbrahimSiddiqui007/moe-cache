@@ -281,11 +281,11 @@ def build(plan):
     elif mtp and getattr(a, "approx_spec", False):
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
-        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (since 2026-12-21: drafting is on for users, off in our speed tests); --no-mtp turns it off"))
+        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (on when its mode-table row is on; off by default since 2026-12-28, a wrong-output guard); --no-mtp turns it off"))
     elif getattr(a, "mtp_fit_off", None):
         rows.append(_row("mtp", False, "probe", f"off: {a.mtp_fit_off}; --mtp keeps it on"))
     else:
-        rows.append(_row("mtp", False, "constant", "off: no MTP head in the model file, a dense model (measured slower), a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on"))
+        rows.append(_row("mtp", False, "constant", "off: off by default since 2026-12-28 (a wrong-output guard: answers with MTP on differed in a check); also off for no MTP head in the model file, a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on"))
 
     # prompt cache
     cr = _after(cmd, "--cache-ram")

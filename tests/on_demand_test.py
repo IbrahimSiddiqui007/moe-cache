@@ -11,7 +11,7 @@
 
    python3 tests/on_demand_test.py
 """
-import io, contextlib
+import signal, io, contextlib
 import atexit, http.client, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -453,10 +453,14 @@ srv.shutdown(); srv.server_close()
 # 7: the port opens before the option check (a launcher dry run took 16 s on a Windows PC and the port was refused meanwhile); a request
 # sent at once waits in the backlog and is answered when the check is done
 PORT = free_port()
-code = ("import sys; sys.path.insert(0, sys.argv[1]); import moe_cache_on_demand as od; "
-        "od.LAUNCHER = [sys.executable, '-c', 'import time; time.sleep(3)']; sys.exit(od.on_demand(sys.argv[2:]))")
+# LAUNCHER-1857: once (quick 52105973816) this child did not end within 30 s of SIGTERM and could not be reproduced (96 runs under load on the laptop). The child dumps every
+# thread's stack on SIGUSR1 into a file, so a stuck exit is reported with where it is stuck (the check below), never only as a timeout.
+_dump = os.path.join(TMP, "od-exit-stacks.txt")
+code = ("import sys, faulthandler, signal; faulthandler.register(signal.SIGUSR1, file=open(sys.argv[3], 'w'), all_threads=True) if hasattr(signal, 'SIGUSR1') else None; "
+        "sys.path.insert(0, sys.argv[1]); import moe_cache_on_demand as od; "
+        "od.LAUNCHER = [sys.executable, '-c', 'import time; time.sleep(3)']; sys.exit(od.on_demand(sys.argv[4:]))")
 t0 = time.monotonic()
-p = subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "bin"), choice["model"], "--port", str(PORT)],
+p = subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "bin"), "x", _dump, choice["model"], "--port", str(PORT)],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      env=dict(os.environ, LLAMA_SERVER=sys.executable))      # any existing program: setup refuses a missing llama-server (A1)
 t_open = None
@@ -471,7 +475,19 @@ try:
 except Exception as e:
     st, body, t_ans = None, str(e), None
 check("on-demand: a request sent at once is answered after the check", st == 200 and '"on_demand"' in body and t_ans and t_ans >= 2.5, (st, body, t_ans))
-p.terminate(); p.wait(30)
+t_term = time.monotonic(); p.terminate()
+try:
+    p.wait(30); _stuck = None
+except subprocess.TimeoutExpired:
+    if hasattr(signal, "SIGUSR1"):
+        p.send_signal(signal.SIGUSR1); time.sleep(2)
+    p.kill(); p.wait(30)
+    try:
+        _stuck = open(_dump, encoding="utf-8", errors="replace").read()[-6000:] or "(no stack dump written)"
+    except OSError:
+        _stuck = "(no stack dump written)"
+check("on-demand: the listener ends within 30 s of SIGTERM (LAUNCHER-1857; a stuck exit prints its thread stacks)", _stuck is None,
+      f"{time.monotonic() - t_term:.1f} s; stacks:\n{_stuck}" if _stuck else None)
 
 # 8 (GUI-776, GUI-777): --remember-only checks and remembers, then RETURNS and never opens the port (the control page runs the listener itself)
 PORT = free_port()

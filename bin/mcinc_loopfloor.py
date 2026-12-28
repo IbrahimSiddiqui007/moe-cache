@@ -160,7 +160,7 @@ def floor_skip_why(a, extra):
     if getattr(a, "hybrid", False) or str(getattr(a, "gpu_cache", "") or "").strip().lower() not in ("", "off"):
         if getattr(a, "hybrid", False):          # LAUNCHER-1790: decided before the plan, so it cannot know yet whether the bank applies; the stage line says so when it does not
             return ("not checked: you asked for --hybrid, a mode with its own expert placement (a GPU bank, not layers) when it applies; "
-                    "a '--hybrid not applied' line below says when this start runs without it"), True
+                    "where the bank does not apply, the floor checks the plan as usual and a '--hybrid NOT applied' line says so"), True
         return f"not checked: you asked for --gpu-cache {a.gpu_cache}, a mode with its own expert placement (a GPU bank or cache, not layers)", True
     if getattr(a, "multi_gpu", False):
         return "not checked: --multi-gpu (prototype) splits the model across cards, which plain llama.cpp's one-card plan does not", True
@@ -296,12 +296,53 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
     The first plan, the twin and the re-plan are made quietly; the plan that is kept prints its lines, then the floor line."""
     import copy
     skip = floor_skip_why(a, extra)
+    if skip is not None and hybrid_only_skip(a, extra, skip):
+        # LAUNCHER-1866 (rule 8, PC n1227hyb1806 050, Inkling-2-Mini UD-IQ4_XS): --hybrid skipped the floor before the plan knew whether the bank applies; where it did
+        # not, the start ran our ordinary plan with no floor (11 CPU expert layers at -ub 1024 against the floor's 9 at -ub 512 in the same screen's default arm).
+        # Now a quiet first plan decides: bank applied = the old skip, its lines said as made; not applied = the plan is made again under the floor like any other.
+        try:
+            a0, x0 = copy.deepcopy(a), list(extra)
+        except Exception:
+            a0 = None
+        if a0 is not None:
+            mine = []
+            saved = _TL.__dict__.get("notes")
+            _TL.notes = [mine]
+            _TL.quiet = getattr(_TL, "quiet", 0) + 1
+            try:
+                plan = _loop_switch_plan(a, extra, argv, machine, mine, _TL.quiet)
+            except BaseException:
+                _TL.quiet -= 1; _TL.notes = saved
+                for t, e in mine:
+                    say(t, err=e)
+                raise
+            _TL.quiet -= 1; _TL.notes = saved
+            if getattr(a, "hybrid_applied", None) is not False:
+                for t, e in mine:
+                    say(t, err=e)
+                plan.floor = {"applied": False, "why": skip[0]}
+                say(f"moe-cache: floor: {skip[0]}")
+                return plan
+            why_not = getattr(a, "hybrid_not_applied_why", None)
+            a.__dict__.clear(); a.__dict__.update(a0.__dict__)
+            extra[:] = x0
+            plan = _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet)
+            if getattr(a, "hybrid_applied", None) is False:
+                say(f"moe-cache: --hybrid NOT applied to this start ({getattr(a, 'hybrid_not_applied_why', None) or why_not}): "
+                    "the plan here is our ordinary plan, held to the floor like any other")
+            return plan
     if skip is not None:
         plan = _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
         plan.floor = {"applied": False, "why": skip[0]}
         if skip[1]:
             say(f"moe-cache: floor: {skip[0]}")
         return plan
+    return _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet)
+
+
+def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
+    """_floor_plan's checking path (the floor applies)."""
+    import copy
     try:
         fit_budget_for(a)                     # one probe budget for every pass (FitBudget is shared by deepcopy): the twin and the re-plan spend from it, never a fresh one
         a0, x0 = copy.deepcopy(a), list(extra)

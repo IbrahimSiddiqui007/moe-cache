@@ -121,6 +121,7 @@ def agent_stage(a, extra, model):
         if arg_after(extra, "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
             # models with recurrent layers keep a copy of that state per checkpoint in host RAM (about 60 MiB on Qwen3.6-35B), outside the cache's budget
             # idea S03 (MOE_CACHE_CKPT=N, default 8): how many recurrent checkpoints each conversation keeps; more cost host RAM, fewer cost reprocessing
+            # LAUNCHER-1848: a numeric MOE_CACHE_CKPT already reached extra in deep_ckpt_stage (every mode), so this branch only runs without it (or non-numeric)
             ck = os.environ.get("MOE_CACHE_CKPT", "8")
             extra += ["--ctx-checkpoints", ck if ck.isdigit() else "8"]
             if not os.environ.get("MOE_CACHE_CKPT", "").isdigit():
@@ -275,9 +276,21 @@ def real_room_stage(a, g, machine, extra=None):
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         REAL_ROOM["gpu_dev"] = g[0]          # the device id llama-server is placed on (Vulkan1 ...): the demand check counts only its buffers, not an iGPU's
         REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
-        others = others_dedicated_mib(machine.gpu_process_text())
+        text = machine.gpu_process_text()
+        # ENGINE-1876 (review item 11): the card's adapter LUID, resolved once: the other programs' use here, the spill watch and the paging watch read only its counters
+        # (before, the others came from the busiest adapter and the server's own use was summed over all of them, against this one card's room)
+        from vram_watch import resolve_luid
+        try:
+            adapters = machine.dxgi_adapters() if hasattr(machine, "dxgi_adapters") else []
+        except Exception:
+            adapters = []
+        luid, luid_how, luid_amb = resolve_luid(g[1], total, adapters, text)
+        REAL_ROOM["luid"] = luid
+        if luid_amb:
+            say(f"moe-cache: GPU room: which Windows adapter is {g[1]} could not be told ({luid_how}): the GPU counters may mix several cards, so nothing is learned for it on this start")
+        others = others_dedicated_mib(text, luid=luid)
         how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
-        learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
+        learn = enabled() and not luid_amb                 # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays); an adapter that cannot be told apart: neither
         if not learn:
             REAL_ROOM.pop("device")
         if learn:
