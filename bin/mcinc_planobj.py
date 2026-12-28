@@ -465,8 +465,8 @@ class LaunchPlan:
                 **({"floor": self.floor} if getattr(self, "floor", None) else {})}
 
 
-def parse_server(argv):
-    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+def server_parser():
+    """The launcher's argument parser (parse_server uses it; on-demand reads its option names to resolve shortened flags the way argparse does)."""
     ap = argparse.ArgumentParser(prog="moe_cache.py server", description="run llama-server with the expert-cache plugin",
                                  epilog=SERVER_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `moe_cache.py pick --apply` chose)")
@@ -522,6 +522,12 @@ def parse_server(argv):
     ap.add_argument("--print-systemd", action="store_true")  # SERVER-005: print docs/reference/moe-cache-server.service filled with this command line and the memory limits, and exit
     ap.add_argument("--plan-file", metavar="PATH", help=argparse.SUPPRESS)           # write the plan file (every setting, its source and reason) there; a real start writes it to <cache>/plans/port-PORT.json
     ap.add_argument("--plan-json", action="store_true")      # print the launch plan as JSON (argv, environment, reasons, warnings) and exit; nothing is started
+    return ap
+
+
+def parse_server(argv):
+    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+    ap = server_parser()
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])

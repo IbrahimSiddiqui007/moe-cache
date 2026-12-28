@@ -535,16 +535,21 @@ def port_arg(s):
 
 
 def take_api_key_from_args(extra):
-    """Remove a user-given `--api-key KEY` from llama-server's arguments (it would show in the process list) and return KEY, else None."""
-    for i, x in enumerate(extra):
+    """Remove every user-given `--api-key KEY` / `--api-key=KEY` from llama-server's arguments (it would show in the process list) and return the LAST KEY (the launcher
+    uses the last one), else None. A shortened flag (--api) must be expanded by the caller first."""
+    key = None
+    i = 0
+    while i < len(extra):
+        x = extra[i]
         if x == "--api-key" and i + 1 < len(extra):
-            k = extra[i + 1]
+            key = extra[i + 1]
             del extra[i:i + 2]
-            return k
-        if x.startswith("--api-key="):
+        elif x.startswith("--api-key="):
+            key = x.split("=", 1)[1]
             del extra[i]
-            return x.split("=", 1)[1]
-    return None
+        else:
+            i += 1
+    return key
 
 
 def healthy(port, api_key=None):

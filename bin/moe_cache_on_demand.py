@@ -77,6 +77,16 @@ def absolute_llama_server(args, found):
     return out
 
 
+def expand_launcher_flags(args):
+    """args with each shortened launcher flag (--api, --por, --plan-j, --llama) written out in full, as the launcher's own parser (argparse) reads it; a flag it would refuse as ambiguous is left as typed (the dry run refuses it)."""
+    options = mc.server_parser()._option_string_actions
+    out = []
+    for t in args:
+        name, eq, val = t.partition("=")
+        out.append(mc._resolve_opt(name, options) + eq + val if t.startswith("--") else t)
+    return out
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
@@ -105,6 +115,7 @@ def on_demand(argv):
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], argv[i:]
     a, rest = ap.parse_known_args(model_first(argv))
+    rest = expand_launcher_flags(rest)       # F2: the launcher's parser reads --api as --api-key and --por as --port; so do the checks below
     srv = None
     if a.remove_autostart:
         return remove_autostart()
