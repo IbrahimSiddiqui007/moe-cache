@@ -636,14 +636,23 @@ def head_cpu_mib(cmd, model):
             rules += str(cmd[i + 1]).split(",")
         elif x.startswith("--override-tensor="):
             rules += x.split("=", 1)[1].split(",")
-    if not any(r.strip() in ("^output\\.weight$=CPU", "^token_embd\\.weight$=CPU") for r in rules):
+    cpu_pats = [r.rsplit("=", 1)[0].strip() for r in rules if "=" in r and r.rsplit("=", 1)[1].strip().upper().startswith("CPU")]
+    if not cpu_pats:
         return 0.0
     try:
         from gguf_plan import output_head, read_tensors, shards
         h = output_head([(n, s) for pth in shards(model) for n, s in read_tensors(pth)])
-        return h["bytes"] / 2**20 if any(r.strip() == "^" + h["tensor"].replace(".", "\\.") + "$=CPU" for r in rules) else 0.0
+        # critic a42560d4 N1: any rule that sends the head tensor to the CPU counts, yours after -- too (llama.cpp matches -ot patterns with std::regex_search, as re.search here)
+        return h["bytes"] / 2**20 if h["bytes"] and any(_re_search(p_, h["tensor"]) for p_ in cpu_pats) else 0.0
     except Exception:
         return 0.0
+
+
+def _re_search(pat, name):
+    try:
+        return re.search(pat, name) is not None
+    except re.error:
+        return False
 
 
 def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):

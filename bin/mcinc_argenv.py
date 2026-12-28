@@ -203,6 +203,18 @@ def head_cpu_part(a, r):
     return head_cpu_rule(h["tensor"])
 
 
+def planned_kv(a, extra, kv_q8):
+    """(K, V) the plan runs with at command_stage: your -ctk / -ctv or LLAMA_ARG_CACHE_TYPE_K / _V, else the ladder's pick (kv_stage: q8_0, or the 4-bit types with --kv-4bit), else f16
+    (critic a42560d4 F1: the launcher's own -ctk is not in extra yet, so kv_given alone sized the f16 rung and moved the head where q8_0 fits)."""
+    k, v = kv_given(extra)
+    if k is not None or v is not None:
+        return k, v
+    t = getattr(a, "dense_kv_types", None)
+    if t:
+        return tuple(t)
+    return ("q8_0", "q8_0") if kv_q8 else (None, None)
+
+
 def dense_ram_side_warn(a, machine, ctx, gib):
     """LAUNCHER-1889 (rule 8): the RAM check of a dense plan that sends weights to RAM by rule (FFN weights, the output head): gib = what this plan keeps in RAM besides the input embedding."""
     if gib and gib > 0:
@@ -252,8 +264,9 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
     except Exception as e:
         say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
-    head = head_cpu_part(a, r) if r else None
-    if r:
+    placed = bool(r) and r.get("n_off") is not None          # critic a42560d4 F1: an FFN plan that cannot place the model (n_off None) hands over to --fit, which decides the head there,
+    head = head_cpu_part(a, r) if placed else None           # at the KV type kv_stage picked and with dense_gpu_fit's own figures (this planner's margins differ)
+    if placed:
         a.head_cpu_done, a.head_cpu_rule = True, head        # the --fit path below adds the rule when this plan hands over to llama.cpp's --fit
     head_gib = r["head"]["bytes"] / 2**30 if r and head and r.get("head") else 0.0
     if head and r.get("n_off") == 0:
@@ -596,7 +609,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
                 hrule = getattr(a, "head_cpu_rule", None)
             else:
                 pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra), head=True)
-                hrule = head_cpu_part(a, kv_fit_entry(pair, *kv_given(extra), model))
+                hrule = head_cpu_part(a, kv_fit_entry(pair, *planned_kv(a, extra, kv_q8), model))      # critic a42560d4 F1: at the KV type kv_stage picked
             if hrule:
                 cmd += ["-ot", hrule]
                 a.head_cpu_rule = hrule          # LAUNCHER-1889: the RAM check below finds the plan by its rule
@@ -625,7 +638,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     head_only = bool(dense and _hrule and [cmd[i + 1] for i, x in enumerate(cmd[:-1]) if x in ("-ot", "--override-tensor")] == [_hrule])     # LAUNCHER-1889: --fit plus our head rule only
     if dense and (not expect or head_only):
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra), head=head_only)
-        r = kv_fit_entry(pair, *kv_given(extra), model)          # flags or environment (DeepSeek c203654e note 1)
+        r = kv_fit_entry(pair, *planned_kv(a, extra, kv_q8), model)          # flags or environment (DeepSeek c203654e note 1), else the type kv_stage picked (critic a42560d4 F1)
         if not head_only:
             expect = bool(r and not r["fits"])
         ram_gib = ((r.get("over_gib") or 0.0) if r and not r["fits"] else 0.0) + ((r["head"]["bytes"] / 2**30) if r and r.get("head_cpu") else 0.0)

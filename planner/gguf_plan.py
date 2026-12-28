@@ -635,12 +635,16 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
             c += ffn[blk]; k += 1
         return c, k, c >= over_b
     if head_cpu == "auto" and head["bytes"]:
-        # LAUNCHER-1889 (the default, a rule of ours, not measured): the head goes first only when the FFN weights that would leave the GPU instead are at least its size. Per token
-        # both are read from RAM by size, so a smaller FFN move reads less while decoding; a prompt needs the head only for its logits rows (CPU FFN layers work on every token)
-        c0, _, ok0 = ffn_cover((need - free) * GiB)
-        if ok0 and c0 < head["bytes"]:
-            out["head_skip_why"] = (f"the FFN weights that close the gap ({c0 / 2**20:.0f} MiB) are smaller than the head ({head['bytes'] / 2**20:.0f} MiB): "
-                                    "they cost less to read from RAM per token")
+        # LAUNCHER-1889 (the default, a rule of ours, not measured): per token both the head and FFN weights are read from RAM by size, so the plan that reads fewer bytes from RAM goes:
+        # FFN weights alone (c0) against the head plus the FFN weights still needed after it (critic a42560d4 F2: comparing c0 with the head alone missed that rest). A tie takes the
+        # head: a prompt needs it only for its logits rows, while CPU FFN layers work on every prompt token
+        over_b = (need - free) * GiB
+        c0, _, ok0 = ffn_cover(over_b)
+        c1, _, ok1 = ffn_cover(max(over_b - head["bytes"], 0))
+        with_head = head["bytes"] + c1
+        if ok0 and (c0 < with_head or not ok1):
+            out["head_skip_why"] = (f"the FFN weights that close the gap ({c0 / 2**20:.0f} MiB) read less from RAM per token than the head and the FFN weights still needed with it "
+                                    f"({with_head / 2**20:.0f} MiB)")
             head_cpu = False
     if head_cpu and head["bytes"]:
         # LAUNCHER-1067: the output head goes to host RAM before any FFN layer: per token it costs the same RAM reads as FFN weights of its size, but a prompt

@@ -90,8 +90,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # LAUNCHER-1889: on by default; the FFN plan moves the head only when the FFN weights it replaces are at least its size ("auto"); --head-cpu moves it whenever the plan does not fit
     a_auto = gp.dense_ffn_split(untied, 8192, f_short, head_cpu="auto")
-    check(not a_auto["head_cpu"] and a_auto["n_off"] == s_off["n_off"] and "smaller than the head" in a_auto.get("head_skip_why", ""),
+    check(not a_auto["head_cpu"] and a_auto["n_off"] == s_off["n_off"] and "read less from RAM per token than the head" in a_auto.get("head_skip_why", ""),
           f"auto: short by half a head, the FFN move ({s_off.get('off_gib', 0):.2f} GiB) is smaller than the head ({head_gib:.2f} GiB): FFN weights go, the head stays, and why")
+    src_gp = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "planner", "gguf_plan.py")).read()
+    check("with_head = head[\"bytes\"] + c1" in src_gp, "critic a42560d4 F2: the auto rule compares the FFN-only move with the head PLUS the FFN still needed after it")
     a2 = gp.dense_ffn_split(untied, 8192, free_more, head_cpu="auto")
     check(a2["head_cpu"] and a2["n_off"] == s2["n_off"], "auto: short by more than a head: the head goes first, like --head-cpu")
     # the launcher: the anchored -ot rule and its start line; --no-head-cpu, MOE_CACHE_HEAD_CPU=0 and --exact win; MoE: nothing said unless you asked
@@ -103,6 +105,14 @@ with tempfile.TemporaryDirectory() as tmp:
     r0b = lp.run_case("linux", ["--vram", f"{float(vram) - head_gib:.2f}", "--ram", "24"], [], untied, tmp)
     check("^output\\.weight$=CPU" in cmdline(r0b) and "output head in host RAM (on by default for a dense model that does not fit the GPU): output.weight" in r0b["stdout"],
           "default, short by more than a head: the head rule and the on-by-default line")
+    # critic a42560d4 F1: the band where f16 spills and q8_0 fits: the KV ladder picks q8_0 and the head stays on the GPU (it was sized at the f16 rung and moved)
+    nq = lambda q: gp.dense_gpu_fit(untied, 8192, 64 * GIB, q, 0.0, 0.0, 0.20)["need_gib"]
+    vb = (nq(False) + nq(True)) / 2
+    rq = lp.run_case("linux", ["--vram", f"{vb:.3f}", "--ram", "24", "--ctx", "8192"], [], untied, tmp)
+    check("-ctk q8_0" in cmdline(rq) and "output\\.weight$=CPU" not in cmdline(rq) and "output head in host RAM" not in rq["stdout"],
+          f"f16 spills, q8_0 fits (--vram {vb:.2f}): q8_0 KV and the head stays on the GPU (KV picked first)")
+    rq2 = lp.run_case("linux", ["--vram", f"{vb:.3f}", "--ram", "24", "--ctx", "8192"], [], tied, tmp)
+    check("-ctk q8_0" in cmdline(rq2) and "token_embd\\.weight$=CPU" not in cmdline(rq2), "the same band, tied model: q8_0 and no head rule")
     r1 = run(untied, ["--head-cpu"])
     c1 = cmdline(r1)
     check("^output\\.weight$=CPU" in c1 and "output head in host RAM (--head-cpu): output.weight" in r1["stdout"], "--head-cpu: the -ot rule for output.weight and its start line")
@@ -164,6 +174,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "^output\\.weight$=CPU"], untied) > 0 and rr_.head_cpu_mib(["ls", "-m", untied], untied) == 0
           and rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "blk\\.(3)\\.ffn_(up|down|gate|gate_up)\\.weight=CPU,^output\\.weight$=CPU"], untied) > 0,
           "head_cpu_mib: the head's MiB when the command has our head rule (alone or after an FFN rule), 0 without it")
+    check(rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "output.weight=CPU"], untied) > 0 and rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "blk\\.3\\.ffn_up\\.weight=CPU"], untied) == 0,
+          "critic a42560d4 N1: your own unanchored -ot for the head counts too; a rule that does not match the head does not")
     check(rr_.MEASURE_VERSION >= 3, "the measurement version moved on, so a version-2 record that may hide a head-in-RAM load is not read")
     src_dw = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "mcinc_draftwrap.py")).read()
     check("ms = [None] * len(rungs)" not in src_dw, "dense_gpu_fit_pair no longer throws the measured figures away when the head rule is on")
