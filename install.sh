@@ -20,6 +20,7 @@
 #     --yes-unverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
+for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export MOE_CACHE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 # The llama.cpp commit moe-cache was built and tested against. Default: b13565 (223a76a1f, ggml 1.3.0, our API 4 tag; PATCH-1336).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build
@@ -55,7 +56,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     for d in "$REL_PREFIX"/versions/moe-cache-v*-ggml0.26-linux-x86_64*; do [ -d "$d" ] && rm -rf "$d"; done     # only the folders this installer makes (the prefix may be shared)
     rmdir "$REL_PREFIX/versions" 2>/dev/null || true
     rm -f "$REL_PREFIX/current" "$REL_REC"
-    for c in "$REL_SHIM" "$REC_CMD"; do      # the command given now, and the one the install recorded (it may have used another --bin-dir)
+    for c in "$REL_SHIM" "$(dirname "$REL_SHIM")/njae" "$REC_CMD"; do      # the command given now, and the one the install recorded (it may have used another --bin-dir)
       if [ -n "$c" ] && [ -f "$c" ] && grep -qF "$REL_MARK" "$c"; then rm -f "$c"; echo "removed $c"; fi
     done
     rmdir "$REL_PREFIX" 2>/dev/null || true
@@ -180,6 +181,11 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   failpoint record
   mv -f "$NEWREC" "$REL_REC"
   COMMITTED=1
+  # RELEASE-1853: the command is `njae`; `moe-cache` (written above) keeps working. The njae command is one more small shim with the same marker (uninstall removes both); a foreign file called njae is left alone.
+  NJAE_SHIM="$(dirname "$REL_SHIM")/njae"
+  if [ ! -e "$NJAE_SHIM" ] || grep -qF "$REL_MARK" "$NJAE_SHIM" 2>/dev/null; then
+    printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "'$(printf %s "$REL_SHIM" | sed "s/'/'\\\\''/g")'" > "$NJAE_SHIM" && chmod +x "$NJAE_SHIM"
+  fi
   rm -rf "$BACKUP"
   for d in "$REL_PREFIX"/versions/moe-cache-v*-ggml0.26-linux-x86_64; do [ -d "$d" ] && [ "$d" != "$REL_PREFIX/versions/$REL_NAME" ] && { [ "${MOE_CACHE_KEEP_PREVIOUS:-}" = 1 ] && [ "$d" = "$REL_PREFIX/$PREV_LINK" ] || rm -rf "$d"; }; done     # older versions this installer unpacked, deleted last; MOE_CACHE_KEEP_PREVIOUS=1 (set by `moe_cache.py update --apply`) keeps the one that was current, for a roll back
   echo "installed: $("$REL_SHIM" --version 2>&1 | head -1)${OLD:+ (was $OLD)}"
