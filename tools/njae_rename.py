@@ -79,6 +79,30 @@ def keep_for_source(body, nb, corpus):
     return corpus is not None and nb != body and len(body) >= 10 and body in corpus and nb not in corpus
 
 
+def doc_checks(src):
+    """tests: the (row, col) of every string constant that is looked up IN the text of a doc file (a name in backticks `in cfg`): the doc now says NJAE_X, so the name there is renamed even when it is a bare word."""
+    import ast
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set()
+    docvars = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign):
+            seg = ast.get_source_segment(src, n.value) or ""
+            if re.search(r"docs|README\.md|\.md", seg) and "CHANGELOG" not in seg:
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        docvars.add(t.id)
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant) and isinstance(n.left.value, str) and any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+            seg = ast.get_source_segment(src, n.comparators[0]) or ""
+            if (isinstance(n.comparators[0], ast.Name) and n.comparators[0].id in docvars) or (re.search(r"docs|README\.md|configuration", seg) and "CHANGELOG" not in seg):
+                out.add((n.left.lineno, n.left.col_offset))
+    return out
+
+
 def py_transform(src, corpus=None):
     """splice the rewritten literals into the original text (positions from tokenize); -> new text."""
     lines = src.splitlines(keepends=True)
@@ -89,6 +113,7 @@ def py_transform(src, corpus=None):
     def off(rc):
         return starts[rc[0] - 1] + rc[1]
     edits = []
+    docs_at = doc_checks(src) if corpus is not None else set()
     fstack = []      # (raw?) of open f-strings
     try:
         toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
@@ -105,7 +130,9 @@ def py_transform(src, corpus=None):
             q = m.group(2)
             body = t.string[len(m.group(0)):len(t.string) - len(q)]
             nb = rewrite_literal(body, raw="r" in pre)
-            if keep_for_source(body, nb, corpus):
+            if t.start in docs_at and "r" not in pre:
+                nb = ENV_RE.sub("NJAE_", body)
+            elif keep_for_source(body, nb, corpus):
                 nb = body
             if nb != body:
                 a = off(t.start) + len(m.group(0))
