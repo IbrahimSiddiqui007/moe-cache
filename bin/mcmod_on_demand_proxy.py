@@ -44,28 +44,64 @@ def log_once(msg):
         log(msg)
 
 
+def _is_words(v):
+    return isinstance(v, list) and all(isinstance(w, str) for w in v)
+
+
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _clean_fields(e, where, problems, keys_at_risk):
+    """A copy of the choice entry e with each field of the wrong type dropped (the entry needs a string "model": checked by the caller). args = a list of strings, env and seen =
+    objects, port, idle and idle_release = numbers; null means unset. Each drop adds a phrase to problems; a dropped args that mentions an API key is noted in keys_at_risk."""
+    out = dict(e)
+    for k, ok, what in (("args", _is_words, "a list of words"), ("env", lambda v: isinstance(v, dict), "an object"), ("seen", lambda v: isinstance(v, dict), "an object"),
+                        ("port", _is_number, "a number"), ("idle", _is_number, "a number"), ("idle_release", _is_number, "a number")):
+        if k in out and out[k] is not None and not ok(out[k]):
+            if k == "args" and "--api" in str(out[k]):
+                keys_at_risk.append(where)
+            problems.append(f"{where}'{k}' is not {what}")
+            del out[k]
+        elif k in out and out[k] is None:
+            del out[k]
+    return out
+
+
 def clean_choice(c):
-    """The saved choice as the listener may use it: a file that is not a choice object gives None, an `extra` that is not a list and entries of it that are not added models are
-    ignored (a hand-edited file), one line each (once per process), so nothing downstream meets a string where it expects a model."""
+    """The single validator of the saved choice file: what the listener and every command may use, or None. The file is hand-editable, so every field is checked: the choice and each
+    added model need a string "model"; args is a list of strings, env and seen are objects, port, idle and idle_release are numbers, extra is a list. Anything else is dropped (the
+    entry, or the one field), with ONE line saying what was dropped; it is left out of the file when the file is next saved (the key move, --add, --port, the first model start
+    ...). A dropped args that mentions an API key is never used or kept: the cleaned file is written at once."""
     if not isinstance(c, dict):
         log_once(f"{CHOICE_FILE} does not hold a choice (not a JSON object): ignored")
         return None
-    if "extra" in c:
-        raw = c["extra"]
+    if not isinstance(c.get("model"), str) or not c.get("model"):
+        log_once(f"{CHOICE_FILE} does not hold a choice (no model file name): ignored")
+        return None
+    problems, risk = [], []
+    out = _clean_fields(c, "", problems, risk)
+    if "extra" in out:
+        raw = out["extra"]
         if raw is not None and not isinstance(raw, list):
-            log_once(f"'extra' in {CHOICE_FILE} is not a list: ignored")
+            problems.append("'extra' is not a list")
             raw = []
         good = []
-        for e in raw or []:
-            if isinstance(e, dict):
-                good.append(e)
-            else:
-                log_once(f"an entry of 'extra' in {CHOICE_FILE} is not an added model: ignored")
-        c = dict(c, extra=good)
-    if not isinstance(c.get("args", []), list):
-        log_once(f"'args' in {CHOICE_FILE} is not a list: ignored")
-        c = dict(c, args=[])
-    return c
+        for n, e in enumerate(raw or [], 1):
+            if not isinstance(e, dict) or not isinstance(e.get("model"), str) or not e.get("model"):
+                problems.append(f"entry {n} of 'extra' is not an added model")
+                continue
+            good.append(_clean_fields(e, f"entry {n} of 'extra': ", problems, risk))
+        out["extra"] = good
+    if problems:
+        log_once(f"{CHOICE_FILE} holds options on-demand cannot use: ignored, and left out of the file when it is next saved: " + "; ".join(problems)
+                 + (" (an API key in a dropped 'args' is not used; the file is rewritten now)" if risk else ""))
+        if risk:
+            try:
+                save_choice(out)
+            except OSError:
+                pass
+    return out
 
 
 def migrate_choice(c):

@@ -570,6 +570,73 @@ for _what, _text in (("a list at the top", "[1, 2]"), ("a string at the top", '"
     with contextlib.redirect_stdout(_buf):
         _c = od.load_choice()
     check(f"D2: {_what} of on-demand.json is no choice: None with one line", _c is None and "does not hold a choice" in _buf.getvalue(), _buf.getvalue())
+# critic a142f8d0 E1-E8: clean_choice is the one validator of the whole file. A table of junk shapes: each goes through load_choice, --status, the Pool build as the listener makes it, and
+# the recovery command (the model again); none may raise, each prints its exact expected line (once)
+_P = "holds options on-demand cannot use: ignored, and left out of the file when it is next saved: "
+_M, _O = choice["model"], other["model"]
+_base = {"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15}
+_RISK = " (an API key in a dropped 'args' is not used; the file is rewritten now)"
+_shapes = [
+    ("a number in args", dict(_base, args=["--ram", 8]), "'args' is not a list of words"),
+    ("args as a string", dict(_base, args="--ram 8"), "'args' is not a list of words"),
+    ("args as a string holding a key", dict(_base, args="--api-key K-zz --ram 8"), "'args' is not a list of words" + _RISK),
+    ("env as a number", dict(_base, env=5), "'env' is not an object"),
+    ("port as a string", dict(_base, port="x"), "'port' is not a number"),
+    ("idle as a bool", dict(_base, idle=True), "'idle' is not a number"),
+    ("seen as a list", dict(_base, seen=[1]), "'seen' is not an object"),
+    ("extra as a string", dict(_base, extra="abc"), "'extra' is not a list"),
+    ("extra as a number", dict(_base, extra=5), "'extra' is not a list"),
+    ("an empty entry", dict(_base, extra=[{}]), "entry 1 of 'extra' is not an added model"),
+    ("an entry with a number as model", dict(_base, extra=[{"model": 5}]), "entry 1 of 'extra' is not an added model"),
+    ("two junk entries", dict(_base, extra=["junk", 7]), "entry 1 of 'extra' is not an added model; entry 2 of 'extra' is not an added model"),
+    ("an entry with args as a number", dict(_base, extra=[{"model": _O, "args": 5}]), "entry 1 of 'extra': 'args' is not a list of words"),
+    ("an entry with args as a string", dict(_base, extra=[{"model": _O, "args": "--ram 9"}]), "entry 1 of 'extra': 'args' is not a list of words"),
+    ("an entry with a number in args", dict(_base, extra=[{"model": _O, "args": ["--ram", 9]}]), "entry 1 of 'extra': 'args' is not a list of words"),
+    ("args and port both bad", dict(_base, args=5, port=[]), "'args' is not a list of words; 'port' is not a number"),
+]
+for _name, _file, _want in _shapes:
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(json.dumps(_file))
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            od.status(_c)
+            _p = od.Pool([od.Backend(e) for e in [_c] + list(_c.get("extra") or [])])
+            od.load_choice()                                  # a second load: no second line
+            _n_lines = _buf.getvalue().count(_P)
+            od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command
+    except Exception as e:
+        _err = repr(e)
+    check(f"E1-E3/E7: {_name}: nothing raises, the listener's pool builds, the recovery command works", not _err and _c is not None and len(_p.bs) == 1 + len(_c.get("extra") or []), _err or _buf.getvalue())
+    check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _P + _want) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
+    if "K-zz" in str(_file):
+        check("E5: a key inside a junk args string is neither kept in the file nor used", "K-zz" not in open(od.CHOICE_FILE).read() and od.custom_key() != "K-zz")
+for _name, _text, _want in (("a top level without a model", json.dumps({"args": []}), "does not hold a choice (no model file name): ignored"),
+                            ("a top level with a number as model", json.dumps({"model": 5}), "does not hold a choice (no model file name): ignored"),
+                            ("a list at the top", "[1]", "does not hold a choice (not a JSON object): ignored")):
+    od._LOGGED_ONCE.clear()
+    open(od.CHOICE_FILE, "w").write(_text)
+    _buf = io.StringIO()
+    _err = ""
+    try:
+        with contextlib.redirect_stdout(_buf):
+            _c = od.load_choice()
+            od.on_demand(["--status"])
+            od.on_demand([_M, "--ram", "8", "--status"])      # the recovery command replaces the file
+    except SystemExit as e:
+        _err = ""         # "no model chosen yet" style exits are plain messages, not tracebacks
+    except Exception as e:
+        _err = repr(e)
+    check(f"E3/E8: {_name}: no choice, one exact line, no traceback, the recovery command works", not _err and _c is None and (od.CHOICE_FILE + " " + _want) in _buf.getvalue()
+          and od.load_choice()["model"] == _M, _err or _buf.getvalue())
+od.save_choice({"model": _M, "args": ["--ram", "8"], "env": {}, "port": 8123, "idle": 15, "extra": None, "seen": None})
+od._LOGGED_ONCE.clear()
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    od.load_choice()
+check("E8: null extra, seen and args are no junk: no line", _buf.getvalue() == "", _buf.getvalue())
 _a = ["--", "--api-key", "K", "--"]
 od.take_choice_key(_a)
 check("C8: no run of bare -- is left when the key was all that followed", _a == [], _a)
