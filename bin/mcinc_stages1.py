@@ -522,6 +522,47 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
     return d
 
 
+# ENGINE-1873 P9a: launcher flag -> plugin variable for the L3 engine paths (all opt-in, not measured; the plugin prints whether each one is used and why not)
+L3_FLAGS = (("l3_hot", "--l3-hot", "MOE_CACHE_L3_HOT", "the L3 hot set: the most-used experts stay on one L3 cache group each"),
+            ("l3_nta", "--l3-nta", "MOE_CACHE_L3_NTA", "cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x86 only; needs --l3-hot)"),
+            ("l3_pf", "--l3-pf", "MOE_CACHE_L3_PF", "cold rows prefetched 4 ahead, hot rows not (x86; needs --l3-hot)"),
+            ("l3_cat", "--l3-cat", "MOE_CACHE_L3_CAT", "an L3 way split through Linux resctrl (needs root)"),
+            ("large_pages", "--large-pages", "MOE_CACHE_LARGE_PAGES", "large pages for the expert cache (Linux transparent huge pages)"),
+            ("ccd_wa", "--ccd-wa", "MOE_CACHE_CCD_WA", "the weight / attention CCD split: the expert executor on the L3 groups outside llama.cpp's -C / -Cr mask"))
+
+
+def l3_engine_env(a, env, environ=None, stock=False):
+    """ENGINE-1873 P9a. Each flag sets its plugin variable to 1, with one start line. --exact refuses the flags (placement only, but not measured, and --exact
+    is the plain path); a value you set yourself is kept and said (LAUNCHER-1872 pattern). --l3-nta without --l3-hot is refused (the plugin uses it only
+    inside the hot set). Appends to env; returns the variables set."""
+    environ = os.environ if environ is None else environ
+    exact = getattr(a, "exact", False)
+    hot = bool(getattr(a, "l3_hot", False)) or (environ.get("MOE_CACHE_L3_HOT") or "").strip() not in ("", "0")
+    out = []
+    for dest, flag, var, what in L3_FLAGS:
+        user = environ.get(var)
+        if getattr(a, dest, False):
+            if stock:       # critic 011df4a1 F5: said, not dropped silently
+                say(f"moe-cache: {flag} not used: the stock engine runs without the plugin ({what})")
+                continue
+            if exact:
+                say(f"moe-cache: --exact: {flag} not used ({what}; opt-in and not measured, --exact keeps the plain path)")
+                continue
+            if dest in ("l3_nta", "l3_pf") and not hot:
+                say(f"moe-cache: {flag} not used: it needs --l3-hot (it changes how the rows of experts outside the hot set are prefetched)", err=True)
+                continue
+            if user is not None and user.strip() != "1":
+                say(f"moe-cache: {flag}: your {var}={user!r} is kept (the flag would set 1)")
+                continue
+            if user is None:
+                env.append((var, "1"))
+                out.append(var)
+            say(f"moe-cache: {flag}: {var}=1 ({what}; opt-in, not measured; the plugin prints whether it is used)")
+        elif exact and not stock and user is not None and user.strip() not in ("", "0"):
+            say(f"moe-cache: --exact: your {var}={user!r} is kept ({what}; opt-in, not measured); the plugin prints whether it is used")
+    return out
+
+
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     """ENGINE-029, stage "plugin environment": how the plugin is loaded (preload or backend path), the cache and memory settings of the plugin in environment form (RAM, cap, peers) and the memory cap the plan prints. --gpu-cache falls back to static layers when the plugin can only be loaded as a file. Returns (load settings, load method, gpu cache setting, environment, memory cap or None)."""
     load, method = ([], "none (stock)") if stock else plugin_load_env(ls, lib, a.load_method, model, stock, machine=machine, say_line=False)
@@ -655,6 +696,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         if cap:
             env.append(("MOE_CACHE_PEER_CAP_GIB", f"{cap / 2**30:.2f}"))
         say(f"moe-cache: --peers is a PROTOTYPE: this server shares {(cap or 0) / 2**30:.1f} GiB with every moe-cache server that names {peers_dir}; not run with two real servers yet (docs/reference/platforms.md)")
+    l3_engine_env(a, env, stock=stock)
     if cap:
         say(f"moe-cache: memory cap {cap / 2**30:.1f} GiB ({cap / 1e9:.1f} GB) for the whole server (" + ("--max-ram" if a.max_ram else "MOE_CACHE_MAX_RAM_GB" if os.environ.get("MOE_CACHE_MAX_RAM_GB")
             else "RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size), passed to the plugin" if limit_env[0] is not None

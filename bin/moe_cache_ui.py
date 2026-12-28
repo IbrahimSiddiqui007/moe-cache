@@ -1707,6 +1707,11 @@ class Runner:
         self.snap = (now, s)
         self.mon.add_snapshot(now, s)
         c = {"resident": s.get("resident_bytes"), "budget": s.get("budget")}
+        if isinstance(s.get("l3"), dict):       # ENGINE-1873 P9b: the L3 hot set (opt-in); bytes_* only with MOE_CACHE_STATS
+            l3 = s["l3"]
+            rb = (l3.get("bytes_resident") or 0) + (l3.get("bytes_mapped") or 0)
+            c["l3"] = {"hot": bool(l3.get("hot")), "experts": l3.get("hot_experts"), "hot_bytes": l3.get("hot_bytes"), "budget": l3.get("budget"),
+                       "share": (l3.get("bytes_hot") or 0) / rb if rb else None, "nta": bool(l3.get("nta")), "cat": bool(l3.get("cat"))}
         h, m = s.get("hits", 0), s.get("misses", 0)
         c["hit_rate_total"] = h / (h + m) if h + m else None
         if prev:

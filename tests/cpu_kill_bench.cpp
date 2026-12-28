@@ -16,9 +16,13 @@
 //     All threads pinned one per physical core in every mode, so only the work split differs (today's executor default is the CCD split off and
 //     its own pinning: "shared" here is pinned-shared, so a win over it is conservative and a miss is a weak kill). Reported: tokens/s per mode.
 //
+//   ENGINE-1873 phase 0b ("mem": only this part runs): cold-row PREFETCHNTA and large pages in today's pinned CCD split, all cores, a hot set of
+//     0.80 x the L3 (read from the topology) on Zipf routing. Variants base / nta_cold / nta_all / t0_cold / huge / huge_nta_cold, 3 interleaved rounds,
+//     median tokens/s; ratios vs base in SUMMARY mem lines. Large pages: Linux THP madvise, Windows MEM_LARGE_PAGES (needs SeLockMemoryPrivilege; a refusal is printed).
+//
 // Build (Linux):   g++ -O2 -std=c++17 -pthread -Isrc tests/cpu_kill_bench.cpp -o /tmp/cpu_kill_bench -ldl
 // Build (Windows): x86_64-w64-mingw32-g++ -O2 -std=c++17 -Isrc tests/cpu_kill_bench.cpp -o cpu_kill_bench.exe -static -static-libgcc -static-libstdc++
-// Run:             cpu_kill_bench <dir with ggml-base + ggml-cpu> [quick] [threads=1,8,16] [pool_mib=2048] [layers=40]
+// Run:             cpu_kill_bench <dir with ggml-base + ggml-cpu> [quick] [mem] [pd=4] [threads=1,8,16] [pool_mib=2048] [layers=40]
 //   "quick" = short timings (checks it runs, numbers meaningless; not run by CI). Output: one "result" line per measurement, then "SUMMARY" lines.
 // Every number here is a microbench on the machine it ran on (label: forecast for decode), never a decode result.
 #include <algorithm>
@@ -37,6 +41,9 @@
 #include <vector>
 #include <immintrin.h>
 #include "mc_ccd.h"
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -150,6 +157,61 @@ __attribute__((target("avx2"))) static uint64_t read_8rows(const uint8_t * p, si
 
 static volatile uint64_t g_sink;
 
+// ENGINE-1873 0b: a pool of plain pages (huge = false: 4 KiB, Linux MADV_NOHUGEPAGE) or large pages; nullptr + why when the system refuses
+static uint8_t * alloc_pool(size_t bytes, bool huge, std::string & how) {
+#if defined(_WIN32)
+    if (!huge) {
+        how = "4 KiB pages (VirtualAlloc)";
+        return (uint8_t *) VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    HANDLE tok = nullptr;
+    TOKEN_PRIVILEGES tp;
+    memset(&tp, 0, sizeof tp);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) || !LookupPrivilegeValueA(nullptr, "SeLockMemoryPrivilege", &tp.Privileges[0].Luid)) {
+        how = "large pages refused: cannot open the process token";
+        return nullptr;
+    }
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    const BOOL adj = AdjustTokenPrivileges(tok, FALSE, &tp, 0, nullptr, nullptr);
+    const DWORD err = GetLastError();
+    CloseHandle(tok);
+    if (!adj || err == ERROR_NOT_ALL_ASSIGNED) {
+        how = "large pages refused: this user does not hold SeLockMemoryPrivilege (Lock pages in memory)";
+        return nullptr;
+    }
+    const size_t lp = GetLargePageMinimum();
+    if (!lp) { how = "large pages refused: GetLargePageMinimum() = 0"; return nullptr; }
+    void * p = VirtualAlloc(nullptr, (bytes + lp - 1) / lp * lp, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+    how = p ? "large pages (MEM_LARGE_PAGES, " + std::to_string(lp >> 10) + " KiB)" : "large pages refused: VirtualAlloc error " + std::to_string(GetLastError());
+    return (uint8_t *) p;
+#else
+    void * p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) { how = "mmap failed"; return nullptr; }
+    const int r = madvise(p, bytes, huge ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+    std::string thp;
+    if (FILE * f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r")) { char b[128] = {}; if (fgets(b, sizeof b, f)) { thp = b; } fclose(f); }
+    while (!thp.empty() && (thp.back() == '\n' || thp.back() == ' ')) { thp.pop_back(); }
+    how = std::string(huge ? "THP madvise(MADV_HUGEPAGE)" : "4 KiB pages (MADV_NOHUGEPAGE)") + (r ? " (madvise failed)" : "") + ", THP enabled: " + thp;
+    return (uint8_t *) p;
+#endif
+}
+
+// Linux: AnonHugePages of this process (kB) from /proc/self/smaps_rollup; -1 elsewhere
+static long anon_huge_kb() {
+#if defined(_WIN32)
+    return -1;
+#else
+    long v = -1;
+    if (FILE * f = fopen("/proc/self/smaps_rollup", "r")) {
+        char b[256];
+        while (fgets(b, sizeof b, f)) { if (strncmp(b, "AnonHugePages:", 14) == 0) { v = atol(b + 14); } }
+        fclose(f);
+    }
+    return v;
+#endif
+}
+
 struct quant_t { const char * name; int type; };
 static const quant_t QUANTS[] = { { "iq4_xs", 23 }, { "q4_K", 12 }, { "q6_K", 14 }, { "mxfp4", 39 } };
 
@@ -160,10 +222,14 @@ int main(int argc, char ** argv) {
     std::vector<int> tcounts = { 1, 8, 16 };
     size_t pool_mib = 2048;
     int layers = 40;
+    bool only_mem = false, tset = false;
+    int pd = 4;
     for (int i = 2; i < argc; i++) {
         std::string a = argv[i];
         if (a == "quick") quick = true;
-        else if (a.rfind("threads=", 0) == 0) { tcounts.clear(); for (int v : mcccd::parse_list(a.substr(8))) tcounts.push_back(v); }
+        else if (a == "mem") only_mem = true;
+        else if (a.rfind("pd=", 0) == 0) pd = std::max(1, atoi(a.c_str() + 3));
+        else if (a.rfind("threads=", 0) == 0) { tset = true; tcounts.clear(); for (int v : mcccd::parse_list(a.substr(8))) tcounts.push_back(v); }
         else if (a.rfind("pool_mib=", 0) == 0) pool_mib = (size_t) atol(a.c_str() + 9);
         else if (a.rfind("layers=", 0) == 0) layers = atoi(a.c_str() + 7);
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
@@ -230,7 +296,7 @@ int main(int argc, char ** argv) {
     const int ngroups = std::max(1, (int) topo.size());
 
     // ---- buffers ----
-    const size_t pool_bytes = pool_mib << 20;
+    const size_t pool_bytes = (only_mem ? std::min<size_t>(pool_mib, 64) : pool_mib) << 20;     // mem: its own two pools below
     uint8_t * pool = (uint8_t *) (
 #ifdef _WIN32
         _aligned_malloc(pool_bytes + 4096, 4096)
@@ -244,6 +310,139 @@ int main(int argc, char ** argv) {
     std::map<std::string, double> dram;     // "T" -> GB/s
     std::vector<std::string> summary;
     char line[512];
+
+    if (only_mem) {     // ---- (e) ENGINE-1873 0b ----
+        uint64_t l3_total = 0;
+        bool l3_read = true;
+        for (const auto & g : topo) { l3_total += g.l3_bytes ? g.l3_bytes : (32ull << 20); l3_read = l3_read && g.l3_bytes; }
+        if (topo.empty()) { l3_total = 32ull << 20; l3_read = false; }
+        printf("topology L3: %s%s\n", mcccd::describe_topo(topo).c_str(), l3_read ? "" : " (32 MiB per group assumed where not reported)");
+        const size_t mb = pool_mib << 20;
+        std::string how_b, how_h;
+        uint8_t * pb = alloc_pool(mb, false, how_b);
+        const long huge0 = anon_huge_kb();
+        uint8_t * ph = alloc_pool(mb, true, how_h);
+        printf("pool base: %s%s\npool huge: %s\n", how_b.c_str(), pb ? "" : " FAILED", how_h.c_str());
+        if (!pb) { fprintf(stderr, "no base pool\n"); return 2; }
+        const int64_t n = 2048, rows = 512;
+        std::mt19937 rng(1);
+        std::normal_distribution<float> nd(0.f, 1.f);
+        for (const quant_t & q : QUANTS) {
+            if (q.type != 23 && q.type != 12) continue;
+            const traits_cpu * t = traits(q.type);
+            if (!t || !t->vec_dot || !traits(t->vec_dot_type) || !traits(t->vec_dot_type)->from_float) { printf("skip %s: not in this library\n", q.name); continue; }
+            const size_t rs = row_size(q.type, n), mat = rs * rows, as = row_size(t->vec_dot_type, n);
+            const int nexp = (int) (mb / mat);
+            q_init(q.type);
+            {
+                std::vector<float> src((size_t) n * rows), ones((size_t) n, 1.0f);
+                for (auto & v : src) v = nd(rng);
+                if (q_chunk(q.type, src.data(), pb, 0, rows, n, ones.data()) != mat) { printf("skip %s: quantiser failed\n", q.name); continue; }
+                for (int e = 1; e < nexp; e++) memcpy(pb + (size_t) e * mat, pb, mat);
+                if (ph) memcpy(ph, pb, (size_t) nexp * mat);
+            }
+            if (ph) printf("huge pool AnonHugePages: %ld kB (before it: %ld kB; -1 = not readable here)\n", anon_huge_kb(), huge0);
+            std::vector<float> act((size_t) n);
+            for (auto & v : act) v = nd(rng);
+            std::vector<uint8_t> a(as + 64);
+            traits(t->vec_dot_type)->from_float(act.data(), a.data(), n);
+            const int E = 128, T = tset ? std::max(1, std::min((int) order.size(), tcounts.back())) : (int) order.size();   // threads= caps it (laptop dry run)
+            const int L = std::min(layers, std::max(1, nexp / E));
+            const int H = (int) std::min<uint64_t>(E, (uint64_t) (0.80 * (double) l3_total) / ((uint64_t) L * mat));     // hot experts per layer
+            std::vector<double> zc((size_t) E);
+            double zs = 0;
+            for (int e = 0; e < E; e++) { zs += 1.0 / (e + 1); zc[(size_t) e] = zs; }
+            for (auto & z : zc) z /= zs;
+            double hot_share = 0;
+            for (int e = 0; e < H; e++) hot_share += 1.0 / (e + 1);
+            hot_share /= zs;
+            printf("mem %s: %d layers x %d experts of %.2f MiB, hot set %d per layer = %.1f MiB (0.80 x %.0f MiB L3), Zipf(1) share of reads on hot experts ~%.1f %% (one pick)\n",
+                   q.name, L, E, mat / 1048576.0, H, (double) H * L * mat / 1048576.0, l3_total / 1048576.0, hot_share * 100);
+            // pf: 0 none, 1 NTA on cold, 2 NTA on all, 3 T0 on cold, 4 "today": T0 two rows ahead on every row (src/mc_pool.inl, the executor's own prefetch)
+            struct var_t { const char * name; bool huge; int pf; };
+            const var_t V[] = { { "today", false, 4 }, { "base", false, 0 }, { "nta_cold", false, 1 }, { "nta_all", false, 2 }, { "t0_cold", false, 3 }, { "huge", true, 4 },
+                                { "huge_nta_cold", true, 1 } };
+            const int NV = 7;
+            std::vector<std::vector<double>> got(NV);
+            pool_t P;
+            P.start(std::vector<int>(order.begin(), order.begin() + T));
+            const int chunk = 128, nch = (int) (rows / chunk);
+            std::vector<int> ex(8), rk(8), gtask[mcccd::MAXG], ghot[mcccd::MAXG];
+            struct alignas(64) ctr_t { std::atomic<int> v{0}; };
+            std::vector<ctr_t> gnext((size_t) ngroups);
+            int layer = 0, pf = 0;
+            const uint8_t * base = pb;
+            std::function<void(int)> f = [&](int ti) {
+                float local[128];
+                auto do_chunk = [&](int e, bool hot, int c) {
+                    const uint8_t * w = base + ((size_t) layer * E + (size_t) e) % (size_t) nexp * mat + (size_t) c * chunk * rs;
+                    const int use = (pf == 2 || pf == 4 || ((pf == 1 || pf == 3) && !hot)) ? pf : 0;
+                    const int dist = pf == 4 ? 2 : pd;
+                    for (int r = 0; r < chunk; r++) {
+                        if (use == 4) {
+                            if (r + 2 < chunk) { _mm_prefetch((const char *) (w + (size_t) (r + 2) * rs), _MM_HINT_T0); }     // as mc_pool.inl: one line, 2 rows ahead, inside the chunk
+                        } else if (use && c * chunk + r + dist < rows) {
+                            const uint8_t * nx = w + (size_t) (r + dist) * rs;
+                            if (use == 3) { for (size_t o = 0; o < rs; o += 64) _mm_prefetch((const char *) nx + o, _MM_HINT_T0); }
+                            else { for (size_t o = 0; o < rs; o += 64) _mm_prefetch((const char *) nx + o, _MM_HINT_NTA); }
+                        }
+                        t->vec_dot((int) n, &local[r], 0, w + (size_t) r * rs, 0, a.data(), 0, 1);
+                    }
+                };
+                const int home = order_group[(size_t) ti] % ngroups;
+                for (int k = 0; k < ngroups; k++) {
+                    const int g = (home + k) % ngroups;
+                    const int lim = (int) gtask[g].size() * nch;
+                    for (int c; (c = gnext[(size_t) g].v.fetch_add(1, std::memory_order_relaxed)) < lim;)
+                        do_chunk(gtask[g][(size_t) (c / nch)], ghot[g][(size_t) (c / nch)] != 0, c % nch);
+                }
+            };
+            for (int round = 0; round < 3; round++) {
+                for (int vi = 0; vi < NV; vi++) {
+                    const int v = round % 2 ? NV - 1 - vi : vi;          // A B .. B A order across rounds
+                    if (V[v].huge && !ph) continue;
+                    base = V[v].huge ? ph : pb;
+                    pf = V[v].pf;
+                    std::mt19937 r3(11);
+                    std::uniform_real_distribution<double> u(0, 1);
+                    int tokens = 0;
+                    const double t0 = now_s();
+                    double t1;
+                    do {
+                        for (layer = 0; layer < L; layer++) {
+                            for (int k = 0; k < 8; k++) {
+                                int e, rank;
+                                do { rank = (int) (std::lower_bound(zc.begin(), zc.end(), u(r3)) - zc.begin()); e = (rank * 37 + layer * 11) % E; }
+                                while (std::find(ex.begin(), ex.begin() + k, e) != ex.begin() + k);
+                                ex[(size_t) k] = e;
+                                rk[(size_t) k] = rank;
+                            }
+                            for (int g = 0; g < ngroups; g++) { gtask[g].clear(); ghot[g].clear(); gnext[(size_t) g].v = 0; }
+                            for (int k = 0; k < 8; k++) { const int g = ex[(size_t) k] % ngroups; gtask[g].push_back(ex[(size_t) k]); ghot[g].push_back(rk[(size_t) k] < H); }
+                            P.run(f);
+                        }
+                        tokens++;
+                    } while ((t1 = now_s()) - t0 < tmeas * 2);
+                    got[(size_t) v].push_back(tokens / (t1 - t0));
+                    printf("result mem %s variant=%s round=%d T=%d pd=%d tokens_per_s=%.3f\n", q.name, V[v].name, round, T, pd, tokens / (t1 - t0));
+                }
+            }
+            auto med = [&](int v) { std::vector<double> x = got[(size_t) v]; if (x.empty()) return 0.0; std::sort(x.begin(), x.end()); return x[x.size() / 2]; };
+            const double b0 = med(0);
+            std::string sl = "SUMMARY mem " + std::string(q.name) + " T=" + std::to_string(T) + " layers=" + std::to_string(L) + " hot/layer=" + std::to_string(H) + ": today " +
+                             std::to_string(b0).substr(0, 7) + " tok/s;";
+            for (int v = 1; v < NV; v++) {
+                char b[96];
+                if (got[(size_t) v].empty()) snprintf(b, sizeof b, " %s not run (%s);", V[v].name, how_h.c_str());
+                else snprintf(b, sizeof b, " %s/today %.3f;", V[v].name, b0 > 0 ? med(v) / b0 : 0.0);
+                sl += b;
+            }
+            summary.push_back(sl + " (today = the executor's own T0 prefetch 2 rows ahead, 4 KiB pages; bar: nta_cold/today and huge/today >= 1.02)");
+        }
+        for (const auto & sline : summary) printf("%s\n", sline.c_str());
+        printf("label: microbench on this machine only (forecast for decode), not a decode result\n");
+        return 0;
+    }
 
     // ---- (a) RAM read bound ----
     for (int T : tcounts) {
