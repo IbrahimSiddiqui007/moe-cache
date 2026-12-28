@@ -69,7 +69,7 @@ pol, text = run(AC(cache_policy="classlru"), env, False)
 check(pol == "classlru", "classlru: on")
 check(("MOE_CACHE_POLICY", "classlru") in env and ("MOE_CACHE_CLASSES", "8") in env, "classlru: the plugin is told classlru with 8 classes")
 check(("MOE_CACHE_SIZE_GIB", "auto") in env, "other env kept")
-check(text.count("\n") == 1 and "RAM expert cache: classlru, 8 classes" in text and "output unchanged" in text, "one start line naming the policy")
+check(text.count("\n") == 1 and "RAM expert cache: classlru, 8 classes" in text and "residency only" in text and "replay forecast" in text, "one start line naming the policy, its gain labelled a forecast")
 
 env = [("MOE_CACHE_POLICY", "lru")]
 run(AC(cache_policy="classlru"), env, False)
@@ -90,6 +90,10 @@ os.environ["MOE_CACHE_POLICY"] = "lru"
 env = []
 pol, text = run(AC(cache_policy="classlru"), env, False)
 check(pol == "lru" and env == [] and "your MOE_CACHE_POLICY=lru wins" in text, "your MOE_CACHE_POLICY wins")
+os.environ["MOE_CACHE_POLICY"] = "classlru"
+env = []
+pol, text = run(AC(cache_policy="classlru"), env, False)
+check(pol == "classlru" and env == [] and "your MOE_CACHE_POLICY=classlru kept" in text and "ignored" not in text, "your own MOE_CACHE_POLICY=classlru: kept, not 'ignored'")
 os.environ.pop("MOE_CACHE_POLICY")
 
 # the flag is parsed, defaults to None (plain LRU), and has a help line; the stage is called on the launch path

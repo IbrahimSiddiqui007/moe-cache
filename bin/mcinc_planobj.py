@@ -58,7 +58,7 @@ SERVER_HELP = """\
 --no-deep-checkpoints  keep llama-server's own context-checkpoint spacing (at most one per 8192 tokens) instead of up to 32 checkpoints with
            --checkpoint-min-step 0, sized to half the RAM left beside the model ("context checkpoints:" line at start); the same as MOE_CACHE_DEEP_CKPT=0; --exact turns it off too
 --cache-policy lru|classlru  the plugin's RAM expert cache eviction rule (default lru: the least recently used goes). classlru keeps experts used often as well as
-           recently (8 classes; the same as MOE_CACHE_POLICY=classlru MOE_CACHE_CLASSES=8): residency only, output unchanged; opt-in until a paired PC test
+           recently (8 classes; the same as MOE_CACHE_POLICY=classlru MOE_CACHE_CLASSES=8): residency only (bit-identity check pending); opt-in until a paired PC test
            decides ("RAM expert cache:" line at start). Not with --stock or --exact
 --no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
            the old 1 GiB stays ("context checkpoints:" line at start); the same as MOE_CACHE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a

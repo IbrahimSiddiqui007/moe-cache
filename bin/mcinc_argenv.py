@@ -153,14 +153,17 @@ def cache_policy_stage(a, env, stock):
         say(f"moe-cache: --cache-policy {want} ignored: {'--stock or a model that runs stock (no plugin RAM cache)' if stock else '--exact'}")
         return "lru"
     if os.environ.get("MOE_CACHE_POLICY"):
-        say(f"moe-cache: --cache-policy {want} ignored: your MOE_CACHE_POLICY={os.environ['MOE_CACHE_POLICY']} wins")
+        mine = os.environ["MOE_CACHE_POLICY"]
+        say(f"moe-cache: --cache-policy {want}: your MOE_CACHE_POLICY={mine} kept" if mine == want else
+            f"moe-cache: --cache-policy {want} ignored: your MOE_CACHE_POLICY={mine} wins")
         return os.environ["MOE_CACHE_POLICY"]
     classes = os.environ.get("MOE_CACHE_CLASSES") or CACHE_POLICY_CLASSES
     env[:] = [(k, v) for k, v in env if k not in ("MOE_CACHE_POLICY", "MOE_CACHE_CLASSES")]
     env.append(("MOE_CACHE_POLICY", "classlru"))
     env.append(("MOE_CACHE_CLASSES", classes))
     say(f"moe-cache: RAM expert cache: classlru, {classes} classes ({'your MOE_CACHE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'}; "
-        "opt-in, residency only: output unchanged; replay +0.48 pt hit rate on Flash-Next at the PC RAM size, decode not measured; --cache-policy lru is the default)")
+        "opt-in, residency only (which expert stays in RAM, not what is computed; the bit-identity check is pending); the hit-rate gain is a replay forecast, "
+        "decode not measured; --cache-policy lru is the default)")
     return "classlru"
 
 
