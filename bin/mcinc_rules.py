@@ -630,3 +630,12 @@ def floor_fixed_ub_guard(pin, plan, v2, re_notes, replan, a, extra, a0, x0, twin
             a.__dict__.clear(); a.__dict__.update(keep_a)      # not taken (or it failed): the kept plan stays, and its options never see the floor's own -ub
             extra[:] = keep_x
     return plan, v2, re_notes
+
+
+def old_nearly_adopted(plan):
+    """Rule 8 (Codex 12-28): where the floor cannot hold llama.cpp's placement, _floor_plan re-plans with the nearly-fits rule, which can keep the plugin (its own plan,
+    within the measured 7/4 CPU-layer ratio, LAUNCHER-1675) or give plain llama-server. The floor record and line name the engine that plan really runs:
+    (floor["adopted"], the floor line's "took llama.cpp's own ..." text). It used to say plain llama-server in both cases."""
+    if getattr(plan, "engine", None) == "plugin":
+        return "the plugin's own plan", "the plugin's own plan instead (the nearly-fits rule: its CPU layers within the measured 7/4 ratio)"
+    return "plain llama-server", "plan on plain llama-server (the nearly-fits rule)"

@@ -29,5 +29,13 @@ check(mc.nearly_fits_engine(4, 7, A(floor_active=True, floor_old_nearly=True, fl
 check(mc.nearly_fits_engine(4, 7, A(no_floor=True, **OLD)) == "stock", "--no-floor: the old rule")
 check(mc.nearly_fits_engine(4, 7, A(exact=True, **OLD)) == "stock", "--exact: the old rule")
 check(mc.nearly_fits_engine(4, 7, A()) == "stock", "no floor check ran: the old rule")
+# Codex 12-28 (rule 8): where the floor cannot hold llama.cpp's placement, the floor record and line name the engine the nearly-fits rule's plan really runs
+V = {"ok": False, "ours": (7, 2048, ("f16", "f16")), "stock": (4, 2048, ("f16", "f16")), "notes": [], "bad": ["placement below llama.cpp's"]}
+for eng, want_ad, want_txt, never in (("plugin", "the plugin's own plan", "took the plugin's own plan instead", "plain llama-server"),
+                                      ("stock", "plain llama-server", "took llama.cpp's own plan on plain llama-server", "keeps running")):
+    ad, txt = mc.old_nearly_adopted(type("P", (), {"engine": eng})())
+    line = mc.floor_line(V, txt, eng)
+    check(ad == want_ad and want_txt in line and never not in line,
+          f"floor can't hold the placement, the nearly-fits plan runs {eng}: adopted {ad!r}, the line says so and never '{never}' ({line[:150]})")
 print("\nengine_pick_test:", "FAIL" if fails else "PASS", f"({len(fails)} failed)")
 sys.exit(1 if fails else 0)

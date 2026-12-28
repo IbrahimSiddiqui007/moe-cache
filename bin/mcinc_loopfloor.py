@@ -282,7 +282,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
     off = (["the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, or so small that the block would be split into many parts and run "
             "slower than without it (one PC run, forecast), so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
-    tail = ([f"took llama.cpp's own {adopted}" + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
+    tail = ([(f"took {adopted}" if adopted.startswith("the plugin's own") else f"took llama.cpp's own {adopted}") + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
     return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
 
 
@@ -462,9 +462,9 @@ def _floor_plan_checked(a, extra, argv, machine, notes, outer_quiet):
             v3 = _floor_compare(a0, x0, plan, twin)
             v3["notes"].append(f"the plugin's best plan kept {v2['ours'][0]} expert layers on the CPU")
             v3["first"] = v["ours"]
-            plan.floor = {"applied": True, "ok": v3["ok"], "ours": list(v3["ours"]), "stock": list(v3["stock"]), "bad": v3["bad"], "pin": pin, "adopted": "plain llama-server",
+            plan.floor = {"applied": True, "ok": v3["ok"], "ours": list(v3["ours"]), "stock": list(v3["stock"]), "bad": v3["bad"], "pin": pin, "adopted": old_nearly_adopted(plan)[0],
                           "first": list(v["ours"]), "twin_cmd": list(getattr(twin, "cmd", None) or []), "block_off": False, "old_nearly": True}
-            say(floor_line(v3, "plan on plain llama-server (the nearly-fits rule)", getattr(plan, "engine", None)), err=not v3["ok"])
+            say(floor_line(v3, old_nearly_adopted(plan)[1], getattr(plan, "engine", None)), err=not v3["ok"])      # rule 8: the engine the plan really runs
             return plan
         for t, e in re_notes:
             say(t, err=e)
