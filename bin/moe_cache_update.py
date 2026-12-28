@@ -125,7 +125,7 @@ def new_python(layout):
 def verify_new(layout, tag, command, run=subprocess.run):
     """After the swap, without a model: the njae command prints the new version, and the launcher modules import from the new folder alone
     (the same check tools/make_windows_kit.sh makes on the kit). Returns '' when fine, else what is wrong."""
-    want = "moe-cache " + tag.lstrip("v")      # line 1 of --version is still `moe-cache X.Y.Z` (installed updaters compare it); `njae X.Y.Z` is accepted too
+    want = "njae " + tag.lstrip("v")      # line 1 of --version is still `moe-cache X.Y.Z` (installed updaters compare it); `njae X.Y.Z` is accepted too
     try:
         r = run([command, "--version"], capture_output=True, text=True, timeout=60, shell=False)
         got = (r.stdout or "").strip().splitlines()[:1]

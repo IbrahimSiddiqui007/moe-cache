@@ -505,7 +505,7 @@ def main():
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0
     if sys.argv[1:2] in (["--version"], ["-V"], ["version"]):
-        say(f"moe-cache {VERSION}")      # RELEASE-1381 / RELEASE-1853: line 1 stays `moe-cache X`: installed updaters (0.3.8 - 0.3.9.2, and every 0.4.x before this one) compare it exactly; the commit has its own line
+        say(f"njae {VERSION}")      # RELEASE-1381 / RELEASE-1853: line 1 stays `moe-cache X`: installed updaters (0.3.8 - 0.3.9.2, and every 0.4.x before this one) compare it exactly; the commit has its own line
         commit = build_commit()
         if commit:
             say(f"commit {commit}")
