@@ -6,7 +6,7 @@ has its current folder ahead of ours (sys.path = ['', bin, ...], as `python -c` 
   insert(0, X) only when X is absent      X present but behind the cwd stays behind it, so a same-named module planted in the cwd wins (LAUNCHER-1903)
 Module-level code that must reach this file first (a module's own folder at import time) keeps a plain sys.path.insert(0, X): it runs once per
 process. planner/ code cannot import this file before bin/ is on the path, so its few function-level sites carry the same line inline, each marked
-"syspath-raw:". tests/syspath_first_test.py holds all of it."""
+"syspath-raw:". tests/security_test.py section 7 holds all of it."""
 import sys
 
 
