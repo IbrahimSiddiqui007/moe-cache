@@ -74,15 +74,15 @@ with tempfile.TemporaryDirectory() as d:
 sh = open(os.path.join(HERE, "tools", "make_windows_kit.sh"), encoding="utf-8").read()
 check('tools/win_kit_python.py" pin' in sh and 'tools/win_kit_python.py" unpack "$PZ" "$K"' in sh, "make_windows_kit.sh reads the pin and unpacks through tools/win_kit_python.py")
 check('fetch.sh" "$PY_URL" "$PZ" "$PY_SHA"' in sh and 'sha256sum -c' in sh.split("PACKAGING-1753")[1], "make_windows_kit.sh fetches the zip with its sha256 and checks it again")
-check("MOE_CACHE_KIT_NO_PYTHON" in sh, "MOE_CACHE_KIT_NO_PYTHON=1 builds a kit without python\\ (the old path)")
+check("MOE_CACHE_KIT_NO_PYTHON" in sh, "NJAE_KIT_NO_PYTHON=1 builds a kit without python\\ (the old path)")
 check(sh.index("tools/win_kit_python.py\" unpack") < sh.index("find \"$K\" -name __pycache__"), "python\\ is in place before the kit is zipped")
 check(sha not in sh, "the sha256 lives only in tools/win_python_pin.txt")
 
 # P2: every Windows finder takes MOE_CACHE_PYTHON, then the installed copy (<root>\python\<VERSION>, complete), then the kit's python\, then the system Python
 bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read()
 order = [bat.index(s) for s in ('set "PY=%MOE_CACHE_PYTHON%"', '..\\..\\python\\%PYV%\\.moe-cache-complete', '"%HERE%..\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
-check(order == sorted(order), "moe-cache-ui.bat: MOE_CACHE_PYTHON, installed kit Python, kit python\\, py, python.exe (in that order)")
-check(bat.index('cd /d "%USERPROFILE%"') < bat.index('%PY% "%HERE%moe_cache.py" ui'), "moe-cache-ui.bat: the working folder leaves the kit before Python starts")
+check(order == sorted(order), "njae-ui.bat: NJAE_PYTHON, installed kit Python, kit python\\, py, python.exe (in that order)")
+check(bat.index('cd /d "%USERPROFILE%"') < bat.index('%PY% "%HERE%moe_cache.py" ui'), "njae-ui.bat: the working folder leaves the kit before Python starts")
 ps = open(os.path.join(HERE, "install.ps1"), encoding="utf-8").read()
 s0 = ps.index("$cmd = @("); shim = ps[s0:ps.index(") -join", s0)]
 order = [shim.index(s) for s in ('%MOE_CACHE_PYTHON%', '..\\python\\%PYV%\\.moe-cache-complete', '"%KIT%\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
@@ -116,8 +116,8 @@ bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read
 for name, txt in (("the shim", ps), ("moe-cache-ui.bat", bat)):
     i = txt.index('set "PY=%MOE_CACHE_PYTHON%"')
     check('if defined PY set "PY=%PY:"=%"' in txt[i:i + 400] and 'if defined PY set "PY="%PY%""' in txt[i:i + 400],
-          f"{name}: MOE_CACHE_PYTHON is unquoted then quoted (a path with a space runs; critic a72f8541 F1)")
-check(".Trim().Trim('\"')" in ps[ps.index("function Find-Python"):ps.index("function Find-Python") + 1500], "install.ps1 Find-Python: quotes typed into MOE_CACHE_PYTHON are taken off")
+          f"{name}: NJAE_PYTHON is unquoted then quoted (a path with a space runs; critic a72f8541 F1)")
+check(".Trim().Trim('\"')" in ps[ps.index("function Find-Python"):ps.index("function Find-Python") + 1500], "install.ps1 Find-Python: quotes typed into NJAE_PYTHON are taken off")
 import moe_cache_update as up_  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
     lay = {"kind": "windows", "root": d}
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as d:
     check(up_.new_python(lay) == os.path.join(inst, "python.exe"), "update: the new kit's modules are imported with the new kit's own Python")
     check(up_.new_python({"kind": "linux"}) == sys.executable, "update: Linux keeps the running Python")
     os.environ["MOE_CACHE_PYTHON"] = '"C:\\Program Files\\Py\\python.exe"'
-    check(up_.new_python(lay) == "C:\\Program Files\\Py\\python.exe", "update: with MOE_CACHE_PYTHON set the check runs on that Python (typed quotes off), as the command does")
+    check(up_.new_python(lay) == "C:\\Program Files\\Py\\python.exe", "update: with NJAE_PYTHON set the check runs on that Python (typed quotes off), as the command does")
     del os.environ["MOE_CACHE_PYTHON"]
 
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")

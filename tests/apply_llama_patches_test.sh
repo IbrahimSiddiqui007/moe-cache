@@ -66,7 +66,7 @@ LLAMA_PATCH_DIR="$T/with space" "$S" "$R" | grep -q "2 patch" || fail "patch dir
 P93="$HERE/patches/llama.cpp/0093-vulkan-oom-catch.patch"
 grep -q 'return ggml_backend_vk_graph_compute_impl(backend, cgraph);' "$P93" || fail "0093: compute must run inside the try"
 # 0093 behaviour: cut the two functions the patch adds out of the patch text, compile them against stand-ins for the Vulkan types, throw through them
-awk '/^\+\/\/ moe-cache patch 0093/{on=1} on&&/^\+/{print substr($0,2)} on&&!/^\+/{exit}' "$P93" > "$T/vk_oom_body.inc"
+awk '/^\+\/\/ njae patch 0093/{on=1} on&&/^\+/{print substr($0,2)} on&&!/^\+/{exit}' "$P93" > "$T/vk_oom_body.inc"
 [ -s "$T/vk_oom_body.inc" ] || fail "0093: could not cut the wrapper out of the patch"
 g++ -std=c++17 -Wall -DVK_OOM_BODY="\"$T/vk_oom_body.inc\"" -o "$T/vk_oom_wrapper" "$HERE/tests/vk_oom_wrapper_stub.cpp" 2>"$T/vk_oom.err" || { cat "$T/vk_oom.err"; fail "0093: the wrapper does not compile against the stand-ins"; }
 "$T/vk_oom_wrapper" 2>/dev/null | grep -q "vk_oom_wrapper: PASS" || fail "0093: the wrapper test failed (status mapping or state reset)"

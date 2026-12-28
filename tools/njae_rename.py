@@ -73,8 +73,8 @@ def rewrite_literal(body, raw=False, shell=False):
     if not (re.search(r"\s", body) or "moe-cache:" in body):
         return body
     # a code sample (a test fixture that imitates src/: getenv("MOE_CACHE_X"), environ[...]) names the real, internal variables: they stay
-    if re.search(r"getenv\s*[(]|\benv_(?:on|flag)\s*[(]|environ\b", body):
-        return rewrite_text(body, code=True, env=False)
+    if re.search(r"getenv\s*[(]|\benv_(?:on|flag)\s*[(]|environ\b|sys[.]argv|(?:^|\\n)import \w+|\bprint\(", body):
+        return body      # a program or source text written into a string (a fake kit, a lint sample): what it prints is what the real one prints
     # a shell string that RUNS something (env -u X, a command substitution, export) names real variables: they stay
     return rewrite_text(body, code=True, env=not (shell and re.search(r"[$][(]|\benv\b|\bexport\b|\bunset\b|[`]", body)))
 

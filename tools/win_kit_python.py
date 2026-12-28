@@ -78,7 +78,7 @@ def unpack(zip_path, kit_dir, version):
         z.extractall(pydir)
     t = tag(version)
     with open(os.path.join(pydir, f"python{t}._pth"), "w", encoding="utf-8", newline="\r\n") as f:
-        f.write("# moe-cache kit: isolated (no site-packages, no PYTHONPATH); the launcher is in ..\\bin (tools/win_kit_python.py)\n")
+        f.write("# njae kit: isolated (no site-packages, no PYTHONPATH); the launcher is in ..\\bin (tools/win_kit_python.py)\n")
         f.write("\n".join(pth_lines(version)) + "\n")
     with open(os.path.join(pydir, "VERSION"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(version + "\n")         # P2: install.ps1 copies python\ to <root>\python\<VERSION>\ and every finder reads this file

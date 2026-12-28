@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""moe_cache.py update --apply on Windows (bin/moe_cache_update.py + the real install.ps1): a fake release folder (zip + SHA256SUMS-windows + install.ps1),
+"""njae update --apply on Windows (bin/moe_cache_update.py + the real install.ps1): a fake release folder (zip + SHA256SUMS-windows + install.ps1),
 an install into a temporary -Root with -NoPath (the user's PATH is not touched), then update --apply. Checks: the new kit runs, the previous kit stays as
 kit.prev, a version that fails the check after the swap is rolled back (kit.failed is kept, nothing is deleted by the test's own steps). Windows only.
    python tests\\update_apply_win_test.py [WORKDIR]      (WORKDIR default: a temp folder, left in place)"""
@@ -20,7 +20,7 @@ def check(ok, what):
 def release(ver, modules=True):
     d = os.path.join(T, "rel-" + ver + ("" if modules else "-nomod")); os.makedirs(d, exist_ok=True)
     n = f"moe-cache-v{ver}-windows-x64"
-    py = f'import sys\nprint("moe-cache {ver}" if sys.argv[1:2] == ["--version"] else "args")\n'
+    py = f'import sys\nprint("njae {ver}" if sys.argv[1:2] == ["--version"] else "args")\n'
     with zipfile.ZipFile(os.path.join(d, n + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(n + "/bin/moe_cache.py", py)
         for extra in ("moe-cache.exe", "ggml-moe-cache-api3.dll", "llama/llama-server.exe"):      # the files install.ps1 requires after the unpack
@@ -44,7 +44,7 @@ def ps(*args, env=None):
 root = os.path.join(T, "root")
 r1 = release("9.9.1")
 rc, out = ps(os.path.join(r1, "install.ps1"), "-Root", root, "-NoPath", "-BaseUrl", r1, "-Version", "9.9.1", env=genv)
-check(rc == 0 and "installed: moe-cache 9.9.1" in out, f"install 9.9.1 ({out.strip()[-150:]})")
+check(rc == 0 and "installed: njae 9.9.1" in out, f"install 9.9.1 ({out.strip()[-150:]})")
 kit = os.path.join(root, "kit")
 lay = up.installed_layout(kit, True, os.environ)
 check(lay and lay["kind"] == "windows" and lay["root"] == os.path.realpath(root), f"layout read from install.json ({lay})")

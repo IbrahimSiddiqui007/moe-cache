@@ -39,7 +39,7 @@ check(on and "MTP on: by default" in why and "--no-mtp turns it off" in why, f"d
 on, why = D(True, True, 1, 1, True, False)
 check(on and "(the default)" not in why and "--no-mtp turns it off" not in why, "--mtp: on, said as asked")
 on, why = D(False, True, 1, 1, True, False)
-check(not on and why == "moe-cache: MTP off (--no-mtp)", "--no-mtp: off, said")
+check(not on and why == "njae: MTP off (--no-mtp)", "--no-mtp: off, said")
 on, why = D(None, True, 0, 0, True, False, loud=False)
 check(not on and why is None, "no head, plain server: off, quiet (nothing changes)")
 on, why = D(None, True, 0, 1, True, False, loud=False)
@@ -277,7 +277,7 @@ with tempfile.TemporaryDirectory() as tmp:
 import moe_cache_bench as mb   # noqa: E402
 check(tuple(mb.BENCH_NO_DRAFTING) == ("--no-mtp", "--no-ngram"), "bench-report: both arms pass --no-mtp --no-ngram")
 src = open(os.path.join(HERE, "tools", "agent_bench_pair.sh")).read()
-check(src.count("--no-mtp --no-ngram") == 2, "agent_bench_pair.sh: the stock dry run and the moe-cache arm pass --no-mtp --no-ngram")
+check(src.count("--no-mtp --no-ngram") == 2, "agent_bench_pair.sh: the stock dry run and the njae arm pass --no-mtp --no-ngram")
 src = open(os.path.join(HERE, "tools", "agent_bench_pair.ps1")).read()
 check('[string]$Mtp = "off"' in src and '"off" { "--no-mtp", "--no-ngram" }' in src, "agent_bench_pair.ps1: -Mtp defaults to off (--no-mtp --no-ngram)")
 

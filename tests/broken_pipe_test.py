@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1710: launcher output piped into a reader that closes early (`moe_cache.py --version | head -1`) must not print a BrokenPipeError traceback,
+"""LAUNCHER-1710: launcher output piped into a reader that closes early (`njae --version | head -1`) must not print a BrokenPipeError traceback,
 and the guard (bin/moe_cache.py run_cli) must not change any other exit. Cases (critic compact-1 on 1bea4f58, F1-F5):
   stdout on a pipe whose reader is gone: --version, --help, server --help -> exit 141 exactly (1 on Windows), stderr silent;
   stdout closed (`>&-`, a daemon): --version -> 0, server --bogus-flag -> 2 with its argparse text on stderr (F1);
@@ -77,7 +77,7 @@ if not WIN:
             bad.append(f"{' '.join(args)} 2>&1 | (gone reader): exit {rc}, expected {want} (120 = the exit flush failed)")
 
 # 5. run_cli() from an import, the way bin/moe_cache_entry.py runs it (F2)
-ENTRY = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache'] + sys.argv[1:]; import moe_cache; sys.exit(moe_cache.run_cli())"
+ENTRY = ("import sys; sys.path.insert(0, %r); sys.argv = ['njae'] + sys.argv[1:]; import moe_cache; sys.exit(moe_cache.run_cli())"
          % os.path.join(HERE, "bin"))
 w = gone_pipe()
 rc, _, err = run([sys.executable, "-c", ENTRY, "--version"], stdout=w)
@@ -86,7 +86,7 @@ if rc != GONE or noisy(err):
     bad.append(f"run_cli() from an import, gone reader: exit {rc} (want {GONE}), stderr {err.strip()[-120:]!r}")
 
 # 6. a BrokenPipeError that is not the reader going away keeps its traceback (F5)
-OTHER = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache', '--version']; import moe_cache\n"
+OTHER = ("import sys; sys.path.insert(0, %r); sys.argv = ['njae', '--version']; import moe_cache\n"
          "def boom():\n    raise BrokenPipeError(32, 'a socket, not stdout')\n"
          "moe_cache.main = boom; sys.exit(moe_cache.run_cli())" % os.path.join(HERE, "bin"))
 if not WIN:
@@ -97,14 +97,14 @@ if not WIN:
 # 6b. Windows (forced here, so it runs on every OS): an EINVAL out of main() is a real error and keeps its traceback; only our own flush's
 #     EINVAL is a closed pipe (critic W1 on d4732697/addeb39a)
 BIN = os.path.join(HERE, "bin")
-EINVAL_MAIN = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache', '--version']; import moe_cache\n"
+EINVAL_MAIN = ("import sys; sys.path.insert(0, %r); sys.argv = ['njae', '--version']; import moe_cache\n"
                "moe_cache.WINDOWS = True\n"
                "def boom():\n    raise OSError(22, 'a bad handle, not a pipe')\n"
                "moe_cache.main = boom; sys.exit(moe_cache.run_cli())" % BIN)
 rc, _, err = run([sys.executable, "-c", EINVAL_MAIN])
 if "Traceback" not in err or "a bad handle, not a pipe" not in err or rc == 0:
     bad.append(f"Windows: an EINVAL out of main() was taken for a broken pipe: rc {rc}, stderr {err.strip()[-160:]!r}")
-EINVAL_FLUSH = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache', '--version']; import moe_cache\n"
+EINVAL_FLUSH = ("import sys; sys.path.insert(0, %r); sys.argv = ['njae', '--version']; import moe_cache\n"
                 "moe_cache.WINDOWS = True\n"
                 "moe_cache.main = lambda: 0\n"
                 "def fl():\n    raise OSError(22, 'Invalid argument')\n"

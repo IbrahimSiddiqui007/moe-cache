@@ -66,13 +66,13 @@ check(pk.SIBLINGS_WHY["flash-next-iq3_xxs"].startswith("the default Flash-Next f
 check(not any("86.9" in v or "50.7" in v for v in pk.SIBLINGS_WHY.values()), "no unrecorded 2026-11-05 percentages in the sibling texts")
 check(recs[("64 GB / 16 GB", "chat")]["id"] == "flash-next-iq3_xxs" and not recs[("64 GB / 16 GB", "chat")]["untested"], "64/16 chat: IQ3_XXS with the 16 GB GPU numbers")
 check(not recs[("16 GB RAM / 6 GB VRAM laptop", "agents")]["untested"] and "measured" in recs[("16 GB RAM / 6 GB VRAM laptop", "agents")]["measured"],
-      "16/6 agents: Qwen3.6 with moe-cache at 12 GB was measured (no speed figure)")
+      "16/6 agents: Qwen3.6 with njae at 12 GB was measured (no speed figure)")
 check("no GPU" in recs[("32 GB, no GPU", "agents")]["measured"], "no GPU: the no-GPU measurement is named (no speed figure)")
 check(any("without a GPU" in w for w in recs[("32 GB, no GPU", "agents")]["warnings"]), "no GPU + agents: warns that long prompts are slow")
 
 # engine follows the launcher's own stock-or-plugin rule (moe_cache.decide: model + 1.5 GB in the memory the server may use)
-check(recs[(pc, "agents")]["engine"].startswith("stock") and recs[(pc, "chat")]["engine"].startswith("moe-cache"), "engine: Bolt stock, Flash-Next moe-cache on 32 GB")
-check(recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["engine"].startswith("moe-cache"), "engine: Qwen3.6 (21.7 GB) needs moe-cache on 16 GB")
+check(recs[(pc, "agents")]["engine"].startswith("stock") and recs[(pc, "chat")]["engine"].startswith("moe-cache"), "engine: Bolt stock, Flash-Next njae on 32 GB")
+check(recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["engine"].startswith("moe-cache"), "engine: Qwen3.6 (21.7 GB) needs njae on 16 GB")
 check(recs[(pc, "agents")]["args"] == ["--agent", "--ctx", "131072"] and "--agent" not in recs[(pc, "chat")]["args"], "args: --agent only for agents")
 check(any(a["id"] == "flash-next-iq3_xxs" for a in recs[(pc, "agents")]["alternatives"]), "PC agents: the Flash-Next line (IQ3_XXS) is offered as the alternative")
 _alt = next((a for a in recs[("16 GB RAM / 6 GB VRAM laptop", "chat")]["alternatives"] if a["id"] == "flash-next-q2_0"), None)
@@ -162,7 +162,7 @@ for use in ("agents", "docs", "chat"):
         check(pk.recommend(m, use)["id"] not in ("gpt-oss-120b", "deepseek-v41-flash"), f"{label}, {use}: neither untested model is the automatic pick")
 r = pk.recommend(machine(32, 16), "chat", model="gpt-oss-120b")
 check(r["id"] == "gpt-oss-120b" and r["untested"] and r["measured"] == "untested on this class of machine" and not r["key"] and r["engine"].startswith("moe-cache"),
-      "gpt-oss-120b chosen: untested, no speed quoted, moe-cache (63 GB > the memory)")
+      "gpt-oss-120b chosen: untested, no speed quoted, njae (63 GB > the memory)")
 check(r["download"]["steps"][0].startswith("hf download ggml-org/gpt-oss-120b-GGUF --include \"gpt-oss-120b-MXFP4.gguf\"") and len(r["download"]["steps"]) == 1
       and r["download"]["sha256"] == g["sha256"], f"gpt-oss-120b download: one hf command and the sha256 ({r['download']['steps']})")
 check(any("reasoning" in w for w in pk.recommend(machine(32, 16), "agents", model="gpt-oss-120b")["warnings"]), "gpt-oss-120b for agents: warned (untested)")
@@ -343,7 +343,7 @@ except SystemExit:
 
 # prompt cache line (item 1): what the launcher chose for agents, in one plain line (the control page lists every 'moe-cache:' line it logs)
 n = mc.prompt_cache_note("2048", ["--ctx-checkpoints", "8"], True)
-check(n.startswith("moe-cache: prompt cache: up to 2048 MiB") and "8 checkpoints per slot" in n and "default number of slots" in n and "--cache-ram MiB" in n, f"prompt cache line: size, slots, checkpoints ({n})")
+check(n.startswith("njae: prompt cache: up to 2048 MiB") and "8 checkpoints per slot" in n and "default number of slots" in n and "--cache-ram MiB" in n, f"prompt cache line: size, slots, checkpoints ({n})")
 n = mc.prompt_cache_note("0", ["-np", "2"], True)
 check("off (--cache-ram 0)" in n and "2 slots (-np)" in n, f"prompt cache line: off below 16 GB, -np named ({n})")
 check("share the one --ctx pool" in n and "failed to find a memory slot" in n, f"prompt cache line: off + several slots says idle conversations are not cleared (LAUNCHER-1462) ({n})")
@@ -368,13 +368,13 @@ with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
         msg = str(e)
 check("no model given: using the picked one" in err.getvalue() and "context 131072, agent mode" in err.getvalue(),
       f"server without a model: uses the pick ({err.getvalue().strip()[:160]})")
-check("MOE_CACHE_LIB points to a file that does not exist" in msg, f"server without a model: got past the model check ({msg[:120]})")
+check("NJAE_LIB points to a file that does not exist" in msg, f"server without a model: got past the model check ({msg[:120]})")
 os.remove(pk.SETTINGS_FILE)
 try:
     mc.server(["--dry-run"]); msg = ""
 except SystemExit as e:
     msg = str(e)
-check("moe_cache.py pick" in msg, f"server without a model and no pick: points at `pick` ({msg[:120]})")
+check("njae pick" in msg, f"server without a model and no pick: points at `pick` ({msg[:120]})")
 
 # `connect` with no server answering names the picked model
 pk.apply(r)

@@ -10,8 +10,8 @@ LIB=$1; LB=$2; MODEL=$3; MIN=${4:-1000}; N=${5:-32}
 LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT
 env LD_PRELOAD="$LIB" MOE_CACHE_PRELOAD=1 MOE_CACHE_GGUF="$MODEL" MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GPU_MIN_TOKENS=0 MOE_CACHE_STATS=1 \
   "$LB" -m "$MODEL" -ngl 99 --n-cpu-moe 99 -fa 1 -p 0 -n "$N" -r 1 -o md > /dev/null 2> "$LOG"; rc=$?
-grep -a -E "moe-cache: (executor|weight-scaled|active:|hot-expert bank:)" "$LOG" | cut -c1-240
+grep -a -E "njae: (executor|weight-scaled|active:|hot-expert bank:)" "$LOG" | cut -c1-240
 n=$(grep -a -oE "weight-scaled expert ops run by the executor: [0-9]+" "$LOG" | tail -1 | grep -oE "[0-9]+$")
-if [ -z "$n" ]; then echo "FAIL: no 'weight-scaled expert ops' line (llama-bench exit $rc; a plugin without ENGINE-1652 2.1, or MOE_CACHE_STATS lost)"; exit 1; fi
+if [ -z "$n" ]; then echo "FAIL: no 'weight-scaled expert ops' line (llama-bench exit $rc; a plugin without ENGINE-1652 2.1, or NJAE_STATS lost)"; exit 1; fi
 if [ "$n" -lt "$MIN" ]; then echo "FAIL: the executor ran $n weight-scaled expert ops, under the floor $MIN: it fell back to llama.cpp on the scaled layers"; exit 1; fi
 echo "PASS: $n weight-scaled expert ops (floor $MIN; llama-bench exit $rc, an exit crash is ENGINE-1712)"

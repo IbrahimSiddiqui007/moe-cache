@@ -17,7 +17,7 @@ check("$ramBytes - [math]::Max(4GB, 0.125 * $ramBytes)" in ps, "the cap formula 
 os.environ.pop("MOE_CACHE_MAX_RAM_GB", None)
 mc.mem_total = lambda: 32 * 2**30
 check(abs(mc.mem_cap() - 28 * 2**30) < 1, f"...and the launcher's rule gives the same 28 GiB on a 32 GiB PC ({mc.mem_cap() / 2**30:.1f})")
-check("MOE_CACHE_MAX_RAM_GB" in ps, "MOE_CACHE_MAX_RAM_GB overrides it, as in the launcher")
+check("MOE_CACHE_MAX_RAM_GB" in ps, "NJAE_MAX_RAM_GB overrides it, as in the launcher")
 check("0x2000 | 0x200" in ps and "JobMemoryLimit" in ps and "AssignProcessToJobObject" in ps, "job object: KILL_ON_JOB_CLOSE + JOB_MEMORY, process assigned")
 check("QueryInformationJobObject" in ps and "read back" in ps, "the limit is read back and printed")
 check(re.search(r"\$modelBytes -gt \$capBytes -and -not \$AllowBigModel", ps) is not None and "throw" in ps, "a model bigger than the cap is refused unless -AllowBigModel")

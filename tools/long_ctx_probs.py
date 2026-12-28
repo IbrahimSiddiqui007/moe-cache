@@ -2,7 +2,7 @@
 """long_ctx_probs: does a mode change the answers at a LONG context (LAUNCHER-1354: f16 vs q8_0 KV at 64k), without llama-perplexity's KL mode (which holds the logits of
 half the window and was OOM-killed at 64k on the laptop, 12-06).
 
-One request per run to a running llama-server (stock or moe-cache, any OS): the same long prompt, greedy (temperature 0, top_k 1, fixed seed, no prompt cache), n_predict tokens
+One request per run to a running llama-server (stock or njae, any OS): the same long prompt, greedy (temperature 0, top_k 1, fixed seed, no prompt cache), n_predict tokens
 with n_probs top log-probabilities per generated token. `compare` then gives, per test run against the reference run:
   agree      share of positions where the greedy token is the same (until the first flip; after it the texts differ, so positions are compared up to there and, separately, as
              teacher-forced is NOT possible on a server: said plainly in the report)

@@ -66,7 +66,7 @@ elif [ "${MOE_CACHE_KIT_NO_LLAMA:-0}" != 1 ]; then
   [ -f "$K/llama/llama-perplexity.exe" ] || { echo "FAIL: no llama-perplexity.exe in $LLAMA_ZIP (the --approx canary needs it)"; exit 1; }
   "$X/tools/ci/fetch.sh" "https://raw.githubusercontent.com/ggml-org/llama.cpp/$LLAMA_TAG/LICENSE" "$CD/LICENSE-llama.cpp-$LLAMA_TAG.txt" "$LLAMA_LICENSE_SHA" || exit 1   # pinned by the tag and by its sha256; cached next to the zip
   cp "$CD/LICENSE-llama.cpp-$LLAMA_TAG.txt" "$K/llama/LICENSE-llama.cpp.txt"
-  printf 'Official llama.cpp %s Vulkan build for Windows x64, unmodified (%s, sha256 %s), from\r\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\r\nLicence: MIT (LICENSE-llama.cpp.txt). moe-cache finds it here; set LLAMA_SERVER to use another build.\r\n' \
+  printf 'Official llama.cpp %s Vulkan build for Windows x64, unmodified (%s, sha256 %s), from\r\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\r\nLicence: MIT (LICENSE-llama.cpp.txt). njae finds it here; set LLAMA_SERVER to use another build.\r\n' \
     "$LLAMA_TAG" "$LLAMA_ZIP" "$LLAMA_SHA" "$LLAMA_TAG" > "$K/llama/README-moe-cache.txt"
 fi
 # PACKAGING-1753: the kit brings its own Python (python.org's Windows embeddable zip, pinned in tools/win_python_pin.txt with its sha256) in python\,
@@ -87,7 +87,7 @@ for m in "$K"/bin/*.py; do grep -oE "^\s*(import|from) moe_cache[a-z_]*" "$m"; d
 done
 sed "s/@VERSION@/$V/g; s/@COMMIT@/$(git rev-parse --short HEAD)/g" "$X/tools/README_WINDOWS.txt" | sed 's/$/\r/' > "$K/README_WINDOWS.txt"
 git rev-parse --short HEAD > "$K/REVISION"     # the kit has no .git: the benchmark record reads its commit from here
-printf '@echo off\r\nrem moe-cache control page: double-click. "moe-cache.bat --shortcut" adds it to the Start menu.\r\ncall "%%~dp0bin\\moe-cache-ui.bat" %%*\r\n' > "$K/moe-cache.bat"
+printf '@echo off\r\nrem njae control page: double-click. "moe-cache.bat --shortcut" adds it to the Start menu.\r\ncall "%%~dp0bin\\moe-cache-ui.bat" %%*\r\n' > "$K/moe-cache.bat"
 find "$K" -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p dist
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" python3 tools/reproducible_zip.py "$X/kit" "$N" "$PWD/dist/$N.zip"     # reproducible archive layout (PACKAGING-828)

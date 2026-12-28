@@ -119,7 +119,7 @@ import sys, time
 port = int(sys.argv[sys.argv.index("--port") + 1])
 srv = serve(port)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-print("moe-cache: web UI and API will be at http://127.0.0.1:%d" % port, flush=True)
+print("(?:moe-cache|njae): web UI and API will be at http://127.0.0.1:%d" % port, flush=True)
 print("ARGS " + " ".join(sys.argv[1:]), flush=True)
 time.sleep(600)
 """

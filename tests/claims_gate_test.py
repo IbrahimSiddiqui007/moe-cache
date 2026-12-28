@@ -10,7 +10,7 @@ def check(ok, what):
     if not ok: fails.append(what)
 
 TODAY = datetime.date(2026, 11, 10)
-LINT = ("README.md:119: claim stale: chain1103-iq3xxs: moe-cache is now 0.3.6, the claim is valid up to 0.3.5\n"
+LINT = ("README.md:119: claim stale: chain1103-iq3xxs: njae is now 0.3.6, the claim is valid up to 0.3.5\n"
         "README.md:92: unclaimed: 2.0x\n"
         "README.md: 9 lines show performance numbers; 0 with a current claim; 2 problems\n")
 W = "waived: owner 2026-11-05; expires 2026-11-12; claims chain1103-*; files README.md; reason: v0.3.6 not re-measured yet"

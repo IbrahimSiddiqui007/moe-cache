@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""TOOLS-1738: tools/quality_gate.py --passthrough runs every plugin arm with MOE_CACHE_SIZE_GIB unset (pass-through mode), also when the shell
+"""TOOLS-1738: tools/quality_gate.py --passthrough runs every plugin arm with NJAE_SIZE_GIB unset (pass-through mode), also when the shell
 exported it, and every plugin arm must print the mode asked for: a cache-mode line under --passthrough fails, and so does a pass-through line
-without it. --passthrough with --no-plugin, or with MOE_CACHE_SIZE_GIB in --env / --ram-env, is refused.
+without it. --passthrough with --no-plugin, or with NJAE_SIZE_GIB in --env / --ram-env, is refused.
 The floor arm (-ub halved) is the base arm: stock with a clean env when the base is stock (also when the shell exported plugin keys), the plugin
 base under --base-lib (TOOLS-1738, main 12-25: it used to run the candidate's plugin env, so a plugin error present at both micro-batches cancelled out).
 
@@ -26,7 +26,7 @@ size = os.environ.get("MOE_CACHE_SIZE_GIB")
 force = os.environ.get("QG_PT_FORCE_MODE")          # the test makes the "plugin" print a given mode
 if plugin:
     mode = force or ("pass-through mode (no cache), layers 0-1" if size is None else "cache mode, 1.00 GiB, 2 tensors in m.gguf, layers 0-1")
-    print("moe-cache: " + mode)
+    print("(?:moe-cache|njae): " + mode)
 with open(os.environ["QG_PT_LOG"], "a") as f:
     f.write(json.dumps({"kl": "--kl-divergence" in argv, "plugin": plugin, "size": size, "ub": argv[argv.index("-ub") + 1],
                         "preload": os.environ.get("LD_PRELOAD", ""), "moe": sorted(k for k in os.environ if k.startswith("MOE_CACHE"))}) + "\n")
@@ -65,20 +65,20 @@ def gate(tag, extra, env_add=None, force=None):
 
 rc, out, runs = gate("pt", ["--lib", lib, "--passthrough"], {"MOE_CACHE_SIZE_GIB": "4"})
 plug = [r for r in runs if r["plugin"]]
-check(rc == 0, f"--passthrough with MOE_CACHE_SIZE_GIB=4 exported: the gate runs (exit {rc})")
-check(len(plug) == 1 and all(r["size"] is None for r in plug), f"the candidate (the only plugin arm with a stock base) ran with MOE_CACHE_SIZE_GIB unset: {plug}")
+check(rc == 0, f"--passthrough with NJAE_SIZE_GIB=4 exported: the gate runs (exit {rc})")
+check(len(plug) == 1 and all(r["size"] is None for r in plug), f"the candidate (the only plugin arm with a stock base) ran with NJAE_SIZE_GIB unset: {plug}")
 check(any(not r["plugin"] for r in runs), "the stock base ran without the plugin")
-check("inherited MOE_CACHE_SIZE_GIB removed" in out, "the gate says it removed the exported size")
+check("inherited NJAE_SIZE_GIB removed" in out, "the gate says it removed the exported size")
 gj = json.load(open(os.path.join(d, "pt", "gate.json"))) if os.path.isfile(os.path.join(d, "pt", "gate.json")) else {}
 check(gj.get("passthrough") is True, f"gate.json records passthrough: {gj.get('passthrough')}")
 
 rc, out, runs = gate("cache", ["--lib", lib])
 plug = [r for r in runs if r["plugin"]]
-check(rc == 0 and plug and all(r["size"] == "auto" for r in plug), f"without --passthrough the plugin arms get MOE_CACHE_SIZE_GIB=auto (exit {rc}): {plug}")
+check(rc == 0 and plug and all(r["size"] == "auto" for r in plug), f"without --passthrough the plugin arms get NJAE_SIZE_GIB=auto (exit {rc}): {plug}")
 
 # the floor arm is the base arm with -ub halved: stock and clean with a stock base (TOOLS-1738, main 12-25), the plugin with --base-lib
 fl = [r for r in runs if r["kl"] and r["ub"] == "4"]
-check(len(fl) == 1 and not fl[0]["plugin"] and not fl[0]["preload"] and not fl[0]["moe"], f"stock base: the floor arm (-ub 4) runs stock with no MOE_CACHE_* key: {fl}")
+check(len(fl) == 1 and not fl[0]["plugin"] and not fl[0]["preload"] and not fl[0]["moe"], f"stock base: the floor arm (-ub 4) runs stock with no NJAE_* key: {fl}")
 gj = json.load(open(os.path.join(d, "cache", "gate.json")))
 check(gj.get("floor_arm") == "stock", f"gate.json names the floor arm: {gj.get('floor_arm')}")
 rc, out, runs = gate("cache-exported", ["--lib", lib], {"MOE_CACHE_SIZE_GIB": "4", "MOE_CACHE_EXEC": "1", "LD_PRELOAD": lib})
@@ -112,9 +112,9 @@ check(rc == 2 and "ran in pass-through mode" in out and "not in cache mode" in o
 rc, out, _ = gate("pt-noplug", ["--no-plugin", "--passthrough"])
 check(rc != 0 and "--passthrough is a plugin mode" in out, f"--passthrough with --no-plugin: refused (exit {rc})")
 rc, out, _ = gate("pt-env", ["--lib", lib, "--passthrough", "--env", "MOE_CACHE_SIZE_GIB=2"])
-check(rc != 0 and "drop MOE_CACHE_SIZE_GIB" in out, f"--passthrough with --env MOE_CACHE_SIZE_GIB: refused (exit {rc})")
+check(rc != 0 and "drop NJAE_SIZE_GIB" in out, f"--passthrough with --env NJAE_SIZE_GIB: refused (exit {rc})")
 rc, out, _ = gate("pt-ram", ["--lib", lib, "--passthrough", "--ram-env", "MOE_CACHE_SIZE_GIB=2"])
-check(rc != 0 and "drop MOE_CACHE_SIZE_GIB" in out, f"--passthrough with --ram-env MOE_CACHE_SIZE_GIB: refused (exit {rc})")
+check(rc != 0 and "drop NJAE_SIZE_GIB" in out, f"--passthrough with --ram-env NJAE_SIZE_GIB: refused (exit {rc})")
 
 shutil.rmtree(d, ignore_errors=True)
 print("quality_gate pass-through checks:", "all passed" if not fails else f"{fails} FAILED")

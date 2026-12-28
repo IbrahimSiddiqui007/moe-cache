@@ -26,8 +26,8 @@ ok=1
 IDENT_PAR=1 timeout 600 python3 "$HERE/tests/ident.py" "$TMP/plugin.json" $PORT 24 || { echo "FAIL: the prompts did not all get an answer"; ok=0; }
 kill -0 $SPID 2>/dev/null || { echo "FAIL: the server is gone (crashed)"; ok=0; }
 kill $SPID 2>/dev/null || true; wait $SPID 2>/dev/null || true
-grep "moe-cache:" "$TMP/plugin.log" | grep -vE "^moe-cache-stats" | tail -4
-line=$(grep -E "moe-cache: executor ran [0-9]+ expert ops itself, checked" "$TMP/plugin.log" | tail -1)
+grep "njae:" "$TMP/plugin.log" | grep -vE "^moe-cache-stats" | tail -4
+line=$(grep -E "njae: executor ran [0-9]+ expert ops itself, checked" "$TMP/plugin.log" | tail -1)
 echo "$line"
 echo "$line" | grep -qE "executor ran [1-9][0-9]* expert ops itself, checked [1-9][0-9]*, mismatches 0" || { echo "FAIL: the executor did not run, or differed from llama.cpp"; ok=0; }
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

@@ -7,7 +7,7 @@
       ggml_init sites are the two documented non-block ones (the hybrid bank context, the held-upload context),
   (4) ctx_free removes the context from inflight before freeing it (a double free after a later throw is impossible).
 The ggml_init scan covers src/mc_backend.inl and src/mc_hybrid.inl only (the layout probe in mc_common.inl:55 is not a GPU block context).
-Each check is proven able to fail by applying a deletion to an in-memory copy of the source. NOT covered: a real Vulkan fault (needs a GPU run with MOE_CACHE_GPU_CATCH=2).
+Each check is proven able to fail by applying a deletion to an in-memory copy of the source. NOT covered: a real Vulkan fault (needs a GPU run with NJAE_GPU_CATCH=2).
     python3 tests/prefill622_wiring_test.py"""
 import os, re, sys
 

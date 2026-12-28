@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`moe_cache.py update --check` (AUD-092): the fetch and parse of GitHub's release lists, on FAKE JSON (urllib's urlopen is replaced; no network).
+"""`njae update --check` (AUD-092): the fetch and parse of GitHub's release lists, on FAKE JSON (urllib's urlopen is replaced; no network).
 update_advice's pure wording is covered elsewhere; this drives update_cmd end to end: request headers, pre-releases taken, drafts skipped, llama.cpp's
 non-bNNNN tags skipped, an offline / garbled / rate-limited answer degrading to a message, and nothing written or downloaded."""
 import contextlib, io, json, os, sys, tempfile, urllib.error
@@ -49,10 +49,10 @@ check(rc == 0 and "moe-cache 0.4.0-beta is out (you have 0.3.5)" in out, "a newe
 check("your llama-server is build 11966, the newest release is b12100 (134 builds newer" in out, "llama.cpp: the first bNNNN tag is used, the old v0.1.0 tag is skipped; builds behind counted")
 check("nothing was downloaded or installed" in out, "ends by saying nothing was downloaded")
 urls = [s[0] for s in seen]
-check(len(seen) == 2 and urls[0] == mc.REPO_API and urls[1] == mc.LLAMA_API, "exactly two requests: the moe-cache list and the llama.cpp list")
+check(len(seen) == 2 and urls[0] == mc.REPO_API and urls[1] == mc.LLAMA_API, "exactly two requests: the njae list and the llama.cpp list")
 h = {k.lower(): v for k, v in seen[0][1].items()}
 check(h.get("accept") == "application/vnd.github+json" and h.get("user-agent", "").startswith("moe-cache/") and "authorization" not in h and seen[0][2] == 10,
-      "request: GitHub accept header, moe-cache user agent, no credentials, 10 s timeout")
+      "request: GitHub accept header, njae user agent, no credentials, 10 s timeout")
 
 rc, out, seen = run("0.3.5", [{"tag_name": "v0.3.5"}], [{"tag_name": "b11966"}], ls_b=11966)
 check("moe-cache 0.3.5 is the newest release" in out and "(up to date)" in out, "equal versions: newest release / up to date")
