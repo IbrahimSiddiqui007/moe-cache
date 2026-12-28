@@ -12,8 +12,7 @@ LAST_SOURCE: list = [None]        # "native" or "PowerShell": which reader gave 
 
 def _hw():
     b = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
-    if b not in sys.path:
-        sys.path.insert(0, b)
+    sys.path[:] = [b] + [_e for _e in sys.path if _e != b]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
     import moe_cache_hw
     return moe_cache_hw
 
