@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""NJAE Tier-1 rename (ledger RELEASE-1853, owner E-545): the project's USER-FACING name moe-cache -> njae, text only.
+
+  python3 tools/njae_rename.py plan  [--report FILE]    what would change (files, hits); nothing is written
+  python3 tools/njae_rename.py apply                    rewrite the tree in place; refuses on main / master / experimental (--allow-protected for the final PR) and on a dirty tree
+  python3 tools/njae_rename.py verify                   after apply: a second run changes nothing; every Python file still compiles
+
+Design (plan review 2026-12-29): INTERNAL names stay (MOE_CACHE_* is the in-process name, mirrored both ways by bin/njae_env.py
+and src/njae_getenv.h; file, module, folder, arm, provider and marker names are data). Only PRINTED text changes:
+  * docs (*.md): every standalone `moe-cache` -> `njae`, `MOE_CACHE_X` -> `NJAE_X`, `moe-cache-server` etc -> `njae-server`, `moe_cache.py <sub>` -> `njae <sub>`
+  * code: STRING LITERALS that are messages (they contain a space, or a `moe-cache:` line prefix); never a bare single-word string (a key, folder, arm or provider name)
+  * Python raw strings (regexes that parse printed lines) only learn the new prefix: `moe-cache:` -> `(?:moe-cache|njae):`
+Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, CHANGELOG, benchmarks/, archive/, installers (hand edits), the 13 names the patched llama-server reads.
+Standard library only (python 3.12+: f-string tokens)."""
+import argparse
+import io
+import os
+import re
+import subprocess
+import sys
+import tokenize
+
+PROTECTED = ("main", "master", "experimental", "HEAD")
+EXCLUDE_DIRS = (".git/", "third_party/", "patches/", "archive/", "benchmarks/", "dist/", "build/", "work/", "node_modules/", "rust/", "tests/agent_sessions/", "packaging/winget_manifests_old/", ".github/")
+EXCLUDE_FILES = ("CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
+                 "install.sh", "install.ps1", "tools/make_starter_profile.py")
+DOC_EXT = (".md",)
+PY_EXT = (".py",)
+LIT_EXT = (".h", ".inl", ".cpp", ".cc", ".c", ".hpp", ".sh", ".ps1", ".js", ".html")      # quoted literals only
+# the names the patched llama-server reads itself (patches/ are out of scope): their MOE_CACHE_ spelling stays in printed text
+PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "GPU_CACHE", "GPU_DEVICE_LOCAL", "GPU_FREE_AFTER_PROMPT", "GPU_MIN_TOKENS", "HANDOVER", "HYBRID", "PREFETCH_EXPERTS", "SCALE_COUNT", "SEG_TIMES", "WARM_PROFILE", "WARMUP")
+
+ENV_RE = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_(?!(?:%s)(?![A-Z0-9_]))" % "|".join(PATCH_READ))
+WORD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache(?![\w/\\-]|\.(?:py|sh|bat|exe|cmd|ps1|zip|json|md|yml|yaml|toml|txt|log|cfg|lock|tar|gz|ico|html|js|csv)\b)")
+CMD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache-(server|check|learn|project|diffusion|bench-report|bench|ui)(?![\w-])")
+PYCMD_RE = re.compile(r"(?<![\w/\\.~@-])moe_cache\.py (?=(?:launch|server|pick|models|doctor|check|update|bench-report|bench-record|learn|project|connect|on-demand|diffusion|ingest|pack|key|room|ui|--version|--help)\b)")
+PREFIX_RE = re.compile(r"(?<![\w/\\.~@-])moe-cache:")
+# whole strings that are data written to a user's disk or read from old files: never rewritten
+KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\(|v?\d)")
+
+
+def git(root, *args, check=True):
+    r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, errors="replace")
+    if check and r.returncode != 0:
+        raise SystemExit("git %s failed: %s" % (" ".join(args), (r.stderr or r.stdout).strip()[:300]))
+    return r.stdout
+
+
+def excluded(path):
+    return path in EXCLUDE_FILES or any(path.startswith(d) for d in EXCLUDE_DIRS)
+
+
+def rewrite_text(s):
+    """the full rule set on prose (docs, message literals)."""
+    s = ENV_RE.sub("NJAE_", s)
+    s = CMD_RE.sub(r"njae-\1", s)
+    s = PYCMD_RE.sub("njae ", s)
+    return WORD_RE.sub("njae", s)
+
+
+def rewrite_literal(body, raw=False):
+    """one string literal body -> new body. Bare words stay; messages change."""
+    if KEEP_STR.search(body):
+        return body
+    if raw:
+        return PREFIX_RE.sub("(?:moe-cache|njae):", body) if "(?:moe-cache|njae):" not in body else body
+    if not (re.search(r"\s", body) or "moe-cache:" in body):
+        return body
+    return rewrite_text(body)
+
+
+def py_transform(src):
+    """splice the rewritten literals into the original text (positions from tokenize); -> new text."""
+    lines = src.splitlines(keepends=True)
+    starts = [0]
+    for ln in lines:
+        starts.append(starts[-1] + len(ln))
+
+    def off(rc):
+        return starts[rc[0] - 1] + rc[1]
+    edits = []
+    fstack = []      # (raw?) of open f-strings
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return src
+    for t in toks:
+        if t.type == tokenize.STRING:
+            m = re.match(r"([A-Za-z]*)('''|\"\"\"|'|\")", t.string)
+            if not m:
+                continue
+            pre = m.group(1).lower()
+            if "b" in pre:
+                continue
+            q = m.group(2)
+            body = t.string[len(m.group(0)):len(t.string) - len(q)]
+            nb = rewrite_literal(body, raw="r" in pre)
+            if nb != body:
+                a = off(t.start) + len(m.group(0))
+                edits.append((a, a + len(body), nb))
+        elif t.type == tokenize.FSTRING_START:
+            fstack.append("r" in t.string.lower())
+        elif t.type == tokenize.FSTRING_END:
+            fstack.pop()
+        elif t.type == tokenize.FSTRING_MIDDLE:
+            a, b = off(t.start), off(t.end)
+            body = src[a:b]
+            nb = rewrite_literal(body, raw=bool(fstack and fstack[-1]))
+            if nb != body:
+                edits.append((a, b, nb))
+    out, last = [], 0
+    for a, b, nb in sorted(edits):
+        out.append(src[last:a]); out.append(nb); last = b
+    out.append(src[last:])
+    return "".join(out)
+
+
+LIT_RE = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'")
+
+
+def lit_transform(src, path):
+    sq = path.endswith((".sh", ".ps1", ".js", ".html"))      # single quotes are strings there (not in C/C++: character constants)
+
+    def f(m):
+        if m.group(1) is not None:
+            nb = rewrite_literal(m.group(1))
+            return '"' + nb + '"' if nb != m.group(1) else m.group(0)
+        if not sq:
+            return m.group(0)
+        nb = rewrite_literal(m.group(2))
+        return "'" + nb + "'" if nb != m.group(2) else m.group(0)
+    out = []
+    for ln in src.splitlines(keepends=True):
+        s = ln.lstrip()
+        if s.startswith(("//", "#!", "/*", "*")) or (s.startswith("#") and not path.endswith((".h", ".inl", ".cpp", ".cc", ".c", ".hpp"))):
+            out.append(ln)      # a comment line
+        else:
+            out.append(LIT_RE.sub(f, ln))
+    return "".join(out)
+
+
+def transform(path, text):
+    if path.endswith(DOC_EXT):
+        return rewrite_text(text)
+    if path.endswith(PY_EXT):
+        return py_transform(text)
+    if path.endswith(LIT_EXT):
+        return lit_transform(text, path)
+    return text
+
+
+def tracked(root):
+    return [p for p in git(root, "ls-files").split("\n") if p and not excluded(p)]
+
+
+def run(root, write):
+    changed = {}
+    for p in tracked(root):
+        if not p.endswith(DOC_EXT + PY_EXT + LIT_EXT):
+            continue
+        fp = os.path.join(root, p)
+        try:
+            with open(fp, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except (UnicodeDecodeError, OSError):
+            continue
+        new = transform(p, text)
+        if new != text:
+            changed[p] = sum(1 for a, b in zip(text.splitlines(), new.splitlines()) if a != b)
+            if write:
+                with open(fp, "w", encoding="utf-8", newline="") as f:
+                    f.write(new)
+    return changed
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=("plan", "apply", "verify"))
+    ap.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap.add_argument("--report")
+    ap.add_argument("--allow-protected", action="store_true")
+    a = ap.parse_args(argv)
+    root = a.root
+    if a.cmd == "apply":
+        br = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if br in PROTECTED and not a.allow_protected:
+            raise SystemExit("refused: branch %s is protected" % br)
+        if git(root, "status", "--porcelain").strip():
+            raise SystemExit("refused: the working tree is not clean")
+    changed = run(root, write=(a.cmd == "apply"))
+    if a.cmd == "verify":
+        if changed:
+            print("NOT idempotent: a second run would still change %d files" % len(changed)); return 1
+        bad = []
+        for p in tracked(root):
+            if p.endswith(".py"):
+                try:
+                    compile(open(os.path.join(root, p), encoding="utf-8").read(), p, "exec")
+                except (SyntaxError, UnicodeDecodeError, ValueError) as e:
+                    bad.append("%s: %s" % (p, e))
+        print("verify: second run changes nothing; %d python files fail to compile" % len(bad))
+        for b in bad[:50]:
+            print("  " + b)
+        return 1 if bad else 0
+    lines = ["%s %d lines" % (p, n) for p, n in sorted(changed.items())]
+    print("%s: %d files, %d lines" % ("changed" if a.cmd == "apply" else "would change", len(changed), sum(changed.values())))
+    if a.report:
+        open(a.report, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
