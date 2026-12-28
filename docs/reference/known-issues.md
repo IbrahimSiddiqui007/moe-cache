@@ -1,10 +1,10 @@
 # Known issues and limits
 
-Covers the v0.3.10.x releases; each section names the release it was found in. The README keeps a short summary and links here.
+Covers the v0.3.10.x releases (the latest is v0.3.10.6); each section names the release it was found in. The README keeps a short summary and links here.
 
 ## Results of v0.3.10.x
 
-**No stock-against-moe-cache table in this release.** No speed figure is shown and no headline speed claim is made for the default model, Q2_0 or Qwen3.6-35B; this release adds no numbers for them. Older records on the earlier head kit (v0.3.7.1 code, b12064) are in the [old Windows results diary](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md); they are not numbers for this release. Test PC of earlier records: Windows desktop, Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM at 6000 MT/s (EXPO), Vulkan.
+**No stock-against-moe-cache table in this release.** No speed figure is shown and no headline speed claim is made for the default model, Q2_0 or Qwen3.6-35B; this release adds no numbers for them. Older records on the earlier head kit (v0.3.7.1 code, b12064) are in the [old Windows results diary](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md); they are not numbers for this release. Test PC of earlier records: Windows desktop, Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM at 6000 MT/s (EXPO), Vulkan.
 
 **The long-prompt mode (the default)** has no table in this release. With the f16 KV cache the mode's speed was measured for one model at 64k only (a forecast) and its quality is not measured (see [long-prompt mode](configuration.md#long-prompt-mode)); `--no-long-prompt` and `--exact` turn the mode off.
 
@@ -16,9 +16,9 @@ Covers the v0.3.10.x releases; each section names the release it was found in. T
 - **Cold start.** From a cold file cache the plugin reports ready a few seconds later than stock while it loads its hot experts; the first answer wins it back.
 - **Small samples.** The measurements behind this project are one or two runs per arm on one PC; speed depends on RAM speed, SSD and GPU.
 
-## Found after, or not fixed in, the v0.3.10.2 release
+## Found after the v0.3.10.2 release
 
-Two fixes and one safety check are in the development code; they are not in v0.3.10.2. The cause of issue 4 is still unknown. The per-expert-scale row is the v0.3.10.3 point fix.
+The per-expert-scale row is the v0.3.10.3 point fix. The two fixes and the safety check marked "development code" below are in no v0.3.10.x release (v0.3.10.4 and v0.3.10.6 fixed other things, see the changelog); they come with v0.4.0. The cause of issue 4 is still unknown.
 
 | Issue | Who sees it | What to do |
 |---|---|---|
@@ -27,7 +27,7 @@ Two fixes and one safety check are in the development code; they are not in v0.3
 | Long prompts on NVIDIA (CUDA) can move the first token's probabilities | When the card is nearly full, the plugin splits a long-prompt block into parts. With a CUDA llama-server, the step that adds the experts' results then ran on the CPU and did not match stock exactly, so the first token's probabilities can differ from stock (whether the text changes was not checked). This also happens with `--exact`. A whole block, or no GPU sum, is exact. Measured on one laptop with an NVIDIA card (first-token probabilities only); Vulkan not checked | For exact output on CUDA, also with `--exact`, set `MOE_CACHE_GPU_SUM=0` before starting: llama.cpp then does that step itself, as stock does (it may read long prompts a little more slowly; not measured). Fixed in the development code: a split block now does that step on the GPU |
 | `MOE_CACHE_GPU_TMPL=1` crashes the server | Only if you turned on this experimental switch (off by default): the server crashes on the second request | Leave `MOE_CACHE_GPU_TMPL` unset. Fixed in the development code |
 
-## Known issues in v0.3.10.2 (honest list)
+## Known issues in v0.3.10.x, found in v0.3.10.2 (honest list)
 
 | Issue | Detail |
 |---|---|
@@ -58,6 +58,6 @@ Two fixes and one safety check are in the development code; they are not in v0.3
 | GPU errors | with Vulkan a GPU error inside an expert block is caught and the block runs on the CPU (`MOE_CACHE_GPU_CATCH`, not yet seen with a real failure); on NVIDIA / CUDA a GPU error still ends the server |
 | Context length and RAM speed of the speed numbers | earlier speed records were real 65k conversations on Flash-Next IQ3_XXS and Q2_0 (and Qwen3.6-35B), one PC, RAM at 6000 MT/s; this release quotes none of them; on this kit only Inkling 2 Mini was measured beyond 65k (128k, in the release notes, not paired with v0.3.9.2) |
 | Not tested for this release | `winget install` and `scoop install` (manifests exist but are not submitted); Hermes Desktop and OpenCode Desktop on Windows (click-through still open); a full model run from the final zip; the v0.3.10 fixes listed as built, not measured in the first row |
-| Decode after long prompts | on the v0.3.5 kit decode after a 34k-64k prompt changed compared with v0.3.4 (the bigger prompt chunk leaves 2 fewer expert layers on the GPU); giving that memory back after the prompt (patch 0070) was tried on the PC on 2026-11-05 and lost, so it is archived (`archive/README.md`); a smaller prompt chunk trades prompt speed for decode (speed figures follow in a later release) |
+| Decode after long prompts | since v0.3.5 the bigger prompt chunk leaves 2 fewer expert layers on the GPU, so decode after a 34k-64k prompt differs from v0.3.4's; giving that memory back after the prompt was tried on the PC on 2026-11-05 and lost, so it is archived (`archive/README.md`); a smaller prompt chunk trades prompt speed for decode (speed figures follow in a later release) |
 | Speed varies between nights | the same test repeated on another night can differ on this PC (RAM speed, background work, Windows state; a restart before a night of runs removed a large drift in October); compare only runs from the same session |
 | Speed numbers | One PC, mostly single series; the Inkling 2 Mini 64k comparison is two runs per version (A B B A), where only the first run loaded the model from a cold file cache (inferred from load times of 159 s against 12-16 s; the records say "cold" for all four). Yours depends on RAM, SSD and GPU. No Linux table is shown in this release |

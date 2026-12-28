@@ -26,6 +26,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     if not lm:
         return ub, ncmoe
     a.loop_min_batch = None                       # reset: this stage may run again for the same `a`
+    a.loop_ot = None                              # LAUNCHER-1866: the -ot rule this stage adds (read by the --hybrid stage to name the looped-model placement)
     if (ncmoe or "") == "999":
         if os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() in ("0", "false", "no", "off") and not any(x in ("--no-op-offload", "-nopo") for x in extra):
             extra.append("--no-op-offload")       # a forced off is honoured here too (documented: 0 = always add it)
@@ -93,7 +94,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                                       + ("too little GPU room" if n > len(measured) else "more GPU room than the measured case (not measured)"))
                 a.loop_wide_room_fail = n > len(measured)
         rx = "blk\\.(" + "|".join(str(i) for i in cpu) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
-        extra += ["-ot", rx]
+        extra += ["-ot", rx]; a.loop_ot = rx
         say(f"moe-cache: expert placement by use count (source: {src}): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
             f"the loop layers' experts stay on the GPU as long as they fit (a loop layer is read {cnt}x per token; --n-cpu-moe N or -ot after -- overrides)")
         ncmoe = "0"
@@ -749,6 +750,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             ncmoe = "999"; extra += ["--moe-cache-mib", gcmib]; env.append(("MOE_CACHE_GPU_CACHE", "1")); LAUNCHER_CACHE[0] = True
             say(f"moe-cache: GPU expert cache of {gcmib} MiB; " + ("llama.cpp keeps the hottest experts on the GPU" if stock else "all experts are managed by the plugin (RAM) and the hottest ones are computed on the GPU"))
     a.hybrid_applied = None if not a.hybrid else ncmoe != "0"          # LAUNCHER-1790: read by the tests and the plan record
+    a.hybrid_not_applied_why = None                                    # LAUNCHER-1866: set below when --hybrid is not applied (reset: a plan pass may run again)
     if a.hybrid and ncmoe != "0":
         ncmoe = "999"; env.append(("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")))
         say("moe-cache: --hybrid (experimental): ON: every expert goes to the CPU side and the most used ones are computed on the GPU from a bank, the rest on the CPU in parallel "
@@ -757,10 +759,30 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             say(f"moe-cache: --hybrid: no usage profile yet ({profile}): the bank is chosen from it, so this first session runs without one")
     elif a.hybrid:
         # LAUNCHER-1790 (rule 8, PC 12-26 Inkling-2-Mini UD-IQ4_XS): the placement left no expert layer to --n-cpu-moe, so the bank was never asked for, and nothing said so
-        why = (hybrid_not_applied_ot if cpu_side_experts(ncmoe, extra) else
+        loop_ot = getattr(a, "loop_ot", None)
+        why = (hybrid_not_applied_loop if loop_ot and loop_ot in extra else       # LAUNCHER-1866 (rule 8, PC 12-27 Inkling-2-Mini UD-IQ4_XS 050): name the looped-model rule
+               hybrid_not_applied_ot if cpu_side_experts(ncmoe, extra) else
                "every expert fits in GPU memory (--n-cpu-moe 0), so a GPU bank has nothing to add")
+        a.hybrid_not_applied_why = why                                     # LAUNCHER-1866: the floor line repeats it next to the plan
         say(f"moe-cache: --hybrid not applied: {why}; this start runs without it", err=True)
     return ncmoe
+
+
+def hybrid_only_skip(a, extra, skip):
+    """LAUNCHER-1866 critic a79f1645 F1/F2: True when the floor's skip is the --hybrid one and nothing else would skip it: --no-floor, --multi-gpu, --gpu-cache and
+    the rest keep their own skip (the options are judged again with --hybrid left out)."""
+    if not getattr(a, "hybrid", False) or not skip[0].startswith("not checked: you asked for --hybrid"):
+        return False
+    import copy
+    b = copy.copy(a)
+    b.hybrid = False
+    return floor_skip_why(b, extra) is None
+
+
+hybrid_not_applied_loop = ("this is a looped model, and the launcher's looped-model rule placed the experts with an -ot rule (the loop layers' experts kept on the GPU, "
+                           "since each is read several times per token), while the GPU bank is built only for a plan that puts every expert on the CPU side; "
+                           "--hybrid --n-cpu-moe 999 asks for that plan (the bank on a looped model is not tested, and every expert on the CPU side ran this model "
+                           "at about half the decode speed on our test PC, a forecast, unless the bank makes it up)")
 
 
 hybrid_not_applied_ot = ("the expert placement here is an -ot rule (experts of some layers on the CPU, the rest kept on the GPU; the launcher's own or yours), and the GPU bank "
