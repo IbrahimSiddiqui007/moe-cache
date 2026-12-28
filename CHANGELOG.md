@@ -170,6 +170,7 @@
 | Launcher / MTP draft length | `--spec-draft-n-max N` is now a launcher flag (it used to have to go after `--`). The plan line names the draft length that runs: yours, from the flag, from after `--` or from `LLAMA_ARG_SPEC_DRAFT_N_MAX`, instead of always saying 2. Two different numbers, or a number under 1, are refused. |
 | Launcher / MTP draft memory | On models with an indexer (Qwen4-35B-A3B) the memory planned for the MTP draft grows with the context in its h_nextn part (64 MiB at 32k, 128 MiB measured at 64k on our test PC); the plan was about 60 MiB short there before. Forecast from one model at two contexts. |
 | Launcher / stop and split models | Ctrl-C in the moment between starting llama-server and the launcher watching it no longer ends the launcher and leaves the server running. When a folder has a model shard's name, the size check for `--load-mode none` now gives up and llama.cpp's default (mmap) stays. If the launcher itself fails while setting up, the server is stopped even when you press Ctrl-C again during that clean-up, and the original error is the one reported. |
+
 ## 0.3.10.6 (2026-12-25)
 
 v0.3.10.5 was tagged but never published (its release check stopped on an out-of-date speed claim); v0.3.10.6 is the same code with that claim updated.
