@@ -583,7 +583,8 @@ def ffn_layer_mib(path):
 
 
 def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None, why=None, head_cpu=False):
-    """LAUNCHER-732 / owner lever (a): a dense, pure-attention model bigger than the GPU. -> dict(first_layer, n_layers, n_off, ffn_gib, need_gib, free_gib, kv_gib, fits_all)
+    """head_cpu: False, True (you asked: the head goes first whenever the plan does not fit) or "auto" (LAUNCHER-1889, the default: only when the FFN move it replaces is at least its size).
+    LAUNCHER-732 / owner lever (a): a dense, pure-attention model bigger than the GPU. -> dict(first_layer, n_layers, n_off, ffn_gib, need_gib, free_gib, kv_gib, fits_all)
     with the FFN weights of the last n_off layers sent to the CPU while attention, the KV cache and the rest of the weights stay on the GPU, or None when this is not the
     right plan (MoE, hybrid recurrent model, no GPU memory known, the model plus its KV already fits, or even all FFN weights on the CPU leave it too big).
     Measured (Qwen3-14B Q4_K_M, RTX 4060 8 GB, q8_0 KV): at 32k tokens a plain layer split decodes 0.9 tok/s, FFN in RAM 3.4-4.0; at 16k 1.4 vs 4.4-5.5; at 4k 3.3 vs 4.4-5.4.
@@ -625,8 +626,24 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
            "head": head, "head_cpu": False}
     if need <= free:
         return out
+    def ffn_cover(over_b):
+        # LAUNCHER-1324: the layers that go to the CPU are the LAST ones; their real FFN bytes, from the last layer back, until over_b is covered -> (bytes, layers, covered?)
+        c, k = 0, 0
+        for blk in sorted(ffn, reverse=True):
+            if c >= over_b:
+                break
+            c += ffn[blk]; k += 1
+        return c, k, c >= over_b
+    if head_cpu == "auto" and head["bytes"]:
+        # LAUNCHER-1889 (the default, a rule of ours, not measured): the head goes first only when the FFN weights that would leave the GPU instead are at least its size. Per token
+        # both are read from RAM by size, so a smaller FFN move reads less while decoding; a prompt needs the head only for its logits rows (CPU FFN layers work on every token)
+        c0, _, ok0 = ffn_cover((need - free) * GiB)
+        if ok0 and c0 < head["bytes"]:
+            out["head_skip_why"] = (f"the FFN weights that close the gap ({c0 / 2**20:.0f} MiB) are smaller than the head ({head['bytes'] / 2**20:.0f} MiB): "
+                                    "they cost less to read from RAM per token")
+            head_cpu = False
     if head_cpu and head["bytes"]:
-        # LAUNCHER-1067 (opt-in): the output head goes to host RAM before any FFN layer: per token it costs the same RAM reads as FFN weights of its size, but a prompt
+        # LAUNCHER-1067: the output head goes to host RAM before any FFN layer: per token it costs the same RAM reads as FFN weights of its size, but a prompt
         # needs it only for the rows that produce logits, while CPU FFN layers work on every prompt token
         need -= head["bytes"] / GiB
         out.update(head_cpu=True, head_gib=head["bytes"] / GiB, need_gib=need, fits_all=need <= free)
@@ -634,12 +651,8 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
             return out
     # LAUNCHER-1324: the layers that go to the CPU are the LAST ones, so add up their real FFN sizes from the last layer backwards until the overflow is covered
     # (the old count used the average layer, wrong when the layers differ: a big last layer covers the overflow with fewer, a small one needs more)
-    over, covered, n_off = (need - free) * GiB, 0, 0
-    for blk in sorted(ffn, reverse=True):
-        if covered >= over:
-            break
-        covered += ffn[blk]; n_off += 1
-    if covered < over:
+    covered, n_off, ok = ffn_cover((need - free) * GiB)
+    if not ok:
         out["n_off"] = None            # even every FFN on the CPU does not fit: the caller keeps llama.cpp's --fit
         return out
     out["n_off"], out["first_layer"], out["off_gib"] = n_off, n_blocks - n_off, covered / GiB      # off_gib: the real size of the layers sent to the CPU (the launcher's line quotes it)

@@ -88,14 +88,24 @@ with tempfile.TemporaryDirectory() as tmp:
     s2off = gp.dense_ffn_split(untied, 8192, free_more)
     check(s2["head_cpu"] and 0 < s2["n_off"] < s2off["n_off"], f"dense_ffn_split: head first, then fewer FFN layers ({s2['n_off']} vs {s2off['n_off']})")
 
-    # the launcher: --head-cpu adds the anchored -ot rule, says so; off by default, --no-head-cpu and --exact win; MoE says why not
+    # LAUNCHER-1889: on by default; the FFN plan moves the head only when the FFN weights it replaces are at least its size ("auto"); --head-cpu moves it whenever the plan does not fit
+    a_auto = gp.dense_ffn_split(untied, 8192, f_short, head_cpu="auto")
+    check(not a_auto["head_cpu"] and a_auto["n_off"] == s_off["n_off"] and "smaller than the head" in a_auto.get("head_skip_why", ""),
+          f"auto: short by half a head, the FFN move ({s_off.get('off_gib', 0):.2f} GiB) is smaller than the head ({head_gib:.2f} GiB): FFN weights go, the head stays, and why")
+    a2 = gp.dense_ffn_split(untied, 8192, free_more, head_cpu="auto")
+    check(a2["head_cpu"] and a2["n_off"] == s2["n_off"], "auto: short by more than a head: the head goes first, like --head-cpu")
+    # the launcher: the anchored -ot rule and its start line; --no-head-cpu, MOE_CACHE_HEAD_CPU=0 and --exact win; MoE: nothing said unless you asked
     vram = f"{(need - head_gib / 2) + 0.25:.2f}"
     run = lambda model, opts: lp.run_case("linux", ["--vram", vram, "--ram", "24"] + opts, [], model, tmp)
     r0 = run(untied, [])
-    check("output\\.weight" not in cmdline(r0) and "--head-cpu" not in r0["stdout"], "default: no head rule, no --head-cpu line (opt-in)")
+    check("output\\.weight" not in cmdline(r0) and "ffn_(up|down|gate|gate_up)" in cmdline(r0) and "output head: the output head stays where llama.cpp puts it (the FFN weights that close the gap" in r0["stdout"],
+          "default, short by half a head: FFN weights to RAM, the head stays, one line says why (the half-head rule)")
+    r0b = lp.run_case("linux", ["--vram", f"{float(vram) - head_gib:.2f}", "--ram", "24"], [], untied, tmp)
+    check("^output\\.weight$=CPU" in cmdline(r0b) and "output head in host RAM (on by default for a dense model that does not fit the GPU): output.weight" in r0b["stdout"],
+          "default, short by more than a head: the head rule and the on-by-default line")
     r1 = run(untied, ["--head-cpu"])
     c1 = cmdline(r1)
-    check("^output\\.weight$=CPU" in c1 and "--head-cpu (opt-in, not measured): the output head (output.weight" in r1["stdout"], "--head-cpu: the -ot rule for output.weight and its start line")
+    check("^output\\.weight$=CPU" in c1 and "output head in host RAM (--head-cpu): output.weight" in r1["stdout"], "--head-cpu: the -ot rule for output.weight and its start line")
     check("ffn_(up|down|gate|gate_up)" not in c1, "--head-cpu: the head alone closes the gap, no FFN-in-RAM rule")
     rt = run(tied, ["--head-cpu"])
     check("^token_embd\\.weight$=CPU" in cmdline(rt) and "tied to the input embedding" in rt["stdout"], "a tied model: the rule names token_embd.weight and the line says it is tied")
@@ -105,6 +115,11 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         os.environ.pop("MOE_CACHE_HEAD_CPU", None)
     check("^output\\.weight$=CPU" in cmdline(re_), "MOE_CACHE_HEAD_CPU=1 turns it on like --head-cpu")
+    try:
+        r_off = lp.run_case("linux", ["--vram", f"{float(vram) - head_gib:.2f}", "--ram", "24"], [], untied, tmp, call=lambda: os.environ.__setitem__("MOE_CACHE_HEAD_CPU", "0"))
+    finally:
+        os.environ.pop("MOE_CACHE_HEAD_CPU", None)
+    check("output\\.weight$=CPU" not in cmdline(r_off), "MOE_CACHE_HEAD_CPU=0 turns the default off")
     rn = run(untied, ["--head-cpu", "--no-head-cpu"])
     check("output\\.weight$=CPU" not in cmdline(rn) and "--no-head-cpu wins" in rn["stdout"] + rn.get("stderr", ""), "--no-head-cpu wins over --head-cpu, and the conflict line says so")
     rx = run(untied, ["--head-cpu", "--exact"])
@@ -118,10 +133,49 @@ with tempfile.TemporaryDirectory() as tmp:
     check("^output\\.weight$=CPU" in cmdline(rf) and "no dense GPU plan was made" not in rf["stdout"], "--fit branch: --head-cpu adds the head rule (the fit pair still sizes the plan)")
     import types
     a_ = types.SimpleNamespace(vram=3.0, gpu_margin=None, ub="auto", plan_ub=None, head_cpu=True, exact=False, no_head_cpu=False)
-    pair = mc.dense_gpu_fit_pair(a_, hyb, 8192, None)
-    check(pair is not None and pair[0] is not None and pair[0].get("head_cpu"), "dense_gpu_fit_pair with --head-cpu returns the ladder (no swallowed TypeError) and moves the head")
+    pair = mc.dense_gpu_fit_pair(a_, hyb, 8192, None, head=True)
+    check(pair is not None and pair[0] is not None and pair[0].get("head_cpu"), "dense_gpu_fit_pair(head=True) with --head-cpu returns the ladder (no swallowed TypeError) and moves the head")
+    pair0 = mc.dense_gpu_fit_pair(a_, hyb, 8192, None)
+    check(pair0 is not None and not pair0[0].get("head_cpu") and not pair0[0]["fits"],
+          "LAUNCHER-1889: without head=True (the KV ladder, the -ub rule, MTP, the tuner) the head stays on the GPU in the sizing: moving it never changes the KV type picked")
+    rfd = lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], [], hyb, tmp)
+    check("^output\\.weight$=CPU" in cmdline(rfd) and "on by default for a dense model that does not fit the GPU" in rfd["stdout"], "--fit branch, default: the head rule (a layer split would move whole layers)")
+    # LAUNCHER-1889 (rule 8): the RAM check counts what goes to RAM by rule: the head on the --fit path, FFN weights plus the head on the FFN path
+    seen = []
+    orig_warn = mc.dense_weights_ram_warn
+    mc.dense_weights_ram_warn = lambda gib, *a, **k: seen.append(round(gib, 3))
+    try:
+        lp.run_case("linux", ["--vram", "3.0", "--ram", "24", "--ctx", "8192"], [], hyb, tmp)
+        fit_seen = list(seen); seen.clear()
+        lp.run_case("linux", ["--vram", f"{float(vram) - head_gib:.2f}", "--ram", "24"], [], untied, tmp)
+        ffn_head_seen = list(seen); seen.clear()
+        run(untied, [])
+        ffn_seen = list(seen)
+    finally:
+        mc.dense_weights_ram_warn = orig_warn
+    hh = 4096 * 152064 * 2 / GIB
+    check(fit_seen and fit_seen[-1] >= hh - 0.01, f"RAM check, --fit path with the head rule: counts at least the head ({fit_seen} GiB, head {hh:.3f}); it was never called")
+    check(ffn_head_seen and all(x > hh for x in ffn_head_seen), f"RAM check, FFN path, the head and FFN weights: counts both, more than the head alone ({ffn_head_seen}, head {hh:.3f})")
+    check(ffn_seen and ffn_seen[-1] > 0, f"RAM check, FFN path with FFN weights in RAM: called with their size ({ffn_seen}; it had no RAM check)")
+    # measured records (LAUNCHER-1131) stay in use with the default on: a load that kept the head in RAM stores it and the measured need adds it back
+    import real_room as rr_
+    rec = {"model_mib": 1000.0, "kv_mib": 100.0, "compute_mib": 300.0, "ub": 512, "head_cpu_mib": 600.0}
+    check(abs(rr_.measured_need_gib(rec, 512, 0.2)[0] - (1000 + 600 + 100 + 300) / 1024) < 1e-6, "measured_need_gib adds back the head a load kept in RAM (the all-on-GPU need)")
+    check(rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "^output\\.weight$=CPU"], untied) > 0 and rr_.head_cpu_mib(["ls", "-m", untied], untied) == 0
+          and rr_.head_cpu_mib(["ls", "-m", untied, "-ot", "blk\\.(3)\\.ffn_(up|down|gate|gate_up)\\.weight=CPU,^output\\.weight$=CPU"], untied) > 0,
+          "head_cpu_mib: the head's MiB when the command has our head rule (alone or after an FFN rule), 0 without it")
+    check(rr_.MEASURE_VERSION >= 3, "the measurement version moved on, so a version-2 record that may hide a head-in-RAM load is not read")
+    src_dw = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "mcinc_draftwrap.py")).read()
+    check("ms = [None] * len(rungs)" not in src_dw, "dense_gpu_fit_pair no longer throws the measured figures away when the head rule is on")
+    # the placement line counts every mapped range: the token embedding and the head are two CPU_Mapped lines in one load pass
+    b = rr_.parse_load_buffers(["load_tensors: offloaded 0/67 layers to GPU", "load_tensors:   CPU_Mapped model buffer size =     0.00 MiB",
+                                "load_tensors: offloaded 67/67 layers to GPU", "load_tensors:   CPU_Mapped model buffer size =   682.03 MiB",
+                                "load_tensors:      Vulkan0 model buffer size = 11893.00 MiB", "load_tensors:   CPU_Mapped model buffer size =   521.00 MiB"])
+    check(abs(b["cpu"]["model"] - 1203.03) < 0.01 and b["gpu"]["model"] == 11893.0, f"parse_load_buffers sums the mapped ranges of the last pass ({b['cpu']}; it kept only the last line: 521)")
     moe = os.path.join(tmp, "m", "synthetic-moe.gguf"); os.makedirs(os.path.dirname(moe)); lp.make_synthetic_model(moe)
     rm = lp.run_case("linux", ["--vram", "8", "--head-cpu"], [], moe, tmp)
-    check("not used on a MoE model" in rm["stdout"] and "output\\.weight$=CPU" not in cmdline(rm), "a MoE model: not used, a line says why")
+    check("not used on a MoE model" in rm["stdout"] and "output\\.weight$=CPU" not in cmdline(rm), "a MoE model with --head-cpu: not used, a line says why")
+    rm0 = lp.run_case("linux", ["--vram", "8"], [], moe, tmp)
+    check("output head" not in rm0["stdout"] and "--head-cpu" not in rm0["stdout"] and "output\\.weight$=CPU" not in cmdline(rm0), "a MoE model by default: no head rule and no head line")
 print("head_cpu_test: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

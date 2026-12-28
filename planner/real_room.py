@@ -13,7 +13,8 @@ ROOM_KEEP_S = 30 * 86400    # a learned ceiling is trusted for 30 days
 MEASURE_KEEP_S = 90 * 86400
 NEAR_ROOM_MIB = 1024        # dedicated memory this close to the room (or closer) means the card is full
 SERVER_DEFAULT_NP = 4        # llama-server's slots when -np is not given (or -1, auto)
-MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
+MEASURE_VERSION = 3          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read. 3 (LAUNCHER-1889): records carry head_cpu_mib
+                             # (a load that kept the output head in host RAM measured less GPU memory than the all-on-GPU plan needs); version-2 records may hide such a load
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
 DEMAND_FLOOR_MIB = 1024     # the learned demand room never cuts under today's room by more than two expert layers plus this; a rule of ours, not a measurement (so it is not in OUR_PC_CONSTANTS)
 DEMAND_OVERHEAD_MIN_N = 3   # the overhead is used only once this many recent clean starts are known; a rule of ours, not a measurement
@@ -537,16 +538,26 @@ OFFLOAD_RE = re.compile(r"offloaded (\d+)/(\d+) layers")
 def parse_load_buffers(lines):
     """The buffer lines llama-server prints while loading -> {"gpu": {kind: MiB summed over the GPU devices}, "cpu": {kind: MiB}, "offloaded": (n, total) or None}. A device whose name starts with
     CPU or HOST, or holds 'host' (CPU_Mapped, CUDA_Host, Vulkan_Host), counts as CPU. The LAST line of a device and kind wins: a recent llama.cpp first sizes the plan without allocating (its
-    buffer lines read 0.00 MiB or a projection) and prints the real ones after. None when no buffer line was seen."""
-    last, off = {}, None
+    buffer lines read 0.00 MiB or a projection) and prints the real ones after. None when no buffer line was seen.
+    LAUNCHER-1889: a mmap load prints one "model buffer" line per mapped RANGE (src/llama-model.cpp get_mapping_ranges: the token embedding and an output head kept in host RAM
+    are two CPU_Mapped ranges with GPU tensors between them), so the model lines of one load pass are SUMMED per device; a pass starts at its "offloaded N/M layers" line (llama.cpp
+    prints it right before that pass's model buffer lines), which resets the model sums. The other kinds keep the last line."""
+    last, off, model_pass = {}, None, set()
     for l in lines:
         m = BUF_RE.search(l)
         if m:
-            last[(m.group(1).strip(":"), m.group(2).lower())] = float(m.group(3))
+            key = (m.group(1).strip(":"), m.group(2).lower())
+            if key[1] == "model" and key in model_pass:
+                last[key] += float(m.group(3))          # another mapped range of the same device in this pass
+            else:
+                last[key] = float(m.group(3))
+                if key[1] == "model":
+                    model_pass.add(key)
             continue
         m = OFFLOAD_RE.search(l)
         if m:
             off = (int(m.group(1)), int(m.group(2)))
+            model_pass = set()          # a new load pass: its model lines replace the earlier pass's
     if not last:
         return None
     gpu, cpu, by_dev = {}, {}, {}
@@ -615,6 +626,26 @@ def _measure_file(cache_dir, key):
     return os.path.join(cache_dir, "measured", key + ".json")
 
 
+def head_cpu_mib(cmd, model):
+    """LAUNCHER-1889: MiB of the output head a load kept in host RAM with the launcher's anchored -ot rule (^output\\.weight$=CPU, or a tied model's ^token_embd\\.weight$=CPU),
+    read from the model's header; 0 when the command has no such rule or the header cannot be read."""
+    rules = []
+    for i, x in enumerate(cmd or []):
+        x = str(x)
+        if x in ("-ot", "--override-tensor") and i + 1 < len(cmd):
+            rules += str(cmd[i + 1]).split(",")
+        elif x.startswith("--override-tensor="):
+            rules += x.split("=", 1)[1].split(",")
+    if not any(r.strip() in ("^output\\.weight$=CPU", "^token_embd\\.weight$=CPU") for r in rules):
+        return 0.0
+    try:
+        from gguf_plan import output_head, read_tensors, shards
+        h = output_head([(n, s) for pth in shards(model) for n, s in read_tensors(pth)])
+        return h["bytes"] / 2**20 if any(r.strip() == "^" + h["tensor"].replace(".", "\\.") + "$=CPU" for r in rules) else 0.0
+    except Exception:
+        return 0.0
+
+
 def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):
     """Store one load. Only a load that put every layer on the GPU is kept (a partial offload says nothing about the all-on-GPU need). Returns the key or None."""
     f = cmd_facts(cmd)
@@ -630,7 +661,8 @@ def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):
     rec = {"version": MEASURE_VERSION, "t": now or time.time(), "device": device, "ctx": ctx, "ctk": ctk, "ctv": ctv, "ub": ub, "np": npar, "swa_full": swa_full,
            "model_mib": g.get("model", 0.0), "kv_mib": g.get("kv", 0.0), "rs_mib": g.get("rs", 0.0), "compute_mib": g.get("compute", 0.0) + g.get("output", 0.0),
            "cpu_mib": sum((buffers.get("cpu") or {}).values()),
-           "spec": "ngram" in str(_flag(cmd or [], "--spec-type") or os.environ.get("LLAMA_ARG_SPEC_TYPE") or "")}          # DECODE-1612 (critic H1): did this load run with n-gram drafting (its output buffers are in compute_mib)?
+           "spec": "ngram" in str(_flag(cmd or [], "--spec-type") or os.environ.get("LLAMA_ARG_SPEC_TYPE") or ""),          # DECODE-1612 (critic H1): did this load run with n-gram drafting (its output buffers are in compute_mib)?
+           "head_cpu_mib": head_cpu_mib(cmd, model)}          # LAUNCHER-1889: the output head this load kept in host RAM (-ot), added back by measured_need_gib
     if ded is not None:
         rec["dedicated_mib"] = round(ded)
     if sha is not None:
@@ -674,4 +706,4 @@ def measured_need_gib(m, ub=None, table_fixed_gib=0.2):
     same_ub = ub is None or int(ub) == int(m.get("ub", 0))
     meas = m.get("compute_mib", 0.0) / 1024
     comp = max(meas, table_fixed_gib) if same_ub else table_fixed_gib
-    return (m["model_mib"] + m.get("kv_mib", 0.0) + m.get("rs_mib", 0.0)) / 1024 + comp, same_ub and meas >= table_fixed_gib
+    return (m["model_mib"] + m.get("head_cpu_mib", 0.0) + m.get("kv_mib", 0.0) + m.get("rs_mib", 0.0)) / 1024 + comp, same_ub and meas >= table_fixed_gib      # LAUNCHER-1889: the head it kept in RAM counts as on the GPU
