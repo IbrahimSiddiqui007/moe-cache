@@ -34,7 +34,7 @@ NEWPROMPT_RE = re.compile(r"new prompt,.*?task\.n_tokens = (\d+)")
 TOTAL_RE = re.compile(r"\btotal time =\s*([\d.]+) ms /\s*(\d+) tokens")
 MTP_RE = re.compile(r"draft acceptance rate = ([\d.]+)\s*\(\s*(\d+) accepted /\s*(\d+) generated")
 APPROX_RE = re.compile(r"(?:moe-cache|njae): approximate routing \((skip|subst)\): (\d+) low-ranked picks looked at, (\d+) given up(?:, (\d+) replaced)?")      # "subst" / "replaced": logs of plugins before 2026-11-20
-FEWER_RE = re.compile(r"(?:moe-cache|njae): approximate: fewer experts \(MOE_CACHE_FEWER=(\d+)\): (\d+) of the lowest-ranked picks")
+FEWER_RE = re.compile(r"(?:moe-cache|njae): approximate: fewer experts \((?:MOE_CACHE|NJAE)_FEWER=(\d+)\): (\d+) of the lowest-ranked picks")
 
 
 def enabled():

@@ -166,7 +166,7 @@ try:
     js = open(os.path.join(out, files[0]), encoding="utf-8").read()
     order_ = ["njae benchmark report", "**Result:**", "| OS |", "| **Backend** | **Vulkan** |", "| llama.cpp |", "| File |", "| Launcher plan |",
               "| decode tok/s", "| prompt tok/s", "Checks: tokens IDENTICAL", "No prompts, answers"]
-    check("**Verdict:** moe-cache vs stock" in md and md.find("**Verdict:**") < md.find("| Machine |"), "the report carries the noise verdict above the tables")
+    check("**Verdict:** njae vs stock" in md and md.find("**Verdict:**") < md.find("| Machine |"), "the report carries the noise verdict above the tables")
     pos = [md.find(x) for x in order_]
     check(all(p >= 0 for p in pos) and pos == sorted(pos), "report sections present and in order")
     check("**COLD**" in md and calls == ["stock", "moe-cache", "moe-cache", "stock"], "COLD, and the runs went stock, njae, njae, stock")
@@ -193,12 +193,12 @@ try:
     # critic F3 / B1 on 0521d22e: the default report runs our default plans (no --exact); --exact is the mode that gives every arm --exact --no-long-prompt
     check(EXTRAS and all("--exact" not in e_ and "--no-long-prompt" not in e_ for e_ in EXTRAS), f"TOOLS-1636: the default report runs every arm without --exact / --no-long-prompt ({len(EXTRAS)} arms)")
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
-    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran our default plans" in md, "different tokens (default plans that match): reported with the explanation, exit 0")
+    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and njae ran our default plans" in md, "different tokens (default plans that match): reported with the explanation, exit 0")
     del EXTRAS[:]
     rc = mb.bench_report([model, "--out", out, "--warm", "--exact"])
     check(EXTRAS and all("--exact" in e_ and "--no-long-prompt" in e_ for e_ in EXTRAS), f"TOOLS-1636: in the --exact mode every arm runs with --exact --no-long-prompt ({len(EXTRAS)} arms)")
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
-    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran with --exact --no-long-prompt" in md, "different tokens (--exact): reported with the explanation, exit 0")
+    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and njae ran with --exact --no-long-prompt" in md, "different tokens (--exact): reported with the explanation, exit 0")
     FAKE_TEXT["moe-cache"] = "same"
 
 
@@ -252,7 +252,7 @@ try:
     check(rc == 0 and any(f.endswith(".record.json") for f in fl), f"--chat: exit 0, the whole record is written next to the report ({fl})")
     mdc = open(os.path.join(out2, [f for f in fl if f.endswith(".md")][-1]), encoding="utf-8").read()
     check([c[0] for c in chat_calls] == ["stock", "moe-cache", "moe-cache", "stock"] and all(c[1] == 4096 and c[2] == 6 and c[3] == "test-key" for c in chat_calls), "--chat: A B B A, the context, the turn limit and the key reach every run")
-    check("**Long chat**" in mdc and "| band |" in mdc and "2.00x" in mdc and "**Verdict:** moe-cache vs stock" in mdc and "not checked (long chat)" in mdc, "--chat: the report has the long-chat header, the band table (2.00x) and the verdict")
+    check("**Long chat**" in mdc and "| band |" in mdc and "2.00x" in mdc and "**Verdict:** njae vs stock" in mdc and "not checked (long chat)" in mdc, "--chat: the report has the long-chat header, the band table (2.00x) and the verdict")
     recc = json.load(open(os.path.join(out2, [f for f in fl if f.endswith(".record.json")][0]), encoding="utf-8"))
     check(rr.validate(recc, rr.load_schema()) == [] and all("turns" in r for r in recc["runs"]) and recc["protocol"]["order"] == "ABBA", "--chat: the full record validates (turns kept, ABBA)")
     import re as _re
@@ -333,7 +333,7 @@ try:
         o3 = os.path.join(tmp, "f3-differ")
         rc = mb.bench_report([model, "--out", o3, "--warm"])
         md, js3 = newest_md(o3), newest_js(o3)
-        check(rc == 0 and "Checks: tokens not judged (the two arms ran different default plans" in md and "-ub: stock 512, moe-cache 4096" in md
+        check(rc == 0 and "Checks: tokens not judged (the two arms ran different default plans" in md and "-ub: stock 512, njae 4096" in md
               and js3["record"]["outputs"]["identical_to_baseline"] == "not checked",
               "critic F3: default plans that differ (-ub): identity not judged in the report and 'not checked' in the record")
         m3 = _rw.search(r"Checks: tokens [^;]*; answers readable yes; plugin active yes", md)
@@ -344,7 +344,7 @@ try:
         o4 = os.path.join(tmp, "f3-minp")
         rc = mb.bench_report([model, "--out", o4, "--warm"])
         md = newest_md(o4)
-        check(rc == 0 and "Checks: tokens IDENTICAL" in md and "--min-p: stock default, moe-cache 0" in md,
+        check(rc == 0 and "Checks: tokens IDENTICAL" in md and "--min-p: stock default, njae 0" in md,
               "B1: plans that differ only in --min-p: identity still judged (greedy), the difference still in the notes")
         check(mb.arm_differences(line_for["moe"], line_for["stock"]) and not mb.arm_differences(line_for["moe"], line_for["stock"], skip=mb.IDENTITY_IGNORE_FLAGS),
               "B1: arm_differences reports --min-p, and leaves it out with skip=IDENTITY_IGNORE_FLAGS")

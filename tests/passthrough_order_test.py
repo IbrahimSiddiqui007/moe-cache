@@ -43,7 +43,7 @@ m = re.search(r'bool dev_supports_op\([^)]*\)\s*\{\s*if \(S\(\)\.disabled\)\s*\{
 check(m is not None, "dev_supports_op returns false first when the plugin is disabled")
 # TOOLS-1738: a set-but-empty MOE_CACHE_SIZE_GIB gets its own message (both ways out), after the pass-through return and before the size is parsed
 empty = first(r'if \(!\*gib\)', "the empty-size check `if (!*gib)`")
-emsg = first(r'MOE_CACHE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto', "the empty-size message")
+emsg = first(r'NJAE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto', "the empty-size message")
 parse = first(r'parse_gib\("MOE_CACHE_SIZE_GIB"', "the size parse")
 auto = first(r'strcmp\(gib, "auto"\)', "the auto branch")
 if None not in (empty, emsg, parse, auto, gib_ret):

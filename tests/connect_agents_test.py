@@ -348,7 +348,7 @@ if os.name != "nt":
     check(KEY not in argv_log and "model.api_key ${MOE_CACHE_API_KEY}" in argv_log, "hermes: no hermes command line holds the key; model.api_key is ${MOE_CACHE_API_KEY}")
     check(open(envf).read() == f"MOE_CACHE_API_KEY={KEY}\n" if re.fullmatch(r"[A-Za-z0-9._~+/=:@-]+", KEY) else KEY in open(envf).read(), "hermes: the key is in Hermes' .env")
     check(os.name == "nt" or oct(os.stat(envf).st_mode & 0o777) == "0o600", "hermes: the .env is mode 0600")
-    open(envf, "w").write("OPENROUTER_API_KEY=keep\nexport NJAE_API_KEY=old\nMOE_CACHE_API_KEY=older\n")
+    open(envf, "w").write("OPENROUTER_API_KEY=keep\nexport MOE_CACHE_API_KEY=old\nMOE_CACHE_API_KEY=older\n")
     run("hermes", "--write")
     txt = open(envf).read()
     check(txt.count("MOE_CACHE_API_KEY=") == 1 and "OPENROUTER_API_KEY=keep" in txt and "old" not in txt.replace(KEY, ""), "hermes: other .env lines are kept, the key line is replaced, not duplicated")

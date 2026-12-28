@@ -359,7 +359,7 @@ def main():
             e3 = dict((k, v) for k, v in (p3 or {}).get("env") or [])
             warn = [t for t, _ in (p3 or {}).get("notes") or [] if "WARNING: your MOE_CACHE_GPU_MIN_TOKENS" in t]
             if want == "stands":
-                check(p3 is not None and warn and "your moe_cache_gpu_block_cap_mib=900 stands" in warn[0].lower() and "capped at 64" not in warn[0] and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in e3,
+                check(p3 is not None and warn and "your njae_gpu_block_cap_mib=900 stands" in warn[0].lower() and "capped at 64" not in warn[0] and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in e3,
                       f"R2 text: your own block cap stands and the warning says so ({warn[0][-120:] if warn else 'no warning'})")
             else:
                 check(p3 is not None and not warn and e3.get("MOE_CACHE_GPU_MIN_TOKENS") == "0",

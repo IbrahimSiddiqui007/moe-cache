@@ -374,7 +374,7 @@ try:
     mc.server(["--dry-run"]); msg = ""
 except SystemExit as e:
     msg = str(e)
-check("moe_cache.py pick" in msg, f"server without a model and no pick: points at `pick` ({msg[:120]})")
+check("njae pick" in msg, f"server without a model and no pick: points at `pick` ({msg[:120]})")
 
 # `connect` with no server answering names the picked model
 pk.apply(r)

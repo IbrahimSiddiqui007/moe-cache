@@ -527,6 +527,8 @@ def main():
     lenv, largs, kld_max, top_min, tol = LEVELS[a.level]
     if a.smoke:
         kld_max, top_min, tol = SMOKE[a.level]
+    _legacy = lambda kv: "MOE_CACHE_" + kv[len("NJAE_"):] if kv.startswith("NJAE_") else kv     # RELEASE-1853: NJAE_X=v is the same setting as MOE_CACHE_X=v
+    a.env = [_legacy(kv) for kv in a.env]; a.ram_env = [_legacy(kv) for kv in a.ram_env]
     cand_env = dict(lenv); cand_env.update(kv.split("=", 1) for kv in a.env)
     mem_env = {k: cand_env[k] for k in MEMORY_ENV if k in cand_env}    # LAUNCHER-1249: --env RAM settings belong to EVERY plugin run (floor arm too), not the candidate alone
     cand_args = ([] if a.no_kv else list(largs)) + a.args.split()

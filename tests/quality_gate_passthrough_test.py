@@ -26,7 +26,7 @@ size = os.environ.get("MOE_CACHE_SIZE_GIB")
 force = os.environ.get("QG_PT_FORCE_MODE")          # the test makes the "plugin" print a given mode
 if plugin:
     mode = force or ("pass-through mode (no cache), layers 0-1" if size is None else "cache mode, 1.00 GiB, 2 tensors in m.gguf, layers 0-1")
-    print("(?:moe-cache|njae): " + mode)
+    print("njae: " + mode)
 with open(os.environ["QG_PT_LOG"], "a") as f:
     f.write(json.dumps({"kl": "--kl-divergence" in argv, "plugin": plugin, "size": size, "ub": argv[argv.index("-ub") + 1],
                         "preload": os.environ.get("LD_PRELOAD", ""), "moe": sorted(k for k in os.environ if k.startswith("MOE_CACHE"))}) + "\n")

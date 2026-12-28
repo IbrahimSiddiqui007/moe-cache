@@ -957,7 +957,7 @@ open(RACE, "w").write(r'''import os, runpy, sys
 mark = os.path.join(os.environ["XDG_CACHE_HOME"], "race-once")
 if not os.path.exists(mark):
     open(mark, "w").write("1")
-    print("(?:moe-cache|njae): port " + sys.argv[sys.argv.index("--port") + 1] + " is already in use (another llama-server, or on-demand)", flush=True)
+    print("njae: port " + sys.argv[sys.argv.index("--port") + 1] + " is already in use (another llama-server, or on-demand)", flush=True)
     sys.exit(2)
 sys.argv = [sys.argv[0]] + sys.argv[1:]
 runpy.run_path("@FAKE@", run_name="__main__")

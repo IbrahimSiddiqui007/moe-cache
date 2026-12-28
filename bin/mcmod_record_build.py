@@ -14,7 +14,7 @@ def env_from_lines(lines, start=None, end=None):
     return tr.block()
 
 
-def env_line(env, label="working desktop", server="moe-cache"):
+def env_line(env, label="working desktop", server="njae"):
     """One compact line for a published number, or None when the block is missing:
     'working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4...), GPU: njae 10.9 GB, desktop 1.8 GB'."""
     if not isinstance(env, dict) or not isinstance(env.get("ram_total_gb"), (int, float)):
@@ -61,7 +61,7 @@ def env_line_for(rec, arm=None):
     e, n = env_of(rec, arm)
     op = str((rec.get("conditions") or {}).get("other_programs", "")) if isinstance(rec, dict) else ""
     label = "desktop with apps closed" if op.lower().startswith("clean: yes") else "working desktop"      # the harness's clean check said no other programs: the line must not say "working desktop"
-    line = env_line(e, label=label, server="stock llama-server" if str(arm or "").lower().startswith("stock") else "moe-cache")
+    line = env_line(e, label=label, server="stock llama-server" if str(arm or "").lower().startswith("stock") else "njae")
     return line + (f" [the busiest of {n} runs]" if line and n > 1 else "") if line else None
 
 

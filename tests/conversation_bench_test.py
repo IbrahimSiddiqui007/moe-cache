@@ -149,7 +149,7 @@ check(set(rec["summary"]) == {"stock", "moe-cache"} and rec["protocol"]["order"]
 check(abs(rec["summary"]["stock"]["decode_tps"] - 10.0) < 0.05 and abs(rec["summary"]["moe-cache"]["decode_tps"] - 20.0) < 0.05, "whole-run decode speeds per arm (10 and 20 here)")
 runs = [json.load(open(os.path.join(out, f))) for f in sorted(os.listdir(out)) if f[0].isdigit()]
 tab = cb.band_table(runs)
-check("2.00x" in tab and "stock prompt tok/s" in tab and "njae decode tok/s" in tab, "the band table puts the arms side by side with their ratio (2.00x)")
+check("2.00x" in tab and "stock prompt tok/s" in tab and "moe-cache decode tok/s" in tab, "the band table puts the arms side by side with their ratio (2.00x)")
 rc2 = cb.main(["assemble"] + [os.path.join(out, f) for f in sorted(os.listdir(out)) if f[0].isdigit()] + ["--out", os.path.join(out, "again.json")])
 check(rc2 == 0 and os.path.exists(os.path.join(out, "again.json")), "assemble builds the same kind of record from the run files")
 
@@ -188,7 +188,7 @@ slog = os.path.join(tempfile.mkdtemp(), "server.log")
 open(slog, "w").write("llm_load_print_meta: n_layer          = 48\nload_tensors: offloaded 49/49 layers to GPU\nVulkan0 model buffer size = 5000.00 MiB\nVulkan0 KV buffer size = 600.00 MiB\n")
 out2 = tempfile.mkdtemp()
 cmdfile = os.path.join(out2, "cmd.txt")
-open(cmdfile, "w", encoding="utf-8-sig").write("env NJAE_STATS_SIGNAL=1 llama-server -m \"C:\\my models\\x.gguf\" -c 4096 -ub 2048 --n-cpu-moe 30 -ngl 99\n")
+open(cmdfile, "w", encoding="utf-8-sig").write("env MOE_CACHE_STATS_SIGNAL=1 llama-server -m \"C:\\my models\\x.gguf\" -c 4096 -ub 2048 --n-cpu-moe 30 -ngl 99\n")
 rc = cb.main(["run", "--url", ue, "--arm", "stock", "--ctx", "4096", "--max-tokens", "32", "--max-turns", "6", "--monitor-pid", str(os.getpid()),
               "--command-line", "@" + cmdfile, "--server-log", slog, "--load-s", "42.5",
               "--out", os.path.join(out2, "1-stock.json")])
@@ -216,7 +216,7 @@ if os.name != "nt":
         check(e1["logical_expert_gb"] == 8.0 and e1["hit_rate_dec_pct"] == 83.3, "the plugin run carries logical reads and the decode hit rate")
         check(e0["hit_rate_dec_pct"] == "n/a (no cache)", "the stock run's hit rate is n/a (no cache) in the record")
         tab3 = cb.band_table(runs3)
-        check("n/a (no cache)" in tab3 and "njae hit rate %" in tab3, "the stock hit-rate cells in the band table say n/a (no cache), not a dash")
+        check("n/a (no cache)" in tab3 and "moe-cache hit rate %" in tab3, "the stock hit-rate cells in the band table say n/a (no cache), not a dash")
         check("n/a (no cache)" in cb.turn_table(rs), "the stock per-turn table says n/a (no cache)")
         check(rec3["runs"][0]["settings"]["ctx"] == 4096 and "settings in this record" in " ".join(rec3["notes"]), "per-run settings and the note on where the record's settings come from are in the record")
     finally:

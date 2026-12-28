@@ -239,22 +239,22 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 import os
 print("fake: argv has the key: %s, LLAMA_API_KEY set: %s" % (any("sekrit" in x for x in sys.argv), bool(os.environ.get("LLAMA_API_KEY"))), flush=True)
 print("fake: agent snippet apiKey auto-key-ABCDEFGH", flush=True)
-print("(?:moe-cache|njae): GPU AMD Radeon RX 9070 XT (Vulkan0): 15.00 GiB free (test)", flush=True)
-print("(?:moe-cache|njae): AMD GPU on Windows, driver older than 32.0.32015.7029: --ctx-checkpoints 0 (test)", flush=True)
+print("njae: GPU AMD Radeon RX 9070 XT (Vulkan0): 15.00 GiB free (test)", flush=True)
+print("njae: AMD GPU on Windows, driver older than 32.0.32015.7029: --ctx-checkpoints 0 (test)", flush=True)
 if "--stock" in sys.argv:
-    print("(?:moe-cache|njae): --stock: running stock llama-server (test)", flush=True)
+    print("njae: --stock: running stock llama-server (test)", flush=True)
 else:
-    print("(?:moe-cache|njae): experts of 38 layers stay on the CPU and are managed by the cache; profile /tmp/x.usage; plugin loaded by preload", flush=True)
-print("(?:moe-cache|njae): prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots, 8 checkpoints per slot. To change it: moe-cache-server ... -- --cache-ram MiB (test)", flush=True)
-print("(?:moe-cache|njae): MTP on: the model has an MTP head (1 layer) and llama-server has draft-mtp: --spec-type draft-mtp --spec-draft-n-max 2 (test)", flush=True)
-print(f"(?:moe-cache|njae): web UI and API will be at http://127.0.0.1:{port}", flush=True)
+    print("njae: experts of 38 layers stay on the CPU and are managed by the cache; profile /tmp/x.usage; plugin loaded by preload", flush=True)
+print("njae: prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots, 8 checkpoints per slot. To change it: moe-cache-server ... -- --cache-ram MiB (test)", flush=True)
+print("njae: MTP on: the model has an MTP head (1 layer) and llama-server has draft-mtp: --spec-type draft-mtp --spec-draft-n-max 2 (test)", flush=True)
+print(f"njae: web UI and API will be at http://127.0.0.1:{port}", flush=True)
 time.sleep(0.5)
 print("prompt eval time =     100.00 ms /    50 tokens (    2.00 ms per token,   500.00 tokens per second)", flush=True)
 print("       eval time =    1000.00 ms /    25 tokens (   40.00 ms per token,    25.00 tokens per second)", flush=True)
-print("(?:moe-cache|njae): warm session: restored a saved agent conversation (4096 tokens) into slot 0 in 1.0 s", flush=True)
-print("(?:moe-cache|njae): warm session: saved slot 0 (4096 tokens, 120 MB) in 0.5 s", flush=True)
+print("njae: warm session: restored a saved agent conversation (4096 tokens) into slot 0 in 1.0 s", flush=True)
+print("njae: warm session: saved slot 0 (4096 tokens, 120 MB) in 0.5 s", flush=True)
 for _ in range(2):
-    print("0.01.002.003 W (?:moe-cache|njae): warning: the expert cache shrank from 10.0 to 8.0 GiB because the rest of llama-server now uses 3.0 GiB", flush=True)
+    print("0.01.002.003 W njae: warning: the expert cache shrank from 10.0 to 8.0 GiB because the rest of llama-server now uses 3.0 GiB", flush=True)
 print('moe-cache-stats {"hits":90,"misses":10,"read_bytes":0,"resident_bytes":6000000000,"budget":7000000000}', flush=True)
 time.sleep(1.0)
 print('moe-cache-stats {"hits":170,"misses":30,"read_bytes":50000000,"resident_bytes":6500000000,"budget":7000000000}', flush=True)
@@ -837,11 +837,11 @@ while time.time() < deadline:
     time.sleep(0.05)
 check("idle" not in states, f"compare: the page never sees the benchmark idle while the server restarts ({sorted(set(states))})")
 res = b.get("results") or []
-check(b["state"] == "done" and len(res) == 2 and res[0]["mode"].startswith("moe-cache") and res[1]["mode"].startswith("stock llama-server (--stock"),
+check(b["state"] == "done" and len(res) == 2 and res[0]["mode"].startswith("njae") and res[1]["mode"].startswith("stock llama-server (--stock"),
       f"compare: one njae run, then one stock run ({b.get('error')}; {[r['mode'] for r in res]})")
 check(float(res[1]["decode_mean"]) < float(res[0]["decode_mean"]) and flushed == [] and all(r["start"] == "warm" for r in res), "compare without Cold start: no flush, both warm")
 check(any(x.startswith("run 2 of 2: ") for x in steps), f"compare: the steps say which run ({sorted(steps)[:4]})")
-check(runner.state == "ready" and runner.settings.get("engine") in (None, "", "auto") and (runner.mode or "").startswith("moe-cache"),
+check(runner.state == "ready" and runner.settings.get("engine") in (None, "", "auto") and (runner.mode or "").startswith("njae"),
       f"compare: back to the user's settings at the end ({runner.settings.get('engine')}, {runner.mode})")
 cmp_rows = json.loads(req("/api/bench")[1])["compare"]
 check(any(r["model"] == "Small-MoE-Q4_K_M.gguf" and r["decode_x"] and r["decode_x"] > 1 for r in cmp_rows), "compare: the pair shows in the Stock vs njae table")
@@ -1060,7 +1060,7 @@ check(full["path"].startswith(ui.REPORT_DIR) and os.path.isfile(full["path"]) an
       "the report file is in the reports folder; the issue page link is the benchmark template")
 lg = [l for _, l in json.loads(req("/api/log?since=0")[1])["lines"]]
 check(any(l.startswith("ui: share my numbers") and "fair comparison" not in l for l in lg), "one pair: no --pairs in the child's command")
-check(any(l == "share: bench-report: run 2/4: njae ..." for l in lg) and any(l.startswith("ui: share my numbers") for l in lg), "the child's lines are in the log pane")
+check(any(l == "share: bench-report: run 2/4: moe-cache ..." for l in lg) and any(l.startswith("ui: share my numbers") for l in lg), "the child's lines are in the log pane")
 # Fair comparison: 2 pairs reach bench-report as --pairs 2; out-of-range values are refused; the panel's checks come from /api/ready
 st, body = req("/api/share", {"model": big_one, "pairs": 9}); check(st == 400 and "pairs" in body, f"share: pairs above 4: 400 ({st})")
 req("/api/share", {"model": big_one, "pairs": 2}); sh = share_state({"done", "failed"})
@@ -1294,11 +1294,11 @@ R0 = {"model": "Q.gguf", "ram_gb": "12", "ctx": "8192", "start": "warm", "gpu": 
 rows = [dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="5.00", prefill="100.0", time="t1"),
         dict(R0, mode="moe-cache exact", decode_mean="20.00", prefill="150.0", hit_rate="0.950", time="t2"),
         dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="10.00", prefill="100.0", time="t3"),      # newer stock run wins
-        dict(R0, mode="njae --fast", decode_mean="22.00", prefill="", time="t4"),
+        dict(R0, mode="moe-cache --fast", decode_mean="22.00", prefill="", time="t4"),
         dict(R0, ram_gb="24", mode="moe-cache exact", decode_mean="30.00", prefill="200.0", time="t5"),                 # no stock at 24 GB: no pair
         dict(R0, mode="all experts on the GPU", decode_mean="50.00", prefill="300.0", time="t6")]
 cmp_ = ui.bench_compare(rows)
-check(len(cmp_) == 2 and cmp_[0]["mode"] == "njae --fast" and cmp_[1]["mode"] == "moe-cache exact", f"compare: one row per njae mode that has a stock run ({cmp_})")
+check(len(cmp_) == 2 and cmp_[0]["mode"] == "moe-cache --fast" and cmp_[1]["mode"] == "moe-cache exact", f"compare: one row per njae mode that has a stock run ({cmp_})")
 check(cmp_[1]["decode_x"] == 2.0 and cmp_[1]["prefill_x"] == 1.5 and cmp_[1]["stock_time"] == "t3" and cmp_[0]["prefill_x"] is None,
       "compare: ratio against the newest stock run; a missing number gives no ratio")
 mrows = [dict(R0, mode="stock llama-server (--stock, to compare)", decode_mean="10.00", prefill="100.0", time="t1"),

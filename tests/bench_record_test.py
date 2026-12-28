@@ -282,7 +282,7 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     cli("claim", "show", "first")
 shown = buf.getvalue()
-check("status: " in shown and "| njae | decode tok/s | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
+check("status: " in shown and "| moe-cache | decode tok/s | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
 st, _ = cc.compute_status(claims, runs, version="0.3.5", pin=11966)
 check(st["first"][0] == "current", "status: current inside the validity range")
 check(cc.compute_status(claims, runs, version="0.3.6", pin=11966)[0]["first"][0] == "stale", "status: stale when the njae version moved past the claim")
@@ -312,7 +312,7 @@ _cl["b"]["runs"] = [_rid3]; _cl["b"]["cells"] = [dict(c, run=_rid3) for c in _cl
 _st2, _conf2 = cc.compute_status(_cl, _runs2, version="0.3.5", pin=11966)
 check(_conf2 and all(len(ids) == len(set(ids)) >= 2 for _, ids in _conf2), f"DOCS-885: two different claims of the same date and different numbers are still a conflict ({_conf2})")
 board = cc.board_text(claims, runs, version="0.3.5", pin=11966)
-check("| njae | 300.0 (+0.0 % vs stock) | 23.50 (+130.4 % vs stock) | 2026-11-02 | current | [second](claims/second.md) |" in board,
+check("| moe-cache | 300.0 (+0.0 % vs stock) | 23.50 (+130.4 % vs stock) | 2026-11-02 | current | [second](claims/second.md) |" in board,
       "board: one row per machine, model, setting, arm with the newest claim's number")
 check("| [first](claims/first.md) | superseded |" in board and "## Conflicts" in board, "board: claims that are not current are listed")
 check("2026-11-02" in cc.journal_text(claims, runs) and rid1 in cc.journal_text(claims, runs), "journal: one line per run set")

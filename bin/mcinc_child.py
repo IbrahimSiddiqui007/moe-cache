@@ -130,7 +130,7 @@ def _start_without_mtp(probe, cmd, env, why, port, expect_plugin, mem_limit, all
 def block_path_note(blocks):
     """ENGINE-1616 (issue 4): one line naming the plugin's long-prompt block lines of a start whose start check failed, so a report shows which path ran."""
     if blocks:
-        return "njae: the plugin's long-prompt block lines in that start: " + " | ".join(b.replace("njae: ", "", 1) for b in blocks)
+        return "njae: the plugin's long-prompt block lines in that start: " + " | ".join(re.sub(r"^(?:njae|moe-cache): ", "", b, count=1) for b in blocks)
     return ("njae: the plugin printed no long-prompt block line in that start (no prompt block of the check uploaded experts to the GPU, "
             "or the plugin was not loaded)")
 
