@@ -2,7 +2,7 @@
 """plan_check.py: do the two arms of a pair run the SAME plan, apart from what they declare? (test-fixes 2026-11-17, critic report_testing.md fix 7)
 Runs the launcher's `--plan-json` for arm A and arm B (no model load; the flag goes BEFORE any `--`) and compares the plan as data: engine (plugin or stock), load method (preload or path),
 --load-mode, -np, -ub, -b, KV types, --n-cpu-moe, -ngl, -c, device, flash attention, -t, -C, -ot, --no-mmap, --mlock, and the environment variables that change speed
-(GGML_OP_OFFLOAD_MIN_BATCH, GGML_VK_*, MOE_CACHE_* except log/record/path ones). Short and long flag forms are read alike (-ctk = --cache-type-k). Old launchers without --plan-json
+(GGML_OP_OFFLOAD_MIN_BATCH, GGML_VK_*, NJAE_* except log/record/path ones). Short and long flag forms are read alike (-ctk = --cache-type-k). Old launchers without --plan-json
 fall back to parsing the `--dry-run` text (same as bin/moe_cache_bench.py). A difference that is not named in --allow is a FAIL (a void laptop A/B once differed in more than the switch
 under test, and nothing compared the plans). Soft facts that follow free memory (--cache-ram, the expert-cache size) are only reported.
 Called by conversation_bench_pair.sh --plan-check; usable alone:

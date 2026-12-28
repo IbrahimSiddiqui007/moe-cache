@@ -148,7 +148,7 @@ def merge(items, order, notes=(), allow_diff=()):
             arms.append(arm)
         texts.setdefault(arm, []).append(r.get("text_sha256", "not recorded"))
         s, sw = rec["settings"], rec["software"]
-        per_run.append(f"run {i} ({arm}): {src}; moe-cache {sw.get('moe_cache_version')} {sw.get('moe_cache_commit')}, llama.cpp b{sw.get('llama_build')}, "
+        per_run.append(f"run {i} ({arm}): {src}; njae {sw.get('moe_cache_version')} {sw.get('moe_cache_commit')}, llama.cpp b{sw.get('llama_build')}, "
                        f"-ub {s.get('ubatch')} in its record (the server log says which -ub ran), file_cache {(rec.get('conditions') or {}).get('file_cache', NR)} in its record, created {rec.get('created_utc')}; server command: {s.get('command_line')}")
     counts = {a: sum(1 for r in runs if r["arm"] == a) for a in arms}
     out["runs"] = runs

@@ -67,7 +67,7 @@ kept = [l for l in L if flt.show(l)]
 lv3 = [l for l in lines("laptop_35b_32k_ncmoe23_oom.txt")]
 check(len(kept) <= 50 and not any("<|im_start|>" in l for l in kept), f"the terminal at raised verbosity: {len(kept)} of {len(L)} lines, no chat-template dump (a verbosity-3 run of the same start shows about 45)")
 check(all(lr.LineFilter().show(l) for l in lv3), "a verbosity-3 log passes the filter unchanged")
-check(lr.LineFilter().show("moe-cache: plugin loaded"), "plugin lines always show")
+check(lr.LineFilter().show("njae: plugin loaded"), "plugin lines always show")
 _f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
 check(_f.show("ggml-cpu: IQ AVX-512 dot kernels on (default; iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s; GGML_IQ_AVX512=0 turns them off)\n")
       and _f.show("ggml-cpu: IQ AVX-512 dot kernels off (GGML_IQ_AVX512=0; unset it to use the default, on)\n")
@@ -341,7 +341,7 @@ got128 = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None
 check(got128.get("buffers", {}).get(128, {}).get("compute_mib") == 153.3, f"launcher: a load recorded at the looped-model rule's -ub 128 is found (LAUNCHER-1303; got {got128.get('buffers')})")
 os.environ["MOE_CACHE_LOAD_RECORD"] = "0"
 _off = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
-check(set(_off) == {"miss"} and "MOE_CACHE_LOAD_RECORD=0" in _off["miss"], f"launcher: MOE_CACHE_LOAD_RECORD=0: no record used, and the plan says so ({_off})")
+check(set(_off) == {"miss"} and "MOE_CACHE_LOAD_RECORD=0" in _off["miss"], f"launcher: NJAE_LOAD_RECORD=0: no record used, and the plan says so ({_off})")
 del os.environ["MOE_CACHE_LOAD_RECORD"]
 check(mc.user_set_log_verbosity(["llama-server", "-lv", "3"], {}) and mc.user_set_log_verbosity(["x"], {"LLAMA_ARG_LOG_VERBOSITY": "2"}) and not mc.user_set_log_verbosity(["x"], {}),
       "the user's own log level is left alone")
@@ -690,7 +690,7 @@ try:
     i5n = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False), _PMach(free=7.5 * 2**30, tf=(8 * 2**30, 7.5 * 2**30), src="nvidia-smi"), None, 0)
 finally:
     del os.environ["MOE_CACHE_ROOM_RESERVE"]
-check(i5["use_room"] and i5["kw"]["reserve_gb"] == mc.ROOM_RESERVE_SINGLE_GB == 0.25 and i5["desk_kw"] == 0.25, "MOE_CACHE_ROOM_RESERVE=single on the room figure: 0.25 GB reserve, passed on like a desk reserve")
+check(i5["use_room"] and i5["kw"]["reserve_gb"] == mc.ROOM_RESERVE_SINGLE_GB == 0.25 and i5["desk_kw"] == 0.25, "NJAE_ROOM_RESERVE=single on the room figure: 0.25 GB reserve, passed on like a desk reserve")
 check(len(_said) == 1 and "MOE_CACHE_ROOM_RESERVE=single" in _said[0] and "your setting" in _said[0] and "forecast" in _said[0], "the plan line names the setting, its source and that the gain is a forecast (R19)")
 check(abs(i5m["kw"]["reserve_gb"] - 2**30 / 1e9) < 1e-6 and abs(i5l["kw"]["reserve_gb"] - (mc.LEAVE_ROOM_VRAM_GB - 300 * MIB / 1e9)) < 1e-6, "single: --gpu-margin and --leave-room still win")
 check("reserve_gb" not in i5n["kw"] or i5n["kw"]["reserve_gb"] >= 0.5, "single: no effect without the room figure (other paths keep their reserve)")

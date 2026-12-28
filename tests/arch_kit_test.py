@@ -412,7 +412,7 @@ def t_parity_path_and_work():
         r = subprocess.run([sys.executable, os.path.join(KIT, "parity.py"), "--help"], cwd=bad, env=env, capture_output=True, text=True)
         check(r.returncode == 0 and "usage" in r.stdout and not os.path.exists(mark), f"F4: parity.py --help from a folder with a planted argparse.py and PYTHONPATH ':.' ignores it ({r.stderr[-120:]})")
         r = subprocess.run([sys.executable, os.path.join(HERE, "..", "bin", "moe_cache.py"), "--version"], cwd=bad, env=env, capture_output=True, text=True)
-        check(r.returncode == 0 and "moe-cache" in r.stdout and not os.path.exists(mark), f"F4: moe_cache.py --version from a folder with a planted re.py ignores it ({r.stderr[-120:]})")
+        check(r.returncode == 0 and "moe-cache" in r.stdout and not os.path.exists(mark), f"F4: njae --version from a folder with a planted re.py ignores it ({r.stderr[-120:]})")
 
 
 def t_kernel_variants_source():

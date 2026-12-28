@@ -2,7 +2,7 @@
 """LAUNCHER-1650 (critic 2eac1dfd C3/C4): the context-checkpoint reserve through the REAL launch path (lp.run_case runs launch_plan with its real stage chain,
 fake machine probes only). The checkpoint size itself comes from the model header and is checked in tests/ckpt_reserve_test.py; here it is fixed
 (8 checkpoints of 163.7 MiB, Inkling-2-Mini at PC 030) so the test checks the wiring: the plugin's host reserve, the start line, the plan-file row,
---no-ckpt-reserve, its environment twin MOE_CACHE_CKPT_RESERVE=0, --exact (keeps it: a memory safety margin, main ruling 12-24) and plain mode (none).
+--no-ckpt-reserve, its environment twin NJAE_CKPT_RESERVE=0, --exact (keeps it: a memory safety margin, main ruling 12-24) and plain mode (none).
 CPU only, no model weights.   python3 tests/ckpt_reserve_launch_test.py"""
 import json, os, sys, tempfile
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -57,7 +57,7 @@ check(row.get("value") == 0 and row.get("source") == "user" and "--no-ckpt-reser
 check(hr is not None and hr < hr_on and "no host RAM kept free for them (--no-ckpt-reserve)" in text, f"--no-ckpt-reserve: the old reserve ({hr} MiB < {hr_on}), said")
 row, hr, text = go(["--agent"], env={"MOE_CACHE_CKPT_RESERVE": "0"})
 check(row.get("value") == 0 and "MOE_CACHE_CKPT_RESERVE=0" in row.get("why", "") and "(MOE_CACHE_CKPT_RESERVE=0)" in text and hr < hr_on,
-      f"MOE_CACHE_CKPT_RESERVE=0: the same as the flag, and named as the switch ({row})")
+      f"NJAE_CKPT_RESERVE=0: the same as the flag, and named as the switch ({row})")
 row, hr, text = go(["--agent", "--exact"])
 check(row.get("value") == CK[0] and hr is not None and hr >= CK[0], f"--exact keeps the reserve (a memory safety margin, not a speed feature) ({row}, {hr})")
 row, hr, text = go([])

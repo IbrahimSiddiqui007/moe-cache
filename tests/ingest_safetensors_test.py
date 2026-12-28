@@ -238,7 +238,7 @@ os.environ["MOE_CACHE_CONVERT"] = conv
 args = ing.rewrite_argv(["--agent", m1, "-c", "4096", "x.gguf"])
 check(args[0] == "--agent" and args[1] == p3 and args[2:] == ["-c", "4096", "x.gguf"], "launcher hook replaces only the safetensors folder in the arguments")
 r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "ingest", m1, "--cache-dir", cache], capture_output=True, text=True)
-check(r.returncode == 0 and r.stdout.strip().splitlines()[-1] == p3 and "reusing the cached GGUF" in r.stdout, "`moe_cache.py ingest DIR` prints the cached path")
+check(r.returncode == 0 and r.stdout.strip().splitlines()[-1] == p3 and "reusing the cached GGUF" in r.stdout, "`njae ingest DIR` prints the cached path")
 r = subprocess.run([sys.executable, os.path.join(HERE, "tools", "ingest_safetensors.py"), os.path.join(tmp, "nope")], capture_output=True, text=True)
 check(r.returncode != 0 and "not a folder" in r.stderr, "tools/ingest_safetensors.py refuses a missing folder with a message")
 
@@ -533,7 +533,7 @@ n0 = len(calls())
 check(refuses(lambda: ing.ingest(m7, cache_dir=cache, python=fakepy), "lacks the Python package torch") and len(calls()) == n0, "a python without torch refuses with the package named and the flag to use")
 check(ing.hash_inputs(m7, os.path.join(cache, "models"), memo_only=True) is None, "and refuses before the inputs are hashed")
 os.environ["MOE_CACHE_INGEST_PYTHON"] = fakepy
-check(refuses(lambda: ing.rewrite_argv([m7]), "torch"), "MOE_CACHE_INGEST_PYTHON is used")
+check(refuses(lambda: ing.rewrite_argv([m7]), "torch"), "NJAE_INGEST_PYTHON is used")
 del os.environ["MOE_CACHE_INGEST_PYTHON"]
 check(refuses(lambda: ing.rewrite_argv(["--ingest-python", fakepy, m7]), "torch"), "--ingest-python is used and not passed on")
 
@@ -1024,7 +1024,7 @@ try:
 finally:
     os.chdir(old_cwd)
     os.environ["MOE_CACHE_CONVERT"] = old_conv
-check(pr_ and os.path.isfile(pr_), "N2: a relative --ingest-python and a relative MOE_CACHE_CONVERT work (made absolute before the converter starts in its own folder)")
+check(pr_ and os.path.isfile(pr_), "N2: a relative --ingest-python and a relative NJAE_CONVERT work (made absolute before the converter starts in its own folder)")
 
 # Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
 os.environ.pop("PYTHONPATH", None)

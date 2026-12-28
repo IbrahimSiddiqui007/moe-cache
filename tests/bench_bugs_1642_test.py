@@ -51,13 +51,13 @@ check(ui.pick_descendant([(10, 11, "python.exe"), (11, 10, "python.exe")], 10) i
 # ---- item 3: PowerShell env syntax in the plan line
 ps = '$env:MOE_CACHE_SIZE_GIB="auto"; $env:LLAMA_NO_MMAP_PREFETCH="1"; $env:MOE_CACHE_RAM_GIB="11.293"; & llama-server.exe -m x.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -ub 2048'
 check(rr.env_in_line(ps) == {"MOE_CACHE_SIZE_GIB": "auto", "LLAMA_NO_MMAP_PREFETCH": "1", "MOE_CACHE_RAM_GIB": "11.293"}, f"item 3: record env without quotes or ';' ({rr.env_in_line(ps)})")
-check(rr.env_in_line("env MOE_CACHE_SIZE_GIB=auto GGML_VK_X=1 llama-server") == {"MOE_CACHE_SIZE_GIB": "auto", "GGML_VK_X": "1"}, "item 3: the Linux 'env A=1 B=2' form is unchanged")
+check(rr.env_in_line("env NJAE_SIZE_GIB=auto GGML_VK_X=1 llama-server") == {"MOE_CACHE_SIZE_GIB": "auto", "GGML_VK_X": "1"}, "item 3: the Linux 'env A=1 B=2' form is unchanged")
 check("cache size: auto" in mb.plan_summary(ps) and '"' not in mb.plan_summary(ps) and ";" not in mb.plan_summary(ps), f"item 3: the report says 'cache size: auto' ({mb.plan_summary(ps)})")
 check("cache 11.293 GiB" in mb.plan_summary(ps.replace('"auto"', '"11.293"')), "item 3: a number is still 'cache N GiB'")
 
 # ---- item 5: the 'Fits in RAM' row is the real comparison, apart from the launcher's pick
 ft = mb.fits_text(15.5, 34, "plugin", False)
-check(ft.startswith("yes: model 15.5 GB, RAM 34 GB") and "launcher picked moe-cache" in ft, f"item 5: a 15.5 GB model on 34 GB RAM fits although the launcher picked the plugin ({ft})")
+check(ft.startswith("yes: model 15.5 GB, RAM 34 GB") and "launcher picked njae" in ft, f"item 5: a 15.5 GB model on 34 GB RAM fits although the launcher picked the plugin ({ft})")
 check(mb.fits_text(66, 32, "plugin", False).startswith("no:") and "forced" in mb.fits_text(15.5, 34, "stock", True), "item 5: a model over the RAM is 'no'; a forced report says so")
 check(mb.fits_text(None, 34, "stock", False).startswith("not known"), "item 5: a missing figure is said, not guessed")
 
@@ -157,7 +157,7 @@ check("leaves the card's memory out" in wc, "item 14.5: CUDA build: says the car
 moe_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -fa on --min-p 0 -ub 2048 -b 2048 --cache-ram 0 --chat-template-file C:/t/m.jinja --jinja"
 stk_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 33 -c 8192 -fa on -ub 512 -b 2048 --cache-ram 2048"
 check(mb.cache_ram_pin(moe_l, []) == ["--", "--cache-ram", "0"] and mb.cache_ram_pin(moe_l, ["--cache-ram", "5"]) == [] and mb.cache_ram_pin(stk_l.replace(" --cache-ram 2048", ""), []) == [],
-      "item 14.8: the moe-cache plan's --cache-ram goes to both arms; the user's own wins; none in the plan: nothing")
+      "item 14.8: the njae plan's --cache-ram goes to both arms; the user's own wins; none in the plan: nothing")
 
 # main 12-23 (identity 51172314336 on f5495b66): the pin goes through the launcher's REAL parser, as the plan probe and every arm send it (no model is opened)
 import types as _ty
@@ -185,7 +185,7 @@ except SystemExit:
     _old_ok = False
 check(not _old_ok, "the old pin (--cache-ram as a launcher flag) is refused by the launcher's parser: the check above can fail")
 note = mb.arm_differences(moe_l, stk_l)
-check(len(note) == 1 and "-ub: stock 512, moe-cache 2048" in note[0] and "--min-p: stock default, moe-cache 0" in note[0] and "--cache-ram: stock 2048, moe-cache 0" in note[0]
+check(len(note) == 1 and "-ub: stock 512, njae 2048" in note[0] and "--min-p: stock default, njae 0" in note[0] and "--cache-ram: stock 2048, njae 0" in note[0]
       and "--n-cpu-moe" not in note[0], f"item 14.9: -ub, --min-p and --cache-ram differences are declared, the engine split is not ({note[0][:90]})")
 check(mb.arm_differences(moe_l, moe_l) == [], "item 14.9: equal arms: no note")
 

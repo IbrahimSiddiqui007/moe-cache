@@ -5,7 +5,7 @@ A real run_child (guard_child, run_child_once, the reader thread, watches_start 
 process; the spill watch is started as on Windows with a fake counter sampler (the only test seam: watches_start's windows= and sampler= arguments).
   POSIX: the driver sends itself one real SIGINT (what Ctrl-C sends) once the watch has taken readings.
   Windows (windows.yml): this test starts the driver in its own console process group and sends it one real CTRL_BREAK_EVENT (what Ctrl+Break sends).
-Asserts: the launcher ends by itself, and its output holds the watch's summary line ("moe-cache: GPU spill watch: N readings; ...") after the stop.
+Asserts: the launcher ends by itself, and its output holds the watch's summary line ("njae: GPU spill watch: N readings; ...") after the stop.
 No model, no GPU.   python3 tests/lau1744_exit_summary_live_test.py"""
 import os, socket, subprocess, sys, tempfile, textwrap, time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -91,9 +91,9 @@ else:
     out, rc = "".join(buf), p.returncode
 check(os.path.exists(readings), "the spill watch took readings before the stop (fake counters)")
 check(rc is not None and (rc & 0xFFFFFFFF) != 0xC000013A, "the stop ended the launcher by itself (rc %s)" % rc)
-lines = [l for l in out.splitlines() if l.startswith("moe-cache: GPU spill watch: ") and " readings; residual " in l]
+lines = [l for l in out.splitlines() if l.startswith("njae: GPU spill watch: ") and " readings; residual " in l]
 check(len(lines) == 1, "the watch's exit summary line is said once after the stop (%d)" % len(lines))
-warn = [l for l in out.splitlines() if l.startswith("moe-cache: warning: GPU spill")]
+warn = [l for l in out.splitlines() if l.startswith("njae: warning: GPU spill")]
 check(bool(lines) and "1 warning(s)" in lines[0], "it counts the run's one warning (fake counters: dedicated down 300, shared up 300 MiB) (%s)" % (lines[0][:160] if lines else None))
 check(len(warn) == 1, "the warning itself was said during the run (%d)" % len(warn))
 if FAILS:

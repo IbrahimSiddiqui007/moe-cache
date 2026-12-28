@@ -38,11 +38,11 @@ def write_gguf(name, block_count, ftype, ggml_type):
 # ---- 1. the server logs of v0.3.7 night 11-06 (llama.cpp b12064 prints almost nothing at the default verbosity)
 stock_err = ["0.00.091.602 I srv  llama_server: initializing ...", "0.12.691.866 I cmn          init: llama threadpool init, n_threads = 16",
              "0.14.119.499 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 65536, kv_unified = 'true'"]
-mc_out = ["moe-cache: profile C:\\x.usage loaded (48 layers x 512 experts)", "moe-cache: experts of 42 layers stay on the CPU and are managed by the cache; plugin loaded by path"]
+mc_out = ["njae: profile C:\\x.usage loaded (48 layers x 512 experts)", "njae: experts of 42 layers stay on the CPU and are managed by the cache; plugin loaded by path"]
 lg = rr.parse_llama_log(stock_err + mc_out)
 check(lg["threads"] == 16 and lg["plugin_layers"] == 48 and lg["plugin_cpu_expert_layers"] == 42, f"log: threads 16 from the threadpool line, 48 layers and 42 CPU expert layers from the plugin ({lg['threads']}, {lg['plugin_layers']}, {lg['plugin_cpu_expert_layers']})")
-lg2 = rr.parse_llama_log(["moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own 300 ns, the plugin's AVX-VNNI 250 ns per 2048-weight dot (median of 31, alternating): the plugin's is used",
-                          "moe-cache: active: load=GGML_BACKEND_PATH cache=on iq3_xxs_kernel=on(executor) multi_col=on(2-8 tokens: IQ3_XXS)"])
+lg2 = rr.parse_llama_log(["njae: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own 300 ns, the plugin's AVX-VNNI 250 ns per 2048-weight dot (median of 31, alternating): the plugin's is used",
+                          "njae: active: load=GGML_BACKEND_PATH cache=on iq3_xxs_kernel=on(executor) multi_col=on(2-8 tokens: IQ3_XXS)"])
 check(lg2["plugin_iq3_xxs_kernel"] == "on" and lg2["plugin_iq3_pick_ns"] == {"llama": 300, "plugin": 250}, f"log: the plugin's IQ3_XXS pick is kept (ENGINE-1739 N3): {lg2['plugin_iq3_xxs_kernel']} {lg2['plugin_iq3_pick_ns']}")
 check(rr.parse_llama_log(["nothing"])["plugin_iq3_xxs_kernel"] is None, "log: no pick line, no kernel fact (old logs)")
 check(rr.parse_llama_log([])["threads"] is None, "an empty log gives no threads")

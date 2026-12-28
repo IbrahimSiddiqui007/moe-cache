@@ -10,7 +10,7 @@ TAG="${1:-b13565}"
 NUMS="${2:-$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -)}"
 ON="$(echo "$NUMS" | tr ',' '\n' | grep -xE '0108|0111|0117|0118|0119|0131' | paste -sd, - || true)"
 if [ -n "$ON" ]; then
-  echo "llama.cpp $TAG + moe-cache patches $NUMS built in, switches off except $ON (on by default)"
+  echo "llama.cpp $TAG + njae patches $NUMS built in, switches off except $ON (on by default)"
 else
-  echo "llama.cpp $TAG + moe-cache patches $NUMS built in, switches all off"
+  echo "llama.cpp $TAG + njae patches $NUMS built in, switches all off"
 fi
