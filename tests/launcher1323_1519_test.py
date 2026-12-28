@@ -59,7 +59,7 @@ def plan(ctx, plugin, build=12969, kv_q8=False, free=14.9e9):
 old = plan(65536, False, build=None)            # the table path, as every build before the shape rows
 new = plan(65536, False)
 plg = plan(65536, True)
-check(old["compute_mib"] == 1750, f"before: the stock engine at 64k reserved the Flash-Next row, {old['compute_mib']} MiB")
+check(old["compute_mib"] == 1960, f"before: the stock engine at 64k reserved the Flash-Next row, {old['compute_mib']} MiB")
 check(new["compute_mib"] == 845 and plg["compute_mib"] == 845, f"after: the stock engine reserves the shape row, {new['compute_mib']} MiB (the plugin plan keeps {plg['compute_mib']})")
 check(new["compute_mib"] >= 714 * 1.1, "the row stays above the stock loads measured on both machines (PC 676, laptop 714 MiB) with a margin")
 check(old["static_n_cpu_moe"] - new["static_n_cpu_moe"] >= 2, f"the plan keeps at least 2 more expert layers on the GPU: CPU layers {old['static_n_cpu_moe']} -> {new['static_n_cpu_moe']} (synthetic header, forecast)")
@@ -69,9 +69,9 @@ check(plan(131072, False)["compute_mib"] == plan(131072, False, build=None)["com
 check(plan(32768, False)["compute_mib"] == plan(32768, False, build=None)["compute_mib"], "stock at 32k: unchanged (no stock load measured there)")
 check(plan(65536, False, kv_q8=True)["compute_mib"] == plan(65536, False, build=None, kv_q8=True)["compute_mib"], "stock with a q8_0 KV cache: unchanged (the rows were measured with f16)")
 check(plan(49152, False)["compute_mib"] == plan(49152, False, build=None)["compute_mib"], "stock at 48k: unchanged (only the measured 64k point; critic ea87ab03)")
-check(plan(65536, False, free=4e9)["compute_mib"] == 1750, "stock at 64k on a card with under 6 GB free: the old table")
+check(plan(65536, False, free=4e9)["compute_mib"] == 1960, "stock at 64k on a card with under 6 GB free: the old table")
 check(plan(65536, False)["compute_mib"] == 845, "stock at 64k -ub 2048: the row")
-check(gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969)["compute_mib"] == 1750, "stock without the launcher's stock_row_ok (the prompt-offload prototype, any other caller): the old table")
+check(gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969)["compute_mib"] == 1960, "stock without the launcher's stock_row_ok (the prompt-offload prototype, any other caller): the old table")
 _d = os.path.join(T, "wide.gguf")
 _m = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 40, "qwen35moe.nextn_predict_layers": 0, "qwen35moe.context_length": 262144, "qwen35moe.embedding_length": 2048,
       "qwen35moe.attention.head_count": 32, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256, "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256,
@@ -91,7 +91,7 @@ check(_rl["compute_mib"] == _r0["compute_mib"], "stock + q8_0 KV + a record from
 _q4 = gguf_plan.model_shape; gguf_plan.model_shape = lambda _p: gguf_plan.QWEN4_35B_SHAPE
 check(plan(65536, False)["compute_mib"] == plan(65536, False, build=None)["compute_mib"], "stock with the Qwen4-35B shape: unchanged (no stock figure for it)")
 gguf_plan.model_shape = _q4
-check(plan(65536, False, build=12000)["compute_mib"] == 1750, "a llama.cpp build older than the one the figures come from: unchanged")
+check(plan(65536, False, build=12000)["compute_mib"] == 1960, "a llama.cpp build older than the one the figures come from: unchanged")
 other = p
 check(gguf_plan.model_shape(other) == gguf_plan.QWEN35B_SHAPE, "test file has the Qwen3.6-35B shape")
 
@@ -125,7 +125,7 @@ check("--moe-cache-mib" not in pl_new.cmd and "--always-plugin" not in pl_new.cm
 check(n_old - n_new >= 2, f"cold default stock launch at 64k: --n-cpu-moe {n_old} (build 12000, the old table) -> {n_new} (build 12969, the shape row)")
 
 # the final plan (plan.tuned): reserve, context and micro-batch, not only the layer count
-check(pl_new.tuned and pl_new.tuned.get("compute_mib") == 845 and pl_old.tuned.get("compute_mib") == 1750 and pl_new.tuned.get("ub") == 2048,
+check(pl_new.tuned and pl_new.tuned.get("compute_mib") == 845 and pl_old.tuned.get("compute_mib") == 1960 and pl_new.tuned.get("ub") == 2048,
       f"plan.tuned: compute reserve {pl_old.tuned.get('compute_mib')} -> {pl_new.tuned.get('compute_mib')} MiB at -ub {pl_new.tuned.get('ub')}")
 check(n_new == 1 and n_old == 4, f"the cold default launch gives exactly --n-cpu-moe {n_old} -> {n_new} on this synthetic header and 15.4 GiB free (forecast, built not measured)")
 _po, _ = None, None
@@ -299,7 +299,7 @@ mc._LS_BUILD.clear()
 a_, ex_, argv_ = mc.parse_server([mdl, "--llama-server", fake_server(12969), "--ctx", "65536", "--ram", "24", "--", "-fa", "off"])
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     _pf = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
-check(_pf.tuned.get("compute_mib") == 1750, f"3. the cold launch with the user's -fa off takes the old row: {_pf.tuned.get('compute_mib')} MiB")
+check(_pf.tuned.get("compute_mib") == 1960, f"3. the cold launch with the user's -fa off takes the old row: {_pf.tuned.get('compute_mib')} MiB")
 
 # ---- B1: critic c3fb324a lows
 BLASL = ROCM + "  BLAS: OpenBLAS (0 MiB, 0 MiB free)\n"
@@ -329,10 +329,10 @@ check(mc._LIST_DEVICES_RC.get(_cs) not in (0, None), f"L3: list_devices records 
 a_, ex_, argv_ = mc.parse_server([mdl, "--llama-server", fake_server(12969), "--ctx", "65536", "--ram", "24", "--exact"])
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     _pe = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
-check(_pe.tuned.get("compute_mib") == 1750, f"L6: --exact takes the old 1750 MiB row ({_pe.tuned.get('compute_mib')})")
-# L7: tune() on the wide-attention file keeps 1750 even with stock_row_ok
+check(_pe.tuned.get("compute_mib") == 1960, f"L6: --exact takes the old 1960 MiB row ({_pe.tuned.get('compute_mib')})")
+# L7: tune() on the wide-attention file keeps the old table row even with stock_row_ok
 _w = gguf_plan.tune(_d, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, stock_row_ok=True)
-check(_w["compute_mib"] == 1750, f"L7: tune() on a file with other attention widths: 1750 ({_w['compute_mib']})")
+check(_w["compute_mib"] == 1960, f"L7: tune() on a file with other attention widths: 1960 ({_w['compute_mib']})")
 # L8: one flash-attention reader
 check(mc.fa_value(["--no-flash-attn"]) == "off" and mc.flash_attn_off(["--no-flash-attn"]) and not mc.fa_on_in(["--no-flash-attn"]) and not mc.flash_attn_off(["-fa", "auto"]) and not mc.fa_on_in(["-fa", "auto"]) and mc.fa_on_in([]),
       "L8: fa_on_in and flash_attn_off read the flag the same way")

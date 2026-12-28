@@ -545,6 +545,25 @@ for _c in sorted(gguf_plan._COMPUTE_MIB):      # audit 2026-10-29 L1: -ub 2048 a
           f"compute buffer guess at {_c}: 2048 >= 1024 >= 512 ({[gguf_plan.compute_buffer_guess_mib(_c, u) for u in (2048, 1024, 512)]})")
 check(gguf_plan.compute_buffer_guess_mib(262144, 2048) >= 3979 and gguf_plan.compute_buffer_mib(262144, 2048) == 3979,
       "compute buffer: 2048 at 256k is a candidate with its measured size (picked since 2026-11-03: prompts +26 %)")
+check(gguf_plan.compute_buffer_mib(65536, 2048) == 1960 and gguf_plan.compute_buffer_mib(32768, 2048) == 990 and gguf_plan.compute_buffer_mib(65536, 1024) == 920,
+      "compute buffer table: 64k -ub 2048 = 1960 MiB since LAUNCHER-1920 A2 (Qwen3.8-Flash-Next IQ3_XXS measured 1779 MiB at 64k, -ub 2048, f16 KV on our test PC, +10 %; was 1750);"
+      " the 32k row and the other 64k entries unchanged")
+# LAUNCHER-1920 A1: glm5-next (GLM-5.3-Flash) with no record of its own takes the Flash-Next table figure x1.30 (one load of GLM-5.3-Flash measured 1164 MiB at 16k
+# -ub 2048 f16 where the table gives 990), said in the plan row; its own recorded load is used as it is, and another architecture keeps the table figure unchanged.
+_ms1920 = gguf_plan.model_shape
+try:
+    gguf_plan.model_shape = lambda p: ("glm5-next", 46, 0, 0, 0)      # only the arch is read on this path (46 = GLM-5.3-Flash's layer count)
+    _glm = gguf_plan.tune(model, 16384, free=16 * GIB, want_cache=False)
+    _row = next(r for r in _glm["inputs"] if r["setting"] == "gpu_compute_mib")
+    check(_glm["ub"] == 2048 and abs(_glm["compute_mib"] - 1287) < 0.01 and _row["source"] == "constant"
+          and "x1.30 for this architecture (one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)" in _row["why"],
+          f"glm5-next, nothing recorded: the table's 990 MiB x1.30 = 1287 at -ub {_glm['ub']} ({_glm['compute_mib']:.0f} reserved), said in the plan row")
+    _glmr = gguf_plan.tune(model, 16384, free=16 * GIB, want_cache=False, measured={"buffers": {2048: {"compute_mib": 500}}})
+    check(_glmr["compute_mib"] == 500, f"glm5-next with its own recorded load at -ub 2048: the measured 500 MiB as it is, no factor ({_glmr['compute_mib']})")
+finally:
+    gguf_plan.model_shape = _ms1920
+_plain = gguf_plan.tune(model, 16384, free=16 * GIB, want_cache=False)
+check(_plain["ub"] == 2048 and abs(_plain["compute_mib"] - 990) < 0.01, f"the same plan on another architecture keeps the table figure as it is ({_plain['compute_mib']:.0f} MiB, no factor)")
 # -ub 4096 exists for ONE measured pair (Flash-Next IQ3_XXS at 64k: 4660 MiB); everything else is the extrapolation, pinned here so a change to it is a decision
 _g4 = {c: gguf_plan.compute_buffer_guess_mib(c, 4096) for c in (8192, 32768, 65536, 131072, 262144, 524288)}
 check(gguf_plan.compute_buffer_mib(65536, 4096) is None and _g4[65536] == 4660 and _g4[8192] == 4660 and _g4[32768] == 4660,
