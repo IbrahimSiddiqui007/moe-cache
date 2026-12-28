@@ -288,6 +288,13 @@ def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     --n-cpu-moe. An -ot of yours (any shape, expert ones too) is left out: the planner's cap stays, the safe side. ncmoe None = no stage changed it."""
     if ncmoe is None:
         return True
+    n = running_cpu_layers(ncmoe, extra, user_extra)
+    return n is not None and str(n) == str((tuned or {}).get("n_cpu_moe"))
+
+
+def running_cpu_layers(ncmoe, extra=(), user_extra=()):
+    """The count of CPU expert layers the launcher's own placement runs: --n-cpu-moe ncmoe plus the expert layers of a launcher-made -ot (planner_layers_run).
+    None when it cannot be read (an -ot of yours is left out, as there)."""
     ots = lambda xs: [str(xs[i + 1]) for i, x in enumerate(list(xs)[:-1]) if str(x) in ("-ot", "--override-tensor")]
     mine = ots(extra)
     for o in ots(user_extra or ()):
@@ -296,8 +303,7 @@ def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     cmd = ["--n-cpu-moe", str(ncmoe)]
     for o in mine:
         cmd += ["-ot", o]
-    n = floor_facts(type("P", (), {"cmd": cmd})())[0]
-    return n is not None and str(n) == str((tuned or {}).get("n_cpu_moe"))
+    return floor_facts(type("P", (), {"cmd": cmd})())[0]
 
 
 def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra=()):
@@ -312,17 +318,7 @@ def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra
         return env
     if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():       # a blank one is unset for the plugin too (src/mc_env.h)
         # critic b29399c1 R2 (main 12-23): your MOE_CACHE_GPU_MIN_TOKENS keeps the block on; it is capped to the room left (unless your own cap stands), and the start says the risk
-        slack = int((tuned or {}).get("floor_block_mib") or 0)
-        user_cap = (os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or "").strip()
-        if user_cap or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
-            capped = f"your MOE_CACHE_GPU_BLOCK_CAP_MIB={user_cap} stands" if user_cap else f"it is capped at {dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')} MiB"
-        else:
-            capped = f"it is capped at {max(64, slack)} MiB"
-            env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
-        say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but after llama.cpp's GPU layers only "
-            f"{slack} MiB is left for it, under the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom: its blocks will mostly run on the CPU, and on cards whose free figure "
-            f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let the floor switch the block off", err=True)
-        return env
+        return user_min_tokens_warn(env, int((tuned or {}).get("floor_block_mib") or 0), "after llama.cpp's GPU layers", "the floor")
     a.floor_block_off = True
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 

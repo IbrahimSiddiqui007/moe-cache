@@ -856,3 +856,60 @@ def learned_ffn_ram(a, model, cmd=None, extra=()):
         return len(off), sum(ffn.get(b, 0) for b in off) / 2**30
     except Exception:
         return 0, 0.0
+
+
+def user_min_tokens_warn(env, slack, where, who, under=None):
+    """Your MOE_CACHE_GPU_MIN_TOKENS keeps the long-prompt block on where the room left for it is too small: cap it to that room (unless your own cap stands) and say the risk.
+    where: what took the room ("after llama.cpp's GPU layers", "after your --n-cpu-moe N's GPU expert layers"); who: what would have switched it off. Returns env."""
+    user_cap = (os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or "").strip()
+    if user_cap or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+        capped = f"your MOE_CACHE_GPU_BLOCK_CAP_MIB={user_cap} stands" if user_cap else f"it is capped at {dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')} MiB"
+    else:
+        capped = f"it is capped at {max(64, slack)} MiB"
+        env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
+    under = under or f"the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom"
+    say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but {where} only "
+        f"{slack} MiB is left for it, under {under}: its blocks will mostly run on the CPU, and on cards whose free figure "
+        f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let {who} switch the block off", err=True)
+    return env
+
+
+def pinned_block_stage(a, env, tuned, stock, ncmoe_user, ncmoe, exact=False, extra=(), user_extra=()):
+    """LAUNCHER-1892 (rule 8, found by mtp-fit-1): with a --n-cpu-moe of yours the floor's block-off and the block cap (floor_block_off_stage, block_cap_stage) did not act,
+    so the long-prompt GPU block came back on, silently, where the room left after the GPU expert layers is under the plugin's headroom (a spill risk on Windows AMD / Intel).
+    The room now follows the --n-cpu-moe that runs, whoever chose it (the planner's block_room_by_cpu_layers): under block_off_under_mib (the plugin's headroom, critic bcfaa275 F2) the block is off
+    (MOE_CACHE_GPU_MIN_TOKENS=0), under the block's full room it is capped there (MOE_CACHE_GPU_BLOCK_CAP_MIB), each with one start line. Your --n-cpu-moe stands; a
+    MOE_CACHE_GPU_MIN_TOKENS or MOE_CACHE_GPU_BLOCK_CAP_MIB of yours wins (the first with the floor's warning). Not with stock, --exact, MOE_CACHE_GPU_CHUNKS=0, a GPU
+    expert cache or a plugin without the cap (no room list then). Returns env."""
+    t = tuned or {}
+    rooms = t.get("block_room_by_cpu_layers")
+    if stock or exact or ncmoe_user is None or not rooms or t.get("gpu_cache_mib") or gpu_chunks_off(env) or getattr(a, "plan_lib_nocap", False) or getattr(a, "hybrid", False):
+        return env
+    n = running_cpu_layers(ncmoe, extra, user_extra)
+    if n is None:
+        say(f"moe-cache: long-prompt GPU block: not sized against your placement (an -ot of yours moves expert layers); the plugin's own room check at load applies")
+        return env
+    n = min(max(int(n), 0), len(rooms) - 1)
+    room, full, off_under = int(rooms[n]), int(t.get("block_mib") or 0), int(t.get("block_off_under_mib") or 0)
+    if room >= full:
+        return env                                   # the block's full room is left: nothing to change
+    where = f"after the GPU expert layers of your --n-cpu-moe {n}"
+    if any(k == "MOE_CACHE_GPU_MIN_TOKENS" and v == "0" for k, v in env) or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
+        return env                                   # already off (your 0, --no-op-offload or the floor)
+    if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
+        return (user_min_tokens_warn(env, max(room, 0), where, "the launcher", f"the plugin's {off_under} MiB block headroom") if room < off_under else env)
+    if n == 0 and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():
+        # main 12-28: no CPU expert layers, so the block has nothing to work on; costs nothing, said plainly
+        say("moe-cache: long-prompt GPU block off: no CPU expert layers (your --n-cpu-moe 0), so it has nothing to work on")
+        return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if room < off_under:
+        left = f"{room} MiB is left for it" if room >= 0 else f"nothing is left for it (those layers alone are {-room} MiB over the planned room)"
+        say(f"moe-cache: long-prompt GPU block off: {where} {left}, under the plugin's {off_under} MiB block headroom (of its {full} MiB room); "
+            f"a block there would run mostly on the CPU or spill on cards whose free figure "
+            f"overstates the room (Windows AMD / Intel). Your --n-cpu-moe stands; MOE_CACHE_GPU_MIN_TOKENS=<n> keeps the block on")
+        return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+        return env
+    say(f"moe-cache: long-prompt GPU block capped at {room} MiB: {where} that much is left of its {full} MiB room, so a block splits instead of growing into the layers "
+        f"(MOE_CACHE_GPU_BLOCK_CAP_MIB). Your --n-cpu-moe stands")
+    return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(room))]
