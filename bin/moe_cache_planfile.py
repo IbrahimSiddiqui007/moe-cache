@@ -39,7 +39,8 @@ def cpu_expert_layers(cmd, model=None):
     if model:      # ENGINE-1639 / rule 8: with the model file, the layers come from the shared per-tensor helper (planner/gguf_plan.py cpu_override_bytes, the same one the launcher's placement line and the RAM figure use), not from a second matcher
         try:
             here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
-            sys.path[:] = [here] + [_e for _e in sys.path if _e != here]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+            from moe_cache_syspath import path_first
+            path_first(here)      # LAUNCHER-1903, LAUNCHER-1906
             from gguf_plan import cpu_override_bytes
             r = cpu_override_bytes(model, cmd, only_experts=True)
             if r is not None:
@@ -65,7 +66,8 @@ def _class(name):
     """LAUNCHER-1225 step 2: the setting's answer class (exact / placement / quality / input), planner/never_list.json; "unknown" when the table cannot be read."""
     try:
         here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
-        sys.path[:] = [here] + [_e for _e in sys.path if _e != here]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+        from moe_cache_syspath import path_first
+        path_first(here)      # LAUNCHER-1903, LAUNCHER-1906
         import never_list
         return never_list.answer_class(name)[0]
     except Exception:

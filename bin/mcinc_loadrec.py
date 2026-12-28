@@ -132,7 +132,7 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
     only = _gap_stock(rec) and (getattr(rec, "ctx", None) or {}).get("free_before_raw") is None       # the watch is the only overhead reading for this load
     tail = "; the next start plans with what was learned before (no change in what is learned, only in what is said)"
     try:
-        sys.path.insert(0, os.path.join(HERE, "planner"))
+        path_first(os.path.join(HERE, "planner"))      # LAUNCHER-1906
         import real_room as rr
     except Exception as e:
         if only:

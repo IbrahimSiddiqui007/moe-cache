@@ -242,7 +242,8 @@ def _cmd_tokens(cmd):
 def _gguf_plan():
     """planner/gguf_plan.py, the one reader of llama.cpp's tensor placement rules (shared with the launcher's placement line and its RAM figure)."""
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
-    sys.path[:] = [p] + [_e for _e in sys.path if _e != p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
+    from moe_cache_syspath import path_first
+    path_first(p)      # LAUNCHER-1903, LAUNCHER-1906
     import gguf_plan
     return gguf_plan
 
