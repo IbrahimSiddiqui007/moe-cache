@@ -453,6 +453,26 @@ check(st == 400 and "agent key" in body, "on-demand: a typed API key is refused 
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777})
 time.sleep(1.5)
 odx = json.loads(req("/api/status")[1]); check(odx["state"] == "exited", f"on-demand: the listener is not started when the remember step is refused ({st} {body[:80]} {odx['state']})")
+# TOOLS-1902: the page has no route for model-server words (only a group start sets llama_extra, with core-slice flags): words sent in the body are not used, so a
+# key or token in them reaches neither the on-demand step's command line nor the page's log
+st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777, "llama_extra": ["--api-key", "K-UI1902", "--hf-token", "hf_UI1902"]})
+time.sleep(1.5)
+_od_calls = json.dumps(json.load(open(os.path.join(TMP, "od_calls.json"))))
+_od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
+check("K-UI1902" not in _od_calls and "hf_UI1902" not in _od_calls and "--api-key" not in _od_calls, "TOOLS-1902: words a request sends as llama_extra are not passed to the on-demand step")
+check("K-UI1902" not in _od_log and "hf_UI1902" not in _od_log, "TOOLS-1902: and are not in the page log")
+_real_oda = ui.on_demand_args
+ui.on_demand_args = lambda s: [s["model"], "--api-key", "K-UI1902-2", "--ctx", "777", "--remember-only", "--", "--hf-token=hf-UI1902-2"]     # a later route that lets words through
+try:
+    st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 777})
+    time.sleep(1.5)
+finally:
+    ui.on_demand_args = _real_oda
+_od_log = json.dumps(json.loads(req("/api/log?since=0")[1])["lines"])
+check("ui: moe-cache on-demand" in _od_log and "K-UI1902-2" not in _od_log and "hf-UI1902-2" not in _od_log and "(hidden)" in _od_log, "TOOLS-1902: the on-demand log line hides a key and a token that reach it")
+_mw = ui.masked_words(["m.gguf", "--port", "1", "--", "--api-key", "K-UI1902", "--hf-token=hf_UI1902", "--alias", "a", "--hf-token", "hf2"])
+check(_mw == ["m.gguf", "--port", "1", "--", "--api-key", "(hidden)", "--hf-token=(hidden)", "--alias", "a", "--hf-token", "(hidden)"], f"TOOLS-1902: the log line hides the value of --api-key and --hf-token in both forms ({_mw})")
+check(ui.masked_words(["--api-key"]) == ["--api-key"] and ui.masked_words([]) == [], "TOOLS-1902: a trailing --api-key with no value and an empty list are left alone")
 st, body = req("/api/start", {"model": small["path"], "on_demand": True, "port": od_port, "ctx": 8192, "mode": "exact"})
 check(st == 200 and json.loads(req("/api/system")[1])["on_demand"] is True, f"on-demand: Start on first request is accepted; /api/system says so ({st})")
 deadline, odst = time.time() + 20, ""

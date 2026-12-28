@@ -818,6 +818,24 @@ def on_demand_args(s):
     return [x for x in a[:i] if x != "--agent"] + ["--remember-only"] + a[i:]
 
 
+def masked_words(words):
+    """TOOLS-1902: the words as the page's log shows them: the value of an --api-key or --hf-token (also the --flag=value form) is replaced, so a later route that lets model-server
+    words reach the on-demand step cannot print a secret in a log line. The next word is always taken as the value, as llama-server does."""
+    out, hide = [], False
+    for w in words:
+        if hide:
+            out.append("(hidden)")
+            hide = False
+        elif w in ("--api-key", "--hf-token"):
+            out.append(w)
+            hide = True
+        elif w.startswith(("--api-key=", "--hf-token=")):
+            out.append(w.split("=", 1)[0] + "=(hidden)")
+        else:
+            out.append(w)
+    return out
+
+
 def shown_command(s, windows=None):
     """The command as the page shows it, in a form the user's shell can run. Windows (PowerShell, which runs it as shown): an argument with a space or any
     of & ( ) ^ | < > % " ' ; , $ ` { } is put in single quotes (' doubled), and the key is `$env:LLAMA_API_KEY = 'KEY'; ` (the NAME=value prefix is
@@ -1498,7 +1516,7 @@ class Runner:
         got["p"] = None                    # start() may answer now; the plan check below can take a while
         self.state, self.started = "starting", time.time()
         ready.set()
-        self.add_line("ui: " + " ".join(["moe-cache on-demand"] + on_demand_args(s)))
+        self.add_line("ui: " + " ".join(["moe-cache on-demand"] + masked_words(on_demand_args(s))))
         try:
             r = subprocess.run(ON_DEMAND_CMD + on_demand_args(s), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, env=child_env())
             out, rc = (r.stdout + r.stderr).strip(), r.returncode
