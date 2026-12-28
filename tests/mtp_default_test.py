@@ -23,6 +23,7 @@ def check(ok, what):
 # ---- 1. the table row and the pure decision ----
 # DECODE-1860 (2026-12-28): the shipped row is OFF (emergency wrong-output guard, rule 6) until MTP's same-meaning gate passes; --mtp still turns it on.
 check(ax.token_mode("mtp")["status"] == "lost" and not ax.default_on("mtp") and "mtp" not in ax.default_ids(), "row mtp: OFF by default (DECODE-1860 wrong-output guard)")
+_MTP_SHIPPED_ON = ax.default_on("mtp")      # the shipped row, before the checks below set it on in-process (the help test at the end reads it)
 _on, _why = mc.mtp_decide(None, ax.default_on("mtp"), 1, 1, True, False, loud=False)
 check(not _on and _why and "held since 2026-12-28" in _why and "--mtp turns it on" in _why, f"guard: the start line says MTP is off, why, and how to turn it on ({_why})")
 check("wrong-output guard (2026-12-28)" in ax.token_mode("mtp")["reason"] and "--mtp still turns it on" in ax.token_mode("mtp")["reason"] and "off by default" in ax.token_mode("mtp")["switch"],
@@ -279,6 +280,18 @@ src = open(os.path.join(HERE, "tools", "agent_bench_pair.sh")).read()
 check(src.count("--no-mtp --no-ngram") == 2, "agent_bench_pair.sh: the stock dry run and the moe-cache arm pass --no-mtp --no-ngram")
 src = open(os.path.join(HERE, "tools", "agent_bench_pair.ps1")).read()
 check('[string]$Mtp = "off"' in src and '"off" { "--no-mtp", "--no-ngram" }' in src, "agent_bench_pair.ps1: -Mtp defaults to off (--no-mtp --no-ngram)")
+
+# ---- the --mtp help text says what the shipped default does (rule 8: it once said "off for a dense model (measured slower)" while the per-machine rule turned
+# it on; since the DECODE-1860 guard the shipped row is off, so the help must say OFF BY DEFAULT and how to turn it on) ----
+H = " ".join(mc.SERVER_HELP.split())
+hm = H[H.index("--mtp / --no-mtp"):H.index("--ngram / --no-ngram")]
+check("off for a dense model" not in hm and "measured slower" not in hm, "help: --mtp does not say MTP is off for a dense model (the code never did that)")
+if _MTP_SHIPPED_ON:
+    check("ON BY DEFAULT" in hm and "OFF BY DEFAULT" not in hm, "help: the shipped mtp row is on, and the --mtp help says ON BY DEFAULT")
+else:
+    check("OFF BY DEFAULT" in hm and "ON BY DEFAULT" not in hm and "--mtp turns it on" in hm, "help: the shipped mtp row is off (wrong-output guard), and the --mtp help says OFF BY DEFAULT and --mtp turns it on")
+check(mc.mtp_decide(True, _MTP_SHIPPED_ON, 1, 1, True, False, loud=False)[0], "help claim: --mtp turns it on with the shipped row")
+check(mc.mtp_decide(None, _MTP_SHIPPED_ON, 1, 1, True, False, loud=False)[0] == _MTP_SHIPPED_ON, "help claim: the default follows the shipped row")
 
 print("FAIL %d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
