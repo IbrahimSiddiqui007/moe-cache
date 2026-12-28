@@ -107,6 +107,7 @@ if os.name != "nt" and not PIN_ONLY:
             check(out.strip() == "version-ok" and os.path.isabs(g.probe_prog(rel)), "P2: a relative --llama-server path: the probe starts the absolute program and runs in its folder")
             sys.path.insert(0, os.path.join(HERE, "bin"))
             import moe_cache as mc
+            mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
             check("version-ok" in (mc.ls_version_text(rel) or ""), "P2: ls_version_text with a relative path returns the text (not '')")
         finally:
             os.chdir(old)
