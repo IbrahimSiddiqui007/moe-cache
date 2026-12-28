@@ -141,7 +141,7 @@ struct exec_pool_t {
     // ENGINE-1873 P3b (MOE_CACHE_L3_HOT, default off): this pool's hot set. Only the caller thread touches it (task build and after each op), never a worker
     bool l3hot_on = false;
     int  l3_pf = 0;                                 // ENGINE-1873 P5b: MOE_CACHE_L3_PF=1 (1, x86) / MOE_CACHE_L3_NTA=1 (2, AMD only); opt-in. 0b microbench n1228l3mem (7950X, a
-                                                    // forecast): cold T0 4 ahead / hot none 1.05-1.08 x today, the NTA form 1.05; the hint matters less than the distance
+                                                    // forecast, two runs on two builds): T0 form 1.02-1.08 x today, NTA form 1.04-1.06 x (ahead on the patched kit)
     bool l3_nosteal = true;                         // ENGINE-1873 P4: MOE_CACHE_L3_NOSTEAL=0 lets every group take hot chunks again (review F26: on under L3_HOT)
     mcl3hot::hot_t l3hot;
     mcresctrl::cat_t cat;
