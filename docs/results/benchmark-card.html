@@ -77,35 +77,34 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
 
 <div class="wrap">
   <header>
-    <div class="eyebrow">Benchmark card · v0.3.10.x · on our test PC</div>
+    <div class="eyebrow">Benchmark card · v0.4.0 · on our test PC</div>
     <h1>Big MoE models on a 32 GB PC</h1>
-    <p class="lede">moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.</p>
+    <p class="lede">moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.</p>
     <div class="machine">
-      <span>Ryzen 9 7950X (16 cores)</span><span>RX 9070 XT 16 GB</span><span>32 GB DDR5 at 6000 MT/s</span><span>Windows 11</span><span>bundled llama.cpp b12969 (ggml 1.1)</span>
+      <span>Ryzen 9 7950X (16 cores)</span><span>RX 9070 XT 16 GB</span><span>32 GB DDR5 at 6000 MT/s</span><span>Windows 11</span><span>bundled llama.cpp b13565</span>
     </div>
   </header>
 
   <section aria-label="Headline figures">
     <div class="tiles">
-      <div class="tile"><b>2.5×</b><span>faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, drafting off, forecast) <!-- claim:v0310-inkling-mini-64k --></span></div>
-      <div class="tile"><b>0 empty</b><span>answers: every turn of every run answered, thinking off on both versions</span></div>
-      <div class="tile"><b>36.0 tok/s</b><span>answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs, drafting off) <!-- claim:v0310-inkling-mini-64k --></span></div>
-      <div class="tile"><b>+263 MiB</b><span>peak server RAM 15.9 → 16.1 GiB, GPU memory 11.6 → 12.3 GiB (+729 MiB; process working set with the mapped model file, and the GPU memory of the server process, peaks of the same runs). Answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --></span></div>
+      <div class="tile"><b>685 tok/s</b><span>prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (695 and 675 tok/s), 46-turn conversation, v0.4.0 kit b86ac94c, on our test PC, drafting off, forecast <!-- claim:2026-12-29_pc_4e2592 --></span></div>
+      <div class="tile"><b>0 empty</b><span>answers: every turn of both runs answered, thinking off</span></div>
+      <div class="tile"><b>43.0 tok/s</b><span>answering at 64k (same two runs, drafting off) <!-- claim:2026-12-29_pc_4e2592 --></span></div>
     </div>
   </section>
 
   <section>
-    <h2>Inkling 2 Mini UD-IQ4_XS at 64k, v0.3.9.2 against the v0.3.10 release candidate</h2>
+    <h2>Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.0 kit</h2>
     <div class="chart">
-      <div class="legend"><span><i style="background:var(--stock)"></i>v0.3.9.2</span><span><i style="background:var(--plugin)"></i>v0.3.10 release candidate 2ba11ca9</span><span>mean of two runs per arm · six-turn conversation · f16 KV · thinking off · MTP off · llama-server's own timings</span></div>
-      <div class="chart-row"><svg class="bars" viewBox="0 0 470 80" role="img" aria-label="Inkling 2 Mini prompt speed, v0.3.9.2 against the v0.3.10 release candidate 2ba11ca9, on our test PC"><text class="grp" x="0" y="14">Prompt reading, tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.3.9.2</text><rect x="120" y="28" width="114.4" height="20" rx="3" fill="var(--stock)"/><text class="v" x="242.4" y="43">305</text><text x="112" y="69" text-anchor="end">64k · v0.3.10 RC</text><rect x="120" y="54" width="290.7" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="418.7" y="69">775</text></svg><svg class="bars" viewBox="0 0 470 80" role="img" aria-label="Inkling 2 Mini decode speed, v0.3.9.2 against the v0.3.10 release candidate 2ba11ca9, on our test PC"><text class="grp" x="0" y="14">Answering (decode), tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.3.9.2</text><rect x="120" y="28" width="266.5" height="20" rx="3" fill="var(--stock)"/><text class="v" x="394.5" y="43">35.5</text><text x="112" y="69" text-anchor="end">64k · v0.3.10 RC</text><rect x="120" y="54" width="270.1" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="398.1" y="69">36.0</text></svg></div>
+      <div class="legend"><span><i style="background:var(--plugin)"></i>v0.4.0 kit b86ac94c</span><span>mean of two runs · 46-turn conversation · f16 KV · thinking off · drafting off · llama-server's own timings</span></div>
+      <div class="chart-row"><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini prompt speed with the v0.4.0 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Prompt reading, tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.0</text><rect x="120" y="28" width="256.9" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="384.9" y="43">685</text></svg><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini decode speed with the v0.4.0 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Answering (decode), tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.0</text><rect x="120" y="28" width="322.8" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="450.8" y="43">43.0</text></svg></div>
     </div>
     <table class="md-only">
-      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm, drafting off</th><th>v0.3.9.2</th><th>v0.3.10 RC 2ba11ca9</th></tr></thead>
+      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off</th><th>v0.4.0 kit b86ac94c</th></tr></thead>
       <tbody>
-        <tr><td>Prompt reading</td><td>305 tok/s</td><td>775 tok/s</td></tr><!-- claim:v0310-inkling-mini-64k -->
-        <tr><td>Answering (decode)</td><td>35.5 tok/s</td><td>36.0 tok/s</td></tr><!-- claim:v0310-inkling-mini-64k -->
-        <tr><td>Peak server RAM / GPU memory</td><td>15.9 / 11.6 GiB</td><td>16.1 / 12.3 GiB</td></tr>
+        <tr><td>Prompt reading</td><td>685 tok/s</td></tr><!-- claim:2026-12-29_pc_4e2592 -->
+        <tr><td>Answering (decode)</td><td>43.0 tok/s</td></tr><!-- claim:2026-12-29_pc_4e2592 -->
+        <tr><td>Peak server RAM / GPU memory</td><td>9.8 / 13.0 GiB</td></tr>
       </tbody>
     </table>
   </section>

@@ -141,6 +141,30 @@ mx = cm.merge(x, "ABBA", allow_diff=("protocol.sampler", "protocol.prompt_tokens
 check(mx["protocol"]["sampler"].startswith("by arm: old: ") and "new: greedy, reasoning_effort none sent" in mx["protocol"]["sampler"]
       and mx["protocol"]["prompt_tokens"] == "not recorded" and any(n.startswith("protocol differs by arm (declared): prompt_tokens") for n in mx["notes"])
       and not rr.validate(mx, rr.load_schema()), "a declared difference is said per arm in the protocol and the notes, and validates")
+# a replay (conversation script): the model's own answers feed the next turn, so the prompt count may differ a little inside one arm, only when a tolerance is declared
+def _replay(x, a, b, kind="conversation script, seed 42"):
+    for r, arm, _ in x:
+        r["protocol"]["prompt_set"] = kind
+        n = b if r is x[2][0] else a          # one run of arm "new" differs, every other run has a
+        r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
+    return x
+x = _replay(copy.deepcopy(items), 61314, 61226)
+for tol, kind, ok in ((0.0, "conversation script, seed 42", False), (0.1, "conversation script, seed 42", False), (1.0, "conversation script, seed 42", True),
+                      (1.0, "fixed prompt file", False)):
+    y = _replay(copy.deepcopy(items), 61314, 61226, kind)
+    try:
+        my = cm.merge(y, "ABBA", replay_tol_pct=tol)
+        good = ok and my["protocol"]["prompt_tokens"] == "not recorded" and [r["prompt_tokens"] for r in my["runs"] if r["arm"] == "new"] == [61314, 61226] \
+            and any("61226 to 61314 (0.14 %" in n and "replay tolerance of 1 %" in n for n in my["notes"]) and not rr.validate(my, rr.load_schema())
+        check(good if ok else False, f"replay tolerance {tol} % on {kind!r}: 0.14 % inside an arm {'accepted, said in the notes, each run keeps its count' if ok else 'accepted'}")
+    except ValueError as e:
+        check(not ok, f"replay tolerance {tol} % on {kind!r}: 0.14 % inside an arm refused ({str(e)[:60]})")
+y = _replay(copy.deepcopy(items), 61314, 60000)           # 2.1 % is over a 1 % tolerance
+try:
+    cm.merge(y, "ABBA", replay_tol_pct=1.0)
+    check(False, "a 2.1 % difference inside an arm is refused at 1 % tolerance")
+except ValueError:
+    check(True, "a 2.1 % difference inside an arm is refused at 1 % tolerance")
 for order, seq, ok in (("ABBA", (0, 3, 1, 2), False), ("single", (0, 1, 2, 3), False), ("not recorded", (0, 3, 1, 2), True), ("ABBA", (0, 1, 2, 3), True)):
     x = [copy.deepcopy(items[i]) for i in seq]
     try:
