@@ -134,6 +134,11 @@ with tempfile.TemporaryDirectory() as t:
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
+    # LAUNCHER-1932 (main 12-29): --device picks the card; naming the measured card keeps the margin, another card or several still skip
+    td, nd, ad = run(user=["--", "--device", "Vulkan"], cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--device", "Vulkan"])
+    check("-np" in nd and getattr(ad, "dense_margin_mib", None), "--device naming the measured card (room_gpu Vulkan): the margin still applies")
+    unchanged("--device naming another card (the iGPU)", user=["--", "--device", "Vulkan9"])
+    unchanged("--device with several cards", user=["--", "--device", "Vulkan,Vulkan9"])
     t6, n6, a6 = run(ctx=131072)
     check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
 mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
