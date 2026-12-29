@@ -5,6 +5,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     6-turn, one A and one B on a quiet PC (forecast): A 270.1 prompt / 8.57 decode, B 382.7 / 10.58 = +41.7 % / +23.5 %; quality gate item 357 passed (KLD ~0, top-1 100 %).
     Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: MOE_CACHE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
+    PLAN_OVER_MIB[0] = None          # LAUNCHER-1932 (critic-2 N1 on f7bfd95a): a start that is not over keeps no figure
     sw = os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
     if sw_m and sw_m not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -39,8 +40,9 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         try:            # LAUNCHER-1932 (critic-2 F4): say how far your plan is over, as below 128k (it said nothing)
             tr = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
             fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
-            if fo and not fo.get("fits") and fo.get("need_gib") is not None and fo.get("free_gib") is not None:
-                dense_over_note(ctx, np_in(cmd), fo["need_gib"], fo["free_gib"], fo["over_gib"], "estimated from the GGUF header", " (with your own -np / -ub: the rule is not applied)")
+            if machine.windows and fo and not fo.get("fits") and fo.get("need_gib") is not None and fo.get("free_gib") is not None:      # critic-2 N4: Windows only
+                dense_over_note(ctx, np_in(cmd), fo["need_gib"], fo["free_gib"], fo["over_gib"], "estimated from the GGUF header", " (with your own -np / -ub: the rule is not applied)",
+                                np1_hint=str(np_in(cmd)) != "1")
         except Exception:
             pass
         return cmd, ub
@@ -69,8 +71,8 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     ub_saves = dense_spill_ub_saves(rub)
     after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - ub_saves, 0.0)
     a.dense_spill_after_gib = after
-    if after > 0 and fit.get("need_gib") is not None and fit.get("free_gib") is not None:       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
-        dense_over_note(ctx, 1, fit["need_gib"] - (fit["over_gib"] - after), fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub), "")
+    if after > 0 and machine.windows and fit.get("need_gib") is not None and fit.get("free_gib") is not None:      # critic-2 N4: a forced rule elsewhere says nothing of shared memory       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
+        dense_over_note(ctx, 1, fit["need_gib"] - (fit["over_gib"] - after), fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub), "", np1_hint=False)
     say(f"moe-cache: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")

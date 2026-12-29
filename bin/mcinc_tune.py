@@ -293,22 +293,22 @@ DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner decision 2026-12-19)
 DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
 
 
-def dense_over_note(ctx, nslots, need_gib, free_gib, over_gib, how, tail):
+def dense_over_note(ctx, nslots, need_gib, free_gib, over_gib, how, tail, np1_hint=True):
     """LAUNCHER-1932 (critic-2 F4): the plain over-room line for the cases the measured line below does not cover (your own -np, under 64k, 128k and over), in the same
     form chainkit's plan check reads ("dense model at Nk, N slots: the plan needs X GiB (...) against a GPU room of Y GiB, Z GiB over"); keeps the figure for the spill watch
     and adds the loud line over DENSE_OVER_LOUD_GIB. Windows only (the callers check): elsewhere the driver does not page a plan into shared memory."""
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {nslots} slots: the plan needs {need_gib:.1f} GiB ({how}) against a GPU room of {free_gib:.1f} GiB, "
         f"{over_gib:.1f} GiB over; part of it may end up in shared GPU memory (slower){tail}", err=True)
-    dense_over_loud(over_gib)
+    dense_over_loud(over_gib, np1_hint=np1_hint and str(nslots) != "1")
 
 
-def dense_over_loud(over_gib):
+def dense_over_loud(over_gib, np1_hint=True):
     """LAUNCHER-1932: keep the over figure for the spill watch's at-start check; over DENSE_OVER_LOUD_GIB (judged on the printed figure, critic-2 F3) a WARNING of its own."""
     PLAN_OVER_MIB[0] = over_gib * 1024
     if round(over_gib, 1) > DENSE_OVER_LOUD_GIB:
         say(f"moe-cache: WARNING: this plan is {over_gib:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
             f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a bluescreen there (bugcheck 0x133, DPC watchdog), one case). "
-            f"The plan is not changed (your settings run as given); a smaller --ctx or `-- -np 1` brings it closer to the card", err=True)
+            f"The plan is not changed (your settings run as given); a smaller --ctx" + (" or `-- -np 1`" if np1_hint else "") + " brings it closer to the card", err=True)      # critic-2 N3: no -np 1 advice where it is already 1
 
 
 def dense_spill_ub(ctx):

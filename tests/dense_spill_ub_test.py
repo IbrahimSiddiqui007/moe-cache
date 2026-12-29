@@ -65,12 +65,12 @@ with tempfile.TemporaryDirectory() as t:
         a.exact = False; a.ub = "auto"; a.model = m
         mach = type("M", (), {"windows": True})()
         real_say = mc.say
-        def run(fit, cmd, ctx=65536, exact=False):
+        def run(fit, cmd, ctx=65536, exact=False, user=(), machine=None):
             mc.kv_fit_entry = lambda *x, **k: fit
             a.exact = exact
             out = []; mc.say = lambda x, **k: out.append(x)
             try:
-                new, ub = mc.dense_spill_stage(a, cmd, "512", [], ctx, "ls", mach, True)
+                new, ub = mc.dense_spill_stage(a, cmd, "512", list(user), ctx, "ls", machine or mach, True)
             finally:
                 mc.say = real_say
             return " ".join(out), new, ub
@@ -115,6 +115,23 @@ with tempfile.TemporaryDirectory() as t:
         check(run(spill, base)[0] == "", "without MOE_CACHE_DEBUG the failure stays quiet")
         mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
         check("the plan spills" in run(spill, base, ctx=131072)[0] and "+959 MiB" not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the 64k measured paragraph")
+        # LAUNCHER-1932 (critic-2 N2 / N3 / N4 on f7bfd95a): the two 128k branches
+        import re as _re
+        CK = r"dense model at \d+k, \d+ slots: the plan needs [\d.]+ GiB \(.*?\) against a GPU room of [\d.]+ GiB, ([\d.]+) GiB over"
+        far = dict(spill, over_gib=3.0, need_gib=16.5)
+        t_np, n_np, _ = run(far, base + ["-np", "2"], ctx=131072, user=["-np", "2"])
+        check("your own -np / -ub win" in t_np and _re.search(CK, t_np) and _re.search(CK, t_np).group(1) == "3.0" and "WARNING" in t_np and "-- -np 1" in t_np and mc.PLAN_OVER_MIB[0] == 3.0 * 1024,
+              f"128k, your own -np 2: the plain over line (chainkit form), the loud line with the -np 1 hint, the figure kept ({t_np[-160:]})")
+        t_n1, _, _ = run(far, base + ["-np", "1"], ctx=131072, user=["-np", "1"])
+        check("WARNING" in t_n1 and "-- -np 1" not in t_n1, "128k, your own -np 1: the loud line gives no -np 1 hint (N3)")
+        t_af, n_af, _ = run(far, base, ctx=131072)
+        m_af = _re.search(CK, t_af)
+        check("dense spill rule" in t_af and m_af and abs(float(m_af.group(1)) - (3.0 - 0.44 - mc.dense_spill_ub_saves(int(n_af[n_af.index("-ub") + 1])))) < 0.06 and "-- -np 1" not in t_af,
+              f"128k, still over after the rule: the plain line with what is left, no -np 1 hint ({t_af[-200:]})")
+        t_lx, _, _ = run(far, base + ["-np", "2"], ctx=131072, user=["-np", "2"], machine=type("M", (), {"windows": False})())
+        check("slots: the plan needs" not in t_lx and "WARNING" not in t_lx, "not Windows: no shared-memory line (N4)")
+        t_ok, _, _ = run(dict(spill, fits=True), base, ctx=131072)
+        check(mc.PLAN_OVER_MIB[0] is None, "a plan that fits keeps no over figure (N1)")
     finally:
         mc.say = real_say
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
