@@ -60,6 +60,10 @@ check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallo
 check('"moe-cache: GPU block buffer type: %s:' in fit, "one line says which type and why")
 check("other programs' GPU use is not known, so the check fails safe whatever the room" in fit and 'f.left >= f.margin ? "at least" : "under"' in fit,
       "with others not known the line names that as the reason and states the room against the margin truly, not 'would not fit' (conf_fn 12-29: 5643 MiB left)")
+check(bool(re.search(r': !oth_known \? "Without a measured figure for other programs the default buffer is kept; MOE_CACHE_GPU_OTHERS_MIB=<MiB> lets the check run\."\s*: "On a nearly full card', fit)),
+      "the others-not-known branch ends with its own sentence; only the others-known failure keeps the nearly-full sentence")
+check('gpu_tot == 0 ? "the GPU\'s default buffer type (the card\'s size is not known)"' in fit and "others not known, so counted as 0 in the room above" in fit,
+      "an unknown card size is named as such, and the room says others were counted as 0 when not known")
 i_raw, i_sh = bc.find("const size_t gpu_free_raw = gpu_free;"), bc.find("gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);")
 check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap limits")
 st = rd("mc_state.inl")
