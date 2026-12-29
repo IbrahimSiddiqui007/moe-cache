@@ -717,7 +717,7 @@ jobs:
           curl -fsSL -o "$OLD/install.sh" "$URL/install.sh"
           # 1. the old release, installed by its own installer
           MOE_CACHE_ALLOW_UNVERIFIED=1 bash "$OLD/install.sh" --prefix "$PFX" --bin-dir "$BIN"
-          v0="$("$BIN/moe-cache" --version | head -1)"; echo "old: $v0"
+          v0="$("$BIN/moe-cache" --version 2>&1)"; v0="${v0%%$'\n'*}"   # no pipe to head: the old kit prints more lines and dies on a closed pipe (pipefail); echo "old: $v0"
           case "$v0" in "moe-cache 0.3.10.6"*) ;; *) echo "FAIL: the old install says '$v0'"; exit 1;; esac
           # 2. the user's own files: agent configs written by the old connect command (provider name moe-cache), a saved UI row
           mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache"
@@ -737,10 +737,10 @@ jobs:
           NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
           ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed (NJAE_REF ignored?)"; ls "$PFX/versions"; exit 1; }
           for c in moe-cache njae; do
-            v="$("$BIN/$c" --version | head -1)"; echo "$c: $v"
+            v="$("$BIN/$c" --version 2>&1)"; v="${v%%$'\n'*}"; echo "$c: $v"
             case "$v" in "moe-cache "[0-9]*) ;; *) echo "FAIL: $c --version line 1 is '$v'"; exit 1;; esac
           done
-          "$BIN/njae" --help >/dev/null
+          "$BIN/njae" --help >/dev/null 2>&1
           # NJAE_PYTHON picks the Python for both commands (B3): a Python that does not exist must make the command fail
           if NJAE_PYTHON=/nonexistent/python "$BIN/njae" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the njae command"; exit 1; fi
           if NJAE_PYTHON=/nonexistent/python "$BIN/moe-cache" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the moe-cache command"; exit 1; fi
