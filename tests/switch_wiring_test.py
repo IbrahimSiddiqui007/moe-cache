@@ -48,7 +48,7 @@ def check_fault_every(state, io):
     p = []
     if not re.search(r'if \(plat::env_utf8\("MOE_CACHE_TRACE_IDS", trace_path\)\)', state):
         p.append("NJAE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
-    if not re.search(r'getenv\("MOE_CACHE_FAULT_EVERY"\)\)\s*\{\s*fault_every = atoi\(v\);', state):
+    if not re.search(r'njae_getenv\("MOE_CACHE_FAULT_EVERY"\)\)\s*\{\s*fault_every = atoi\(v\);', state):
         p.append("NJAE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
     if "fault_every > 0 &&" not in io or "% (uint64_t) fault_every" not in io:
         p.append("the read path no longer fires only for fault_every > 0, every Nth read")

@@ -68,7 +68,7 @@ i_raw, i_sh = bc.find("const size_t gpu_free_raw = gpu_free;"), bc.find("gpu_fre
 check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap limits")
 st = rd("mc_state.inl")
 check('gpu_dl_forced = gpu_device_local && mcenv::is_set(njae_getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "NJAE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
-check('getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "NJAE_GPU_OTHERS_MIB is read")
+check('njae_getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "NJAE_GPU_OTHERS_MIB is read")
 # main 12-29 (3): a failed allocation from the VRAM-only type sends the next blocks to the default type, says so, and the allocator is replaced from block_buft() after that
 ga = bc[bc.find("static bool galloc_alloc_graph("):]
 ga = ga[:ga.find("\n}\n")]
