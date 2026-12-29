@@ -60,6 +60,14 @@ check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap
 st = rd("mc_state.inl")
 check('gpu_dl_forced = gpu_device_local && mcenv::is_set(getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "MOE_CACHE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
 check('getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "MOE_CACHE_GPU_OTHERS_MIB is read")
+# main 12-29 (3): a failed allocation from the VRAM-only type sends the next blocks to the default type, says so, and the allocator is replaced from block_buft() after that
+ga = bc[bc.find("static bool galloc_alloc_graph("):]
+ga = ga[:ga.find("\n}\n")]
+i_fit, i_rep = ga.find("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)"), ga.find("mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu)")
+check(0 <= i_fit < i_rep, "galloc_alloc_graph: the failed-allocation fallback comes before the allocator is replaced from block_buft()")
+check('"moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed' in ga, "the fallback says so")
+check("if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(" in rd("mc_exec.inl"),
+      "the start line says when other programs' GPU use is not known")
 # (d) the off switch is read through the plugin's one switch parser
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")
 # (e) the start line says which buffer type the blocks got

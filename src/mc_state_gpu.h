@@ -26,6 +26,7 @@ struct state_gpu_t {
     bool   gpu_giveback = true;                         // MOE_CACHE_GPU_GIVEBACK=0 turns the PLUGIN-1383 b give-back of the block buffer off
     bool   gpu_device_local = true;                     // PLUGIN-1869: MOE_CACHE_GPU_DEVICE_LOCAL=0: the block buffer comes from the GPU's default buffer type
     bool   gpu_dl_forced = false;                       // PLUGIN-1869 fit check: MOE_CACHE_GPU_DEVICE_LOCAL=1 (set on): VRAM-only with no fit check
+    bool   gpu_others_set = false;                      // MOE_CACHE_GPU_OTHERS_MIB was set (by the launcher or you)
     size_t gpu_others_mib = 0;                          // MOE_CACHE_GPU_OTHERS_MIB: other programs' use of the block's card (the launcher's Windows counters), 0 = not known
     std::atomic<int> gpu_dl_fit{-1};                    // the fit check at the first block (mc_headroom.h mcdl): -1 not decided yet, 1 VRAM-only, 0 the default buffer
     bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off

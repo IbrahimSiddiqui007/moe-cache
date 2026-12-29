@@ -274,6 +274,14 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
+        // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the next blocks to the default buffer type, with one line (mc_headroom.h fit_after_failed_alloc)
+        const bool was_dl = block_buft_for_dev(c->gpu ? ggml_backend_get_device(c->gpu) : nullptr) != nullptr;
+        const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
+        if (fit_new != fit_now) {
+            S().gpu_dl_fit = fit_new;
+            fprintf(stderr, "moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed (out of GPU memory): this block runs on the CPU and "
+                    "the next ones use the GPU's default buffer type (host-visible on a ReBAR card); MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps VRAM-only\n");
+        }
         c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;

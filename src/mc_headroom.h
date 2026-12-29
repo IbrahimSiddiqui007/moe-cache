@@ -48,4 +48,10 @@ inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, s
     return { total > 0 && left >= m, left, m };
 }
 
+// PLUGIN-1869 (main 12-29, rule 8): a block allocation from the VRAM-only type failed (out of GPU memory). That block runs on the CPU (PLUGIN-1454), and the
+// process goes to the default type for the next ones (returns the new fit state); with MOE_CACHE_GPU_DEVICE_LOCAL=1 (forced) it stays VRAM-only, as asked.
+inline int fit_after_failed_alloc(int fit, bool forced, bool was_device_local) {
+    return was_device_local && !forced ? 0 : fit;
+}
+
 }  // namespace mcdl

@@ -38,6 +38,12 @@ int main() {
     CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 0, 2000 * MiB).left == 0);
     // unknown card size: never VRAM only
     CHECK(!mcdl::device_local_fit(8192 * MiB, 0, 0, 0).ok);
+    // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the process to the default type, from either state; forced stays; a failure from the default type changes nothing
+    CHECK(mcdl::fit_after_failed_alloc(-1, false, true) == 0);
+    CHECK(mcdl::fit_after_failed_alloc(1, false, true) == 0);
+    CHECK(mcdl::fit_after_failed_alloc(1, true, true) == 1);
+    CHECK(mcdl::fit_after_failed_alloc(0, false, false) == 0);
+    CHECK(mcdl::fit_after_failed_alloc(-1, false, false) == -1);
     printf("headroom_test: %s (%d failure(s))\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }
