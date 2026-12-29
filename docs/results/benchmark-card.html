@@ -1,8 +1,8 @@
-<title>moe-cache benchmark card</title>
+<title>njae benchmark card</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
-/* Layout: one column spec sheet; machine, method, then commands. Stock is grey, moe-cache is the one accent. */
+/* Layout: one column spec sheet; machine, method, then commands. Stock is grey, njae is the one accent. */
 :root {
   --bg: #f6f7f9;
   --panel: #ffffff;
@@ -79,7 +79,7 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
   <header>
     <div class="eyebrow">Benchmark card · v0.3.10.x · on our test PC</div>
     <h1>Big MoE models on a 32 GB PC</h1>
-    <p class="lede">moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.</p>
+    <p class="lede">njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.</p>
     <div class="machine">
       <span>Ryzen 9 7950X (16 cores)</span><span>RX 9070 XT 16 GB</span><span>32 GB DDR5 at 6000 MT/s</span><span>Windows 11</span><span>bundled llama.cpp b12969 (ggml 1.1)</span>
     </div>
@@ -131,7 +131,7 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
   <section>
     <h2>What the Inkling figures mean</h2>
     <ul>
-      <li><b>Where it comes from.</b> In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and <code>-ub</code> 512 (256 in the tight 128k step); v0.3.9.2 planned <code>-ub</code> 128 without op offload, and its start-up auto-tune picked and ran <code>-ub</code> 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: <a href="../reference/configuration.md">CONFIGURATION</a> (<code>MOE_CACHE_LOOP_UB</code>).</li>
+      <li><b>Where it comes from.</b> In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and <code>-ub</code> 512 (256 in the tight 128k step); v0.3.9.2 planned <code>-ub</code> 128 without op offload, and its start-up auto-tune picked and ran <code>-ub</code> 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: <a href="../reference/configuration.md">CONFIGURATION</a> (<code>NJAE_LOOP_UB</code>).</li>
       <li><b>128k.</b> The 128k figures are in the <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md">release notes v0.3.10</a>; they are not on this card (not paired, and the v0.3.9.2 runs are not booked as a claim).</li>
       <li><b>Quality.</b> Not exact: the GPU computes the prompt of the CPU-held layers. Mean KL divergence 0.0042 against 0.0040 for halving <code>-ub</code> alone, on 2,048-token windows; quality at 128k is not measured.</li>
       <li><b>Scope.</b> One PC, one model and quant, two runs per arm: a forecast, not a promise. Inkling 2 Small is not measured. Full table: <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md">release notes v0.3.10</a>.</li>
@@ -166,7 +166,7 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
   <section>
     <h2>Commands</h2>
     <div class="cmd">
-      <h3>moe-cache (launcher defaults; it prints the llama-server command it runs)</h3>
+      <h3>njae (launcher defaults; it prints the llama-server command it runs)</h3>
       <pre>python bin\moe_cache.py server C:\models\model.gguf --dry-run</pre>
     </div>
     <div class="cmd">
