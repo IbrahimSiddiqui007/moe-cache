@@ -64,11 +64,41 @@ if os.name == "posix":
     c = run(["sh", "bin/moe-cache-server", "--help"], {"MOE_CACHE_PYTHON": sys.executable})
     d = run(["sh", "bin/njae-server", "--help"], {"NJAE_PYTHON": sys.executable})
     check(c.returncode == 0 and c.stdout and c.stdout == d.stdout, "the old moe-cache-server (MOE_CACHE_PYTHON) and the new njae-server (NJAE_PYTHON) print the same help")
+# ---- (b) the compat lines the installers write and run (critic-3 B1-B3: a tool re-run once made them no-ops and nothing ran them)
+def src(name):
+    return open(os.path.join(HERE, name), encoding="utf-8").read()
+
+
+if os.name == "posix":
+    import tempfile
+    for sh in ("install.sh", "build.sh"):
+        line = [l for l in src(sh).splitlines() if l.startswith("for _v in $(env | sed")]
+        check(len(line) == 1, "%s: one NJAE_ -> MOE_CACHE_ mirror line" % sh)
+        if line:
+            for env, want, what in (({"NJAE_REF": "v9"}, "v9", "only NJAE_REF set"), ({"NJAE_REF": "v9", "MOE_CACHE_REF": "old"}, "v9", "both set: NJAE wins"), ({"MOE_CACHE_REF": "old"}, "old", "only the old name set")):
+                r = subprocess.run(["bash", "-c", line[0].split("   #")[0] + '; printf %s "${MOE_CACHE_REF:-}"'], capture_output=True, text=True, env=dict(os.environ, **env))
+                check(r.stdout == want, "%s mirror: %s -> MOE_CACHE_REF=%s (got %r)" % (sh, what, want, r.stdout))
+    ins = src("install.sh")
+    pf = [l for l in ins.splitlines() if l.lstrip().startswith("printf '#!/bin/sh\\n%s\\nif [ -f %s ]")]
+    check(len(pf) == 1, "install.sh: one line writes the Linux release shim")
+    if pf:
+        with tempfile.TemporaryDirectory() as td:
+            shim = os.path.join(td, "shim")
+            r = subprocess.run(["bash", "-c", 'REL_MARK="# m"; QENTRY="\'/nonexistent/entry.py\'"; QPY="\'/py/moe_cache.py\'"; NEWSHIM="%s"; %s' % (shim, pf[0].strip())], capture_output=True, text=True)
+            check(r.returncode == 0 and os.path.exists(shim), "the Linux release shim is written")
+            for env, ok, what in (({"NJAE_PYTHON": "/bin/echo"}, True, "NJAE_PYTHON picks the Python"), ({"MOE_CACHE_PYTHON": "/bin/echo"}, True, "the old MOE_CACHE_PYTHON still does"),
+                                  ({"NJAE_PYTHON": "/bin/echo", "MOE_CACHE_PYTHON": "/bin/false"}, True, "both set: NJAE_PYTHON wins")):
+                r = subprocess.run(["sh", shim], capture_output=True, text=True, env=dict(os.environ, **env))
+                check((r.returncode == 0 and "moe_cache.py" in r.stdout) == ok, "Linux release shim: %s" % what)
+ps = src("install.ps1")
+i_set, i_py = ps.find("'if defined NJAE_PYTHON set \"MOE_CACHE_PYTHON=%NJAE_PYTHON%\"',"), ps.find("'set \"PY=%MOE_CACHE_PYTHON%\"',")
+check(0 < i_set < i_py, "install.ps1: the written .cmd maps NJAE_PYTHON to MOE_CACHE_PYTHON before it reads MOE_CACHE_PYTHON")
+check("or the old MOE_CACHE_PYTHON" in ps, "install.ps1: the .cmd comment names the old name correctly")
 import moe_cache_update  # noqa: E402
 res = [moe_cache_update.verify_new({"kind": "linux", "prefix": "/nonexistent"}, "v0.4.0", "cmd", run=(lambda f: lambda *x, **k: type("R", (), {"returncode": 0, "stdout": f + "\n", "stderr": ""})())(f)) for f in ("moe-cache 0.4.0", "njae 0.4.0", "other 0.4.0")]
 check("--version" not in res[0] and "--version" not in res[1] and "--version" in res[2], "update: verify_new accepts 'moe-cache X' and 'njae X' as line 1 and refuses another name")
 # ---- the tool refuses where it must
 r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
-check(r.returncode != 0 or "changed: 0 files" in r.stdout, "apply on the finished tree changes nothing (or refuses on a protected branch / dirty tree)")
+check(("changed: 0 files" in r.stdout) if r.returncode == 0 else bool(r.stderr.strip() or r.stdout.strip()), "apply on the finished tree changes nothing (or refuses with a message on a protected branch / dirty tree)")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

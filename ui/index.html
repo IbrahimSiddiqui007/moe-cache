@@ -1095,7 +1095,7 @@ function compareTable(rows, model) {
     <table style="margin-top:6px; font-size:12px"><tr><th>Model</th><th>RAM GB · ctx · start</th><th>Mode</th><th class="num">Decode tok/s<br>stock → moe-cache</th><th class="num">×</th>
     <th class="num">Prefill tok/s<br>stock → moe-cache</th><th class="num">×</th><th class="num">Hit rate</th></tr>` +
     rows.map(r => `<tr${name(r.model) == name(model || "") ? "" : ' class="small"'}><td style="word-break:break-word">${esc(name(r.model))}</td>
-      <td>${esc(r.ram_gb)} · ${esc(r.ctx >= 1024 ? r.ctx / 1024 + "k" : r.ctx)} · ${esc(r.start)}</td><td>${esc(r.mode.replace("njae ", ""))}</td><td class="num">${esc(r.stock_decode)} → ${esc(r.moe_decode)}</td><td class="num">${x(r.decode_x)}</td>
+      <td>${esc(r.ram_gb)} · ${esc(r.ctx >= 1024 ? r.ctx / 1024 + "k" : r.ctx)} · ${esc(r.start)}</td><td>${esc(r.mode.replace(/^(?:moe-cache|njae) /, ""))}</td><td class="num">${esc(r.stock_decode)} → ${esc(r.moe_decode)}</td><td class="num">${x(r.decode_x)}</td>
       <td class="num">${esc(r.stock_prefill || "–")} → ${esc(r.moe_prefill || "–")}</td><td class="num">${x(r.prefill_x)}</td>
       <td class="num">${r.hit_rate ? (r.hit_rate * 100).toFixed(1) + " %" : "–"}</td></tr>`).join("") + "</table>" +
     (rows.some(r => r.ram_gb != "auto") ? `<div class="hint">A RAM budget limits moe-cache only: stock llama-server still uses all free RAM through the file cache,

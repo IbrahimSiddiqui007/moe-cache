@@ -1,4 +1,4 @@
-# njae v0.3.10.6
+# moe-cache v0.3.10.6
 
 v0.3.10.5 was tagged but never published: its release check stopped on an out-of-date speed claim. v0.3.10.6 is the same code, with that claim updated.
 
@@ -22,11 +22,11 @@ Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k con
 - The plan's `gpu_compute_mib` row (`--dry-run`) says over how many loads (up to the last 8) the figure was taken, when it was measured, and when it comes from the other engine's loads because this one has none yet.
 - **The plan settles once the engine it picks has its own loads recorded.** Until then it can move: the first start on a machine plans without a record, and an engine with no loads of its own plans with the other engine's figure. After that it moves only if a later load needs a larger buffer than that engine's last 8, or when an unusually large one ages out. On our laptop, with each load stored under the engine that ran it and made-up figures per placement, the plan stopped moving by the third start on Qwen3.6-35B-A3B and on another mixture-of-experts model, from either engine's first load.
 - Figures stored by older versions are kept and grow from there.
-- `--vram` (which does not use the store), `NJAE_LOAD_RECORD=0` and `--exact` are unchanged.
+- `--vram` (which does not use the store), `MOE_CACHE_LOAD_RECORD=0` and `--exact` are unchanged.
 - In v0.3.10.4's notes, the engine-choice line about "an unknown or older llama.cpp build, or another model" also applies once stored loads change the placement; with this release the stored loads stop changing it after the first loads.
 - Dense models are not affected: their loads are not stored.
 - Not measured for speed. This is one model on one PC; on other machines it is a forecast.
 
 ## Upgrade
 
-`njae update --apply` (or the installer as before).
+`moe_cache.py update --apply` (or the installer as before).

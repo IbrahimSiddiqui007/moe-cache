@@ -122,6 +122,28 @@ int main(int argc, char ** argv) {
     std::string ev;
     CHECK(plat::env_utf8("MOE_CACHE_PT_PATH", ev) && ev == jose);
     CHECK(!plat::env_utf8("MOE_CACHE_PT_UNSET_VARIABLE", ev));
+    // RELEASE-1853: NJAE_X and MOE_CACHE_X are one setting (NJAE wins); the 13 patch-read names read only the old name
+    {
+        auto put = [](const char * k, const char * v) {
+#ifdef _WIN32
+            _putenv_s(k, v);
+#else
+            setenv(k, v, 1);
+#endif
+        };
+        put("NJAE_PT_BOTH", "new"); put("MOE_CACHE_PT_BOTH", "old");
+        CHECK(strcmp(njae_getenv("MOE_CACHE_PT_BOTH"), "new") == 0);
+        std::string b; CHECK(plat::env_utf8("MOE_CACHE_PT_BOTH", b) && b == "new");
+        put("MOE_CACHE_PT_OLDONLY", "old");
+        CHECK(strcmp(njae_getenv("MOE_CACHE_PT_OLDONLY"), "old") == 0);
+        put("NJAE_PT_NEWONLY", "new");
+        CHECK(strcmp(njae_getenv("MOE_CACHE_PT_NEWONLY"), "new") == 0);
+        put("NJAE_HYBRID", "new"); put("MOE_CACHE_HYBRID", "old");        // a patch-read name: the old one only (one warning on stderr)
+        CHECK(strcmp(njae_getenv("MOE_CACHE_HYBRID"), "old") == 0);
+        put("NJAE_WARMUP", "new");
+        CHECK(njae_getenv("MOE_CACHE_WARMUP") == nullptr || strcmp(njae_getenv("MOE_CACHE_WARMUP"), "new") != 0);
+        CHECK(njae_getenv("MOE_CACHE_PT_NOTSET") == nullptr);
+    }
     plat::make_dir(ev.c_str());
     const std::string jf = ev + "/p", jt = ev + "/p.tmp";
     { FILE * f = plat::fopen_utf8(jt.c_str(), "wb"); CHECK(f != nullptr); if (f) { fputs("utf8", f); fclose(f); } }

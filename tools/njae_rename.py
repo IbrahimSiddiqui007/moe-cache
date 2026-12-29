@@ -22,8 +22,8 @@ import sys
 import tokenize
 
 PROTECTED = ("main", "master", "experimental", "HEAD")
-EXCLUDE_DIRS = (".git/", "third_party/", "patches/", "archive/", "benchmarks/", "dist/", "build/", "work/", "node_modules/", "rust/", "tests/agent_sessions/", "packaging/winget_manifests_old/", ".github/")
-EXCLUDE_FILES = ("docs/reference/models.md", "CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
+EXCLUDE_DIRS = (".git/", "third_party/", "patches/", "archive/", "benchmarks/", "dist/", "build/", "work/", "node_modules/", "rust/", "tests/agent_sessions/", "packaging/winget_manifests_old/", ".github/", "docs/releases/")
+EXCLUDE_FILES = ("bin/moe_cache_ingest_calib.py", "docs/reference/models.md", "CHANGELOG.md", "LICENSE", "tools/njae_rename.py", "tests/njae_rename_test.py", "bin/njae_env.py", "src/njae_getenv.h", "tests/kl_batch_text.txt",
                  "tools/make_starter_profile.py")
 DOC_EXT = (".md",)
 PY_EXT = (".py",)
@@ -37,7 +37,7 @@ CMD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache-(server|check|learn|project|di
 PYCMD_RE = re.compile(r"(?<![\w/\\.~@-])moe_cache\.py (?=(?:launch|server|pick|models|doctor|check|update|bench-report|bench-record|learn|project|connect|on-demand|diffusion|ingest|pack|key|room|ui|--version|--help)\b)")
 PREFIX_RE = re.compile(r"(?<![\w/\\.~@-])moe-cache:")
 # whole strings that are data written to a user's disk or read from old files: never rewritten
-KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|^moe-cache v?\d[\d.]*$|installed: moe-cache|picked moe-cache|moe-cache patches|model_provider = \"moe-cache|name = \"moe-cache|\"provider\": \{\"moe-cache|model_providers\.moe-cache|\\nexport MOE_CACHE_|\| moe-cache \||moe-cache (?:decode tok/s|hit rate %)|env MOE_CACHE_STATS_SIGNAL=1|ENVV\+=\(MOE_CACHE_SIZE_GIB|moe-cache patch 0093|read from MOE_CACHE_API_KEY|run \d/4: moe-cache|^moe-cache --fast$|MOE_CACHE_TEST_[A-Z_]+=\d|^njae: WARNING: your MOE_CACHE_$|Set\(\['moe-cache'\]\)|^moe-cache on-demand\.lnk$")
+KEEP_STR = re.compile(r"# (?:>>>|<<<) moe-cache|#moe-cache-off#|command written by|INKLING-THINK|agent session \d|\.aider\.moe-cache|\.moe-cache-complete|^moe-cache (?:\{|%s|%\()|^moe-cache v?\d[\d.]*$|installed: moe-cache|picked moe-cache|moe-cache patches|model_provider = \"moe-cache|name = \"moe-cache|\"provider\": \{\"moe-cache|model_providers\.moe-cache|\\nexport MOE_CACHE_|export MOE_CACHE_\$_v=|or the old MOE_CACHE_PYTHON|set \"MOE_CACHE_PYTHON=%NJAE_PYTHON%\"|\$\{NJAE_PYTHON:-\$\{MOE_CACHE_PYTHON|\| moe-cache \||moe-cache (?:decode tok/s|hit rate %)|env MOE_CACHE_STATS_SIGNAL=1|ENVV\+=\(MOE_CACHE_SIZE_GIB|moe-cache patch 0093|read from MOE_CACHE_API_KEY|run \d/4: moe-cache|^moe-cache --fast$|MOE_CACHE_TEST_[A-Z_]+=\d|^njae: WARNING: your MOE_CACHE_$|Set\(\['moe-cache'\]\)|^moe-cache on-demand\.lnk$")
 
 
 def git(root, *args, check=True):
@@ -259,8 +259,8 @@ def transform(path, text, corpus=None):
     if path in GOLDEN_FILES:
         return golden_transform(text, ROOT_FOR_GOLDEN[0])
     if path.endswith(DOC_EXT):
-        # the one line that says what njae was called before keeps the old name (RELEASE-1853)
-        return "\n".join(l if "njae was called moe-cache" in l else rewrite_text(l) for l in text.split("\n"))
+        # the one line that says what njae was called before keeps the old name (RELEASE-1853); a line ending in <!-- njae-keep --> is never rewritten (a row naming an old-name-only setting)
+        return "\n".join(l if ("njae was called moe-cache" in l or "<!-- njae-keep -->" in l) else rewrite_text(l) for l in text.split("\n"))
     if path.endswith(PY_EXT):
         return py_transform(text, corpus)
     if path.endswith(LIT_EXT):

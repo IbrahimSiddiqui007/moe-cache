@@ -10,7 +10,7 @@ install, the same on Linux and Windows.
 |---|---|
 | Linux | `bin/moe-cache-server --ui` |
 | Windows | double-click `bin\moe-cache-ui.bat` |
-| Windows, Start menu | run `bin\moe-cache-ui.bat --shortcut` once; then start "njae" from the Start menu |
+| Windows, Start menu | run `bin\moe-cache-ui.bat --shortcut` once; then start "moe-cache" from the Start menu (the link keeps its old name, so an existing one is updated, not duplicated) <!-- njae-keep --> |
 | Either, by hand | `python bin/moe_cache.py ui` (Windows: `python bin\moe_cache.py ui`) |
 
 Your browser opens the page. The terminal shows its address, which looks like `http://127.0.0.1:8070/?t=…`. The part after `?t=` is a password for

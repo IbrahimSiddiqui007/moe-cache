@@ -20,7 +20,7 @@
 #     --yes-unverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
-for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export NJAE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
+for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export MOE_CACHE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 # The llama.cpp commit moe-cache was built and tested against. Default: b13565 (223a76a1f, ggml 1.3.0, our API 4 tag; PATCH-1336).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build
@@ -161,7 +161,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   # single-quoted path: bash's %q writes $'..' for non-ASCII names, which /bin/sh (dash) cannot read (AUD-055)
   QENTRY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache_entry.py" | sed "s/'/'\\\\''/g")'"
   QPY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache.py" | sed "s/'/'\\\\''/g")'"
-  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${MOE_CACHE_PYTHON:-python3}" %s "$@"; fi\nexec "${MOE_CACHE_PYTHON:-python3}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
+  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"; fi\nexec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
   chmod +x "$NEWSHIM"
   ln -sfn "versions/$REL_NAME" "$NEWLINK"
   # LAUNCHER-1222 item 5: an install under its own --prefix keeps its own launcher cache (<prefix>/cache/moe-cache; bin/moe_cache.py reads own_cache=1 from this record).
@@ -193,7 +193,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   echo "  command: $REL_SHIM"
   if [ "$OWNC" = 1 ]; then echo "  cache:   $REL_PREFIX/cache/moe-cache   (this install keeps its own settings, key and chats)"; else echo "  cache:   ${XDG_CACHE_HOME:-~/.cache}/moe-cache   (settings, key and chats)"; fi
   if [ "$OWNC" = 1 ] && [ -z "${OLD:-}" ] && { [ -f "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/api.key" ] || [ -f "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/ui.json" ]; }; then echo "  note:    settings, key and chats you made with another kit are in ${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache; this install starts with its own empty cache. Copy what you want from there."; fi
-  echo "  undo:    sh install.sh --uninstall   (removes exactly the two things above; your models stay)"
+  echo "  undo:    sh install.sh --uninstall   (removes exactly what is listed above, including the njae command; your models stay)"
   if ! ldconfig -p 2>/dev/null | grep -q libvulkan.so.1; then
     echo "note: the bundled llama.cpp uses Vulkan and no libvulkan.so.1 was found."
     if [ $APT = 1 ] && command -v apt-get >/dev/null && [ -t 0 ]; then
