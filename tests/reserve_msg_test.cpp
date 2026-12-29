@@ -21,7 +21,7 @@ int main() {
     CHECK(m.find("8.00 GiB") != std::string::npos);
     CHECK(m.find("ulimit -v") != std::string::npos);
     CHECK(m.find("vm.overcommit_memory") != std::string::npos);
-    CHECK(m.find("MOE_CACHE_DISABLE=1") != std::string::npos);
+    CHECK(m.find("NJAE_DISABLE=1") != std::string::npos);
     if (fails) return 1;
     printf("reserve_msg_test: ok\n");
     return 0;
