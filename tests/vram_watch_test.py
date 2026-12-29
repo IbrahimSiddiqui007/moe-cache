@@ -386,10 +386,12 @@ det = vw.SpillDetector(pw, room_mib=14221)
 ev = feed_all(det, [(14566, 2718.0)] * 4)
 check(len(ev) == 1 and ev[0]["kind"] == "at_start", f"the same plan with the 09:22 shared figure warns at start ({[(e['kind'], e['moved']) for e in ev]})")
 line = vw.warning_line({"kind": "spill", "ded": 14811.0, "sha": 335.0, "moved": 334.0, "ded_peak": 15003.0, "pinned": pw.total(), "weak": False}, others_mib=898)
-check("shared GPU memory rose about 334 MiB since its first readings" in line and "Windows moved" not in line and "pinned compute + output host buffers 154 MiB" in line,
+check("shared GPU memory beyond its compute and output host buffers rose about 334 MiB since its first readings" in line and "Windows moved" not in line and "pinned compute + output host buffers 154 MiB" in line,
       f"main 12-29: the growth line says the measured rise, not a cause, and names what the pinned figure counts ({line[:200]})")
 det = vw.SpillDetector(pw, room_mib=14221)      # screen run 1's trace (hand watch, every 10 s; the launcher reads every 2 s): 1.7 MiB after ready, 127 at the first request, 335 at 17:26
 ev = feed_all(det, [(13200, 1.7)] * 5 + [(15003, 127.4)] * 5 + [(14811, 335.0)] * 3)
+line = vw.warning_line(ev[0], others_mib=898) if ev else ""
+check("beyond its compute and output host buffers rose about 181 MiB" in line and "shared 335 MiB" in line, f"critic-2 F1 on 6c2b49a0: the line's own figures agree (181 beyond the buffers, shared 335) ({line[:220]})")
 check(len(ev) == 1 and ev[0]["kind"] == "spill" and 175 < ev[0]["moved"] < 185, f"LAUNCHER-1937: the baseline is floored at 0, so run 1 reads about 181 MiB, not 334 (dedicated 192 MiB under its peak: a likely real move) ({[(e['kind'], round(e['moved'])) for e in ev]})")
 chk = vw.SpillDetector(pw, room_mib=14221)
 feed_all(chk, [(14566, 308.0)] * 3)

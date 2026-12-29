@@ -255,7 +255,7 @@ def warning_line(ev, others_mib=None, ncmoe=None):
     head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
             + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
-            "moe-cache: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
+            "moe-cache: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
             if not ev.get("weak") else
             "moe-cache: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
             # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
