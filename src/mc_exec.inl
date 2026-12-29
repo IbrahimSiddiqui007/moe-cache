@@ -1101,8 +1101,18 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start (LAUNCHER-1806: block on only)
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; NJAE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(NJAE_GPU_GIVEBACK=0)";
         // PLUGIN-1869: which buffer type the block graphs get (mc_backend.inl)
-        o += block_buft_for_dev(s.gpu_dev) ? " gpu_block_buffer=device_local(VRAM only, not host-visible: Windows cannot move it to shared memory; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off)"
+        o += block_buft_for_dev(s.gpu_dev, true) ? (s.gpu_dl_forced ? " gpu_block_buffer=device_local(MOE_CACHE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)"
+                                              : " gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)")
                                            : (!s.gpu_device_local ? " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)" : " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)");
+        // main 12-29 (1): without the launcher nobody passes other programs' GPU use, and the Vulkan budget on Windows AMD does not leave it out (LAUNCHER-1133: 15419 MiB
+        // "free" while the desktop held ~3.8 GiB), so the fit check's free figure can be too high there: said at start
+        if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_others_set) {
+#ifdef _WIN32
+            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher does not set it yet)";
+#else
+            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
+#endif
+        }
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; NJAE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(NJAE_GPU_CHECK=0)";
     }
     if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word

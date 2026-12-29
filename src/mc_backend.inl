@@ -4,8 +4,23 @@
 namespace {
 
 // PLUGIN-1869: the buffer type of the plugin's own GPU block graphs: VRAM only where the backend offers it (patch 0131), else the default
-static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev) {
+// Fit check (mc_headroom.h mcdl): other programs' GPU use is known (MOE_CACHE_GPU_OTHERS_MIB set) or not needed (not Windows)
+static bool dl_others_known() {
+#ifdef _WIN32
+    return mcdl::others_known(S().gpu_others_set, true);
+#else
+    return mcdl::others_known(S().gpu_others_set, false);
+#endif
+}
+// offered_only: the VRAM-only type the backend offers, whatever the fit check says (the start line, the check itself)
+static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev, bool offered_only = false) {
     if (!S().gpu_device_local || !dev) {
+        return nullptr;
+    }
+    // the fit check said no, or it has not run yet and cannot pass (Windows with others not known: critic-2 F5, so an allocator made before the first block,
+    // e.g. the opt-in hybrid bank's, never gets the VRAM-only type there)
+    const int fit = S().gpu_dl_fit.load();
+    if (!offered_only && !S().gpu_dl_forced && (fit == 0 || (fit < 0 && !dl_others_known()))) {
         return nullptr;
     }
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -256,6 +271,19 @@ static void say_block_placement(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_buft_name(ggml_backend_buffer_get_type(buf)));
 }
 
+// PLUGIN-1869 (main 12-29, rule 8): a block allocation from the VRAM-only buffer type failed (out of GPU memory). That block runs on the CPU (PLUGIN-1454) and the
+// next ones use the default buffer type, with one line (mc_headroom.h fit_after_failed_alloc); with MOE_CACHE_GPU_DEVICE_LOCAL=1 it stays VRAM-only. Called before the
+// allocator is replaced from block_buft(), so the replacement already has the default type.
+static void dl_alloc_failed(moe_cache_backend_ctx * c) {
+    const bool was_dl = block_buft_for_dev(c->gpu ? ggml_backend_get_device(c->gpu) : nullptr) != nullptr;
+    const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
+    if (fit_new != fit_now) {
+        S().gpu_dl_fit = fit_new;
+        fprintf(stderr, "njae: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): "
+                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
+    }
+}
+
 // PLUGIN-1404: ggml_gallocr_alloc_graph frees the old buffer before it allocates the bigger one; a throw from the allocation (Vulkan) leaves a dangling pointer
 // inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
 // else keeps its allocator and its buffer).
@@ -271,6 +299,7 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
+        dl_alloc_failed(c);                 // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the next blocks to the default buffer type
         c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;
@@ -1059,6 +1088,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         held = 0;
         ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
     }
+    const size_t gpu_free_raw = gpu_free;      // PLUGIN-1869 fit check: the driver's own figure, before the shared-memory and cap limits below
     if (shp.shared) {
         gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);
     }
@@ -1120,24 +1150,45 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     };
     struct split_stat_t { double ema = 0; int n = 0; };
     static split_stat_t split_stat[33];     // idea P12: per number of parts, nanoseconds per used expert
+    auto need_for = [&](size_t n_w) {          // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
+        size_t need = 0;
+        std::unordered_set<const ggml_tensor *> seen;
+        for (ggml_tensor * n : seg) {
+            need += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
+            for (int k = 0; k < GGML_MAX_SRC; k++) {
+                const ggml_tensor * src = n->src[k];
+                if (!src || inside.count(src) || !seen.insert(src).second) {
+                    continue;
+                }
+                const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0 && n_w > 0;
+                need += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
+            }
+        }
+        return need;
+    };
+    // PLUGIN-1869 fit check (rule 6): at the first block on the first card, with its size known, the VRAM-only buffer (patch 0131) is kept only when the card keeps
+    // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
+    // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
+    if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
+        const size_t need = need_for(pack_ids ? pack_used.size() : 0);
+        const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
+        const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
+        s.gpu_dl_fit = f.ok ? 1 : 0;
+        fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
+                "always uses the default buffer, =1 always VRAM-only\n",
+                f.ok ? "VRAM only (device_local)" : "the GPU's default buffer type (VRAM-only would not fit)", f.left / 1048576.0, need / 1048576.0,
+                gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
+                !oth_known ? ", others not known (NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in): the check fails safe" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
+                f.ok ? "at least" : (oth_known ? "under" : "whatever it says against"), f.margin / 1048576.0,
+                f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)." : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
+        if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
+            ggml_gallocr_free(c->galloc);
+            c->galloc = ggml_gallocr_new(block_buft(c->gpu));
+        }
+    }
     size_t n_chunk = 1;
     if (chunks_env != 0 && full_ids && out->ne[1] == full_ids->ne[0] && out->ne[2] == full_ids->ne[1] && out->ne[3] == 1) {
-        auto need_for = [&](size_t n_w) {      // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
-            size_t need = 0;
-            std::unordered_set<const ggml_tensor *> seen;
-            for (ggml_tensor * n : seg) {
-                need += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
-                for (int k = 0; k < GGML_MAX_SRC; k++) {
-                    const ggml_tensor * src = n->src[k];
-                    if (!src || inside.count(src) || !seen.insert(src).second) {
-                        continue;
-                    }
-                    const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0 && n_w > 0;
-                    need += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
-                }
-            }
-            return need;
-        };
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {

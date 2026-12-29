@@ -57,6 +57,7 @@ GOLDEN = ["static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph
           "            ggml_backend_synchronize(c->gpu);",
           "        } catch (...) {",
           "        }",
+          "        dl_alloc_failed(c);",      # PLUGIN-1869: a failed VRAM-only allocation sends the next blocks to the default type (before the replacement)
           "        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);",
           "    }",
           "    return ok;",
