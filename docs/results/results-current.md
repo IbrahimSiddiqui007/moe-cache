@@ -1,8 +1,8 @@
 # Current results (v0.4.0)
 
-> **The only speed figures claimed for v0.4.0** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.0 kit b86ac94c, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
+> **The only speed figures claimed for v0.4.0** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.0 kit b86ac94c, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.0 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 
-The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it). The README image is `python3 tools/card_image.py --width 1100`.
+The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it).
 
 <!-- card:begin -->
 
@@ -85,7 +85,7 @@ python3 bin/moe_cache.py bench-report MODEL.gguf
 
 <!-- card:end -->
 
-## Older results (earlier builds, not v0.3.10 numbers)
+## Older results (earlier builds, not v0.4.0 numbers)
 
 | Page | What is in it |
 |---|---|
