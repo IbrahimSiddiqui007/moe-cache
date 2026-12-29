@@ -1,0 +1,106 @@
+# Throwaway debug workflow for an intermittent heap corruption (0xC0000374) of the kit's llama-perplexity with the plugin. Lives only on ci/heap-debug-*
+# branches; never merged. It reuses the kit built by kit_patched run KIT_RUN (the failing one) and loops the gate's plugin-base perplexity command.
+name: heap-debug
+on:
+  push:
+    branches: ['ci/heap-debug-**']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  KIT_RUN: '52489791191'
+  LOOPS_PLAIN: '14'
+  LOOPS_PH: '6'
+
+jobs:
+  loop:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [plain, pageheap]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: win-kit-patched
+          path: kitzip
+          run-id: ${{ env.KIT_RUN }}
+          github-token: ${{ github.token }}
+      - name: The small MoE model (sha256 pinned)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force dl | Out-Null
+          & tools\ci\fetch.ps1 -Url "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf" -Out dl\granite.gguf -Sha256 3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d081
+          if ($LASTEXITCODE -ne 0) { throw "download host down or wrong sha256 for granite.gguf" }
+      - name: Unpack, crash dumps on, page heap (pageheap mode), debugger check
+        run: |
+          Expand-Archive kitzip\moe-cache-v0.0.0-ci-windows-x64.zip -DestinationPath $env:RUNNER_TEMP\kit
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP\dumps | Out-Null
+          $wer = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\llama-perplexity.exe"
+          New-Item -Force $wer | Out-Null
+          New-ItemProperty -Force -Path $wer -Name DumpFolder -PropertyType ExpandString -Value "$env:RUNNER_TEMP\dumps" | Out-Null
+          New-ItemProperty -Force -Path $wer -Name DumpType -PropertyType DWord -Value 1 | Out-Null
+          New-ItemProperty -Force -Path $wer -Name DumpCount -PropertyType DWord -Value 5 | Out-Null
+          if ("${{ matrix.mode }}" -eq "pageheap") {
+            $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\llama-perplexity.exe"
+            New-Item -Force $ifeo | Out-Null
+            New-ItemProperty -Force -Path $ifeo -Name GlobalFlag -PropertyType String -Value "0x02000000" | Out-Null
+            New-ItemProperty -Force -Path $ifeo -Name PageHeapFlags -PropertyType String -Value "0x3" | Out-Null
+            Write-Host "full page heap on for llama-perplexity.exe"
+          }
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "cdb: $($_.FullName)" }
+      - name: Loop the plugin-base perplexity command
+        run: |
+          $k = "$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
+          $o = "$env:RUNNER_TEMP\kitgate"
+          # iteration 0: the gate itself (writes text.txt)
+          python tools\quality_gate.py --llama-server "$k\llama\llama-server.exe" --perplexity "$k\llama\llama-perplexity.exe" --model "$env:GITHUB_WORKSPACE\dl\granite.gguf" `
+            --lib "$k\ggml-moe-cache-api4.dll" --base-lib --level exact --smoke --report-only --no-tasks --no-floor --chunks 1 --ngl 0 `
+            --ram-env MOE_CACHE_SIZE_GIB=0.2 --out $o 2>&1 | Tee-Object $env:RUNNER_TEMP\gate0.txt
+          Write-Host "gate exit $LASTEXITCODE"
+          $env:GGML_BACKEND_PATH = "$k\ggml-moe-cache-api4.dll"
+          $env:MOE_CACHE_GGUF = "$env:GITHUB_WORKSPACE\dl\granite.gguf"
+          $env:MOE_CACHE_STATS = "1"
+          $env:MOE_CACHE_SIZE_GIB = "0.2"
+          $env:MOE_CACHE_MAX_RAM_GB = "10.020"
+          $n = if ("${{ matrix.mode }}" -eq "pageheap") { [int]$env:LOOPS_PH } else { [int]$env:LOOPS_PLAIN }
+          $fails = 0
+          for ($i = 1; $i -le $n; $i++) {
+            $log = "$env:RUNNER_TEMP\loop_$i.log"
+            $t0 = Get-Date
+            $p = Start-Process -FilePath "$k\llama\llama-perplexity.exe" -ArgumentList @("-m", "$env:GITHUB_WORKSPACE\dl\granite.gguf", "-f", "$o\text.txt", "-c", "512", "--chunks", "1", "-b", "8", "-ub", "8", "-ngl", "0", "-fa", "on", "--n-cpu-moe", "999", "--kl-divergence-base", "$env:RUNNER_TEMP\base_$i.kld") `
+                 -NoNewWindow -PassThru -Wait -RedirectStandardError $log -RedirectStandardOutput "$log.out"
+            $s = [int]((Get-Date) - $t0).TotalSeconds
+            $code = $p.ExitCode
+            Write-Host ("loop {0}: exit {1} (0x{2:X8}) in {3} s" -f $i, $code, $code, $s)
+            if ($code -ne 0) { $fails++; Write-Host "---- tail of $log"; Get-Content $log -Tail 40 }
+            Remove-Item "$env:RUNNER_TEMP\base_$i.kld" -ErrorAction SilentlyContinue
+          }
+          Write-Host "RESULT ${{ matrix.mode }}: $fails of $n failed"
+          Write-Host "---- tail of loop_1.log (the end of a run, for reference)"
+          Get-Content "$env:RUNNER_TEMP\loop_1.log" -Tail 30
+      - name: Analyse dumps
+        if: always()
+        run: |
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          Get-ChildItem $env:RUNNER_TEMP\dumps -Filter *.dmp -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object {
+            Write-Host "==== dump $($_.Name)"
+            if (Test-Path $cdb) { & $cdb -z $_.FullName -c ".exr -1; .ecxr; kn 60; lm; !analyze -v; q" 2>&1 | Select-Object -Last 220 }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: heap-debug-${{ matrix.mode }}
+          path: |
+            ${{ runner.temp }}/loop_*.log
+            ${{ runner.temp }}/gate0.txt
+            ${{ runner.temp }}/kitgate/*.log
+            ${{ runner.temp }}/dumps/*.dmp
+          if-no-files-found: ignore
