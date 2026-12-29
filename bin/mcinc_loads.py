@@ -396,6 +396,14 @@ def real_room_stage(a, g, machine, extra=None):
         room = real_room_mib(min(by_card, by_driver), 0.0)     # the reserve off the smaller term; None when implausible (< 1 GiB)
         if room is None:
             say_once("room_implausible", f"moe-cache: GPU room: after the other programs' use and the reserve the card has under 1 GiB ({min(by_card, by_driver):.0f} MiB before the reserve), too little to plan with: the driver's own free figure ({driver:.0f} MiB) or a learned ceiling plans instead")
+        try:      # LAUNCHER-1685 step 1 (compact-1 F2): the exact inputs of the room, so readings at different desktop loads can be compared; changes no plan
+            psum = sum((pid_dedicated_mib(text, luid=luid) or {}).values())
+            say(f"moe-cache: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+                f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room {room:.0f}" if room else
+                f"moe-cache: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+                f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room none")
+        except Exception:
+            pass
         if room:
             REAL_ROOM["room_mib"] = room
         why_ceil = bool(ceil_ and (room is None or ceil_ < room))
