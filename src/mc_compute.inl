@@ -1088,10 +1088,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         if ((small_hit || all_hit) && !hb_never_said.exchange(true)) {
             const char * why = !hb_exec_seen.load() ? (!s.cache_on ? "the expert cache is off" : !s.exec_on ? "the executor is off (NJAE_EXEC)"
                                                        : s.repack_tag ? "the expert weights are repacked, so the executor never takes them"
-                                                       : s.gpu_min_tokens == 1 ? "the long-prompt GPU block takes every batch (MOE_CACHE_GPU_MIN_TOKENS 1)"
+                                                       : s.gpu_min_tokens == 1 ? "the long-prompt GPU block takes every batch (NJAE_GPU_MIN_TOKENS 1)"
                                                        : "the executor takes none of these graphs (see the 'executor:' lines above)")
                                                     : "no executor graph reached the GPU bank";
-            fprintf(stderr, "njae: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why);
+            fprintf(stderr, "njae: hybrid: asked for (NJAE_HYBRID) but %s, so this run goes without it\n", why);
         }
     }
     if (exec_graph && !s.exec_force && !(s.route_mode || s.fewer > 0) && !hybrid_asked) {

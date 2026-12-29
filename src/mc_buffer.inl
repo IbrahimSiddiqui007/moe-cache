@@ -316,7 +316,7 @@ bool gpu_cache_mode() {
             return false;
         }
         if (!mcenv::env_on("MOE_CACHE_PRELOAD")) {
-            fprintf(stderr, "njae: MOE_CACHE_GPU_CACHE=1 ignored: it needs LD_PRELOAD loading (NJAE_PRELOAD=1); "
+            fprintf(stderr, "njae: NJAE_GPU_CACHE=1 ignored: it needs LD_PRELOAD loading (NJAE_PRELOAD=1); "
                             "this plugin was loaded through GGML_BACKEND_PATH, where the GPU would read experts that are not loaded\n");
             return false;
         }

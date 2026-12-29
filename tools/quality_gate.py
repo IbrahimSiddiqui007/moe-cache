@@ -126,7 +126,7 @@ FP_FULL_HASH_MAX = 2 << 30                        # files up to 2 GiB are hashed
 
 def is_secret(k):
     """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; the engine settings in COMPUTE_NOT_SECRET never are (critic b16e4ae9:
-    the old substring rule took MOE_CACHE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
+    the old substring rule took NJAE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
     u = k.upper()
     if u in COMPUTE_NOT_SECRET:
         return False

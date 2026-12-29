@@ -3,7 +3,7 @@
 
 The bug: under the hand-over gate (patch 0099) flash attention's dequantized-KV scratch grew in 16 MiB steps and the replaced buffers piled up (0127 frees
 them by fence) or the last old + new pair did not fit (0128 sizes the scratch once for the whole KV cache), so a ~60k-token prompt on an 8 GB card ended in
-"ErrorOutOfDeviceMemory" and HTTP 500. The trigger is a prefill that runs gated, which needs the long-prompt GPU block off (MOE_CACHE_GPU_MIN_TOKENS=0, the
+"ErrorOutOfDeviceMemory" and HTTP 500. The trigger is a prefill that runs gated, which needs the long-prompt GPU block off (NJAE_GPU_MIN_TOKENS=0, the
 state the launcher's own plan picked in the failing run) and the expert layers on the CPU.
 
 Needs a Vulkan GPU, a patched llama-server (the kit's patch set) and a MoE model; not in CI (no GPU on the runners). Runs on the ordinary launch path

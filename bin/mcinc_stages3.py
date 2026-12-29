@@ -308,8 +308,8 @@ def running_cpu_layers(ncmoe, extra=(), user_extra=()):
 
 def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra=()):
     """LAUNCHER-1646 (critic d76e9601 B1): the floor kept llama.cpp's GPU layers and the room left for the long-prompt block is under the plugin's block headroom
-    (planner/gguf_plan.py BLOCK_HEADROOM_MIN_MIB, src/mc_headroom.h mchead::MIN): such a block never runs on the GPU, so it is switched off (MOE_CACHE_GPU_MIN_TOKENS=0)
-    and the floor line says so (a.floor_block_off). Never over a MOE_CACHE_GPU_MIN_TOKENS of yours, and only for the --n-cpu-moe the planner chose. Returns env."""
+    (planner/gguf_plan.py BLOCK_HEADROOM_MIN_MIB, src/mc_headroom.h mchead::MIN): such a block never runs on the GPU, so it is switched off (NJAE_GPU_MIN_TOKENS=0)
+    and the floor line says so (a.floor_block_off). Never over a NJAE_GPU_MIN_TOKENS of yours, and only for the --n-cpu-moe the planner chose. Returns env."""
     a.floor_block_off = False
     if not stock and (tuned or {}).get("floor_block_forecast") and planner_layers_run(ncmoe, tuned, extra, user_extra):
         # LAUNCHER-1920 (rules 6 and 8): with no compute buffer measured on this machine the floor keeps the block on, capped, where a measured figure would switch it off
@@ -332,13 +332,13 @@ PLUGIN_GPU_MIN_TOKENS = 32      # the plugin's own default for MOE_CACHE_GPU_MIN
 
 
 def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
-    """Plugin long-prompt block ignored llama.cpp's --no-op-offload (docs/reference/techniques.md, LOOP-SPEED-2): the plugin runs the expert block of every batch of MOE_CACHE_GPU_MIN_TOKENS+ tokens
-    on the GPU itself. A --no-op-offload (or -nopo) YOU gave after `--` now also switches that block off (MOE_CACHE_GPU_MIN_TOKENS=0 = never, src/mc_state_gpu.h), so the flag means
+    """Plugin long-prompt block ignored llama.cpp's --no-op-offload (docs/reference/techniques.md, LOOP-SPEED-2): the plugin runs the expert block of every batch of NJAE_GPU_MIN_TOKENS+ tokens
+    on the GPU itself. A --no-op-offload (or -nopo) YOU gave after `--` now also switches that block off (NJAE_GPU_MIN_TOKENS=0 = never, src/mc_state_gpu.h), so the flag means
     the same with and without the plugin. Our own --no-op-offload (the looped-model rule) does not: that launch keeps its measured speed. Not with --hybrid (the block is its mechanism),
-    not for stock runs, and a MOE_CACHE_GPU_MIN_TOKENS you set wins.
+    not for stock runs, and a NJAE_GPU_MIN_TOKENS you set wins.
     LAUNCHER-1464 (critic, finding 1): the plugin now reads --no-op-offload and GGML_OP_OFFLOAD_MIN_BATCH from the server's own command line and environment (src/mc_env.h,
     gpu_min_tokens_rule), so it cannot tell a flag the launcher added for its own reasons from yours. The launcher's own --no-op-offload (the looped-model rule, in `extra`
-    but not in user_extra) and its own GGML_OP_OFFLOAD_MIN_BATCH (the prompt-offload prototype) therefore come with MOE_CACHE_GPU_MIN_TOKENS at the plugin's default, which
+    but not in user_extra) and its own GGML_OP_OFFLOAD_MIN_BATCH (the prompt-offload prototype) therefore come with NJAE_GPU_MIN_TOKENS at the plugin's default, which
     wins in the plugin: those launches keep the block where it was measured. Returns env."""
     if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         return env
@@ -350,8 +350,8 @@ def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
             return env + [("MOE_CACHE_GPU_MIN_TOKENS", str(PLUGIN_GPU_MIN_TOKENS))]
         return env
     if not getattr(a, "scale_guard", False):          # ENGINE-1652 S8: the guard's own line says the block is off; no second line inviting to switch it back on
-        say("njae: your --no-op-offload also turns off the plugin's long-prompt GPU block (MOE_CACHE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
-            "set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block")
+        say("njae: your --no-op-offload also turns off the plugin's long-prompt GPU block (NJAE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
+            "set NJAE_GPU_MIN_TOKENS yourself to keep the block")
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
 
@@ -377,7 +377,7 @@ def expert_scale_tensors(model):
 
 
 def min_tokens_env():
-    """ENGINE-1652 N2: MOE_CACHE_GPU_MIN_TOKENS as the plugin reads it: trimmed (blank or spaces = unset, src/mc_env.h is_set), a leading + or - and digits
+    """ENGINE-1652 N2: NJAE_GPU_MIN_TOKENS as the plugin reads it: trimmed (blank or spaces = unset, src/mc_env.h is_set), a leading + or - and digits
     (strtol). -> (set, value): (False, None) unset; (True, int) a number; (True, None) set to text the plugin does not read as a number."""
     v = (os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") or "").strip()
     if not v:
@@ -419,7 +419,7 @@ def scale_state(model, extra=(), a=None):
 
 def scale_guard_needed(model, lib, stock, extra=(), a=None):
     """ENGINE-1652: True when the launcher must turn the plugin's long-prompt GPU block off for this model: not stock, the model's experts carry per-expert
-    scales (expert_scale_tensors), the plugin library is not one that packs them (lib_has_scale_pack, S7), and no MOE_CACHE_GPU_MIN_TOKENS of yours. An
+    scales (expert_scale_tensors), the plugin library is not one that packs them (lib_has_scale_pack, S7), and no NJAE_GPU_MIN_TOKENS of yours. An
     unreadable tensor table counts as scaled (safe side: right answers, slower prompts)."""
     if stock or min_tokens_env()[0]:
         return False
@@ -440,7 +440,7 @@ def exec_user_on():
 def exec_guard_needed(model, lib, stock, extra=(), a=None):
     """ENGINE-1652 (critic 0c7b64ee E1): the plugin's CPU executor off (NJAE_EXEC=0), decided apart from the block: not stock, the experts carry
     per-expert scales (or the table is unreadable), the library is not a fixed one (lib_has_scale_pack), and no NJAE_EXEC of yours. Your
-    MOE_CACHE_GPU_MIN_TOKENS does not change it: the executor runs decode, not the long-prompt block."""
+    NJAE_GPU_MIN_TOKENS does not change it: the executor runs decode, not the long-prompt block."""
     if stock or exec_env():
         return False
     return scale_state(model, extra, a) != "none" and not lib_has_scale_pack(lib)
@@ -471,7 +471,7 @@ def exec_user_warning(model, lib, stock, extra=(), a=None):
 
 
 def exec_guard_line(unknown=False):
-    """The executor's own line, when the block is not part of it (your MOE_CACHE_GPU_MIN_TOKENS, or --cpu-only: E1, E3)."""
+    """The executor's own line, when the block is not part of it (your NJAE_GPU_MIN_TOKENS, or --cpu-only: E1, E3)."""
     why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales is unknown: off to be safe"
            if unknown else "its experts carry per-expert scales, which the executor never applies")
     return (f"njae: the plugin's CPU executor is off for this model (NJAE_EXEC=0): {why}; llama.cpp's own CPU kernels compute "
@@ -502,11 +502,11 @@ def scale_guard_line(a=None, n_cpu_side=True, unknown=False, exec_off=True):
            "is unknown: off to be safe") if unknown else \
           "its experts carry per-expert scales, which this plugin build reads wrongly on the GPU"
     ex = "; the plugin's CPU executor is off too (NJAE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts, decode speed with them not measured)" if exec_off else ""
-    return f"njae: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
+    return f"njae: long-prompt GPU block off for this model (NJAE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a NJAE_GPU_MIN_TOKENS you set wins"
 
 
 def scale_guard_warning(model, lib, stock, extra=(), a=None):
-    """S2: the WARNING when YOUR MOE_CACHE_GPU_MIN_TOKENS (over 0) keeps the block on for a model it gives wrong answers on. None when it does not apply
+    """S2: the WARNING when YOUR NJAE_GPU_MIN_TOKENS (over 0) keeps the block on for a model it gives wrong answers on. None when it does not apply
     (also with NJAE_GPU_PACK=0, which uploads whole tensors and is right, L12)."""
     is_set, n_ = min_tokens_env()
     v = (os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") or "").strip()
@@ -514,7 +514,7 @@ def scale_guard_warning(model, lib, stock, extra=(), a=None):
         return None
     if scale_state(model) == "none" or lib_has_scale_pack(lib):
         return None
-    return (f"njae: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={v} keeps the long-prompt GPU block on for this model, whose experts carry per-expert scales "
+    return (f"njae: WARNING: your NJAE_GPU_MIN_TOKENS={v} keeps the long-prompt GPU block on for this model, whose experts carry per-expert scales "
             "on which this plugin build gives wrong answers; unset it, or set NJAE_GPU_PACK=0 as well")
 
 
@@ -540,7 +540,7 @@ def scale_guard_note(model, lib, stock, extra=(), a=None):
 
 
 def guard_pairs(env, block=True, exe=True):
-    """ENGINE-1652: the guard's settings on an environment list: the long-prompt GPU block off (MOE_CACHE_GPU_MIN_TOKENS=0) and / or the plugin's own CPU
+    """ENGINE-1652: the guard's settings on an environment list: the long-prompt GPU block off (NJAE_GPU_MIN_TOKENS=0) and / or the plugin's own CPU
     executor off (NJAE_EXEC=0; critic 8ac795f5 B1: it never applies MUL_MAT_ID's scales, and it runs by default for Q2_0 / IQ experts, for --hybrid
     and --fast), so llama.cpp's own CPU kernels compute the experts. Each is decided apart (E1); a value of yours is never replaced."""
     out = list(env)
@@ -580,9 +580,9 @@ def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=T
     plugin's long-prompt GPU block gives WRONG output: it uploads only the used experts and renumbers their ids but uploads the scale unchanged, so the GPU reads
     another expert's scale. Measured on Inkling 2 Mini (perplexity KL check against stock, laptop RTX 4060 Laptop, b12969): KLD 1.19-1.62, the same top token 51-57 %,
     in the experimental and the track 3 plugin alike; block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Models without expert
-    scales (Qwen) match stock's own GPU path exactly (prefill-1 fair KL). The launcher turns the block off (MOE_CACHE_GPU_MIN_TOKENS=0) for such models and says
+    scales (Qwen) match stock's own GPU path exactly (prefill-1 fair KL). The launcher turns the block off (NJAE_GPU_MIN_TOKENS=0) for such models and says
     so, once, as the last word on the variable (after the looped-model rule's 32, --fast's 64 and the --no-op-offload stage). It switches itself off for a plugin
-    build that packs the scales (lib_has_scale_pack, S7). A MOE_CACHE_GPU_MIN_TOKENS you set yourself wins, with a WARNING (S2). Not for stock runs. `scaled`
+    build that packs the scales (lib_has_scale_pack, S7). A NJAE_GPU_MIN_TOKENS you set yourself wins, with a WARNING (S2). Not for stock runs. `scaled`
     overrides the decision (tests); else a.scale_guard (set once in _launch_plan) or scale_guard_needed. Returns env."""
     if stock:
         return env

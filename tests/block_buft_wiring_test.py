@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PLUGIN-1869: the plugin's own GPU block graphs take their buffer type from block_buft() (src/mc_backend.inl): the VRAM-only one a patched llama.cpp
-offers by name (ggml_backend_vk_device_local_buffer_type), else the GPU's default one; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns the lookup off. Source check of src/.
+offers by name (ggml_backend_vk_device_local_buffer_type), else the GPU's default one; NJAE_GPU_DEVICE_LOCAL=0 turns the lookup off. Source check of src/.
    python3 tests/block_buft_wiring_test.py"""
 import os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +61,7 @@ check('"njae: GPU block buffer type: %s:' in fit, "one line says which type and 
 i_raw, i_sh = bc.find("const size_t gpu_free_raw = gpu_free;"), bc.find("gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);")
 check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap limits")
 st = rd("mc_state.inl")
-check('gpu_dl_forced = gpu_device_local && mcenv::is_set(njae_getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "MOE_CACHE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
+check('gpu_dl_forced = gpu_device_local && mcenv::is_set(njae_getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "NJAE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
 check('getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "NJAE_GPU_OTHERS_MIB is read")
 # main 12-29 (3): a failed allocation from the VRAM-only type sends the next blocks to the default type, says so, and the allocator is replaced from block_buft() after that
 ga = bc[bc.find("static bool galloc_alloc_graph("):]
@@ -78,9 +78,9 @@ check("if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_oth
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")
 # (e) the start line says which buffer type the blocks got
 ex = rd("mc_exec.inl")
-for word in (" gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)",
-             " gpu_block_buffer=device_local(MOE_CACHE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)",
-             " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)",
+for word in (" gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; NJAE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)",
+             " gpu_block_buffer=device_local(NJAE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)",
+             " gpu_block_buffer=default(NJAE_GPU_DEVICE_LOCAL=0)",
              " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)"):
     check(word in ex, f"start line word: {word.strip()[:70]}")
 # (f) llama.cpp's own buffer check in be_cpy_tensor_async is untouched

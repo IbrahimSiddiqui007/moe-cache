@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""--hybrid / MOE_CACHE_HYBRID is never dropped in silence by the executor's step-aside (rule 8).
+"""--hybrid / NJAE_HYBRID is never dropped in silence by the executor's step-aside (rule 8).
 
-PC 12-26: Inkling-2-Mini UD-IQ4_XS (every expert resident, weights bandwidth-bound) ran with MOE_CACHE_HYBRID=1024 and the plugin printed no
+PC 12-26: Inkling-2-Mini UD-IQ4_XS (every expert resident, weights bandwidth-bound) ran with NJAE_HYBRID=1024 and the plugin printed no
 'hybrid:' line at all: the second step-aside (everything resident and bandwidth-bound) handed every graph to llama.cpp before the executor's
 MUL_MAT_ID loop, where the GPU bank is built. This checks the source of be_compute_run: both step-asides keep the executor when hybrid is
 asked, and the once-only 'asked for but never reached' line exists and carries no tracking code.

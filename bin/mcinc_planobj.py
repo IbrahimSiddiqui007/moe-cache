@@ -26,7 +26,7 @@ SERVER_HELP = """\
            Tested on a laptop only (not yet measured on the PC); no gain at 24 GB. Speed figures follow in a later release.
 --hybrid   opt-in, experimental: a bank of your most used experts (from the usage profile) lives in free GPU memory; the GPU computes the picks it holds
            while the CPU computes the rest at the same time (laptop test on 8 GB; speed figures follow in a later release). Not identical to stock (GPU float order, like
-           --gpu-cache); replaces --gpu-cache and keeps all experts on the CPU side. MOE_CACHE_HYBRID=MIB sets the bank size (default: all free VRAM)
+           --gpu-cache); replaces --gpu-cache and keeps all experts on the CPU side. NJAE_HYBRID=MIB sets the bank size (default: all free VRAM)
 --approx safe|careful|aggressive  DEPRECATED alias (still works; forces the modes of the tier on; the default launch enables the modes measured as a win by itself). Speed tiers that CHANGE THE ANSWERS (none is identical to stock; `exact` = off). safe: 8-bit KV cache + the model's own MTP drafting if it has the
            head (every expert is computed). careful: --fast (rarely picked experts not in RAM are skipped, about 1 token in 40-50 differs) + the same. aggressive: --fast=2 (up to 4 low-ranked experts skipped, about 1 token
            in 28 differs). Each mode has a quality gate (docs/reference/quality-gate.md, docs/reference/configuration.md) and runs only for models with a gate record, else --approx-unverified. Your own --fast wins and is reported.
@@ -68,7 +68,7 @@ SERVER_HELP = """\
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
 --no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
            +128 MiB with the card near full is said, a rule of ours; warn only; NJAE_VRAM_WATCH=0 does the same)
---no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as MOE_CACHE_HANDOVER=0 and wins over MOE_CACHE_HANDOVER=1
+--no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as NJAE_HANDOVER=0 and wins over NJAE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
            a slow machine, is said, and a GPU device lost; it never stops the server; NJAE_STALL_WATCH=0 does the same)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,

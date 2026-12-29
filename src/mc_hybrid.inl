@@ -284,7 +284,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         } else {
             why = s.gpu_pick_why.empty() ? std::string("no usable GPU device (no GPU, or --device none)") : "no usable GPU device (" + s.gpu_pick_why + ")";
         }
-        fprintf(stderr, "njae: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why.c_str());
+        fprintf(stderr, "njae: hybrid: asked for (NJAE_HYBRID) but %s, so this run goes without it\n", why.c_str());
         return false;
     }
     {

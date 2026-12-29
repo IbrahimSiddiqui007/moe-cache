@@ -217,7 +217,7 @@ def _floor_keeps_block_on():
 
 def _floor_block_layers(plan):
     """LAUNCHER-1728 fix 1: the expert layers the plugin plan's long-prompt block reserve costs (tune's block_cost_layers), or 0 where the block does not run as planned:
-    not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your MOE_CACHE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
+    not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your NJAE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
     if getattr(plan, "engine", None) != "plugin" or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
         return 0
     if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):

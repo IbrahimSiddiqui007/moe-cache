@@ -732,7 +732,7 @@ HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the end of every pa
 
 
 def handover_switch():
-    """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    """-> (asked, off): NJAE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
     if HANDOVER_FLAG_OFF[0]:        # --no-handover (DEFAULTS-1613 rule 6): the feature's own off flag wins over MOE_CACHE_HANDOVER
         return False, True
     v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
@@ -741,7 +741,7 @@ def handover_switch():
     if v in ("0", "false", "no", "off"):
         return False, True
     if v:
-        say(f"njae: MOE_CACHE_HANDOVER={v}: not understood (1 or 0): ignored", err=True)
+        say(f"njae: NJAE_HANDOVER={v}: not understood (1 or 0): ignored", err=True)
     return False, False
 
 
@@ -749,7 +749,7 @@ HANDOVER_NO_PROBE_WHY = "the card could not be isolated (no device probe result)
 HANDOVER_NVIDIA_RE = re.compile(r"nvidia|geforce|quadro|tesla", re.I)
 HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request with the hand-over on, on our one test laptop (RTX 4060, "
                        "Linux, NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k: 7 of 8 starts hung with it on, 4 of them knob-screen arms; 6 of 6 answered with it off). "
-                       "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                       "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; NJAE_HANDOVER=1 turns it on anyway")
 
 
 HANDOVER_RDNA4_RE = re.compile(r"gfx12\d\d|\bRX\s*9\d{3}\b|\bR9\d{3}\b", re.I)    # RDNA4: RX 9060 / 9070 (XT), Radeon AI PRO R9700; RADV adds "(RADV GFX1201)"
@@ -758,10 +758,10 @@ HANDOVER_SCRATCH_WHY = ("in long prompts llama.cpp's flash attention copies the 
                         "llama.cpp takes that path in llama-server's default setup (several slots sharing one KV cache, flash attention) on AMD and NVIDIA cards, on Intel Xe cards whose "
                         "flash-attention kernel reads row lists, on AMD cards before RDNA4 also without shared slots, and on every card with a quantized KV cache. "
                         "It stays on only on an AMD RDNA4 card on Windows (our test PC ran 64k and 128k with it without an error, one run each; Windows probably moves what does not fit into shared memory instead of failing). "
-                        "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                        "Off until the fix is in; NJAE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v, or the draft model's -ctkd / -ctvd): llama.cpp's flash attention then converts it into a scratch buffer "
                    "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory. "
-                   "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                   "Off until the fix is in; NJAE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
 
 
@@ -769,7 +769,7 @@ def handover_vendor_why(a, machine=None):
     """ENGINE-1673 / ENGINE-1705 (rule 8 guards): why the hand-over default stays off on this card, or None. NVIDIA on Vulkan: 1673 (a hang). Any other Vulkan card: 1705
     (the gated scratch growth can run the card out of GPU memory; llama-server's shared-slot default sends AMD, NVIDIA and Intel Xe down that path), except an AMD RDNA4 card
     on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each, no error; that Windows pages what does not fit instead of failing is likely, not recorded).
-    machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage).
+    machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when NJAE_HANDOVER=1 asks for it (handover_stage).
     Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patches 0127 and 0128 (ENGINE-1705 fix) are in the kit and their PC A/B is done."""
     gpu = getattr(a, "ho_gpu", None)
     if gpu and str(gpu[0]).startswith("Vulkan"):
@@ -784,7 +784,7 @@ def handover_vendor_why(a, machine=None):
 
 def handover_kv_why(cmd):
     """ENGINE-1705 (rule 8 guard): the hand-over default stays off when the command quantizes the KV cache (llama.cpp's flash attention then takes the growing-scratch path on every
-    vendor), or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it."""
+    vendor), or None. Not applied when NJAE_HANDOVER=1 asks for it."""
     for flags, env_name in ((("--cache-type-k", "-ctk"), "LLAMA_ARG_CACHE_TYPE_K"), (("--cache-type-v", "-ctv"), "LLAMA_ARG_CACHE_TYPE_V"),
                             (("--spec-draft-type-k", "-ctkd", "--cache-type-k-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"),
                             (("--spec-draft-type-v", "-ctvd", "--cache-type-v-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")):
@@ -836,13 +836,13 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
 
 
 def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
-    """CACHE-1421 hand-over default, phase B (R21 F4): called once with the command the auto-tune is about to see. When MOE_CACHE_HANDOVER=1 (or HANDOVER_DEFAULT_ON) and every condition of
+    """CACHE-1421 hand-over default, phase B (R21 F4): called once with the command the auto-tune is about to see. When NJAE_HANDOVER=1 (or HANDOVER_DEFAULT_ON) and every condition of
     handover_scope_why holds, the server gets GGML_SCHED_HANDOVER=1, the cap, and llama.cpp sees only the picked card (GGML_VK_VISIBLE_DEVICES + --device from the early raw-order probe, phase A).
     Returns the command; env is changed in place. a.handover_on / a.handover_why record the outcome for the plan file."""
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with NJAE_HANDOVER=1)"
         if HANDOVER_FLAG_OFF[0]:
             say("njae: hand-over off: --no-handover", err=True)
         return cmd
@@ -881,7 +881,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
         + (" (yours)" if cap_user else " (our measurement: one Inkling run and one Qwen3.6 arm on our PC, no sweep)")
         + (f", llama.cpp sees only {card} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order" + (f"; it is {pin[1]} there" if pin[1] != prev_dev else "") + ")" if pin and pin[0] else "")
         + f". Measured on {HANDOVER_MEASURED}; this launcher path built, not measured. The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
-          "MOE_CACHE_HANDOVER=0 or --exact turns it off", err=True)
+          "NJAE_HANDOVER=0 or --exact turns it off", err=True)
     return new
 
 

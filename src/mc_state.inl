@@ -463,7 +463,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             if (gm.clamped) {
                 // 1-token batches on the GPU produce one repeated token (Granite 3.1, T25; 2+ tokens are fine) and would upload whole layers for every
                 // decoded token anyway: the executor handles single tokens
-                fprintf(stderr, "njae: MOE_CACHE_GPU_MIN_TOKENS=1 is not supported (wrong output for single-token batches): using 2\n");
+                fprintf(stderr, "njae: NJAE_GPU_MIN_TOKENS=1 is not supported (wrong output for single-token batches): using 2\n");
             }
         }
         // TRAPS-B: --split-mode none keeps one device of llama.cpp's list, the one --main-gpu names (mc_devpick.h): the block goes there too

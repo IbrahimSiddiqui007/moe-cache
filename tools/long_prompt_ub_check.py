@@ -128,7 +128,7 @@ BISECT_TABLE = {
     (False, True): ("only the block-off arm failed: unexpected; please attach the three logs", 1),
 }
 BISECT_C_GARBAGE = {     # arm c (the lower -ub) gave garbage; keyed on arm a (critic N2)
-    True: ("-ub {C} gives garbage too: not a -ub effect; run once with MOE_CACHE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
+    True: ("-ub {C} gives garbage too: not a -ub effect; run once with NJAE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
     False: ("-ub {C} gives garbage and -ub {A} does not: not the -ub {A} effect of issue 4; please attach the three logs", 1),
 }
 NO_BLOCK = ("arm a shows no sign that the plugin's long-prompt GPU block ran (no block line from the plugin in its log): the plugin is not loaded, or its "

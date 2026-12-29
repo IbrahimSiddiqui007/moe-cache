@@ -345,9 +345,9 @@ def main():
         r = with_measured_row(lambda: lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=user_min))
         p2 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         env2 = dict((k, v) for k, v in (p2 or {}).get("env") or [])
-        warned = any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t for t, _ in (p2 or {}).get("notes") or [])
+        warned = any("WARNING: your NJAE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t for t, _ in (p2 or {}).get("notes") or [])
         check(p2 is not None and env2.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and warned and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in env2,
-              f"R2: your MOE_CACHE_GPU_MIN_TOKENS stays, the block gets the cap and a WARNING (cap {env2.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, warned {warned})")
+              f"R2: your NJAE_GPU_MIN_TOKENS stays, the block gets the cap and a WARNING (cap {env2.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, warned {warned})")
         # critic b55c0972 small items: your own MOE_CACHE_GPU_BLOCK_CAP_MIB stands and the warning says so; a blank MIN_TOKENS is unset (the floor may switch the block off, no warning)
         for extra_env, want in ((("MOE_CACHE_GPU_MIN_TOKENS", "32"), ("MOE_CACHE_GPU_BLOCK_CAP_MIB", "900")), "stands"), ((("MOE_CACHE_GPU_MIN_TOKENS", " "),), "blank"):
             def setenv(e=extra_env):
@@ -357,13 +357,13 @@ def main():
             r = with_measured_row(lambda: lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=setenv))
             p3 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
             e3 = dict((k, v) for k, v in (p3 or {}).get("env") or [])
-            warn = [t for t, _ in (p3 or {}).get("notes") or [] if "WARNING: your MOE_CACHE_GPU_MIN_TOKENS" in t]
+            warn = [t for t, _ in (p3 or {}).get("notes") or [] if "WARNING: your NJAE_GPU_MIN_TOKENS" in t]
             if want == "stands":
                 check(p3 is not None and warn and "your njae_gpu_block_cap_mib=900 stands" in warn[0].lower() and "capped at 64" not in warn[0] and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in e3,
                       f"R2 text: your own block cap stands and the warning says so ({warn[0][-120:] if warn else 'no warning'})")
             else:
                 check(p3 is not None and not warn and e3.get("MOE_CACHE_GPU_MIN_TOKENS") == "0",
-                      f"a blank MOE_CACHE_GPU_MIN_TOKENS is unset: no warning, the floor switches the block off (MIN_TOKENS {e3.get('MOE_CACHE_GPU_MIN_TOKENS')!r}, warnings {len(warn)})")
+                      f"a blank NJAE_GPU_MIN_TOKENS is unset: no warning, the floor switches the block off (MIN_TOKENS {e3.get('MOE_CACHE_GPU_MIN_TOKENS')!r}, warnings {len(warn)})")
         # critic b55c0972 S1: an -ot of yours (not an expert one, or an expert one) keeps the planner's block cap, at the stage's own inputs (the critic's probe: --n-cpu-moe 15 =
         # the planner's 15, cap 783 MiB); a looped plan's own -ot still counts, and yours on top of it does not change the answer
         bcs = lpt.mc.block_cap_stage
@@ -391,7 +391,7 @@ def main():
         env = dict((k, v) for k, v in (p or {}).get("env") or [])
         check(p is not None and (p.get("floor") or {}).get("block_off") and env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in env
               and any("long-prompt GPU block off" in t and "under the plugin's 128 MiB block headroom" in t for t, _ in p["notes"]),
-              f"B1: a floor trim that leaves under 128 MiB (win, --ram 12) turns the block off and says so; no cap under the headroom (MOE_CACHE_GPU_MIN_TOKENS={env.get('MOE_CACHE_GPU_MIN_TOKENS')})")
+              f"B1: a floor trim that leaves under 128 MiB (win, --ram 12) turns the block off and says so; no cap under the headroom (NJAE_GPU_MIN_TOKENS={env.get('MOE_CACHE_GPU_MIN_TOKENS')})")
         # LAUNCHER-1892 (rule 8, found by mtp-fit-1): a --n-cpu-moe of yours gets the same room check: pinned to the floor's own count, pinned to fewer CPU layers (less room),
         # pinned to many more (the full room: nothing changes), and your MOE_CACHE_GPU_MIN_TOKENS with a pin (the warning and the cap)
         n_floor = num(p["argv"], "--n-cpu-moe") if p else None
@@ -412,8 +412,8 @@ def main():
                       f"LAUNCHER-1892: {what} (--n-cpu-moe {n}): your count stands, the block is off and one line says why (MIN_TOKENS {ee.get('MOE_CACHE_GPU_MIN_TOKENS')!r})")
             pp, ee, nn = pinned(int(n_floor), (("MOE_CACHE_GPU_MIN_TOKENS", "32"),))
             check(pp is not None and ee.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in ee
-                  and any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t and f"your --n-cpu-moe {n_floor}" in t for t in nn),
-                  f"LAUNCHER-1892: your MOE_CACHE_GPU_MIN_TOKENS with a pin stands, with the cap and the warning (cap {ee.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
+                  and any("WARNING: your NJAE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t and f"your --n-cpu-moe {n_floor}" in t for t in nn),
+                  f"LAUNCHER-1892: your NJAE_GPU_MIN_TOKENS with a pin stands, with the cap and the warning (cap {ee.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
             capped, off_rooms, caps = None, [], []
             for n in range(int(n_floor) - 1, int(n_floor) + 16):
                 pp, ee, nn = pinned(n)
@@ -481,7 +481,7 @@ def main():
         n2, bl2, _ = fix1((("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
         check(n2 is not None and n2 <= ns64 and not bl2, f"fix 1 off (NJAE_FLOOR_KEEPS_BLOCK=0): the old rule, {n2} CPU layers <= stock {ns64}")
         n3, bl3, _ = fix1((("MOE_CACHE_GPU_MIN_TOKENS", "0"),))
-        check(n3 is not None and n3 <= ns64 and not bl3, f"F7: your MOE_CACHE_GPU_MIN_TOKENS=0 (block off): the old rule, {n3} CPU layers <= stock {ns64}")
+        check(n3 is not None and n3 <= ns64 and not bl3, f"F7: your NJAE_GPU_MIN_TOKENS=0 (block off): the old rule, {n3} CPU layers <= stock {ns64}")
         check(not missing, "every checked plan prints its floor line" + (f" (missing: {', '.join(missing)})" if missing else ""))
         if VERBOSE:
             old = {r[0]: r for r in rows_old}
@@ -539,7 +539,7 @@ def main():
               and env_a.get("MOE_CACHE_GPU_MIN_TOKENS") != "0"
               and "took llama.cpp's own placement" not in fl_a and "the long-prompt block's room" in fl_a and "NJAE_FLOOR_KEEPS_BLOCK=0 holds the plan" in fl_a,
               f"fix 1a: 16 GB PC, Qwen3.6 twin, 64k, --ram 24: the pinned plan keeps the block's room ({n_a} CPU layers, -ub {ub_a}; llama.cpp {n_s1} / -ub {ub_s1}; "
-              f"room {room_a}; --no-floor {n_o1} / -ub {ub_o1}; MOE_CACHE_GPU_MIN_TOKENS {env_a.get('MOE_CACHE_GPU_MIN_TOKENS')})")
+              f"room {room_a}; --no-floor {n_o1} / -ub {ub_o1}; NJAE_GPU_MIN_TOKENS {env_a.get('MOE_CACHE_GPU_MIN_TOKENS')})")
         n_k, ub_k, env_k, fl_k, _ = plan1a([], (("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
         check(n_k == n_s1 and ub_k == ub_s1 and "the long-prompt block's room is not kept (NJAE_FLOOR_KEEPS_BLOCK=0)" in fl_k and "block's room (" not in fl_k,
               f"fix 1a off (NJAE_FLOOR_KEEPS_BLOCK=0): llama.cpp's placement again ({n_k} CPU layers, -ub {ub_k}; llama.cpp {n_s1})")

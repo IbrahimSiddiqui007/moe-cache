@@ -265,7 +265,7 @@ check(mc.plugin_no_op_offload_stage(Ah(), [("MOE_CACHE_GPU_MIN_TOKENS", "64")], 
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False) == [], "no flag: env untouched (our own looped-model --no-op-offload never reaches user_extra)")
 check(mc.plugin_no_op_offload_stage(Ah(hybrid=True), [], ["--no-op-offload"], False) == [] and mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], True) == [], "hybrid and stock runs untouched")
 os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
-check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [], "your own MOE_CACHE_GPU_MIN_TOKENS wins")
+check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [], "your own NJAE_GPU_MIN_TOKENS wins")
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
 # ENGINE-1652 interim guard (header read: expert_scale_tensors finds the NVFP4 .scale tensors of the Inkling file when it is present): the long-prompt GPU block gives wrong output on models whose experts carry per-expert scales, so the launcher turns it off there; your own value wins; stock and plain models untouched
 os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
@@ -278,7 +278,7 @@ check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=False) == [] and no
 check(mc.scale_block_guard_stage([], "m.gguf", True, scaled=True) == [] and not said, "ENGINE-1652: stock runs untouched")
 os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
 check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=True) == [("MOE_CACHE_EXEC", "0")] and len(said) == 1 and "CPU executor is off" in said[0],
-      "ENGINE-1652: your own MOE_CACHE_GPU_MIN_TOKENS wins for the block; the executor is still off, with its line (E1)")
+      "ENGINE-1652: your own NJAE_GPU_MIN_TOKENS wins for the block; the executor is still off, with its line (E1)")
 said.clear()
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
 check(mc.scale_block_guard_stage(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["--no-op-offload"]), "m.gguf", False, scaled=True) == [("MOE_CACHE_GPU_MIN_TOKENS", "0"), ("MOE_CACHE_EXEC", "0")],
@@ -299,7 +299,7 @@ check(mc.expert_scale_tensors("m.gguf") is None, "ENGINE-1652: an unreadable hea
 gguf_plan.read_tensor_shapes, mc.model_parts = _rt, _mp
 # LAUNCHER-1464 critic finding 1: the plugin reads --no-op-offload from argv now, so the launcher's own one comes with the plugin's default threshold (the block stays on)
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["-ub", "512", "--no-op-offload"]) == [("MOE_CACHE_GPU_MIN_TOKENS", str(mc.PLUGIN_GPU_MIN_TOKENS))],
-      "our own looped-model --no-op-offload: MOE_CACHE_GPU_MIN_TOKENS at the plugin default keeps the block on")
+      "our own looped-model --no-op-offload: NJAE_GPU_MIN_TOKENS at the plugin default keeps the block on")
 check(mc.plugin_no_op_offload_stage(Ah(), [("MOE_CACHE_GPU_MIN_TOKENS", "64")], [], False, ["--no-op-offload"]) == [("MOE_CACHE_GPU_MIN_TOKENS", "64")],
       "our own --no-op-offload with a threshold already set (--fast / long-prompt 64): kept")
 check(mc.plugin_no_op_offload_stage(Ah(), [("GGML_OP_OFFLOAD_MIN_BATCH", "512")], [], False, []) == [("GGML_OP_OFFLOAD_MIN_BATCH", "512"), ("MOE_CACHE_GPU_MIN_TOKENS", str(mc.PLUGIN_GPU_MIN_TOKENS))],

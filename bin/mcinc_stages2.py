@@ -277,7 +277,7 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
             block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
         else:
             block = (f"the plugin's long-prompt GPU block (prompt batches of {gmin}+ tokens on the GPU, where the plugin runs) still runs at -ub {uba}" if gmin else
-                     "the plugin's long-prompt GPU block is off by MOE_CACHE_GPU_MIN_TOKENS=0")
+                     "the plugin's long-prompt GPU block is off by NJAE_GPU_MIN_TOKENS=0")
         say(f"njae: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
             f"{block}; leave out --ub to get the mode" + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked

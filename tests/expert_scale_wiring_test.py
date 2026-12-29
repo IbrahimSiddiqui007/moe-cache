@@ -71,7 +71,7 @@ check('input_scaled_layers.insert(' in st, "the tensor table read records the la
 check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
       "the table read counts any scale tensor by name, a scalar too (B3)")
 check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")
-check("--fast (NJAE_ROUTE / NJAE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
+check("--fast (NJAE_ROUTE / NJAE_FEWER) does nothing" in ex and "--hybrid (NJAE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
 check("!s.input_scaled_layers.count(tp->layer)" in hy, "the bank gives layers with input scales no room (weight-scaled layers get room: 2.1)")
 _io = src("mc_state_io.inl")
 check("weight-scaled expert ops run by the executor: %llu" in _io and "s.exec_scaled_ops++" in ex, "the executor counts and prints its weight-scaled ops (tests/exec_scaled_floor.sh reads the line)")

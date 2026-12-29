@@ -516,7 +516,7 @@ def cache_fallback_retry(cmd, tf, tuned, tune_free, record_fail):
 
 def cache_oom_decision(cmd, launcher_cache, exact, engine):
     """LAUNCHER-1200: what the out-of-memory retry does with a command that has llama.cpp's GPU expert cache (--moe-cache-mib): "fallback" = start once without it (the cache is the
-    launcher's own choice, not --exact, the stock engine: with the plugin the cache needs MOE_CACHE_GPU_CACHE in the environment too); "refuse" = your own cache flag, --exact or the
+    launcher's own choice, not --exact, the stock engine: with the plugin the cache needs NJAE_GPU_CACHE in the environment too); "refuse" = your own cache flag, --exact or the
     plugin engine: no retry at all, the old retry would keep the cache and fail again; None = no cache in the command, the older retries apply."""
     if "--moe-cache-mib" not in cmd:
         return None

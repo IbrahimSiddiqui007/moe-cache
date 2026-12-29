@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ENGINE-1652: the expert-scale guard on the real launch path (critic 51fc0c3b, S1 / B1 / B2 / S2 / S3 / S5 / S7 / S8). launch_plan runs on synthetic GGUF headers
 (tests/loop_plan_test.py's Inkling facts) with per-expert `_exps.scale` tensors of shape [128], through tests/launch_plan_test.py's FakeMachine: no model, no GPU.
-Fails when the guard call in _launch_plan is removed or moved before a stage that sets MOE_CACHE_GPU_MIN_TOKENS, when a plugin start builds its load
+Fails when the guard call in _launch_plan is removed or moved before a stage that sets NJAE_GPU_MIN_TOKENS, when a plugin start builds its load
 environment without plugin_load_env, or when the start lines contradict the guard."""
 import contextlib, io, os, re, struct, sys, tempfile
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -106,7 +106,7 @@ for M in (lpt.FakeMachine, VK):
         if plan.engine.startswith("stock"):
             check(v is None and not g, f"{nm} {label}: the engine went stock: no plugin variable, no line")
             continue
-        check(v == "0" and len(g) == 1, f"{nm} {label}: MOE_CACHE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
+        check(v == "0" and len(g) == 1, f"{nm} {label}: NJAE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
         check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "NJAE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
         check(not any("still runs" in n and "GPU block" in n for n in notes), f"{nm} {label}: no line says the block still runs")
         check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in dict(plan.env), f"{nm} {label}: S4: no block room is capped for a block that is off")
@@ -115,7 +115,7 @@ for M in (lpt.FakeMachine, VK):
     check(v == "0" and not any("still runs at -ub" in n for n in notes), f"{nm} B2: -ub 512 on a scaled model: no 'still runs at -ub 512' next to the guard")
     # S8: your --no-op-offload: one line, not two
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--", "--no-op-offload"], M=M)
-    check(v == "0" and len(g) == 1 and not any("set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block" in n for n in notes),
+    check(v == "0" and len(g) == 1 and not any("set NJAE_GPU_MIN_TOKENS yourself to keep the block" in n for n in notes),
           f"{nm} S8: your --no-op-offload on a scaled model: one line, and no invitation to switch the block back on")
     # S3: --hybrid's bank is named
     v, g, notes, plan = run(PLAINSC, ["--ctx", "8192", "--hybrid"], M=M)
@@ -252,7 +252,7 @@ check(mc.cpu_side_experts("0", ["-ot", "blk\\.(0|1)\\.ffn_(up|down)_exps\\.weigh
 
 # N2: the variable is read as the plugin reads it: spaces = unset (guard on), +32 = 32 (your value, with the WARNING)
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "   "})
-check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: MOE_CACHE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
+check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: NJAE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "+32"})
 check(len(g) == 2 and "WARNING" in g[1] and g[0].startswith(EXL), f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS",):

@@ -209,7 +209,7 @@ with tempfile.TemporaryDirectory() as t:
     # critic b16e4ae9 high 1: the engine's own *_TOKENS settings stay in the fingerprint; credentials are matched by name, not by a substring
     nsf = types.SimpleNamespace(model="m.gguf", lib="", text=None)
     fa = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, ["x"]); fb = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "32"}, ["x"])
-    check(fa != fb and fa["env"] == {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, f"a changed MOE_CACHE_GPU_MIN_TOKENS changes the fingerprint ({fa['env']})")
+    check(fa != fb and fa["env"] == {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, f"a changed NJAE_GPU_MIN_TOKENS changes the fingerprint ({fa['env']})")
     check(not qg.is_secret("MOE_CACHE_SCAN_TOKENS") and not qg.is_secret("MOE_CACHE_GPU_MIN_TOKENS") and qg.is_secret("LLAMA_API_KEY") and qg.is_secret("HF_TOKEN")
           and qg.is_secret("my_service_access_token") and not qg.is_secret("LLAMA_ARG_N_PREDICT_TOKENS"), "is_secret: exact names and endings only")
     # critic c355c01f high 1: bare API_KEY / TOKEN are credentials, and the engine's prefixes give no blanket exemption

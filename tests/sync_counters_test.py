@@ -20,13 +20,13 @@ def src(n):
 
 
 compute, exec_, io = src("mc_compute.inl"), src("mc_exec.inl"), src("mc_state_io.inl")
-check(re.search(r"if \(S\(\)\.stats \|\| g_cnt_seg_times\) \{[^}]*S\(\)\.ext_sync_drains\.fetch_add", compute) is not None, "ext_sync_drains is counted only with NJAE_STATS or MOE_CACHE_SEG_TIMES")
+check(re.search(r"if \(S\(\)\.stats \|\| g_cnt_seg_times\) \{[^}]*S\(\)\.ext_sync_drains\.fetch_add", compute) is not None, "ext_sync_drains is counted only with NJAE_STATS or NJAE_SEG_TIMES")
 check(re.search(r"if \(S\(\)\.stats\) \{[^}]*S\(\)\.flush_attempts\.fetch_add", exec_) is not None, "flush_attempts is counted only with NJAE_STATS")
 check(len(re.findall(r"(?<![\w])ext_sync_drains\.fetch_add", compute)) == 1 and len(re.findall(r"(?<![\w])flush_attempts\.fetch_add", exec_)) == 1, "no second, ungated increment of either counter")
 check("if (stats && (async_in || ext_sync_drains || flush_attempts || split_inputs_read))" in io, "the 'sync counters' exit line needs NJAE_STATS")
-check("njae: sync counters:" in io and "not counted (set MOE_CACHE_SEG_TIMES=1)" in io, "the exit line says what is and is not counted")
+check("njae: sync counters:" in io and "not counted (set NJAE_SEG_TIMES=1)" in io, "the exit line says what is and is not counted")
 for key in ("ext_sync_drains", "ns_ext_sync_drains", "flush_attempts", "ns_flush_attempts_whole", "split_inputs_read", "sync_counters_timed", "ns_gpu_seg"):
     check('\\"%s\\"' % key in io, f"the stats JSON carries {key}")
 check('(stats || g_cnt_seg_times ? std::to_string(ext_sync_drains.load()) : std::string("null"))' in io and '(stats ? std::to_string(flush_attempts.load()) : std::string("null"))' in io, "R17: an uncounted counter prints null in the stats JSON, not 0")
-check('(g_cnt_seg_times ? std::to_string(ns_ext_sync_drains.load()) : std::string("null"))' in io and '(g_cnt_seg_times ? std::to_string(ns_flush_attempts.load()) : std::string("null"))' in io, "R17: the timed counters print null without MOE_CACHE_SEG_TIMES")
+check('(g_cnt_seg_times ? std::to_string(ns_ext_sync_drains.load()) : std::string("null"))' in io and '(g_cnt_seg_times ? std::to_string(ns_flush_attempts.load()) : std::string("null"))' in io, "R17: the timed counters print null without NJAE_SEG_TIMES")
 sys.exit(1 if fails else 0)

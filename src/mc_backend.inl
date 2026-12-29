@@ -280,7 +280,7 @@ static void dl_alloc_failed(moe_cache_backend_ctx * c) {
     if (fit_new != fit_now) {
         S().gpu_dl_fit = fit_new;
         fprintf(stderr, "njae: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): "
-                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
+                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; NJAE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
     }
 }
 
@@ -1032,7 +1032,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (ok && mcblock::same_experts_suspect(pack_ids->ne[1], pack_ids->ne[0], pack_used.size(), n_as) && s.gpu_same_experts++ == 0) {
                 fprintf(stderr, "njae: warning: all %lld tokens of a prompt block picked the same %zu of %lld experts. Unless the prompt repeats one token, the values "
                                 "reaching this layer are broken (NaN, inf or one constant) and the answer will be wrong. If the answer is garbage, run once with "
-                                "MOE_CACHE_GPU_MIN_TOKENS=0 (prompt blocks on the CPU) and report which GPU build you use (shown once)\n",
+                                "NJAE_GPU_MIN_TOKENS=0 (prompt blocks on the CPU) and report which GPU build you use (shown once)\n",
                         (long long) pack_ids->ne[1], pack_used.size(), (long long) n_as);
             }
             // pack unless every expert is used: the whole-tensor upload also reads the experts this block does not use, which may be evicted
@@ -1175,7 +1175,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
         fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
-                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s NJAE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : "the GPU's default buffer type (VRAM-only would not fit)", f.left / 1048576.0, need / 1048576.0,
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,

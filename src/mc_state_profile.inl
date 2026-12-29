@@ -305,7 +305,7 @@
         const char * ev = njae_getenv("MOE_CACHE_PREFETCH_EXPERTS");
         if (!mcwarm::switch_value(ev, def_on)) {
             if (ev && *ev) {
-                fprintf(stderr, "njae: expert read-ahead: off (MOE_CACHE_PREFETCH_EXPERTS=%s)\n", ev);
+                fprintf(stderr, "njae: expert read-ahead: off (NJAE_PREFETCH_EXPERTS=%s)\n", ev);
             }
             return;
         }
@@ -353,7 +353,7 @@
                     ts.empty() ? "no expert tensors in the cache" : preload_on ? "the warm start plan is empty" : "no usage profile yet, and the experts do not all fit the cache");
             return;
         }
-        fprintf(stderr, "njae: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
+        fprintf(stderr, "njae: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (NJAE_PREFETCH_EXPERTS=0 turns it off)\n",
                 bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
         try {                // an advisory helper: if the system refuses another thread, the load goes on without it (Codex 0d29a820)
         std::lock_guard<std::mutex> th_lk(pf_th_mu);

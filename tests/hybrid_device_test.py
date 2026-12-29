@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """--hybrid gets a GPU device even when the long-prompt GPU block is off, and nothing of the block turns on with it (rule 8).
 
-Laptop 12-26 (RTX 4060, Inkling-2-Mini UD-IQ4_XS, MOE_CACHE_HYBRID=1024): the looped-model rule passes --no-op-offload, so gpu_min_tokens is 0, and the
+Laptop 12-26 (RTX 4060, Inkling-2-Mini UD-IQ4_XS, NJAE_HYBRID=1024): the looped-model rule passes --no-op-offload, so gpu_min_tokens is 0, and the
 plugin picked its GPU device only for the block: no device, no bank. This checks the source: the three device loops pick a device for hybrid too, a
 --split-mode none start with no usable GPU at --main-gpu still gets none, and the block's own uses stay gated by gpu_min_tokens > 0 (the active line's
 long_prompt_gpu / check / giveback words and the expert-sum claim), so a device picked only for hybrid changes no graph and claims no block.

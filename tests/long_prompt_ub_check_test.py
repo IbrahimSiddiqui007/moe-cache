@@ -89,7 +89,7 @@ def bisect(mode, extra=(), env_extra=None, block_line=True):
     r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30", "--gpu", "--bisect-block"] + list(extra), env=env, capture_output=True, text=True, timeout=240)
     return r.returncode, r.stdout + r.stderr, [l.split() for l in open(envlog).read().splitlines()]
 rc, out, arms = bisect("bisect_block"); check(rc == 1 and "reading: the plugin's long-prompt GPU block at -ub 4096 gives garbage" in out, f"bisect: garbage only with the block on at 4096 -> the block (rc {rc})")
-check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]], f"bisect: arms a, b, c run in order: 4096 block on, 4096 MOE_CACHE_GPU_MIN_TOKENS=0, 2048 block on ({arms})")
+check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]], f"bisect: arms a, b, c run in order: 4096 block on, 4096 NJAE_GPU_MIN_TOKENS=0, 2048 block on ({arms})")
 rc, out, arms = bisect("bisect_llama"); check(rc == 1 and "with the plugin's long-prompt GPU block off too: not the block" in out and "llama.cpp itself" not in out, f"bisect: garbage at 4096 with and without the block -> llama.cpp at 4096 (rc {rc})")
 rc, out, arms = bisect("good"); check(rc == 0 and "reading: not reproduced with these arms (all experts on the CPU" in out, f"bisect: all three clean -> not reproduced, exit 0 (rc {rc})")
 rc, out, arms = bisect("bisect_c"); check(rc == 1 and "reading: -ub 2048 gives garbage and -ub 4096 does not: not the -ub 4096 effect" in out and "too" not in out.split("reading:")[-1], f"N2: garbage only at the lower -ub -> not the -ub 4096 effect, no 'too' (rc {rc})")
@@ -98,7 +98,7 @@ rc, out, arms = bisect("good", block_line=False); check(rc == 2 and "arm a shows
 rc, out, arms = bisect("bisect_block", block_line=False); check(rc == 2, f"F2: garbage but no block line in arm a: still no reading (rc {rc})")
 rc, out, arms = bisect("bisect_b"); check(rc == 1 and "only the block-off arm failed: unexpected" in out, f"bisect: only the block-off arm garbage -> unexpected (rc {rc})")
 rc, out, arms = bisect("bisect_block", ["--ubs", "4096,2048"]); check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]] and rc == 1, f"bisect: --ubs 4096,2048 gives the same arm order ({arms})")
-rc, out, arms = bisect("good", ["--env", "MOE_CACHE_GPU_MIN_TOKENS=64"]); check(arms == [["4096", "64"], ["4096", "0"], ["2048", "64"]], f"bisect: the user's MOE_CACHE_GPU_MIN_TOKENS=64 stays in arms a and c, arm b gets 0 ({arms})")
+rc, out, arms = bisect("good", ["--env", "MOE_CACHE_GPU_MIN_TOKENS=64"]); check(arms == [["4096", "64"], ["4096", "0"], ["2048", "64"]], f"bisect: the user's NJAE_GPU_MIN_TOKENS=64 stays in arms a and c, arm b gets 0 ({arms})")
 jpath = os.path.join(tmp, "bisect.json")
 rc, out, arms = bisect("bisect_block", ["--json", jpath]); j = json.load(open(jpath))
 check(j.get("mode") == "bisect-block" and sorted(j.get("arms", {})) == ["a", "b", "c"] and j.get("exit") == 1 and "the plugin's long-prompt GPU block" in j.get("reading", ""), "bisect: --json holds the mode, the three arms, the reading and the exit code")

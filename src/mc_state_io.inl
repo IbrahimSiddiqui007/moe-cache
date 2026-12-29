@@ -507,7 +507,7 @@
                             "input copies named in our compute graphs (any source, distinct per call) %llu; reads queued by our hook (a separate count) %llu\n",
                             ns_ext_sync_drains / 1e9, ns_flush_attempts / 1e9, (unsigned long long) split_inputs_read.load(), (unsigned long long) async_in.load());
                 } else {
-                    fprintf(stderr, "njae: sync counters: times and split inputs are not counted (set MOE_CACHE_SEG_TIMES=1)\n");
+                    fprintf(stderr, "njae: sync counters: times and split inputs are not counted (set NJAE_SEG_TIMES=1)\n");
                 }
             }
             fprintf(stderr, "njae: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
