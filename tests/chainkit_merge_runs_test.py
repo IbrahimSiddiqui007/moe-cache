@@ -148,6 +148,16 @@ def _replay(x, a, b, kind="conversation script, seed 42"):
         n = b if r is x[2][0] else a          # one run of arm "new" differs, every other run has a
         r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
     return x
+# an int count and "not recorded" inside one arm is a ValueError (not a TypeError), at tolerance 0 and at 1 %
+for tol in (0.0, 1.0):
+    y = _replay(copy.deepcopy(items), 61314, 61314)
+    y[2][0]["protocol"]["prompt_tokens"] = "not recorded"
+    y[2][0]["runs"][0].pop("prompt_tokens", None)
+    try:
+        cm.merge(y, "ABBA", replay_tol_pct=tol)
+        check(False, f"an int count and 'not recorded' in one arm is refused at {tol} %")
+    except ValueError:
+        check(True, f"an int count and 'not recorded' in one arm is refused with a ValueError at {tol} %")
 for tol in (-1.0, 2.5):
     try:
         cm.merge(_replay(copy.deepcopy(items), 61314, 61226), "ABBA", replay_tol_pct=tol)

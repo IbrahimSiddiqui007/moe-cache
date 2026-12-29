@@ -143,7 +143,8 @@ def merge(items, order, notes=(), allow_diff=(), replay_tol_pct=0.0):
             v = _get(rec, f)
             if vals.setdefault(arm, v) != v:
                 spread = tol_seen.get(arm, [vals[arm], vals[arm]])      # the running min and max of the arm, not only its first run
-                if f == "protocol.prompt_tokens" and _within_replay_tol(rec, min(spread[0], v), max(spread[1], v), replay_tol_pct):
+                if f == "protocol.prompt_tokens" and all(type(n) is int for n in (v, *spread)) \
+                        and _within_replay_tol(rec, min(spread[0], v), max(spread[1], v), replay_tol_pct):
                     tol_seen[arm] = [min(spread[0], v), max(spread[1], v)]
                     continue
                 raise ValueError(f"{src}: {f} is {v!r}, an earlier {arm} run has {vals[arm]!r} (must be the same within an arm"
