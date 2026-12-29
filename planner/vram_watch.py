@@ -23,6 +23,8 @@ EVERY_S = 2.0               # owner's figure (E-390), a rule of ours
 SLOW_SAMPLE_S = 0.05        # a sample slower than this (median of the first 5) moves the interval to SLOW_EVERY_S
 SLOW_EVERY_S = 10.0
 SPILL_MIB = 128             # owner's figure (E-390), a rule of ours
+AT_START_MIB = 512          # LAUNCHER-1937: the at-start check's own level, a rule of ours set 12-29 from PC readings (n=1 each, forecast): a clean dense 80k start sits
+                            # 154-213 MiB beyond compute + output (not explained), the 09:22 bluescreen start about 2564 MiB; 128 would warn on every clean start
 REARM_MIB = 64              # a new warning only after the residual fell back under baseline + this ...
 REARM_S = 600               # ... and this long after the last warning
 SETTLE_S = 5                # first reading this long after ready
@@ -58,7 +60,8 @@ class Pinned:
     """What the server says about its pinned host memory: llama.cpp's <dev>_Host buffers (known at ready, or not known at this log level) plus the plugin's latest
     'plugin total' (0 until it prints one; a later allocation counts once its line is read)."""
     def __init__(self):
-        self.llama_mib = None       # None = not known
+        self.llama_mib = None       # None = not known; the compute + output host buffers only (LAUNCHER-1937)
+        self.llama_model_mib = 0.0  # the model host buffer, not in shared GPU memory: kept only to say it
         self.plugin_mib = 0.0
         self.block_mib = None       # LAUNCHER-1744: the plugin's GPU block buffer (its latest line); None = no line read
         self.block_place = None     # device_local | host_visible | host | unknown; None = no line read
@@ -70,14 +73,21 @@ class Pinned:
         _p = os.path.dirname(os.path.abspath(__file__))
         sys.path[:] = [_p] + [_e for _e in sys.path if _e != _p]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
         import load_record as lr
-        tot = 0.0; got = False
+        tot = 0.0; model = 0.0; got = False
         for ln in host_lines or []:
             if isinstance(ln, bytes):
                 ln = ln.decode("utf-8", "replace")
             m = lr.HOST_BUF_RE.search(ln)
             if m:
-                tot += float(m.group(3)); got = True
+                got = True
+                if m.group(2) == "model":
+                    model += float(m.group(3))
+                else:
+                    tot += float(m.group(3))
+        # LAUNCHER-1937 (PC 12-29, the LAUNCHER-1932 screen): only the compute and output host buffers are in the process's shared GPU memory. The model host buffer
+        # (the CPU layers' weights; 2270.97 of 2425.25 MiB there) is not: shared was 308 MiB. Counting it hid an at-start spill behind a negative residual.
         self.llama_mib = tot if got else (0.0 if any_buffer else None)
+        self.llama_model_mib = model
 
     def feed(self, line):
         if isinstance(line, bytes):
@@ -156,7 +166,7 @@ class SpillDetector:
             self.firsts.append((res, sha))
             # LAUNCHER-1932 (PC 12-29, the 09:22 bluescreen run): llama-server held ~1000 MiB beyond its pinned buffers in shared memory from the start while its dedicated memory
             # sat ~800 MiB under the room (12731 of 13824 MiB), so _full said no and nothing was said. A plan the launcher itself estimated over the room is not "staging": warn
-            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and (self._full(ded, t) or (self.plan_over_mib or 0) >= SPILL_MIB):
+            if self.n == 1 and self.pinned.known and res >= AT_START_MIB and (self._full(ded, t) or (self.plan_over_mib or 0) >= SPILL_MIB):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
                 self.base = min(r for r, _ in self.firsts)
