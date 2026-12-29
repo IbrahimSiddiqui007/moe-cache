@@ -717,7 +717,8 @@ jobs:
           curl -fsSL -o "$OLD/install.sh" "$URL/install.sh"
           # 1. the old release, installed by its own installer
           MOE_CACHE_ALLOW_UNVERIFIED=1 bash "$OLD/install.sh" --prefix "$PFX" --bin-dir "$BIN"
-          v0="$("$BIN/moe-cache" --version 2>&1)"; v0="${v0%%$'\n'*}"   # no pipe to head: the old kit prints more lines and dies on a closed pipe (pipefail); echo "old: $v0"
+          v0="$("$BIN/moe-cache" --version 2>&1)"; v0="${v0%%$'\n'*}"   # no pipe to head: the old kit prints more lines and dies on a closed pipe (pipefail)
+          echo "old: $v0"
           case "$v0" in "moe-cache 0.3.10.6"*) ;; *) echo "FAIL: the old install says '$v0'"; exit 1;; esac
           # 2. the user's own files: agent configs written by the old connect command (provider name moe-cache), a saved UI row
           mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache"
@@ -730,16 +731,25 @@ jobs:
           curl -fsSL -o "$T/old.tar.gz" "$URL/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64.tar.gz"
           mkdir "$T/x"; tar -xzf "$T/old.tar.gz" -C "$T/x"; mv "$T/x/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64" "$T/x/$NEW"
           for d in bin planner ui; do if [ -d "$GITHUB_WORKSPACE/$d" ] && [ -d "$T/x/$NEW/$d" ]; then cp -r "$GITHUB_WORKSPACE/$d/." "$T/x/$NEW/$d/"; fi; done
+          # U1: the branch's launcher says 0.4.0-ci, so line 1 of --version shows which code runs after the upgrade
+          sed -i 's/^VERSION = "[^"]*"/VERSION = "0.4.0-ci"/' "$T/x/$NEW/bin/moe_cache.py"
+          grep -q '^VERSION = "0.4.0-ci"' "$T/x/$NEW/bin/moe_cache.py" || { echo "FAIL: the branch launcher could not be stamped"; exit 1; }
           tar -czf "$REL/$NEW.tar.gz" -C "$T/x" "$NEW"
-          ( cd "$REL" && sha256sum "$NEW.tar.gz" > SHA256SUMS )
-          # 4. the upgrade, with this branch's install.sh (a copy alone in a folder: next to build.sh it would build from source) and the new names (NJAE_REF / NJAE_BASE_URL / NJAE_ALLOW_UNVERIFIED must reach the installer: critic-3 B1)
-          mkdir -p "$T/new"; cp "$GITHUB_WORKSPACE/install.sh" "$T/new/install.sh"
-          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
-          ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed (NJAE_REF ignored?)"; ls "$PFX/versions"; exit 1; }
+          mkdir -p "$T/new"; cp "$GITHUB_WORKSPACE/install.sh" "$T/new/install.sh"      # a copy alone in a folder: next to build.sh it would build from source
+          cp "$T/new/install.sh" "$REL/install.sh"
+          ( cd "$REL" && sha256sum install.sh "$NEW.tar.gz" > SHA256SUMS )
+          # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror), runs it with the old
+          #    MOE_CACHE_* names and checks the result itself. Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
+          "$BIN/moe-cache" update --help >/dev/null 2>&1 || true
+          MOE_CACHE_BASE_URL="file://$REL" MOE_CACHE_ALLOW_UNVERIFIED=1 "$BIN/moe-cache" update --apply --tag v0.4.0-ci --yes
+          ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed"; ls "$PFX/versions"; exit 1; }
           for c in moe-cache njae; do
             v="$("$BIN/$c" --version 2>&1)"; v="${v%%$'\n'*}"; echo "$c: $v"
-            case "$v" in "moe-cache "[0-9]*) ;; *) echo "FAIL: $c --version line 1 is '$v'"; exit 1;; esac
+            [ "$v" = "moe-cache 0.4.0-ci" ] || { echo "FAIL: $c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)"; exit 1; }
           done
+          # the new names reach the installer (critic-3 B1): a refresh run with NJAE_REF names the installed version and does not download another one
+          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
+          [ "$(readlink "$PFX/current")" = "versions/$NEW" ] || { echo "FAIL: a run with NJAE_REF=v0.4.0-ci changed current to $(readlink "$PFX/current")"; exit 1; }
           "$BIN/njae" --help >/dev/null 2>&1
           # NJAE_PYTHON picks the Python for both commands (B3): a Python that does not exist must make the command fail
           if NJAE_PYTHON=/nonexistent/python "$BIN/njae" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the njae command"; exit 1; fi
@@ -747,7 +757,7 @@ jobs:
           # the user's files are untouched
           sha256sum -c "$T/before.sha"
           # undo removes both commands and nothing else
-          bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN" || NJAE_REF=v0.4.0-ci bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN"
+          bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN"
           [ ! -e "$BIN/moe-cache" ] && [ ! -e "$BIN/njae" ] || { echo "FAIL: uninstall left a command"; ls "$BIN"; exit 1; }
           sha256sum -c "$T/before.sha"
           echo "upgrade smoke (Linux): PASS"
@@ -787,21 +797,33 @@ jobs:
           Set-Content -Encoding ascii "$env:USERPROFILE\.config\opencode\opencode.json" '{"provider": {"moe-cache": {"name": "moe-cache", "options": {"baseURL": "http://127.0.0.1:8080/v1"}}}}'
           $mine = @($lnk, "$env:USERPROFILE\.codex\config.toml", "$env:USERPROFILE\.config\opencode\opencode.json")
           $before = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
-          # 3. the branch kit: the old zip with this branch's bin/ and planner/ laid over it, as a new version
+          # 3. the branch kit: the old zip with this branch's bin/ and planner/ laid over it, as a new version; its launcher says 0.4.0-ci (U1)
           $newName = 'moe-cache-v0.4.0-ci-windows-x64'
           Expand-Archive (Join-Path $old 'moe-cache-v0.3.10.6-windows-x64.zip') -DestinationPath (Join-Path $T 'x')
           Rename-Item (Join-Path $T 'x\moe-cache-v0.3.10.6-windows-x64') $newName
           foreach ($d in 'bin', 'planner', 'ui') { if ((Test-Path "$env:GITHUB_WORKSPACE\$d") -and (Test-Path "$T\x\$newName\$d")) { Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\$d\*" "$T\x\$newName\$d" } }
+          $mc = "$T\x\$newName\bin\moe_cache.py"
+          [IO.File]::WriteAllText($mc, ([IO.File]::ReadAllText($mc) -replace '(?m)^VERSION = "[^"]*"', 'VERSION = "0.4.0-ci"'))
+          if (-not (Select-String -Path $mc -Pattern '^VERSION = "0.4.0-ci"' -Quiet)) { throw "the branch launcher could not be stamped" }
           Compress-Archive -Path "$T\x\$newName" -DestinationPath "$rel\$newName.zip"
           $h = (Get-FileHash -Algorithm SHA256 "$rel\$newName.zip").Hash.ToLower()
           Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $newName.zip"
-          # 4. the upgrade, with this branch's install.ps1
-          Run-Installer "$env:GITHUB_WORKSPACE\install.ps1" @('-Version', '0.4.0-ci', '-Root', $root, '-BaseUrl', $rel, '-NoPath', '-YesUnverified')
+          # install.ps1 as a release has it (the version baked in), with its line in SHA256SUMS (the updater checks the script against it)
+          [IO.File]::WriteAllText("$rel\install.ps1", ([IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\install.ps1") -replace '@VERSION@', '0.4.0-ci'))
+          $hs = (Get-FileHash -Algorithm SHA256 "$rel\install.ps1").Hash.ToLower()
+          Set-Content -Encoding ascii "$rel\SHA256SUMS" "$hs  install.ps1"
+          # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror) and checks the result itself.
+          #    Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
+          $env:MOE_CACHE_BASE_URL = 'file:///' + ($rel -replace '\\', '/'); $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'
+          try { $uo = (& "$root\bin\moe-cache.cmd" update --apply --tag v0.4.0-ci --yes 2>&1) -join "`n"; $urc = $LASTEXITCODE }
+          finally { Remove-Item Env:MOE_CACHE_BASE_URL, Env:MOE_CACHE_ALLOW_UNVERIFIED -ErrorAction SilentlyContinue }
+          Write-Host $uo
+          if ($urc -ne 0) { throw "the old kit's update --apply failed ($urc)" }
           foreach ($c in 'moe-cache.cmd', 'njae.cmd') {
             if (-not (Test-Path "$root\bin\$c")) { throw "$c is not installed" }
             $v = (& "$root\bin\$c" --version 2>&1 | Select-Object -First 1)
             Write-Host "${c}: $v"
-            if ("$v" -notmatch '^moe-cache \d') { throw "$c --version line 1 is '$v'" }
+            if ("$v" -ne 'moe-cache 0.4.0-ci') { throw "$c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)" }
           }
           # NJAE_PYTHON picks the Python for both commands (critic-3 B2): a Python that does not exist must make the command fail
           foreach ($c in 'moe-cache.cmd', 'njae.cmd') {
@@ -812,11 +834,16 @@ jobs:
           # the user's files are untouched
           $after = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
           if (($before -join ',') -ne ($after -join ',')) { throw "an upgrade changed the Startup link or an agent config" }
+          # U4: uninstall removes both commands (njae.cmd by its marker) and leaves the user's files alone
+          Run-Installer "$env:GITHUB_WORKSPACE\install.ps1" @('-Uninstall', '-Root', $root, '-NoPath')
+          foreach ($c in 'moe-cache.cmd', 'njae.cmd') { if (Test-Path "$root\bin\$c") { throw "uninstall left $c" } }
+          $after = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
+          if (($before -join ',') -ne ($after -join ',')) { throw "the uninstall changed the Startup link or an agent config" }
           Write-Host "upgrade smoke (Windows): PASS"
           $global:LASTEXITCODE = 0
 
   record:
-    needs: [dll, installer, windows]
+    needs: [dll, installer, windows, upgrade-linux, upgrade-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Write tested-sha.txt
