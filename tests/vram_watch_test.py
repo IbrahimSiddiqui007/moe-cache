@@ -361,5 +361,18 @@ det = vw.SpillDetector(p2, room_mib=13998)
 feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3)
 check("host-visible memory, not the plugin's GPU block" in det.summary(), "with a device_local block line it says the growth is not the block")
 
+print("LAUNCHER-1932 (PC 12-29, the 09:22 bluescreen run: llama-server dedicated 12731 MiB, shared 2718 MiB, pinned 1720 MiB, room 13.5 GiB, plan 2.4 GiB over)")
+pb = vw.Pinned(); pb.set_llama(["sched_reserve:  Vulkan_Host compute buffer size =   150.49 MiB", "llama_context:  Vulkan_Host  output buffer size =     3.79 MiB",
+                                "load_tensors:  Vulkan_Host model buffer size =  1566.19 MiB"], True)
+det = vw.SpillDetector(pb, room_mib=13824)
+check(feed_all(det, [(12731, 2718.0)] * 4) == [], "as before: dedicated 800 MiB under the room, no plan figure: nothing said (the gap of 09:22)")
+det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
+ev = feed_all(det, [(12731, 2718.0)] * 4)
+check(len(ev) == 1 and ev[0]["kind"] == "at_start" and 990 < ev[0]["moved"] < 1010, f"with the launcher's over-room figure: warned at start, ~998 MiB ({[(e['kind'], e['moved']) for e in ev]})")
+line = vw.warning_line(ev[0]) if ev else ""
+check("estimated 2.4 GiB over the GPU room" in line, f"the line names the plan's over-room estimate ({line[:160]})")
+det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
+check(feed_all(det, [(12731, 1780.0)] * 4) == [], "the plan figure alone is not a warning: the residual must be there too (60 MiB)")
+
 print(f"\n{'FAILED: ' + str(len(fails)) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)

@@ -284,6 +284,8 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     return new_cmd, new_env, dict(res, lines=lines, locked=locked, key=at.key_of(parts), key_parts=parts, before=(list(cmd), list(env)))
 
 
+PLAN_OVER_MIB = [None]               # LAUNCHER-1932: set by dense_spill_unruled_line (MiB the estimate puts this plan over the room); the spill watch's at-start check reads it
+DENSE_OVER_LOUD_GIB = 2.0            # LAUNCHER-1932: over this, the warn-only line gets a WARNING of its own: the highest over that ran without a crash on our test PC (13 runs, 1.7-2.0 GiB, Qwen3.8-27B 64k, one ~44k prompt each); the 09:22 bluescreen of 12-29 ran 2.4 GiB over (80k, 14 requests to 60k tokens). One crash, cause not proven: a rule of ours, not measured
 DENSE_SPILL_MIN_CTX = 65536          # the floor of the env override MOE_CACHE_DENSE_SPILL_RULE=1
 DENSE_SPILL_DEFAULT_CTX = 131072     # the default turns on from here (LAUNCHER-1225 items 607 + 614); below it the rule lost 49 % prompt at 64k (item 606_r)
 DENSE_SPILL_UB = 256                 # the rule's micro-batch above 128k (not measured against another there)
@@ -354,6 +356,11 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
+    PLAN_OVER_MIB[0] = fit["over_gib"] * 1024
+    if fit["over_gib"] > DENSE_OVER_LOUD_GIB:
+        say(f"moe-cache: WARNING: this plan is {fit['over_gib']:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
+            f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a GPU driver hang and a bluescreen there, one case, cause not proven). "
+            f"The plan is not changed (your settings run as given); a smaller --ctx or `-- -np 1` brings it closer to the card", err=True)
 
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off

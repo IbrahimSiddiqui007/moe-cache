@@ -105,8 +105,9 @@ class Pinned:
 class SpillDetector:
     """feed(t, ded, sha) with one reading (MiB) -> None or an event dict {kind: 'spill' | 'at_start', ...}. kind 'at_start': the first reading is already spilled.
     room_mib: the plan's room for this card (None: unknown, the at-start check then needs nothing more than the residual)."""
-    def __init__(self, pinned, room_mib=None, total_mib=None, others=None):
+    def __init__(self, pinned, room_mib=None, total_mib=None, others=None, plan_over_mib=None):
         self.pinned, self.room_mib, self.total_mib, self.others_fn = pinned, room_mib, total_mib, others
+        self.plan_over_mib = plan_over_mib      # LAUNCHER-1932: how far the launcher's own estimate put this plan over the room (its warn-only dense line); None: not over / not known
         self.others_t = None; self.others_v = None      # critic F1 on fa5e9f69: the other programs' use, read at most every OTHERS_EVERY_S
         self.n = 0; self.firsts = []; self.base = None; self.base_sha = None
         self.ded_peak = None; self.sha_peak = None
@@ -153,7 +154,9 @@ class SpillDetector:
             return ev
         if self.base is None:
             self.firsts.append((res, sha))
-            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded, t):
+            # LAUNCHER-1932 (PC 12-29, the 09:22 bluescreen run): llama-server held ~1000 MiB beyond its pinned buffers in shared memory from the start while its dedicated memory
+            # sat ~800 MiB under the room (12731 of 13824 MiB), so _full said no and nothing was said. A plan the launcher itself estimated over the room is not "staging": warn
+            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and (self._full(ded, t) or (self.plan_over_mib or 0) >= SPILL_MIB):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
                 self.base = min(r for r, _ in self.firsts)
@@ -203,7 +206,7 @@ class SpillDetector:
     def _warn(self, t, kind, ded, sha, moved):
         self.armed = False; self.over = 0; self.last_warn_t = t; self.warnings += 1
         return {"kind": kind, "ded": ded, "sha": sha, "moved": moved, "ded_peak": self.ded_peak, "pinned": self.pinned.total() if self.pinned.known else None,
-                "weak": not self.pinned.known}
+                "weak": not self.pinned.known, "plan_over_mib": self.plan_over_mib if kind == "at_start" else None}
 
     def summary(self):
         if not self.n:
@@ -240,6 +243,7 @@ def warning_line(ev, others_mib=None, ncmoe=None):
                 "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
     head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
+            + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
             "moe-cache: warning: GPU spill: Windows moved about {m:.0f} MiB of llama-server's GPU memory to shared system memory").format(m=ev["moved"])
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
@@ -386,7 +390,7 @@ def demand_spill(ev, others_now, room, cache_dir):
         return False
 
 
-def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None, demand=None):
+def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None, demand=None, plan_over_mib=None):
     """The watch loop (its own thread): waits for ready, settles, then reads every EVERY_S (SLOW_EVERY_S when one sample is slow) while alive(). others() -> the other
     programs' MiB on this card, read once per warning. state (a dict) gets 'det', the detector, so the launcher's exit path says its summary line (V2-5: also after a kill
     or a crash, when this thread may still be asleep). demand ({'room': the launcher's REAL_ROOM, 'cache_dir': the store} or None): a kind 'spill' warning also writes one
@@ -401,7 +405,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
             return None
         sleep(SETTLE_S)
         smp = sampler or PdhSampler(pid, luid)
-        det = SpillDetector(pinned, room_mib, total_mib, others)
+        det = SpillDetector(pinned, room_mib, total_mib, others, plan_over_mib=plan_over_mib)
         if state is not None:
             state["det"] = det
         every, costs, miss, ever = EVERY_S, [], 0, False

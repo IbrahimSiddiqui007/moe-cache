@@ -110,6 +110,11 @@ try:
         check(unruled(0.3, base + ["-ot", ot]) == "", "the learned -ot covers the 0.3 GiB: no spill line")
         txt = unruled(4.0, base + ["-ot", ot])
         check(f"{4.0 - 19 * 150 / 1024:.1f} GiB over" in txt, f"the learned -ot covers part: the line says what is left ({txt[:120]})")
+        mc.PLAN_OVER_MIB[0] = None
+        txt = unruled(2.4, base)                      # LAUNCHER-1932: the 09:22 bluescreen plan (2.4 GiB over)
+        check("WARNING: this plan is 2.4 GiB over the GPU room" in txt and "cause not proven" in txt and abs(mc.PLAN_OVER_MIB[0] - 2.4 * 1024) < 1,
+              f"LAUNCHER-1932: over 2.0 GiB: the loud line, and the over figure kept for the spill watch ({txt[-200:]})")
+        check("WARNING" not in unruled(2.0, base), "LAUNCHER-1932: at the 2.0 GiB bar: no loud line")
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
 finally:
