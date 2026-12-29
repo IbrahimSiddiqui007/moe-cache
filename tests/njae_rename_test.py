@@ -94,6 +94,23 @@ ps = src("install.ps1")
 i_set, i_py = ps.find("'if defined NJAE_PYTHON set \"MOE_CACHE_PYTHON=%NJAE_PYTHON%\"',"), ps.find("'set \"PY=%MOE_CACHE_PYTHON%\"',")
 check(0 < i_set < i_py, "install.ps1: the written .cmd maps NJAE_PYTHON to MOE_CACHE_PYTHON before it reads MOE_CACHE_PYTHON")
 check("or the old MOE_CACHE_PYTHON" in ps, "install.ps1: the .cmd comment names the old name correctly")
+# ---- the patch-read names: exactly the MOE_CACHE_ names the patches read (critic-3 F1), the same in the three lists
+import re as _re  # noqa: E402
+pnames = set()
+for dp, _d, fs in os.walk(os.path.join(HERE, "patches")):
+    for fn in fs:
+        if fn.endswith((".patch", ".py", ".cpp", ".tmpl")):
+            pnames |= set(_re.findall(r"MOE_CACHE_([A-Z0-9_]*[A-Z0-9])", open(os.path.join(dp, fn), encoding="utf-8", errors="replace").read()))
+hnames = set(_re.findall(r'"([A-Z_]+)"', _re.search(r"names\[\] = \{([^}]*)\}", src("src/njae_getenv.h")).group(1)))
+check(pnames == set(njae_env.PATCH_READ) == set(nr.PATCH_READ) == hnames, "the patch-read names are the MOE_CACHE_ names the patches read, in njae_env.py, the tool and njae_getenv.h (patches: %s)" % sorted(pnames))
+# ---- install.ps1 removes only pwsh 7's PSModulePath entries (S1)
+m = _re.search(r"\$_ -notmatch '([^']*)'", ps)
+check(bool(m), "install.ps1: the PSModulePath filter is there")
+if m:
+    rx = _re.compile(m.group(1).replace("(?i)", ""), _re.I)
+    for p, hit in ((r"C:\Program Files\PowerShell\7\Modules", True), (r"C:\Users\u\Documents\PowerShell\Modules", True), (r"C:\Program Files\PowerShell\Modules", True),
+                   (r"C:\Users\u\Documents\WindowsPowerShell\Modules", False), (r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules", False), (r"C:\Program Files\WindowsPowerShell\Modules", False)):
+        check(bool(rx.search(p)) == hit, "install.ps1 PSModulePath filter %s %s" % ("removes" if hit else "keeps", p))
 import moe_cache_update  # noqa: E402
 res = [moe_cache_update.verify_new({"kind": "linux", "prefix": "/nonexistent"}, "v0.4.0", "cmd", run=(lambda f: lambda *x, **k: type("R", (), {"returncode": 0, "stdout": f + "\n", "stderr": ""})())(f)) for f in ("moe-cache 0.4.0", "njae 0.4.0", "other 0.4.0")]
 check("--version" not in res[0] and "--version" not in res[1] and "--version" in res[2], "update: verify_new accepts 'moe-cache X' and 'njae X' as line 1 and refuses another name")

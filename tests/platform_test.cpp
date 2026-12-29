@@ -138,10 +138,10 @@ int main(int argc, char ** argv) {
         CHECK(strcmp(njae_getenv("MOE_CACHE_PT_OLDONLY"), "old") == 0);
         put("NJAE_PT_NEWONLY", "new");
         CHECK(strcmp(njae_getenv("MOE_CACHE_PT_NEWONLY"), "new") == 0);
-        put("NJAE_HYBRID", "new"); put("MOE_CACHE_HYBRID", "old");        // a patch-read name: the old one only (one warning on stderr)
-        CHECK(strcmp(njae_getenv("MOE_CACHE_HYBRID"), "old") == 0);
-        put("NJAE_WARMUP", "new");
-        CHECK(njae_getenv("MOE_CACHE_WARMUP") == nullptr || strcmp(njae_getenv("MOE_CACHE_WARMUP"), "new") != 0);
+        put("NJAE_WARMUP", "new"); put("MOE_CACHE_WARMUP", "old");        // a patch-read name: the old one only (one warning on stderr)
+        CHECK(strcmp(njae_getenv("MOE_CACHE_WARMUP"), "old") == 0);
+        put("NJAE_HYBRID", "new");                                          // read by the plugin only: the new name works
+        CHECK(strcmp(njae_getenv("MOE_CACHE_HYBRID"), "new") == 0);
         CHECK(njae_getenv("MOE_CACHE_PT_NOTSET") == nullptr);
     }
     plat::make_dir(ev.c_str());
