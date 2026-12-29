@@ -52,4 +52,6 @@ has "$P28" 'std::min(ROUNDUP_POW2(want, step), kv_scratch_limit)' "the size stay
 ls "$D"/*.patch | LC_ALL=C sort | grep -E '/01(26|27|28)-' | tr '\n' ' ' | grep -qE '0126-.* .*0127-.* .*0128-' || fail "the patch order is not 0126, 0127, 0128"
 # the README has a section for each
 for n in 0126 0127 0128; do grep -q "^## $n-" "$D/README.md" || fail "README.md has no section for $n"; done
+# the GPU test's verdict on canned logs (no GPU): retire lines are gated growths, presize is required only after a flash-attention one (PC 12-29)
+python3 "$HERE/tests/handover_scratch_gpu_test.py" --selftest >/dev/null || fail "handover_scratch_gpu_test.py --selftest failed (run it for the case)"
 echo "PASS handover_patches_test"
