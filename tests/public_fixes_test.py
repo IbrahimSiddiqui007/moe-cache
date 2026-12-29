@@ -707,11 +707,11 @@ with tempfile.TemporaryDirectory() as tS:        # reaches pick, launch and the 
     sp_ = dict(spec, local=pk.find_local([tS], []), partial={}, partial_free={}, download_free=1e13, download_path=tS)
     r_ = pk.recommend(sp_, "agents", "qwen3.6-35b")
     check("not byte-equal" in r_["local_note"] and "not byte-equal" in "\n".join(ML.candidate_lines(1, r_, True)) and any(x["note"] for x in mm.rows(sp_, "agents", 65536, True) if x["id"] == "qwen3.6-35b"), "MA1: pick, launch and the models list all carry the note for a -1 byte single file")
-# MA2: README line 33 holds the v0.3.10 sentence word for word; links say what they point at
+# MA2: the README's release-notes line links the notes files that are in the tree (v0.4.0: v0.3.10.3, .4, .6); links say what they point at
 rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
 # DOCS-1735: whats-new-history.md and the older release notes left the tree (git history keeps them); older notes are linked at their own tag
 GHB = "https://github.com/IbrahimSiddiqui007/moe-cache/blob/"
-check("[release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](" + GHB + "v0.3.10.2/docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](" + GHB + "v0.3.10.1/docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](" + GHB + "v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at (older ones at their tag); README under 130 lines")
+check("[release notes v0.3.10.6](docs/releases/RELEASE_NOTES_v0.3.10.6.md), [v0.3.10.4](docs/releases/RELEASE_NOTES_v0.3.10.4.md), [v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md)" in rd and all(os.path.exists(os.path.join(HERE, "docs", "releases", f"RELEASE_NOTES_v0.3.10.{n}.md")) for n in (3, 4, 6)) and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at (the files exist in the tree); README under 130 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
