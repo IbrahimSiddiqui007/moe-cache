@@ -313,7 +313,7 @@ jobs:
         run: |
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_path_gcache.txt
           grep "njae:" ident_small_path/plugin.log | head -6
-          grep -q "MOE_CACHE_GPU_CACHE=1 ignored" ident_small_path/plugin.log
+          grep -q "NJAE_GPU_CACHE=1 ignored" ident_small_path/plugin.log
           grep -q "load=GGML_BACKEND_PATH .*gpu_cache_host_buffer=off" ident_small_path/plugin.log
           grep -qE "evictions=[1-9]" ident_small_path/plugin.log || { echo "FAIL: no evictions with the 0.2 GiB cache"; exit 1; }
 
