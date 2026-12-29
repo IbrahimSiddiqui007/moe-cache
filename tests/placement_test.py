@@ -68,6 +68,12 @@ lv3 = [l for l in lines("laptop_35b_32k_ncmoe23_oom.txt")]
 check(len(kept) <= 50 and not any("<|im_start|>" in l for l in kept), f"the terminal at raised verbosity: {len(kept)} of {len(L)} lines, no chat-template dump (a verbosity-3 run of the same start shows about 45)")
 check(all(lr.LineFilter().show(l) for l in lv3), "a verbosity-3 log passes the filter unchanged")
 check(lr.LineFilter().show("njae: plugin loaded"), "plugin lines always show")
+# RELEASE-1853: the plugin prints "njae:" now; the init block comes right after hidden verbosity-4 loader lines and must still show (it did not: "njae: cache mode" was hidden)
+_f = lr.LineFilter(); _f.show("0.00.100.000 I llama_model_loader: - tensor    0: token_embd.weight q4_K [ 2048, 151936 ]\n")
+check(_f.show("njae: auto cache size, memory limit 22.35 GiB, margin 4.35 GiB, start budget 14.50 GiB\n")
+      and _f.show("njae: cache mode, 14.50 GiB, 912 tensors in D:\\models\\m.gguf, layers 0-40\n")
+      and _f.show("njae: warning: tested with ggml 1.0.0 only\n") and _f.show("moe-cache: hand-over: cap GGML_SCHED_HANDOVER_MAX_NODES=400\n"),
+      "plugin lines (njae: and the old moe-cache: prefix of patch text) show right after a hidden verbosity-4 loader line")
 _f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
 check(_f.show("ggml-cpu: IQ AVX-512 dot kernels on (default; iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s; GGML_IQ_AVX512=0 turns them off)\n")
       and _f.show("ggml-cpu: IQ AVX-512 dot kernels off (GGML_IQ_AVX512=0; unset it to use the default, on)\n")
