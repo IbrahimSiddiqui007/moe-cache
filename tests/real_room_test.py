@@ -401,4 +401,10 @@ tf = sv(11000) + ";" + game + ";" + line(55, "dedicated", 300).replace("luid_0x0
 check(gp.pid_dedicated_mib(tf) == {777: 11000.0, 100: 2400.0, 55: 300.0} and gp.pid_dedicated_mib(tf, luid=(0, 1)) == {777: 11000.0, 100: 2400.0}
       and gp.pid_dedicated_mib("") == {} and gp.pid_dedicated_mib(line(777, "shared", 40)) == {},
       "f: pid_dedicated_mib: pid -> MiB, the luid filter like others_dedicated_mib, shared use and no counters count nothing")
+# critic-2 N1 on 1e8ddfa7 (LAUNCHER-1937): with the pinned figure now compute + output only (154 MiB on the PC's dense 80k screen), the learned room sees that plan's
+# real residual: the clean runs (shared 308-367 MiB, 154-213 beyond) stay under GPU_PAGED_MIB and are not paging; the 09:22 start (shared 2718) is paging
+d9 = tempfile.mkdtemp(prefix="moe-realroom-1937-")
+check(all(rr.room_learn(d9, "GPU A", 14811, sh, now=3000, room_mib=14221, pinned_mib=154.28) is False for sh in (308.0, 335.0, 367.0)) and rr.room_ceiling(d9, "GPU A", now=3001) is None,
+      "LAUNCHER-1937: the clean dense screen (residual 154-213 MiB beyond compute + output) is not paging and learns no ceiling")
+check(rr.room_learn(d9, "GPU A", 14100, 2718.0, now=3000, room_mib=14221, pinned_mib=154.28) is True, "LAUNCHER-1937: the 09:22 shared figure (2564 beyond compute + output) is paging")
 sys.exit(1 if fails else 0)
