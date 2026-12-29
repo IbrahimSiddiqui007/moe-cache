@@ -243,7 +243,7 @@ def golden_transform(text, root=None):
     """the recorded `--dry-run` output of the launcher: a line that starts with the old prefix is a launcher message and changes as the code's message literals do; env / argv lines stay."""
     def fix(m):
         lines = m.group(2).split("\\n")
-        lines = [rewrite_text(l, code=True) if l.startswith("moe-cache:") else l for l in lines]
+        lines = [rewrite_text(l, code=True) if l.startswith(("moe-cache:", "njae:")) else l for l in lines]
         return '"%s": "%s"' % (m.group(1), "\\n".join(lines))
     text = GOLDEN_STR.sub(fix, text)
     if root and USAGE_OLD.search(text):
