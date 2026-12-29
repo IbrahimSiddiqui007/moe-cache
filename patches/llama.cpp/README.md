@@ -396,4 +396,4 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Tests:** tests/block_buft_wiring_test.py (plugin wiring, the line's text and the watch's regex), tests/apply_llama_patches_test.sh (the patch's names and switch).
 
-**Measured:** not yet (built, not measured). Paired run: A B B A on the long46 replay at 64k (stops at context full after 32 turns) on the PC, kit with 0131 vs 77bafb5f, drafting off; bar written before the run: whole-conversation time on fixed work at least 5 % better, decode within 2 %.
+**Measured:** A B B A on kit 2af4923a (long46 at 64k, 32 turns): VRAM-only was 1.8 % and 2.7 % faster in whole-conversation time across the two pairs, decode +0.9 %, under the 5 % bar written before the run, so no speed claim.
