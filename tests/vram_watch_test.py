@@ -370,7 +370,7 @@ det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
 ev = feed_all(det, [(12731, 2718.0)] * 4)
 check(len(ev) == 1 and ev[0]["kind"] == "at_start" and 2555 < ev[0]["moved"] < 2575, f"with the launcher's over-room figure: warned at start, ~2564 MiB beyond compute + output (LAUNCHER-1937: the model buffer is not in shared; was ~998) ({[(e['kind'], e['moved']) for e in ev]})")
 line = vw.warning_line(ev[0]) if ev else ""
-check("estimated 2.4 GiB over the GPU room" in line, f"the line names the plan's over-room estimate ({line[:160]})")
+check("estimated 2.4 GiB over the GPU room" in line and "beyond its compute and output host buffers" in line, f"the line names the plan's over-room estimate ({line[:160]})")
 det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
 check(feed_all(det, [(12731, 214.0)] * 4) == [], "the plan figure alone is not a warning: the residual must be there too (60 MiB)")
 

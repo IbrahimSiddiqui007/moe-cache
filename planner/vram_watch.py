@@ -247,12 +247,12 @@ def warning_line(ev, others_mib=None, ncmoe=None):
     hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     if ev["kind"] in ("block_host", "block_host_visible"):
         where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
-                 f"in host-visible memory, and llama-server's shared system memory beyond its pinned host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
+                 f"in host-visible memory, and llama-server's shared system memory beyond its compute and output host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
                  f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
         return (f"moe-cache: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
                 "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
-    head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
+    head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its compute and output host buffers"
             + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
             "moe-cache: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
@@ -271,7 +271,7 @@ def start_line(windows, on, pinned_known=None):
     if not on:
         return "moe-cache: GPU spill watch: off (--no-vram-watch or MOE_CACHE_VRAM_WATCH=0)"
     mode = "" if pinned_known in (None, True) else "; pinned sizes not known at this log level, so only moves from dedicated to shared memory count"
-    return (f"moe-cache: GPU spill watch: on (llama-server's shared GPU memory beyond its pinned host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
+    return (f"moe-cache: GPU spill watch: on (llama-server's shared GPU memory beyond its compute and output host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
             "--no-vram-watch turns it off)")
 
 
