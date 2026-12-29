@@ -1038,7 +1038,7 @@ async function pollOnce() {
     const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
     for (const [n, line] of j.lines) {
       const d = document.createElement("div");
-      d.textContent = line; if (/moe-cache/.test(line)) d.className = "p"; if (line.startsWith("ui:")) d.className = "u";
+      d.textContent = line; if (/moe-cache|njae/.test(line)) d.className = "p"; if (line.startsWith("ui:")) d.className = "u";
       el.appendChild(d); S.logSeq = n;
     }
     while (el.childNodes.length > 500) el.removeChild(el.firstChild);

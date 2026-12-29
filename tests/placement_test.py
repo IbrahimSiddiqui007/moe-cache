@@ -73,7 +73,7 @@ _f = lr.LineFilter(); _f.show("0.00.100.000 I llama_model_loader: - tensor    0:
 check(_f.show("njae: auto cache size, memory limit 22.35 GiB, margin 4.35 GiB, start budget 14.50 GiB\n")
       and _f.show("njae: cache mode, 14.50 GiB, 912 tensors in D:\\models\\m.gguf, layers 0-40\n")
       and _f.show("njae: warning: tested with ggml 1.0.0 only\n") and _f.show("moe-cache: hand-over: cap GGML_SCHED_HANDOVER_MAX_NODES=400\n"),
-      "plugin lines (njae: and the old moe-cache: prefix of patch text) show right after a hidden verbosity-4 loader line")
+      "plugin lines (the njae prefix, and the old prefix of patch text) show right after a hidden verbosity-4 loader line")
 _f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
 check(_f.show("ggml-cpu: IQ AVX-512 dot kernels on (default; iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s; GGML_IQ_AVX512=0 turns them off)\n")
       and _f.show("ggml-cpu: IQ AVX-512 dot kernels off (GGML_IQ_AVX512=0; unset it to use the default, on)\n")

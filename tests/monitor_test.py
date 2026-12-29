@@ -26,6 +26,9 @@ check(p == {"prompt_tokens_total": 120.0, "prompt_seconds_total": 2.5, "tokens_p
 # ---- log classification ----
 c = mm.classify
 check(c("njae: planning", True) == ("launcher", "info") and c("njae: cache 6 GB", False) == ("plugin", "info"), "classify: njae lines are launcher before the URL line, plugin after")
+OLD = "moe-cache"
+check(c(OLD + ": planning", True) == ("launcher", "info") and c(OLD + ": cache 6 GB", False) == ("plugin", "info") and c(OLD + ": warning: x", False)[1] == "warn",
+      "classify: lines of an older kit (the old prefix) are classed as before")
 check(c("ui: the server ended (exit code 1)", False)[0] == "ui" and c("srv  update_slots: all slots are idle", False)[0] == "llama", "classify: ui and llama-server lines")
 check(c("njae: warning: low RAM", False)[1] == "warn" and c("llama_model_load: error: failed to load", False)[1] == "error", "classify: warning and error levels")
 check(c("slot release: id 0 | task 0 | stop processing", False)[1] == "info", "classify: ordinary llama-server lines are info")

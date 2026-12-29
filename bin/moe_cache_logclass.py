@@ -34,18 +34,21 @@ def is_warning(line):
     return bool(PAGE_WARN_RE.search(line)) and not NOT_WARN_RE.search(line)
 
 
+OLD = "moe-cache"      # RELEASE-1853: the plugin prefix of kits before v0.4.0 (a bare word, so the rename tool leaves it)
+
+
 def classify(line, starting):
     """(source, level) of a log line. starting: the launcher is still deciding (before its PHRASE_READY_URL line)."""
     if line.startswith("ui:"):
         src = "ui"
-    elif line.startswith(("njae:", "njae ", "njae:", "njae ")):
+    elif line.startswith((OLD + ":", OLD + " ", "njae:", "njae ")):
         src = "launcher" if starting else "plugin"
     elif LLAMA_RE.match(line):
         src = "llama"
     else:
         src = "llama" if not starting else "launcher"
-    level = "error" if ERR_RE.search(line) and not line.startswith(("njae: ", "njae: ")) else "warn" if WARN_WORDS_RE.search(line) else "info"
-    if line.startswith(("njae: warning", "njae: warning")) or line.startswith("WARNING"):
+    level = "error" if ERR_RE.search(line) and not line.startswith((OLD + ": ", "njae: ")) else "warn" if WARN_WORDS_RE.search(line) else "info"
+    if line.startswith((OLD + ": warning", "njae: warning")) or line.startswith("WARNING"):
         level = "warn"
     m = LEVEL_RE.match(line)            # llama-server's own level letter after its clock: W / E
     if m and m.group(1) == "E" or line.startswith("error:"):
