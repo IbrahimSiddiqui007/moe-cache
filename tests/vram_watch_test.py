@@ -91,7 +91,7 @@ p2.feed("moe-cache: pinned host buffer: +96.00 MiB for the long-prompt block's r
 det = vw.SpillDetector(p2, room_mib=13998)                    # the plan's 13.67 GiB
 ev = feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3 + [(13090, 1141.8)] * 4 + [(13075, 1141.8)] * 3 + [(13147, 1141.8)] * 3)
 check(ev == [], f"the P2 run's readings: no spill warning (was a false one) ({[e['kind'] for e in ev]})")
-check(det.grew > 1000 and "cannot be told from a slow block in system memory" in det.summary(), "the summary says the shared rise with room left is not judged without the block's placement")
+check(700 < det.grew < 710 and "cannot be told from a slow block in system memory" in det.summary(), "the summary says the shared rise with room left is not judged without the block's placement (LAUNCHER-1937: the baseline floored at 0, 1141.8 - 437 = ~705 MiB beyond the pinned buffers; was ~1134 from a negative baseline)")
 det = vw.SpillDetector(p2, room_mib=13998)
 ev = feed_all(det, [(12780, 8.0)] * 3 + [(13850, 875.3)] * 3)
 check(len(ev) == 1, "the same rise with dedicated within 256 MiB of the room: a spill")
@@ -388,6 +388,9 @@ check(len(ev) == 1 and ev[0]["kind"] == "at_start", f"the same plan with the 09:
 line = vw.warning_line({"kind": "spill", "ded": 14811.0, "sha": 335.0, "moved": 334.0, "ded_peak": 15003.0, "pinned": pw.total(), "weak": False}, others_mib=898)
 check("shared GPU memory rose about 334 MiB since its first readings" in line and "Windows moved" not in line and "pinned compute + output host buffers 154 MiB" in line,
       f"main 12-29: the growth line says the measured rise, not a cause, and names what the pinned figure counts ({line[:200]})")
+det = vw.SpillDetector(pw, room_mib=14221)      # screen run 1's trace (hand watch, every 10 s; the launcher reads every 2 s): 1.7 MiB after ready, 127 at the first request, 335 at 17:26
+ev = feed_all(det, [(13200, 1.7)] * 5 + [(15003, 127.4)] * 5 + [(14811, 335.0)] * 3)
+check(len(ev) == 1 and ev[0]["kind"] == "spill" and 175 < ev[0]["moved"] < 185, f"LAUNCHER-1937: the baseline is floored at 0, so run 1 reads about 181 MiB, not 334 (dedicated 192 MiB under its peak: a likely real move) ({[(e['kind'], round(e['moved'])) for e in ev]})")
 chk = vw.SpillDetector(pw, room_mib=14221)
 feed_all(chk, [(14566, 308.0)] * 3)
 check("residual (shared minus pinned) 154 to 154 MiB" in chk.summary(), f"the summary's residual uses compute + output ({chk.summary()[:120]})")

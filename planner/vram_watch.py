@@ -169,7 +169,7 @@ class SpillDetector:
             if self.n == 1 and self.pinned.known and res >= AT_START_MIB and (self._full(ded, t) or (self.plan_over_mib or 0) >= SPILL_MIB):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
-                self.base = min(r for r, _ in self.firsts)
+                self.base = max(0.0, min(r for r, _ in self.firsts))      # LAUNCHER-1937 (PC 12-29): before the first request the lazily allocated compute host buffer is not there yet (shared 1.7 MiB against 154 pinned), so a negative baseline over-counted the rise by up to that buffer
                 self.base_sha = min(s for _, s in self.firsts)
             return None
         if self.pinned.known:
@@ -261,7 +261,7 @@ def warning_line(ev, others_mib=None, ncmoe=None):
             # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
     return (f"{head} (dedicated {ev['ded']:.0f} MiB now, peak {ev['ded_peak']:.0f} MiB; shared {ev['sha']:.0f} MiB{pin}{oth}; {RULE_LABEL}){weak}. "
-            f"Decode may stay slower while it lasts. Causes: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
+            f"Decode may stay slower while it lasts. Possible causes, not told apart here: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
 
 
 def start_line(windows, on, pinned_known=None):
