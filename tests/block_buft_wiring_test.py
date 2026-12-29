@@ -45,7 +45,7 @@ check(names == ["ggml_backend_vk_device_local_buffer_type"], f"block_buft_for_de
 check(bool(re.search(r"if \(!S\(\)\.gpu_device_local[^)]*\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr when S().gpu_device_local is false")
 # (c2) PLUGIN-1869 fit check (rule 6, PC 12-29): after the fit check said no, block_buft_for_dev gives nothing (unless forced); the check runs once at the first
 # block on the first card with the driver's own free figure and other programs' use, and a not-yet-used allocator is made again with the default type
-check(bool(re.search(r"if \(!S\(\)\.gpu_dl_forced && S\(\)\.gpu_dl_fit\.load\(\) == 0\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr after a failed fit check (not forced)")
+check(bool(re.search(r"if \(!S\(\)\.gpu_dl_forced && S\(\)\.gpu_dl_fit\.load\(\) == 0\)\s*\{\s*return nullptr;", code(body))), "block_buft_for_dev returns nullptr after a failed fit check (not forced)")
 bc = code(be)
 j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)")
 fit = bc[j:bc.find("size_t n_chunk = 1;", j)] if j >= 0 else ""
@@ -65,9 +65,12 @@ check('getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "MOE_CACHE_GPU_OTHERS_MIB is r
 # main 12-29 (3): a failed allocation from the VRAM-only type sends the next blocks to the default type, says so, and the allocator is replaced from block_buft() after that
 ga = bc[bc.find("static bool galloc_alloc_graph("):]
 ga = ga[:ga.find("\n}\n")]
-i_fit, i_rep = ga.find("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)"), ga.find("mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu)")
+i_fit, i_rep = ga.find("dl_alloc_failed(c);"), ga.find("mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu)")
 check(0 <= i_fit < i_rep, "galloc_alloc_graph: the failed-allocation fallback comes before the allocator is replaced from block_buft()")
-check('"moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed' in ga, "the fallback says so")
+df = bc[bc.find("static void dl_alloc_failed("):]
+df = df[:df.find("\n}\n")]
+check("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)" in df and "S().gpu_dl_fit = fit_new;" in df, "dl_alloc_failed applies fit_after_failed_alloc")
+check('"moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed' in df, "the fallback says so")
 check("if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe" in rd("mc_exec.inl"),
       "the start line says when other programs' GPU use is not known")
 # (d) the off switch is read through the plugin's one switch parser

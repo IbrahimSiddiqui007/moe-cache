@@ -259,6 +259,19 @@ static void say_block_placement(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_buft_name(ggml_backend_buffer_get_type(buf)));
 }
 
+// PLUGIN-1869 (main 12-29, rule 8): a block allocation from the VRAM-only buffer type failed (out of GPU memory). That block runs on the CPU (PLUGIN-1454) and the
+// next ones use the default buffer type, with one line (mc_headroom.h fit_after_failed_alloc); with MOE_CACHE_GPU_DEVICE_LOCAL=1 it stays VRAM-only. Called before the
+// allocator is replaced from block_buft(), so the replacement already has the default type.
+static void dl_alloc_failed(moe_cache_backend_ctx * c) {
+    const bool was_dl = block_buft_for_dev(c->gpu ? ggml_backend_get_device(c->gpu) : nullptr) != nullptr;
+    const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
+    if (fit_new != fit_now) {
+        S().gpu_dl_fit = fit_new;
+        fprintf(stderr, "moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed (out of GPU memory): this block runs on the CPU and "
+                "the next ones use the GPU's default buffer type (host-visible on a ReBAR card); MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps VRAM-only\n");
+    }
+}
+
 // PLUGIN-1404: ggml_gallocr_alloc_graph frees the old buffer before it allocates the bigger one; a throw from the allocation (Vulkan) leaves a dangling pointer
 // inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
 // else keeps its allocator and its buffer).
@@ -274,14 +287,7 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
-        // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the next blocks to the default buffer type, with one line (mc_headroom.h fit_after_failed_alloc)
-        const bool was_dl = block_buft_for_dev(c->gpu ? ggml_backend_get_device(c->gpu) : nullptr) != nullptr;
-        const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
-        if (fit_new != fit_now) {
-            S().gpu_dl_fit = fit_new;
-            fprintf(stderr, "moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed (out of GPU memory): this block runs on the CPU and "
-                    "the next ones use the GPU's default buffer type (host-visible on a ReBAR card); MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps VRAM-only\n");
-        }
+        dl_alloc_failed(c);                 // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the next blocks to the default buffer type
         c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;
