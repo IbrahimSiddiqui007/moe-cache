@@ -4,11 +4,23 @@
 namespace {
 
 // PLUGIN-1869: the buffer type of the plugin's own GPU block graphs: VRAM only where the backend offers it (patch 0131), else the default
-static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev) {
+// Fit check (mc_headroom.h mcdl): other programs' GPU use is known (MOE_CACHE_GPU_OTHERS_MIB set) or not needed (not Windows)
+static bool dl_others_known() {
+#ifdef _WIN32
+    return mcdl::others_known(S().gpu_others_set, true);
+#else
+    return mcdl::others_known(S().gpu_others_set, false);
+#endif
+}
+// offered_only: the VRAM-only type the backend offers, whatever the fit check says (the start line, the check itself)
+static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev, bool offered_only = false) {
     if (!S().gpu_device_local || !dev) {
         return nullptr;
     }
-    if (!S().gpu_dl_forced && S().gpu_dl_fit.load() == 0) {      // the fit check at the first block said no (mc_headroom.h mcdl)
+    // the fit check said no, or it has not run yet and cannot pass (Windows with others not known: critic-2 F5, so an allocator made before the first block,
+    // e.g. the opt-in hybrid bank's, never gets the VRAM-only type there)
+    const int fit = S().gpu_dl_fit.load();
+    if (!offered_only && !S().gpu_dl_forced && (fit == 0 || (fit < 0 && !dl_others_known()))) {
         return nullptr;
     }
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -267,8 +279,8 @@ static void dl_alloc_failed(moe_cache_backend_ctx * c) {
     const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
     if (fit_new != fit_now) {
         S().gpu_dl_fit = fit_new;
-        fprintf(stderr, "moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed (out of GPU memory): this block runs on the CPU and "
-                "the next ones use the GPU's default buffer type (host-visible on a ReBAR card); MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps VRAM-only\n");
+        fprintf(stderr, "moe-cache: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): "
+                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
     }
 }
 
@@ -1157,14 +1169,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // PLUGIN-1869 fit check (rule 6): at the first block on the first card, with its size known, the VRAM-only buffer (patch 0131) is kept only when the card keeps
     // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
-    if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)) {
+    if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
         const size_t need = need_for(pack_ids ? pack_used.size() : 0);
-#ifdef _WIN32
-        const bool on_windows = true;
-#else
-        const bool on_windows = false;
-#endif
-        const bool oth_known = mcdl::others_known(s.gpu_others_set, on_windows);      // main 12-29: Windows with no measured figure fails safe
+        const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
         fprintf(stderr, "moe-cache: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
@@ -1174,7 +1181,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
                 !oth_known ? ", others not known (MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in): the check fails safe" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.ok ? "at least" : (oth_known ? "under" : "whatever it says against"), f.margin / 1048576.0,
-                f.ok ? "Windows cannot move this buffer to shared memory." : "A VRAM-only buffer there would make Windows move llama-server's other GPU memory to shared memory (slower).");
+                f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)." : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);
             c->galloc = ggml_gallocr_new(block_buft(c->gpu));

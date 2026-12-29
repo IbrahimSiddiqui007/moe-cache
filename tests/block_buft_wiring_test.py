@@ -45,13 +45,14 @@ check(names == ["ggml_backend_vk_device_local_buffer_type"], f"block_buft_for_de
 check(bool(re.search(r"if \(!S\(\)\.gpu_device_local[^)]*\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr when S().gpu_device_local is false")
 # (c2) PLUGIN-1869 fit check (rule 6, PC 12-29): after the fit check said no, block_buft_for_dev gives nothing (unless forced); the check runs once at the first
 # block on the first card with the driver's own free figure and other programs' use, and a not-yet-used allocator is made again with the default type
-check(bool(re.search(r"if \(!S\(\)\.gpu_dl_forced && S\(\)\.gpu_dl_fit\.load\(\) == 0\)\s*\{\s*return nullptr;", code(body))), "block_buft_for_dev returns nullptr after a failed fit check (not forced)")
+check(bool(re.search(r"if \(!offered_only && !S\(\)\.gpu_dl_forced && \(fit == 0 \|\| \(fit < 0 && !dl_others_known\(\)\)\)\)\s*\{\s*return nullptr;", code(body))),
+      "block_buft_for_dev returns nullptr after a failed fit check, and before it on Windows with others not known (not forced; critic-2 F5)")
 bc = code(be)
-j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)")
+j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)")
 fit = bc[j:bc.find("size_t n_chunk = 1;", j)] if j >= 0 else ""
 check(j >= 0, "the fit check runs at a block on the first card, once (gpu_dl_fit < 0), not when forced, only where a VRAM-only type is offered")
 check("mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20" in fit, "it uses the driver's raw free figure, the card size and MOE_CACHE_GPU_OTHERS_MIB")
-check("mcdl::others_known(s.gpu_others_set, on_windows)" in fit and "need > held ? need - held : 0, oth_known)" in fit,
+check("const bool oth_known = dl_others_known();" in fit and "need > held ? need - held : 0, oth_known)" in fit and "mcdl::others_known(S().gpu_others_set, true)" in bc,
       "on Windows with MOE_CACHE_GPU_OTHERS_MIB unset the check fails safe (main 12-29)")
 check("s.gpu_dl_fit = f.ok ? 1 : 0;" in fit, "its result is kept for the process")
 check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallocr_free\(c->galloc\);\s*c->galloc = ggml_gallocr_new\(block_buft\(c->gpu\)\);", fit)),
@@ -70,8 +71,8 @@ check(0 <= i_fit < i_rep, "galloc_alloc_graph: the failed-allocation fallback co
 df = bc[bc.find("static void dl_alloc_failed("):]
 df = df[:df.find("\n}\n")]
 check("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)" in df and "S().gpu_dl_fit = fit_new;" in df, "dl_alloc_failed applies fit_after_failed_alloc")
-check('"moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed' in df, "the fallback says so")
-check("if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe" in rd("mc_exec.inl"),
+check('"moe-cache: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): ' in df, "the fallback says what happened (critic-2 F3)")
+check("if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe" in rd("mc_exec.inl"),
       "the start line says when other programs' GPU use is not known")
 # (d) the off switch is read through the plugin's one switch parser
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")
