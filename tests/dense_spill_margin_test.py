@@ -105,8 +105,14 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("user -ngl", user=("--", "-ngl", "99"))
     unchanged("LLAMA_ARG_FIT_TARGET", env={"LLAMA_ARG_FIT_TARGET": "512"})
     unchanged("user --gpu-margin", gpu_margin=1.0)
-    unchanged("agent mode", agent=True)
-    unchanged("project mode", project="p")
+    # LAUNCHER-1932 (main 12-29, owner E-554): the 09:22 bluescreen run was agent mode; --agent / --project keep their slots and get the fit margin only
+    for what, kw in (("agent mode", {"agent": True}), ("project mode", {"project": "p"})):
+        tk, nk, ak = run(**kw)
+        fitt = nk[nk.index("-fitt") + 1] if "-fitt" in nk else None
+        check("-np" not in nk and fitt not in (None, "256") and getattr(ak, "dense_margin_mib", None) == int(fitt)
+              and "slots stay" in tk and "and a fit margin of" in tk and "-np 1 (one request" not in tk, f"{what}: the fit margin applies and its slots stay (no -np 1), with its own line")
+        tk2, nk2, ak2 = run(user=("--", "-np", "2"), **kw)
+        check("-fitt" not in nk2 or nk2[nk2.index("-fitt") + 1] == "256", f"{what} with your own -np: nothing (your -np wins)")
     unchanged("a learned (not fresh) room", room_fresh=False)
     unchanged("not a fresh room figure (no driver reading)", room_driver_mib=None)
 
@@ -139,6 +145,9 @@ with tempfile.TemporaryDirectory() as t:
     check("-np" in nd and getattr(ad, "dense_margin_mib", None), "--device naming the measured card (room_gpu Vulkan): the margin still applies")
     unchanged("--device naming another card (the iGPU)", user=["--", "--device", "Vulkan9"])
     unchanged("--device with several cards", user=["--", "--device", "Vulkan,Vulkan9"])
+    te, ne, ae = run(env={"LLAMA_ARG_DEVICE": "Vulkan"})      # critic-2 N1 on c854ccec: the environment form
+    check("-np" in ne and getattr(ae, "dense_margin_mib", None), "LLAMA_ARG_DEVICE naming the measured card: the margin still applies")
+    unchanged("LLAMA_ARG_DEVICE naming another card", env={"LLAMA_ARG_DEVICE": "Vulkan9"})
     t6, n6, a6 = run(ctx=131072)
     check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
 mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
