@@ -176,12 +176,13 @@ def stage(store_dir, learn_room=None):
 
 dw = os.path.join(TMP, "wire")
 a0, s0 = stage(dw)
-check(abs(a0.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len([x for x in s0 if "GPU room" in x]) == 1 and not any("an earlier start" in x for x in s0)
+check(abs(a0.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len([x for x in s0 if "GPU room" in x and "GPU room figures" not in x]) == 1 and not any("an earlier start" in x for x in s0)
       and mc.REAL_ROOM.get("demand_config") == [MDL, 8192, "f16", "f16", 512] and "demand_room_mib" not in mc.REAL_ROOM and a0.room_fresh,
       f"no record: today's behaviour exactly (one pre-load room line, no extra line), the plan's shape stashed: {mc.REAL_ROOM.get('demand_config')}")
 rr.demand_learn(dw, DEV, 12700, 12600, 1100, 280, 2400, rr.demand_config(MDL, 8192, "f16", "f16", 512))
 a1, s1 = stage(dw)
-rline = [x for x in s1 if "GPU room" in x]
+check(any("GPU room figures (MiB): card 16304" in x for x in s0), "LAUNCHER-1685 step 1: the room's inputs in MiB are printed once (changes no plan)")
+rline = [x for x in s1 if "GPU room" in x and "GPU room figures" not in x]
 check(abs(a1.room_gib - 12420 / 1024) < 0.01 and len(rline) == 2 and "the card's room before learning is 12.40 GiB" in rline[0] and "the desktop and other programs hold" in rline[0]
       and "an earlier start" in rline[1] and "planning with 12.13 GiB, not 12.40 GiB" in rline[1] and "planning for 12320 MiB" in rline[1] and not a1.room_fresh
       and mc.REAL_ROOM.get("room_mib") == 12700 and mc.REAL_ROOM.get("demand_room_mib") == 12420,
@@ -191,7 +192,7 @@ check(abs(a2.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not any("an earl
 dwg = os.path.join(TMP, "wire_guard")
 check(rr.demand_learn(dwg, DEV, 9000, 12600, 1100, 280, 2400, rr.demand_config(MDL, 8192, "f16", "f16", 512)) is True, "the guard-case record is stored")
 a3, s3 = stage(dwg)
-glines = [x for x in s3 if "GPU room" in x]
+glines = [x for x in s3 if "GPU room" in x and "GPU room figures" not in x]
 check(abs(a3.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len(glines) == 2 and "guard floor" in glines[1] and glines[1].startswith("moe-cache: GPU room: an earlier start"),
       f"the guard floor through the stage: today's room and its own line after the pre-load room line: {[x[:80] for x in glines]}")
 
