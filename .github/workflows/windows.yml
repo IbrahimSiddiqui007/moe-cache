@@ -732,8 +732,9 @@ jobs:
           for d in bin planner ui; do if [ -d "$GITHUB_WORKSPACE/$d" ] && [ -d "$T/x/$NEW/$d" ]; then cp -r "$GITHUB_WORKSPACE/$d/." "$T/x/$NEW/$d/"; fi; done
           tar -czf "$REL/$NEW.tar.gz" -C "$T/x" "$NEW"
           ( cd "$REL" && sha256sum "$NEW.tar.gz" > SHA256SUMS )
-          # 4. the upgrade, with this branch's install.sh and the new names (NJAE_REF / NJAE_BASE_URL / NJAE_ALLOW_UNVERIFIED must reach the installer: critic-3 B1)
-          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$GITHUB_WORKSPACE/install.sh" --prefix "$PFX" --bin-dir "$BIN"
+          # 4. the upgrade, with this branch's install.sh (a copy alone in a folder: next to build.sh it would build from source) and the new names (NJAE_REF / NJAE_BASE_URL / NJAE_ALLOW_UNVERIFIED must reach the installer: critic-3 B1)
+          mkdir -p "$T/new"; cp "$GITHUB_WORKSPACE/install.sh" "$T/new/install.sh"
+          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
           ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed (NJAE_REF ignored?)"; ls "$PFX/versions"; exit 1; }
           for c in moe-cache njae; do
             v="$("$BIN/$c" --version | head -1)"; echo "$c: $v"
@@ -746,7 +747,7 @@ jobs:
           # the user's files are untouched
           sha256sum -c "$T/before.sha"
           # undo removes both commands and nothing else
-          bash "$GITHUB_WORKSPACE/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN" || NJAE_REF=v0.4.0-ci bash "$GITHUB_WORKSPACE/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN"
+          bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN" || NJAE_REF=v0.4.0-ci bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN"
           [ ! -e "$BIN/moe-cache" ] && [ ! -e "$BIN/njae" ] || { echo "FAIL: uninstall left a command"; ls "$BIN"; exit 1; }
           sha256sum -c "$T/before.sha"
           echo "upgrade smoke (Linux): PASS"
