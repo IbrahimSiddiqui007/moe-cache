@@ -1,0 +1,17 @@
+moe-cache patch 0132 (ENGINE-1936): the AMX buffer is freed with ggml_aligned_free, the counterpart of the ggml_aligned_malloc that made it. A plain free() of an _aligned_malloc block corrupts the Windows heap (exit 0xC0000374 when the model is freed, on CPUs with AMX). Upstream bug fix, no switch.
+
+diff --git a/ggml/src/ggml-cpu/amx/amx.cpp b/ggml/src/ggml-cpu/amx/amx.cpp
+index 83c40a0..c6327e1 100644
+--- a/ggml/src/ggml-cpu/amx/amx.cpp
++++ b/ggml/src/ggml-cpu/amx/amx.cpp
+@@ -43,7 +43,9 @@ static ggml::cpu::tensor_traits * get_tensor_traits(ggml_backend_buffer_t, struc
+ 
+ // AMX buffer interface
+ static void ggml_backend_amx_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+-    free(buffer->context);
++    // moe-cache patch 0132: the buffer comes from ggml_aligned_malloc (_aligned_malloc on Windows), so it must go back through ggml_aligned_free;
++    // a plain free() of an _aligned_malloc block corrupts the heap on Windows (exit 0xC0000374 when the model is freed, on AMX CPUs only)
++    ggml_aligned_free(buffer->context, buffer->size);
+ }
+ 
+ static void * ggml_backend_amx_buffer_get_base(ggml_backend_buffer_t buffer) {

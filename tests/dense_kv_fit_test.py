@@ -377,7 +377,7 @@ with tempfile.TemporaryDirectory() as tmp:
         o64 = out(d64)
         check("dense model at 64k, 4 slots: the plan needs" in o64 and "estimated from the GGUF header" in o64 and "GiB over;" in o64 and "`-- -np 1`" in o64 and "n=1, forecast" in o64, "64k spill notice on the default path: need vs room, estimated, the PC figures labelled, the -np 1 switch")
         check("--fit keeps only 256 MiB of its own free figure (--fit-target)" in o64 or "default margin" in o64 or "not told to place" in o64, "64k spill notice: names a fit setting that exists on the command")
-        check("dense model at" not in out(sp(c128, q4_64 / 2)) and "dense model at" not in out(sp(32768, q4_64 / 8)), "no 64k notice at 128k (the rule's own line) or at 32k (below the measured range)")
+        check("+959 MiB" not in out(sp(c128, q4_64 / 2)) and "+959 MiB" not in out(sp(32768, q4_64 / 8)), "no 64k measured notice at 128k (the rule's own line) or at 32k (below the measured range; LAUNCHER-1932: a plain over line may be there)")
         f128 = sp(c128, gp.dense_gpu_fit(model, c128, 64 * GIB, False, 0.0, 0.0, 0.20)["need_gib"] + 1.0)      # LAUNCHER-1486: clear fit with f16 KV (q4_128 * 3 sat on the f16 boundary, where the one-slot ladder and the 4-slot spill check differ by a hair)
         check("-np 1" not in cmd(f128) and "does not spill: not applied" in out(f128), "spill rule default, 128k plan that fits: not applied, said")
         off128 = sp(c128, q4_128 / 2, env="0")

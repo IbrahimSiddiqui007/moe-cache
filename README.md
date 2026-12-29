@@ -2,18 +2,15 @@
 <p align="center"><b>Run Mixture-of-Experts models bigger than your RAM with llama.cpp.</b><br>The experts you use stay in RAM; the rest is read from your SSD.</p>
 <p align="center"><sub>njae was called moe-cache before v0.4.0: the <code>moe-cache</code> command and every <code>MOE_CACHE_*</code> setting still work.</sub></p>
 <p align="center">
-<img alt="status" src="https://img.shields.io/badge/status-v0.3.10.6-blue">
+<img alt="status" src="https://img.shields.io/badge/status-v0.4.0-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20checked-green">
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
-<p align="center"><a href="docs/results/results-current.md"><picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/results/benchmark-card-dark.png">
-<img alt="Benchmark card: Inkling 2 Mini prompt and decode speed at 64k, v0.3.9.2 against the v0.3.10 release candidate 2ba11ca9, on our test PC; catalogue models with no speed figure claimed" src="docs/results/benchmark-card.png" width="860">
-</picture></a><br>
-<sub>All figures on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs per arm, a forecast. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
+<p align="center"><a href="docs/results/results-current.md"><b>Benchmark card and current results</b></a><br>
+<sub>The one speed figure we claim for v0.4.0 is Inkling 2 Mini at 64k on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs of one setting, drafting off. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
 
 ## How it works
 
@@ -62,31 +59,32 @@ njae launch    # new terminal: checks this PC, offers a model, starts it
 
 - 🧠 **A plugin for llama.cpp's `llama-server`**, no fork: the kits bundle the official llama.cpp b13565 plus a small patch set, off unless switched on ([how it is checked](docs/reference/exactness.md#the-kits-patched-llamacpp)).
 - 🖥️ **A launcher that plans from your machine**: RAM, GPU and disk measured at start; `--dry-run` prints every pick and where it came from.
-- 🎯 **Same math, honest defaults**: with the same settings the plugin answers as plain llama.cpp, with two exceptions ([known issues](docs/reference/known-issues.md)): long prompts on NVIDIA cards in v0.3.10.2, also with `--exact`; and Inkling 2 Mini: same meaning, not bit-exact. Against plain llama.cpp at the same settings the mean KL is 0.0041 (UD-Q2_K_XL, the expert executor on) and 0.0036 (UD-IQ4_XS, which the executor does not run); plain llama.cpp against itself gives 0.000001, and 0.0042-0.0045 when only `-ub` changes (on our test laptop: RTX 4060 Laptop GPU 8 GB, Linux, Vulkan, llama.cpp b13565, quality-gate KL run of 3 windows of 512 tokens at `-b 8 -ub 8`, all experts on the CPU, the long-prompt GPU block off; [details](docs/reference/exactness.md#what-the-same-means); the mean KL 0.0042 in the Inkling table below is another setup, on our test PC at 64k). `--exact` turns our answer-changing defaults off; for a strict match also turn MTP off, set the KV type and fix the layer split and `-ub` on both sides ([exactness](docs/reference/exactness.md)). The defaults are not token-identical (long-prompt mode, model-card sampling, the Inkling plan): [what changes answers](docs/reference/configuration.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off).
-- 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-njae-sends-and-stores)).
+- 🎯 **Same math, honest defaults**: with the same settings the plugin answers as plain llama.cpp, with one exception ([known issues](docs/reference/known-issues.md)): Inkling 2 Mini, same meaning, not bit-exact. (On NVIDIA cards with the CUDA backend, the first token's probabilities of a long prompt could differ from plain llama.cpp's in v0.3.10.2; whether the text changed was not checked. Fixed in v0.4.0: checked on one laptop with an NVIDIA card, one run; Vulkan not checked.) Against plain llama.cpp at the same settings the mean KL is 0.0041 (UD-Q2_K_XL, the expert executor on) and 0.0036 (UD-IQ4_XS, which the executor does not run); plain llama.cpp against itself gives 0.000001, and 0.0042-0.0045 when only `-ub` changes (on our test laptop: RTX 4060 Laptop GPU 8 GB, Linux, Vulkan, llama.cpp b13565, quality-gate KL run of 3 windows of 512 tokens at `-b 8 -ub 8`, all experts on the CPU, the long-prompt GPU block off; [details](docs/reference/exactness.md#what-the-same-means)). `--exact` turns our answer-changing defaults off; for a strict match also turn MTP off, set the KV type and fix the layer split and `-ub` on both sides ([exactness](docs/reference/exactness.md)). The defaults are not token-identical (long-prompt mode, model-card sampling, the Inkling plan): [what changes answers](docs/reference/configuration.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off).
+- 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores)).
 
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
 <sub>The control page (<code>njae</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
 
-## What's new in v0.3.10.x
+## What's new in v0.4.0
 
-- 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before (drafting off), at a small cost: about 0.26 GiB more peak RAM and 0.7 GiB more GPU memory in the same runs, and answers are not exact (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
-- 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)).
-- 🔁 **`update --apply` works again** (tested on Linux; not run on Windows).
-- 🔧 **v0.3.10.1 and v0.3.10.2**: fix releases (downloads never replace your files, `--mmproj` checked, plugin GPU-block fixes).
-- 🛡️ **v0.3.10.3**: a point fix for wrong answers on models whose experts carry a per-expert scale (for example Inkling 2 Mini). Nothing else changes.
+- 🧭 **The floor**: the launcher holds the plugin's plan to plain llama.cpp's placement (plus the room the plugin's long-prompt GPU block needs); `--no-floor` turns it off. Not measured against plain llama.cpp yet: no speed claim rests on it.
+- 🛑 **MTP drafting is off by default** (since 2026-12-28, a wrong-output guard: different or stuck answers in our check); `--mtp` turns it on. The scheduler hand-over is on by default only on an AMD RX 9000 series card (RDNA4) on Windows with the normal KV cache.
+- 🧩 **Long prompts on a nearly full card** run in token slices when a long-prompt GPU block does not fit its room. The output head of a dense model that does not fit the GPU stays in RAM by default (`--head-cpu`). A far edit in a long conversation is no longer read again from the start on models with recurrent or window layers.
+- 🪟 **Windows**: the kit carries its own Python (tested in Windows CI with no Python on the PATH); the launcher stops on Ctrl+Break like on Ctrl+C.
+- 📦 **`moe_cache.py ingest DIR`** converts and quantizes a Hugging Face safetensors folder on the first run and reuses the result.
+- 🔧 **Bug fixes**: the first-token probabilities of long prompts on CUDA, per-expert scales (also in v0.3.10.3), the control page, on-demand, the spill watch on machines with more than one GPU, the Windows kit and more. Every row, with its scope, is in the [CHANGELOG](CHANGELOG.md); what is still open is in [known issues](docs/reference/known-issues.md).
 
-Details: [release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.2/docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.1/docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
+This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never published; its change is in the v0.3.10.6 notes): [release notes v0.3.10.6](docs/releases/RELEASE_NOTES_v0.3.10.6.md), [v0.3.10.4](docs/releases/RELEASE_NOTES_v0.3.10.4.md), [v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md) · [CHANGELOG](CHANGELOG.md)
 
 ## Results
 
-| Inkling 2 Mini UD-IQ4_XS, 64k, drafting off | previous release (v0.3.9.2) | v0.3.10 (release candidate 2ba11ca9) | |
-|---|---|---|---|
-| Prompt reading | 305 tok/s | 775 tok/s | on our test PC, A B B A, two runs per arm <!-- claim:v0310-inkling-mini-64k --> |
-| Answering (decode) | 35.5 tok/s | 36.0 tok/s | on our test PC, same runs: about the same (+1 %) <!-- claim:v0310-inkling-mini-64k --> |
-| Peak RAM / GPU memory | 15.9 / 11.6 GiB | 16.1 / 12.3 GiB | same runs: the cost of the faster prompts; answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --> |
+| Inkling 2 Mini UD-IQ4_XS, 64k, long conversation script (46 turns), drafting off | v0.4.0 kit b86ac94c | |
+|---|---|---|
+| Prompt reading | 685 tok/s | on our test PC, mean of two runs (695 and 675) <!-- claim:2026-12-29_pc_4e2592 --> |
+| Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2026-12-29_pc_4e2592 --> |
+| Peak RAM / GPU memory | 9.8 / 13.0 GiB | same runs: process RAM peaks of 10061 and 10071 MiB, GPU memory peaks of 13285 and 13286 MiB (record only, no claim cell) |
 
-These figures are with drafting off: our own speed tests run without it. For users, drafting (MTP and prompt n-gram) is on by default where its check passes, and where it runs it adds more on top of these numbers (not measured in these runs). No other speed figure, and no figure against plain llama.cpp, is claimed in this release. Method and quality (Inkling answers are not exact): [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
+These figures are with drafting off: our own speed tests run without it. Drafting is also off by default in v0.4.0: MTP drafting is off (see above), and prompt n-gram drafting is on by default only for dense, non-recurrent models, so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` (or `--mtp`); neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in v0.4.0, and no other speed figure. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 
 ## Documentation
 

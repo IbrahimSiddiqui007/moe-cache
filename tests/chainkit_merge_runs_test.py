@@ -141,6 +141,61 @@ mx = cm.merge(x, "ABBA", allow_diff=("protocol.sampler", "protocol.prompt_tokens
 check(mx["protocol"]["sampler"].startswith("by arm: old: ") and "new: greedy, reasoning_effort none sent" in mx["protocol"]["sampler"]
       and mx["protocol"]["prompt_tokens"] == "not recorded" and any(n.startswith("protocol differs by arm (declared): prompt_tokens") for n in mx["notes"])
       and not rr.validate(mx, rr.load_schema()), "a declared difference is said per arm in the protocol and the notes, and validates")
+# a replay (conversation script): the model's own answers feed the next turn, so the prompt count may differ a little inside one arm, only when a tolerance is declared
+def _replay(x, a, b, kind="conversation script, seed 42"):
+    for r, arm, _ in x:
+        r["protocol"]["prompt_set"] = kind
+        n = b if r is x[2][0] else a          # one run of arm "new" differs, every other run has a
+        r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
+    return x
+# an int count and "not recorded" inside one arm is a ValueError (not a TypeError), at tolerance 0 and at 1 %
+for tol in (0.0, 1.0):
+    y = _replay(copy.deepcopy(items), 61314, 61314)
+    y[2][0]["protocol"]["prompt_tokens"] = "not recorded"
+    y[2][0]["runs"][0].pop("prompt_tokens", None)
+    try:
+        cm.merge(y, "ABBA", replay_tol_pct=tol)
+        check(False, f"an int count and 'not recorded' in one arm is refused at {tol} %")
+    except ValueError:
+        check(True, f"an int count and 'not recorded' in one arm is refused with a ValueError at {tol} %")
+for tol in (-1.0, 2.5):
+    try:
+        cm.merge(_replay(copy.deepcopy(items), 61314, 61226), "ABBA", replay_tol_pct=tol)
+        check(False, f"a replay tolerance of {tol} % is refused (allowed: 0 to 2)")
+    except ValueError:
+        check(True, f"a replay tolerance of {tol} % is refused (allowed: 0 to 2)")
+# three runs of one arm: each is judged against the running spread, not against the first run only (+1 % and -1 % of the first make a 2 % spread)
+y = copy.deepcopy(items)
+y.insert(3, (copy.deepcopy(y[2][0]), "new", "b3"))
+y[3][0]["created_utc"] = "2026-12-11 15:41"
+for r, _, _ in y:
+    r["protocol"]["prompt_set"] = "conversation script, seed 42"
+for tol, ok in ((1.0, False), (2.0, True)):
+    z = copy.deepcopy(y)
+    for r, arm, src in z:
+        n = {"b1": 100000, "b2": 101000, "b3": 99000}.get(src, 100000)
+        r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
+    try:
+        mz = cm.merge(z, "not recorded", replay_tol_pct=tol)
+        check(ok and any("99000 to 101000" in n for n in mz["notes"]), f"3 runs of an arm at {tol} % tolerance: accepted, spread 99000 to 101000 in the notes")
+    except ValueError:
+        check(not ok, f"3 runs of an arm at {tol} % tolerance: the 2 % spread is refused at 1 %")
+for tol, kind, ok in ((0.0, "conversation script, seed 42", False), (0.1, "conversation script, seed 42", False), (1.0, "conversation script, seed 42", True),
+                      (1.0, "fixed prompt file", False)):
+    y = _replay(copy.deepcopy(items), 61314, 61226, kind)
+    try:
+        my = cm.merge(y, "ABBA", replay_tol_pct=tol)
+        good = ok and my["protocol"]["prompt_tokens"] == "not recorded" and [r["prompt_tokens"] for r in my["runs"] if r["arm"] == "new"] == [61314, 61226] \
+            and any("61226 to 61314 (0.14 %" in n and "replay tolerance of 1 %" in n for n in my["notes"]) and not rr.validate(my, rr.load_schema())
+        check(good if ok else False, f"replay tolerance {tol} % on {kind!r}: 0.14 % inside an arm {'accepted, said in the notes, each run keeps its count' if ok else 'accepted'}")
+    except ValueError as e:
+        check(not ok, f"replay tolerance {tol} % on {kind!r}: 0.14 % inside an arm refused ({str(e)[:60]})")
+y = _replay(copy.deepcopy(items), 61314, 60000)           # 2.1 % is over a 1 % tolerance
+try:
+    cm.merge(y, "ABBA", replay_tol_pct=1.0)
+    check(False, "a 2.1 % difference inside an arm is refused at 1 % tolerance")
+except ValueError:
+    check(True, "a 2.1 % difference inside an arm is refused at 1 % tolerance")
 for order, seq, ok in (("ABBA", (0, 3, 1, 2), False), ("single", (0, 1, 2, 3), False), ("not recorded", (0, 3, 1, 2), True), ("ABBA", (0, 1, 2, 3), True)):
     x = [copy.deepcopy(items[i]) for i in seq]
     try:
@@ -220,6 +275,6 @@ vals = {(x["arm"], x["metric"]): cl.fmt(x["metric"], cl.arm_stats(runs[x["run"]]
 check(vals == {("v0.3.9.2", "prompt_tps"): "305.1", ("v0.3.9.2", "decode_tps"): "35.53", ("v0.3.10-rc-2ba11ca9", "prompt_tps"): "775.1", ("v0.3.10-rc-2ba11ca9", "decode_tps"): "36.01"},
       f"the claim's means are the figures shown (305 -> 775, 35.5 -> 36.0): {vals}")
 rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-check("305 tok/s | 775 tok/s" in rd and "35.5 tok/s | 36.0 tok/s" in rd and rd.count("claim:v0310-inkling-mini-64k") >= 3, "README rows carry the figures and the claim id")
+check("685 tok/s" in rd and "43.0 tok/s" in rd and rd.count("claim:2026-12-29_pc_4e2592") >= 2 and "claim:v0310-inkling-mini-64k" not in rd, "README rows carry the v0.4.0 Inkling figures and the new claim id (and not the stale one)")
 print("chainkit_merge_runs_test: " + ("all passed" if not fails else f"{fails} failed"))
 sys.exit(1 if fails else 0)

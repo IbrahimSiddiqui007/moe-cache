@@ -1,14 +1,14 @@
-# Current results (v0.3.10.x)
+# Current results (v0.4.0)
 
-> **The only speed figures claimed for v0.3.10.x** are for Inkling 2 Mini on our test PC, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2 ([release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)). No figure against plain llama.cpp is claimed in this release. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
+> **The only speed figures claimed for v0.4.0** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.0 kit b86ac94c, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.0 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 
-The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it). The README image is `python3 tools/card_image.py --width 1100`.
+The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it).
 
 <!-- card:begin -->
 
-**Benchmark card · v0.3.10.x · on our test PC**
+**Benchmark card · v0.4.0 · on our test PC**
 
-njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed for v0.3.10.x are for Inkling 2 Mini, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2. No figure against plain llama.cpp is claimed in this release.
+moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
 
 | Machine | |
 |---|---|
@@ -16,22 +16,21 @@ njae is a llama.cpp plugin and launcher that keeps the experts a model uses in R
 | GPU | RX 9070 XT 16 GB |
 | RAM | 32 GB DDR5 at 6000 MT/s |
 | OS | Windows 11 |
-| llama.cpp builds | bundled llama.cpp b12969 (ggml 1.1) |
+| llama.cpp builds | bundled llama.cpp b13565 |
 
 | Headline | What it is |
 |---|---|
-| 2.5× | faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, drafting off, forecast) <!-- claim:v0310-inkling-mini-64k --> |
-| 0 empty | answers: every turn of every run answered, thinking off on both versions |
-| 36.0 tok/s | answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs, drafting off) <!-- claim:v0310-inkling-mini-64k --> |
-| +263 MiB | peak server RAM 15.9 → 16.1 GiB, GPU memory 11.6 → 12.3 GiB (+729 MiB; process working set with the mapped model file, and the GPU memory of the server process, peaks of the same runs). Answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --> |
+| 685 tok/s | prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (695 and 675 tok/s), 46-turn conversation, v0.4.0 kit b86ac94c, on our test PC, drafting off <!-- claim:2026-12-29_pc_4e2592 --> |
+| 0 empty | answers: every turn of both runs answered, thinking off |
+| 43.0 tok/s | answering at 64k (same two runs, drafting off) <!-- claim:2026-12-29_pc_4e2592 --> |
 
-### Inkling 2 Mini UD-IQ4_XS at 64k, v0.3.9.2 against the v0.3.10 release candidate
+### Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.0 kit
 
-| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm, drafting off | v0.3.9.2 | v0.3.10 RC 2ba11ca9 |
-|---|---|---|
-| Prompt reading | 305 tok/s | 775 tok/s <!-- claim:v0310-inkling-mini-64k --> |
-| Answering (decode) | 35.5 tok/s | 36.0 tok/s <!-- claim:v0310-inkling-mini-64k --> |
-| Peak server RAM / GPU memory | 15.9 / 11.6 GiB | 16.1 / 12.3 GiB |
+| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off | v0.4.0 kit b86ac94c |
+|---|---|
+| Prompt reading | 685 tok/s <!-- claim:2026-12-29_pc_4e2592 --> |
+| Answering (decode) | 43.0 tok/s <!-- claim:2026-12-29_pc_4e2592 --> |
+| Peak server RAM / GPU memory | 9.8 / 13.0 GiB |
 
 ### Catalogue models (no speed figure claimed in this release)
 
@@ -47,17 +46,17 @@ njae is a llama.cpp plugin and launcher that keeps the experts a model uses in R
 
 ### What the Inkling figures mean
 
-- **Where it comes from.** In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and `-ub` 512 (256 in the tight 128k step); v0.3.9.2 planned `-ub` 128 without op offload, and its start-up auto-tune picked and ran `-ub` 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: [CONFIGURATION](../reference/configuration.md) (`NJAE_LOOP_UB`).
-- **128k.** The 128k figures are in the [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md); they are not on this card (not paired, and the v0.3.9.2 runs are not booked as a claim).
-- **Quality.** Not exact: the GPU computes the prompt of the CPU-held layers. Mean KL divergence 0.0042 against 0.0040 for halving `-ub` alone, on 2,048-token windows; quality at 128k is not measured.
-- **Scope.** One PC, one model and quant, two runs per arm: a forecast, not a promise. Inkling 2 Small is not measured. Full table: [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md).
+- **Where it comes from.** The v0.4.0 kit (b86ac94c) with llama.cpp b13565 on Vulkan, Inkling 2 Mini UD-IQ4_XS at 64k: nine expert layers (0-5 and 18-20) on the CPU, op offload off (`--no-op-offload`), `-ub` 512 and `-b` 2048, f16 KV, thinking off, drafting off; the full llama-server command is in the run record (`benchmarks/runs/2026-12-29_pc_4e2592.json`).
+- **128k.** Not measured in these runs: this card has no 128k figure.
+- **Quality.** Not measured for this plan. The mean KL figures in the Output quality section below were taken on other setups; no KL run exists for the plan behind these figures (op offload off, nine expert layers on the CPU).
+- **Scope.** One PC, one model and quant, two runs on one setting: measured, not a promise. No comparison with another release or with plain llama.cpp is claimed. Inkling 2 Small is not measured. Record: `benchmarks/runs/2026-12-29_pc_4e2592.json`.
 
 ### Where it does not help
 
 - **Models that fit in RAM.** Stock llama.cpp is as good or better. If all experts fit on the card, or the model only nearly fits the GPU, the launcher runs plain llama.cpp; if some expert layers stay on the CPU it runs the plugin by default (`--stock` opts out; on one laptop with an 8 GB card it was not faster than stock).
 - **Short answers at shallow depth.** A short chat on a model that already fits in RAM does not gain.
 - **CPU kernels.** Any gain comes from which experts are in RAM and how they are read, not from faster math: llama.cpp's own CPU kernels run on both sides.
-- **Small samples.** One or two runs per arm on one PC; speed depends on RAM speed, SSD and GPU.
+- **Small samples.** Two runs on one PC; speed depends on RAM speed, SSD and GPU.
 
 ### Output quality
 
@@ -65,8 +64,8 @@ The plugin does not change the math: with the same settings its answers are the 
 
 ### Method
 
-- **ABBA order.** A, B, B, A in one session, so a steady drift over the session (warming up, a slowly filling cache) falls on both sides alike; it cannot make sure that heat or background work hit both equally (here the first run's load took 159 s against 12-16 s for the others, which suggests a cold file cache for it alone: an inference; the records say "cold" for all four).
-- **Same conversation.** A seeded six-turn script of user turns, the whole history re-sent every turn, real answers, until the script ends (final conversation depth, the model's answers included: 58,438 tokens on v0.3.9.2 and 58,476 on the v0.3.10 RC, of a 65,536-token context). The model's own answers become part of the history.
+- **One setting, two runs.** The same setting ran twice, one run after the other; there is no A against B on this card. A first set of two runs was discarded as void (their prompt speeds differed by 20.9 %) and the setting was run again; the figures are from the re-run. The records say the file cache was cold for both runs.
+- **Same conversation.** A seeded script of 46 user turns, the whole history re-sent every turn, real answers, until the script ends (final depth, the model's answers included: 60,092 tokens of a 65,536-token context). The model's own answers become part of the history.
 - **One instrument.** llama-server's own prompt and decode timings, per turn.
 - **Text identity** is checked separately (stock against plugin, byte for byte, with `--exact` and the matched settings of [EXACTNESS](../reference/exactness.md)), not in the conversation.
 
@@ -86,7 +85,7 @@ python3 bin/moe_cache.py bench-report MODEL.gguf
 
 <!-- card:end -->
 
-## Older results (earlier builds, not v0.3.10 numbers)
+## Older results (earlier builds, not v0.4.0 numbers)
 
 | Page | What is in it |
 |---|---|

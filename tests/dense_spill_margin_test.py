@@ -105,19 +105,51 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("user -ngl", user=("--", "-ngl", "99"))
     unchanged("LLAMA_ARG_FIT_TARGET", env={"LLAMA_ARG_FIT_TARGET": "512"})
     unchanged("user --gpu-margin", gpu_margin=1.0)
-    unchanged("agent mode", agent=True)
-    unchanged("project mode", project="p")
+    # LAUNCHER-1932 (main 12-29, owner E-554): the 09:22 bluescreen run was agent mode; --agent / --project keep their slots and get the fit margin only
+    for what, kw in (("agent mode", {"agent": True}), ("project mode", {"project": "p"})):
+        tk, nk, ak = run(**kw)
+        fitt = nk[nk.index("-fitt") + 1] if "-fitt" in nk else None
+        check("-np" not in nk and fitt not in (None, "256") and getattr(ak, "dense_margin_mib", None) == int(fitt)
+              and "slots stay" in tk and "and a fit margin of" in tk and "-np 1 (one request" not in tk, f"{what}: the fit margin applies and its slots stay (no -np 1), with its own line")
+        check(getattr(ak, "margin_locked", False) and getattr(ak, "margin_slots_kept", None) is True, f"{what}: margin_slots_kept marks that -np is not the margin's (critic-2 N1 on ebe29f1d)")
+        tk2, nk2, ak2 = run(user=("--", "-np", "2"), **kw)
+        check("-fitt" not in nk2 or nk2[nk2.index("-fitt") + 1] == "256", f"{what} with your own -np: nothing (your -np wins)")
     unchanged("a learned (not fresh) room", room_fresh=False)
     unchanged("not a fresh room figure (no driver reading)", room_driver_mib=None)
 
     unchanged("Linux", windows=False)
     unchanged("ctx 32k", ctx=32768)
     t3 = unchanged("plan fits the room", fit=dict(SPILL, fits=True))
-    t4 = unchanged("far over the room (2.4 GiB): the 1609 notice only", fit=dict(SPILL, over_gib=2.4))
-    check("shared GPU memory" in t4 and "-np 1 and a fit margin" not in t4, "far over: the 1609 notice prints, not the default's line")
+    # LAUNCHER-1932 (owner E-554): the margin applies up to 2.5 GiB over (the 09:22 bluescreen plan: 2.4); over it the warn-only line, as before at 1.25
+    t4, n4, a4 = run(fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in n4 and getattr(a4, "dense_margin_mib", None) and "beyond the measured range" in t4 and "more layers stay on the CPU than were measured" in t4,
+          f"LAUNCHER-1932: 2.4 GiB over: the margin applies and the line says it is beyond the measured range ({t4[:100]})")
+    t1, n1, a1 = run(fit=SPILL)
+    check(getattr(a1, "margin_slots_kept", None) is False, "the plain start: -np 1 is the margin's own (margin_slots_kept False)")
+    check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
+    unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
+    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
+    check("-np" not in n7 and "GiB over" in t7, "over the cap: the warn-only notice prints, not the default's line")
+    # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
+    mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
+    mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
+    t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check(kvc > 0.1 * 2**30 and "-np" not in n8 and "KV cache for the layers kept on the CPU" in t8, f"RAM floor: the KV of the CPU layers ({kvc / 2**30:.2f} GiB) is counted ({t8[-160:]})")
+    mc.mem_available_now = lambda: 64 * 2**30
+    # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
+    tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
+    # LAUNCHER-1932 (main 12-29): --device picks the card; naming the measured card keeps the margin, another card or several still skip
+    td, nd, ad = run(user=["--", "--device", "Vulkan"], cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--device", "Vulkan"])
+    check("-np" in nd and getattr(ad, "dense_margin_mib", None), "--device naming the measured card (room_gpu Vulkan): the margin still applies")
+    unchanged("--device naming another card (the iGPU)", user=["--", "--device", "Vulkan9"])
+    unchanged("--device with several cards", user=["--", "--device", "Vulkan,Vulkan9"])
+    te, ne, ae = run(env={"LLAMA_ARG_DEVICE": "Vulkan"})      # critic-2 N1 on c854ccec: the environment form
+    check("-np" in ne and getattr(ae, "dense_margin_mib", None), "LLAMA_ARG_DEVICE naming the measured card: the margin still applies")
+    unchanged("LLAMA_ARG_DEVICE naming another card", env={"LLAMA_ARG_DEVICE": "Vulkan9"})
     t6, n6, a6 = run(ctx=131072)
     check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
 mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry

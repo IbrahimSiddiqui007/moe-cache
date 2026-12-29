@@ -76,13 +76,13 @@ check(e4 == [], "still up (never fell back): no new warning")
 
 print("spill already present at start (B4)")
 det = vw.SpillDetector(pc_pinned(), room_mib=13505)
-ev = feed_all(det, [(13300, 663.0 + 400)] + [(13300, 1063.0)] * 4)
-check(len(ev) == 1 and ev[0]["kind"] == "at_start" and ev[0]["moved"] > 390, f"first reading 400 MiB over the pinned buffers near the room: warned at start ({[e['kind'] for e in ev]})")
+ev = feed_all(det, [(13300, 663.0 + 600)] + [(13300, 1263.0)] * 4)      # LAUNCHER-1937: the at-start level is AT_START_MIB (512), so 600 here
+check(len(ev) == 1 and ev[0]["kind"] == "at_start" and ev[0]["moved"] > 590, f"first reading 600 MiB over the pinned buffers near the room: warned at start ({[e['kind'] for e in ev]})")
 det = vw.SpillDetector(pc_pinned(), room_mib=13505)
 ev = feed_all(det, [(9000, 1063.0)] + [(9000, 1063.0)] * 4)
 check(ev == [], "the same residual with dedicated far below the room: staging, not a spill at start")
 det = vw.SpillDetector(pc_pinned(), room_mib=None)
-ev = feed_all(det, [(9000, 1063.0)])
+ev = feed_all(det, [(9000, 1263.0)])
 check(len(ev) == 1 and ev[0]["kind"] == "at_start", "room unknown: the residual alone counts at the first reading")
 
 print("P2 12-26 (PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k, our default ncmoe 4): shared rose 8 -> 1142 MiB with about 920 MiB of the room left: no warning")
@@ -91,7 +91,7 @@ p2.feed("njae: pinned host buffer: +96.00 MiB for the long-prompt block's read-b
 det = vw.SpillDetector(p2, room_mib=13998)                    # the plan's 13.67 GiB
 ev = feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3 + [(13090, 1141.8)] * 4 + [(13075, 1141.8)] * 3 + [(13147, 1141.8)] * 3)
 check(ev == [], f"the P2 run's readings: no spill warning (was a false one) ({[e['kind'] for e in ev]})")
-check(det.grew > 1000 and "cannot be told from a slow block in system memory" in det.summary(), "the summary says the shared rise with room left is not judged without the block's placement")
+check(700 < det.grew < 710 and "cannot be told from a slow block in system memory" in det.summary(), "the summary says the shared rise with room left is not judged without the block's placement (LAUNCHER-1937: the baseline floored at 0, 1141.8 - 437 = ~705 MiB beyond the pinned buffers; was ~1134 from a negative baseline)")
 det = vw.SpillDetector(p2, room_mib=13998)
 ev = feed_all(det, [(12780, 8.0)] * 3 + [(13850, 875.3)] * 3)
 check(len(ev) == 1, "the same rise with dedicated within 256 MiB of the room: a spill")
@@ -360,6 +360,42 @@ p2.feed("njae: GPU block buffer: 96.0 MiB in device_local memory (Vulkan0_Device
 det = vw.SpillDetector(p2, room_mib=13998)
 feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3)
 check("host-visible memory, not the plugin's GPU block" in det.summary(), "with a device_local block line it says the growth is not the block")
+
+print("LAUNCHER-1932 (PC 12-29, the 09:22 bluescreen run: llama-server dedicated 12731 MiB, shared 2718 MiB, pinned 1720 MiB, room 13.5 GiB, plan 2.4 GiB over)")
+pb = vw.Pinned(); pb.set_llama(["sched_reserve:  Vulkan_Host compute buffer size =   150.49 MiB", "llama_context:  Vulkan_Host  output buffer size =     3.79 MiB",
+                                "load_tensors:  Vulkan_Host model buffer size =  1566.19 MiB"], True)
+det = vw.SpillDetector(pb, room_mib=13824)
+check(feed_all(det, [(12731, 2718.0)] * 4) == [], "as before: dedicated 800 MiB under the room, no plan figure: nothing said (the gap of 09:22)")
+det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
+ev = feed_all(det, [(12731, 2718.0)] * 4)
+check(len(ev) == 1 and ev[0]["kind"] == "at_start" and 2555 < ev[0]["moved"] < 2575, f"with the launcher's over-room figure: warned at start, ~2564 MiB beyond compute + output (LAUNCHER-1937: the model buffer is not in shared; was ~998) ({[(e['kind'], e['moved']) for e in ev]})")
+line = vw.warning_line(ev[0]) if ev else ""
+check("estimated 2.4 GiB over the GPU room" in line and "beyond its compute and output host buffers" in line, f"the line names the plan's over-room estimate ({line[:160]})")
+det = vw.SpillDetector(pb, room_mib=13824, plan_over_mib=2.4 * 1024)
+check(feed_all(det, [(12731, 214.0)] * 4) == [], "the plan figure alone is not a warning: the residual must be there too (60 MiB)")
+
+print("LAUNCHER-1937 (PC 12-29, the LAUNCHER-1932 screen warm-up: pinned 2425.25 MiB = compute 150.49 + output 3.79 + model 2270.97, shared 308 MiB, clean)")
+pw = vw.Pinned(); pw.set_llama(["sched_reserve:  Vulkan_Host compute buffer size =   150.49 MiB", "llama_context:  Vulkan_Host  output buffer size =     3.79 MiB",
+                                "load_tensors:  Vulkan_Host model buffer size =  2270.97 MiB"], True)
+check(abs(pw.total() - 154.28) < 0.01 and abs(pw.llama_model_mib - 2270.97) < 0.01, f"only compute + output count as pinned in shared memory ({pw.total():.2f} MiB)")
+check(abs(pb.total() - 154.28) < 0.01, "the 09:22 lines: compute + output only, the model buffer apart")
+det = vw.SpillDetector(pw, room_mib=14221)
+ev = feed_all(det, [(14566, 308.0)] * 6)
+check(ev == [], f"the clean warm-up start (residual 154 MiB, card full) does not warn at start ({[(e['kind'], e['moved']) for e in ev]})")
+det = vw.SpillDetector(pw, room_mib=14221)
+ev = feed_all(det, [(14566, 2718.0)] * 4)
+check(len(ev) == 1 and ev[0]["kind"] == "at_start", f"the same plan with the 09:22 shared figure warns at start ({[(e['kind'], e['moved']) for e in ev]})")
+line = vw.warning_line({"kind": "spill", "ded": 14811.0, "sha": 335.0, "moved": 334.0, "ded_peak": 15003.0, "pinned": pw.total(), "weak": False}, others_mib=898)
+check("shared GPU memory beyond its compute and output host buffers rose about 334 MiB since its first readings" in line and "Windows moved" not in line and "pinned compute + output host buffers 154 MiB" in line,
+      f"main 12-29: the growth line says the measured rise, not a cause, and names what the pinned figure counts ({line[:200]})")
+det = vw.SpillDetector(pw, room_mib=14221)      # screen run 1's trace (hand watch, every 10 s; the launcher reads every 2 s): 1.7 MiB after ready, 127 at the first request, 335 at 17:26
+ev = feed_all(det, [(13200, 1.7)] * 5 + [(15003, 127.4)] * 5 + [(14811, 335.0)] * 3)
+line = vw.warning_line(ev[0], others_mib=898) if ev else ""
+check("beyond its compute and output host buffers rose about 181 MiB" in line and "shared 335 MiB" in line, f"critic-2 F1 on 6c2b49a0: the line's own figures agree (181 beyond the buffers, shared 335) ({line[:220]})")
+check(len(ev) == 1 and ev[0]["kind"] == "spill" and 175 < ev[0]["moved"] < 185, f"LAUNCHER-1937: the baseline is floored at 0, so run 1 reads about 181 MiB, not 334 (dedicated 192 MiB under its peak: a likely real move) ({[(e['kind'], round(e['moved'])) for e in ev]})")
+chk = vw.SpillDetector(pw, room_mib=14221)
+feed_all(chk, [(14566, 308.0)] * 3)
+check("residual (shared minus pinned) 154 to 154 MiB" in chk.summary(), f"the summary's residual uses compute + output ({chk.summary()[:120]})")
 
 print(f"\n{'FAILED: ' + str(len(fails)) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)
