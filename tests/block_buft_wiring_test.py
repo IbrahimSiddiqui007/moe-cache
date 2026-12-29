@@ -51,6 +51,8 @@ j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 &&
 fit = bc[j:bc.find("size_t n_chunk = 1;", j)] if j >= 0 else ""
 check(j >= 0, "the fit check runs at a block on the first card, once (gpu_dl_fit < 0), not when forced, only where a VRAM-only type is offered")
 check("mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20" in fit, "it uses the driver's raw free figure, the card size and MOE_CACHE_GPU_OTHERS_MIB")
+check("mcdl::others_known(s.gpu_others_set, on_windows)" in fit and "need > held ? need - held : 0, oth_known)" in fit,
+      "on Windows with MOE_CACHE_GPU_OTHERS_MIB unset the check fails safe (main 12-29)")
 check("s.gpu_dl_fit = f.ok ? 1 : 0;" in fit, "its result is kept for the process")
 check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallocr_free\(c->galloc\);\s*c->galloc = ggml_gallocr_new\(block_buft\(c->gpu\)\);", fit)),
       "a failed check makes an unused allocator again with the default type")
@@ -66,7 +68,7 @@ ga = ga[:ga.find("\n}\n")]
 i_fit, i_rep = ga.find("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)"), ga.find("mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu)")
 check(0 <= i_fit < i_rep, "galloc_alloc_graph: the failed-allocation fallback comes before the allocator is replaced from block_buft()")
 check('"moe-cache: GPU block buffer type: an allocation from the VRAM-only buffer type failed' in ga, "the fallback says so")
-check("if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(" in rd("mc_exec.inl"),
+check("if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe" in rd("mc_exec.inl"),
       "the start line says when other programs' GPU use is not known")
 # (d) the off switch is read through the plugin's one switch parser
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")

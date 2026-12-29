@@ -1153,13 +1153,21 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
     if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)) {
         const size_t need = need_for(pack_ids ? pack_used.size() : 0);
-        const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0);
+#ifdef _WIN32
+        const bool on_windows = true;
+#else
+        const bool on_windows = false;
+#endif
+        const bool oth_known = mcdl::others_known(s.gpu_others_set, on_windows);      // main 12-29: Windows with no measured figure fails safe
+        const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
         fprintf(stderr, "moe-cache: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
                 "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : "the GPU's default buffer type (VRAM-only would not fit)", f.left / 1048576.0, need / 1048576.0,
-                gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib, s.gpu_others_mib ? "" : ", not known", f.ok ? "at least" : "under", f.margin / 1048576.0,
+                gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
+                !oth_known ? ", others not known (MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in): the check fails safe" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
+                f.ok ? "at least" : (oth_known ? "under" : "whatever it says against"), f.margin / 1048576.0,
                 f.ok ? "Windows cannot move this buffer to shared memory." : "A VRAM-only buffer there would make Windows move llama-server's other GPU memory to shared memory (slower).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);

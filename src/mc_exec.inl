@@ -1107,7 +1107,11 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
         // main 12-29 (1): without the launcher nobody passes other programs' GPU use, and the Vulkan budget on Windows AMD does not leave it out (LAUNCHER-1133: 15419 MiB
         // "free" while the desktop held ~3.8 GiB), so the fit check's free figure can be too high there: said at start
         if (block_buft_for_dev(s.gpu_dev) && !s.gpu_dl_forced && !s.gpu_others_set) {
-            o += " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0; the driver's free figure leaves it out on some drivers but not on Windows AMD, so it may be too high there; the launcher sets it on Windows)";
+#ifdef _WIN32
+            o += " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher sets it)";
+#else
+            o += " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
+#endif
         }
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }

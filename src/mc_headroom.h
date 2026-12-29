@@ -41,11 +41,17 @@ struct fit_t {
 // driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (the launcher's Windows counters,
 // MOE_CACHE_GPU_OTHERS_MIB; 0 when not known: the driver figure ignores it on Windows AMD, LAUNCHER-1133); need_extra: what the block still allocates.
 // An unknown size (total 0) never fits: the default buffer is kept.
-inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, size_t need_extra) {
+// others_known false (main 12-29: Windows with MOE_CACHE_GPU_OTHERS_MIB unset, where the driver figure does not leave other programs out): fails safe, never fits.
+inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, size_t need_extra, bool others_known = true) {
     const size_t m = margin(total);
     const size_t after_others = driver_free > others ? driver_free - others : 0;
     const size_t left = after_others > need_extra ? after_others - need_extra : 0;
-    return { total > 0 && left >= m, left, m };
+    return { others_known && total > 0 && left >= m, left, m };
+}
+
+// Windows: the driver's free figure there can leave other programs' GPU use in (Windows AMD, LAUNCHER-1133), so only a measured figure is trusted
+inline bool others_known(bool others_set, bool windows) {
+    return others_set || !windows;
 }
 
 // PLUGIN-1869 (main 12-29, rule 8): a block allocation from the VRAM-only type failed (out of GPU memory). That block runs on the CPU (PLUGIN-1454), and the

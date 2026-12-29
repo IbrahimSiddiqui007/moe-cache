@@ -38,6 +38,11 @@ int main() {
     CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 0, 2000 * MiB).left == 0);
     // unknown card size: never VRAM only
     CHECK(!mcdl::device_local_fit(8192 * MiB, 0, 0, 0).ok);
+    // main 12-29: Windows with others not known fails safe even with lots of room; Linux unset counts 0
+    CHECK(!mcdl::device_local_fit(8192 * MiB, 16304 * MiB, 0, 1024 * MiB, false).ok);
+    CHECK(mcdl::others_known(false, false));
+    CHECK(!mcdl::others_known(false, true));
+    CHECK(mcdl::others_known(true, true));
     // PLUGIN-1869 (rule 8): a failed VRAM-only allocation sends the process to the default type, from either state; forced stays; a failure from the default type changes nothing
     CHECK(mcdl::fit_after_failed_alloc(-1, false, true) == 0);
     CHECK(mcdl::fit_after_failed_alloc(1, false, true) == 0);
