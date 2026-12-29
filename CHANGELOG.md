@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.4.0 (2026-12-29)
+## 0.4.0.1 (2026-12-30)
+
+The v0.4.0 release under the next number: the v0.4.0 tag was never published (its release build stopped on a broken build check, now fixed: `objdump` was given an `nm` option, and the same check in the quick CI was skipped without failing).
 
 | Area | Change |
 |---|---|

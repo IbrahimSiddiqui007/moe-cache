@@ -1,4 +1,6 @@
-# njae v0.4.0
+# njae v0.4.0.1
+
+**Why 0.4.0.1.** This is the v0.4.0 release. The v0.4.0 tag was never published: its release build stopped on a broken build check (fixed), and release tags here cannot be moved, so the release takes the next number. Nothing else changed.
 
 **What this release is.** A larger release than the v0.3.10.x point releases. The launcher now holds the plugin's plan to plain llama.cpp's placement (the floor), the start check looks at the first answer for loops and garbage, long prompts on a nearly full card run in slices, the Windows kit carries its own Python, and several wrong-output risks were switched off or fixed. Who is affected: everyone who updates; the changes you may notice at start are the MTP default (off), the hand-over (on only on an AMD RX 9000 series card on Windows) and the floor line in the plan.
 
@@ -33,9 +35,9 @@ Peak RAM is the server's process RAM peak, peak GPU memory the server's dedicate
 | **Windows Ctrl+Break** stops the launcher like Ctrl+C, with its exit line | | n/a |
 | **Installers** no longer need `gh`; the SHA256 check always runs | | n/a |
 
-Fixes for output that could differ: on CUDA the first token's probabilities of a long prompt could differ from plain llama.cpp's (whether the text changed was not checked; fixed in v0.4.0, checked on one laptop with an NVIDIA card, one run; Vulkan not checked), per-expert scales for Inkling 2 (also in v0.3.10.3), the QSA indexer block width checked at load. The full list, with each row's scope and evidence, is the [CHANGELOG](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/CHANGELOG.md) section for this release. This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never published; its change is in the v0.3.10.6 notes).
+Fixes for output that could differ: on CUDA the first token's probabilities of a long prompt could differ from plain llama.cpp's (whether the text changed was not checked; fixed in v0.4.0, checked on one laptop with an NVIDIA card, one run; Vulkan not checked), per-expert scales for Inkling 2 (also in v0.3.10.3), the QSA indexer block width checked at load. The full list, with each row's scope and evidence, is the [CHANGELOG](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/CHANGELOG.md) section for this release. This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never published; its change is in the v0.3.10.6 notes).
 
-## Known issues (the full, detailed list is [known-issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/docs/reference/known-issues.md))
+## Known issues (the full, detailed list is [known-issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/docs/reference/known-issues.md))
 
 - **Long prompts on Qwen3.6-35B-A3B-type models are about 4 % slower in prompt processing:** a safety copy in the long-prompt GPU path. Measured on our test PC (RX 9070 XT, 64k, 6-turn replay, drafting off, one A B B A run). Decode is not affected. Other models are not measured for this (a first check on another model did not run the long-prompt GPU block, so it says nothing). A fix is planned.
 - **On Windows the long-prompt GPU block buffer stays in the default (movable) memory:** the VRAM-only mode is held back until the launcher can report other programs' GPU use. On our test PC (16 GB card, Qwen4-35B-A3B UD-Q4_K_M, 64k, long conversation script, drafting off) the card keeps about 2162 MiB free after the first block, under the check's margin of 2446 MiB, so the default buffer is chosen there too. The setting `NJAE_GPU_DEVICE_LOCAL=1` forces VRAM-only, `=0` turns it off. No speed claim rests on it. Linux has not been measured.
@@ -43,7 +45,7 @@ Fixes for output that could differ: on CUDA the first token's probabilities of a
 - **Measured on kit b86ac94c; since then, with no re-measurement:** a launcher start-up crash guard (launcher only), a fix for freeing buffers on Intel AMX CPUs (it affects only those CPUs), a plugin fit-check message rewording, and the project rename (names only; the project is now called njae).
 - MTP drafting off by default and the hand-over only on RDNA4 (above): you give up decode speed where they would have run.
 - Windows: the kit's own Python is new; only part of it is proven. A first start with no recorded load can plan a slower split than the second start.
-- Everything else (the garbage-answer report on one model, `--hybrid`, `--hf-token` shown in the process list, the NVIDIA Linux exit crash, spills on dense models, unsigned Windows zip) is in [known issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/docs/reference/known-issues.md) with who sees it and what to do.
+- Everything else (the garbage-answer report on one model, `--hybrid`, `--hf-token` shown in the process list, the NVIDIA Linux exit crash, spills on dense models, unsigned Windows zip) is in [known issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/docs/reference/known-issues.md) with who sees it and what to do.
 
 ## Upgrade
 
@@ -51,4 +53,4 @@ Fixes for output that could differ: on CUDA the first token's probabilities of a
 
 ## Credits and links
 
-llama.cpp and ggml (MIT, Copyright The ggml authors). [CHANGELOG](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/CHANGELOG.md) · [known issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/docs/reference/known-issues.md) · [current results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0/docs/results/results-current.md).
+llama.cpp and ggml (MIT, Copyright The ggml authors). [CHANGELOG](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/CHANGELOG.md) · [known issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/docs/reference/known-issues.md) · [current results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.0.1/docs/results/results-current.md).
