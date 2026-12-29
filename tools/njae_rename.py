@@ -259,7 +259,8 @@ def transform(path, text, corpus=None):
     if path in GOLDEN_FILES:
         return golden_transform(text, ROOT_FOR_GOLDEN[0])
     if path.endswith(DOC_EXT):
-        return rewrite_text(text)
+        # the one line that says what njae was called before keeps the old name (RELEASE-1853)
+        return "\n".join(l if "njae was called moe-cache" in l else rewrite_text(l) for l in text.split("\n"))
     if path.endswith(PY_EXT):
         return py_transform(text, corpus)
     if path.endswith(LIT_EXT):

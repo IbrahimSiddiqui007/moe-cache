@@ -503,7 +503,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\opencode.json"
           Stop-Process -Id $p.Id
           Start-Sleep 3
-          Get-Content launcher_real.err | Select-String "moe-cache:" | Select-Object -First 30
+          Get-Content launcher_real.err | Select-String "njae:" | Select-Object -First 30
           if (-not $ok) { throw "the launcher's server never became ready" }
           # file-view cache (default): no job memory limit (it would only cap llama.cpp's GPU memory, which Windows commits; RESULTS 60)
           if (Select-String launcher_real.err -Pattern "Windows job memory limit" -SimpleMatch -Quiet) { throw "--ram set a job memory limit although the file-view cache is on" }
@@ -623,7 +623,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache-api3.dll" -Tokens 24 -Ctx 2048 -ExpectRefused
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (wrong mix) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "moe-cache:" | Select-Object -First 6 | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "njae:" | Select-Object -First 6 | ForEach-Object { $_.Line }
           Select-String $log -Pattern "failed to load" -SimpleMatch | Select-Object -First 2 | ForEach-Object { $_.Line }
           # either the plugin's own refusal, or llama.cpp's "failed to load" (Windows resolves imports at load time): a printed reason in both cases
           if (-not (Select-String $log -Pattern "does not match the ggml headers this plugin was built with|failed to load" -Quiet)) { throw "the API 3 DLL was hooked or skipped without a printed reason" }
@@ -656,7 +656,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 24 -Ctx 2048 -Extra "--no-repack"
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (executor) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "executor=|moe-cache: CPU weight" | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "executor=|njae: CPU weight" | ForEach-Object { $_.Line }
           if (Select-String $log -Pattern "CPU weight repacking on" -SimpleMatch -Quiet) { throw "the plugin repacked although llama-server had --no-repack (stock did not)" }
           if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) {
             if ($env:LLAMA_TESTED -eq "yes") { throw "the plugin calls ggml of $env:LLAMA_RELEASE untested (MOE_CACHE_TESTED_GGML lacks it)" }

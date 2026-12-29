@@ -38,7 +38,7 @@ for d in "$K"/ggml-moe-cache-api*.dll "$K/moe-cache.exe"; do
   if echo "$i" | grep -v -i -E "KERNEL32|api-ms-win-crt|msvcrt|ggml-base.dll|ggml.dll|USER32|ADVAPI32"; then echo "FAIL: $d imports a non-system DLL"; exit 1; fi
 done
 mkdir -p "$K/bin" "$K/tools" "$K/docs"
-cp "$X"/bin/*.py "$X"/bin/moe-cache-ui.bat "$K/bin/"     # every launcher module (v0.3.0 left out moe_cache_pick.py: the control page did not start)
+cp "$X"/bin/*.py "$X"/bin/moe-cache-ui.bat "$X"/bin/njae-ui.bat "$K/bin/"     # every launcher module (v0.3.0 left out moe_cache_pick.py: the control page did not start)
 cp -r "$X/planner" "$X/ui" "$X/profiles" "$K/"
 cp "$X/BUILD_COMMIT" "$K/"
 cp "$X"/tools/*.ps1 "$X"/tools/learn_prompts.txt "$X"/tools/agent_bench.py "$X"/tools/conversation_bench.py "$X"/tools/drafting_probe.py "$X"/tools/loop_check.py "$X"/tools/long_prompt_ub_check.py "$K/tools/"

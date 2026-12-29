@@ -174,7 +174,7 @@ jobs:
           IDENT_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2"
         run: |
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_evict.txt
-          grep -qE "evictions=[1-9]" ident_evict/plugin.log || { echo "FAIL: no evictions: the 0.2 GiB cache did not cycle experts (as windows.yml checks)"; grep "moe-cache: graphs=" ident_evict/plugin.log; exit 1; }
+          grep -qE "evictions=[1-9]" ident_evict/plugin.log || { echo "FAIL: no evictions: the 0.2 GiB cache did not cycle experts (as windows.yml checks)"; grep "njae: graphs=" ident_evict/plugin.log; exit 1; }
 
       # Critic round 4, item 2: default-on switches had no test of the "off" side. Each one turned off, one at a time, must still give stock's tokens (the default-on side is
       # every other identity step). The executor is forced on (MOE_CACHE_EXEC=2, byte-checked) so the executor switches matter; the cache is forced to evict.
@@ -199,7 +199,7 @@ jobs:
         run: |
           IDENT_KEEP=ident_rb_on IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_IDLE_REBALANCE_MS=100" \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_rb_on.txt
-          grep -q "idle rebalance:" ident_rb_on/plugin.log || { echo "FAIL: idle rebalance is on by default but the idle thread never read an expert"; grep "moe-cache:" ident_rb_on/plugin.log | tail -20; exit 1; }
+          grep -q "idle rebalance:" ident_rb_on/plugin.log || { echo "FAIL: idle rebalance is on by default but the idle thread never read an expert"; grep "njae:" ident_rb_on/plugin.log | tail -20; exit 1; }
           IDENT_KEEP=ident_rb_off IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_IDLE_REBALANCE_MS=100 MOE_CACHE_IDLE_REBALANCE=0" \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_rb_off.txt
           if grep -q "idle rebalance:" ident_rb_off/plugin.log; then echo "FAIL: MOE_CACHE_IDLE_REBALANCE=0 still rebalanced"; exit 1; fi
@@ -217,7 +217,7 @@ jobs:
           python3 bin/moe_cache.py pack granite.gguf --out granite.moepack
           python3 bin/moe_cache.py pack granite.gguf --out granite.moepack --verify      # every slice of the pack equals the model's bytes
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_pack.txt
-          grep -qE "moe-cache: pack: [1-9][0-9]* reads" ident_pack/plugin.log || { echo "FAIL: no read came from the pack"; grep "moe-cache: .*pack" ident_pack/plugin.log; exit 1; }
+          grep -qE "njae: pack: [1-9][0-9]* reads" ident_pack/plugin.log || { echo "FAIL: no read came from the pack"; grep "njae: .*pack" ident_pack/plugin.log; exit 1; }
           grep -q "(0 fallbacks to the model file)" ident_pack/plugin.log || { echo "FAIL: a pack read fell back to the model file"; exit 1; }
           grep -E "executor ran [1-9][0-9]* expert ops itself, checked [1-9][0-9]*, mismatches 0" ident_pack/plugin.log
 
@@ -246,8 +246,8 @@ jobs:
           # 1. a good hashed pack with the check on: the check passes and the pack is used
           IDENT_KEEP=ident_pack_vfy IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_PACK=$PWD/hashed.moepack MOE_CACHE_PACK_VERIFY=1" \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_pack_vfy.txt
-          grep -qE "payload hash checked for [1-9][0-9]* layers: ok" ident_pack_vfy/plugin.log || { echo "FAIL: MOE_CACHE_PACK_VERIFY=1 did not report a passed payload check"; grep "moe-cache: .*pack" ident_pack_vfy/plugin.log; exit 1; }
-          grep -qE "moe-cache: pack: [1-9][0-9]* reads" ident_pack_vfy/plugin.log || { echo "FAIL: no read came from the verified pack"; exit 1; }
+          grep -qE "payload hash checked for [1-9][0-9]* layers: ok" ident_pack_vfy/plugin.log || { echo "FAIL: MOE_CACHE_PACK_VERIFY=1 did not report a passed payload check"; grep "njae: .*pack" ident_pack_vfy/plugin.log; exit 1; }
+          grep -qE "njae: pack: [1-9][0-9]* reads" ident_pack_vfy/plugin.log || { echo "FAIL: no read came from the verified pack"; exit 1; }
           if grep -q "not used" ident_pack_vfy/plugin.log; then echo "FAIL: a good hashed pack was refused"; exit 1; fi
           # 2. one payload byte flipped (the header and the model are untouched, so only the payload hash can notice): refused, tokens come from the model and match stock
           cp hashed.moepack flipped.moepack
@@ -262,9 +262,9 @@ jobs:
           PY
           IDENT_KEEP=ident_pack_flip IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_PACK=$PWD/flipped.moepack MOE_CACHE_PACK_VERIFY=1" \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_pack_flip.txt
-          grep -q "payload bytes differ from the hash stored in the pack" ident_pack_flip/plugin.log || { echo "FAIL: a flipped payload byte was not found by the check"; grep "moe-cache: .*pack" ident_pack_flip/plugin.log; exit 1; }
+          grep -q "payload bytes differ from the hash stored in the pack" ident_pack_flip/plugin.log || { echo "FAIL: a flipped payload byte was not found by the check"; grep "njae: .*pack" ident_pack_flip/plugin.log; exit 1; }
           grep -q "not used" ident_pack_flip/plugin.log || { echo "FAIL: a pack with a flipped byte was not refused"; exit 1; }
-          if grep -qE "moe-cache: pack: [1-9][0-9]* reads" ident_pack_flip/plugin.log; then echo "FAIL: a refused pack still served reads"; exit 1; fi
+          if grep -qE "njae: pack: [1-9][0-9]* reads" ident_pack_flip/plugin.log; then echo "FAIL: a refused pack still served reads"; exit 1; fi
           grep -q "^identical prompts: 4/4" identity_pack_flip.txt || { echo "FAIL: output differs after the plugin refused the damaged pack"; exit 1; }
           # 3. a pack made without --hash and the check on: refused with the reason, output unchanged
           python3 bin/moe_cache.py pack granite.gguf --out plain.moepack
@@ -312,7 +312,7 @@ jobs:
           IDENT_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_GPU_CACHE=1"
         run: |
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_path_gcache.txt
-          grep "moe-cache:" ident_small_path/plugin.log | head -6
+          grep "njae:" ident_small_path/plugin.log | head -6
           grep -q "MOE_CACHE_GPU_CACHE=1 ignored" ident_small_path/plugin.log
           grep -q "load=GGML_BACKEND_PATH .*gpu_cache_host_buffer=off" ident_small_path/plugin.log
           grep -qE "evictions=[1-9]" ident_small_path/plugin.log || { echo "FAIL: no evictions with the 0.2 GiB cache"; exit 1; }
@@ -330,7 +330,7 @@ jobs:
           METHOD: path
         run: |
           IDENT_KEEP=ident_mix_default tests/identity.sh granite.gguf --tokens 48 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_default.txt
-          grep "moe-cache:" ident_mix_default/plugin.log | head -8
+          grep "njae:" ident_mix_default/plugin.log | head -8
           grep -q "load=GGML_BACKEND_PATH" ident_mix_default/plugin.log || { echo "FAIL: the plugin was not hooked by path, so this step compared stock with stock"; exit 1; }
           # the tested list follows the matrix's tested column: a tested pin must not warn; an untested pin (b13565 until the P7 PC confirm night flips it,
           # PATCH-1336) must print the warning, so a user of a kit with that pin sees it
@@ -351,7 +351,7 @@ jobs:
           MOE_CACHE_STATS= MOE_CACHE_LIB=$PWD/build-mix-api3/libggml-moe-cache.so IDENT_ALLOW_INACTIVE=1 IDENT_KEEP=ident_mix_wrong \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_wrong.txt
           grep -q "does not match the ggml headers this plugin was built with" ident_mix_wrong/plugin.log ||
-            { echo "FAIL: a plugin built for other ggml headers was hooked into this build without refusing"; grep "moe-cache:" ident_mix_wrong/plugin.log | head -6; exit 1; }
+            { echo "FAIL: a plugin built for other ggml headers was hooked into this build without refusing"; grep "njae:" ident_mix_wrong/plugin.log | head -6; exit 1; }
           grep -q "^identical prompts: 4/4" identity_mix_wrong.txt || { echo "FAIL: output differs from stock after the plugin refused"; exit 1; }
 
       - name: Identity on long prompts (prompt batches of 32+ tokens load scan-resistant by default, I3)
@@ -373,7 +373,7 @@ jobs:
           IDENT_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_EXEC=2 MOE_CACHE_EXEC_CHECK=1 MOE_CACHE_SEG_TIMES=1 MOE_CACHE_EXEC_TIMES=1"     # the timers must not change a token
         run: |
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_exec.txt
-          grep -q "moe-cache: exec-times: .* pool runs" ident_exec/plugin.log && grep -q "moe-cache: seg-times: between our graph splits" ident_exec/plugin.log || { echo "FAIL: the N23-F6 / N25 timers printed nothing"; exit 1; }
+          grep -q "njae: exec-times: .* pool runs" ident_exec/plugin.log && grep -q "njae: seg-times: between our graph splits" ident_exec/plugin.log || { echo "FAIL: the N23-F6 / N25 timers printed nothing"; exit 1; }
           grep -E "executor ran [1-9][0-9]* expert ops itself, checked [1-9][0-9]*, mismatches 0" ident_exec/plugin.log    # the executor really ran (it steps aside silently on repacked weights)
           grep -q "read-only mappings of the model file" ident_exec/plugin.log || { echo "FAIL: the file-view cache (Linux default) was not used"; exit 1; }
           if [ "${{ matrix.tested }}" = yes ] && grep "tested with ggml" ident_exec/plugin.log; then echo "FAIL: the plugin calls this pinned (tested) ggml untested (MOE_CACHE_TESTED_GGML)"; exit 1; fi
@@ -606,14 +606,14 @@ jobs:
           MOE_CACHE_CXXFLAGS=-DMOE_CACHE_TEST_MUTANT_ABI BUILD_DIR=build-mut-abi ./build.sh --portable
           MOE_CACHE_LIB=$PWD/build-mut-abi/libggml-moe-cache.so tests/identity.sh granite.gguf --tokens 8 --ctx 2048 --n-cpu-moe 999 | tee abi_mutant.txt || true   # the refused plugin makes identity.sh exit 2: the greps decide
           grep -q "does not match the ggml headers this plugin was built with (op .* expected MUL_MAT_ID)" mut_abi/plugin.log ||
-            { echo "FAIL: the mutant did not refuse"; grep "moe-cache:" mut_abi/plugin.log | head -5; exit 1; }
+            { echo "FAIL: the mutant did not refuse"; grep "njae:" mut_abi/plugin.log | head -5; exit 1; }
           if grep -q "does not match the ggml headers" ident_exec/plugin.log; then echo "FAIL: the real build refused"; exit 1; fi
           echo "OK: the layout check refuses a mismatch and passes the real build"
           # struct-layout probe (ggml_struct_layout_mismatch): a build that expects another slot for ggml_backend_buffer_type.device must not register a device
           MOE_CACHE_CXXFLAGS=-DMOE_CACHE_TEST_MUTANT_LAYOUT BUILD_DIR=build-mut-lay ./build.sh --portable
           MOE_CACHE_LIB=$PWD/build-mut-lay/libggml-moe-cache.so IDENT_KEEP=mut_lay tests/identity.sh granite.gguf --tokens 8 --ctx 2048 --n-cpu-moe 999 | tee lay_mutant.txt || true
           grep -q "the running ggml reads ggml_backend_buffer_type.device at slot" mut_lay/plugin.log ||
-            { echo "FAIL: the layout mutant did not refuse"; grep "moe-cache:" mut_lay/plugin.log | head -5; exit 1; }
+            { echo "FAIL: the layout mutant did not refuse"; grep "njae:" mut_lay/plugin.log | head -5; exit 1; }
           if grep -q "changed a struct without a backend API bump" ident_exec/plugin.log; then echo "FAIL: the real build failed the struct-layout probe"; exit 1; fi
           echo "OK: the struct-layout probe refuses a mismatch and passes the real build"
 
@@ -660,7 +660,7 @@ jobs:
             if MOE_CACHE_LIB=$PWD/build-mut-shared/libggml-moe-cache.so IDENT_KEEP=mut_poison timeout 900 tests/dup_ids.sh granite.gguf 1 > "poison_mutant_$r.txt" 2>&1; then
               echo "try $r: the mutant PASSED (not caught this time)"; tail -3 "poison_mutant_$r.txt"
             else
-              grep -q "moe-cache: cache mode" mut_poison/plugin.log || { echo "FAIL: try $r: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
+              grep -q "njae: cache mode" mut_poison/plugin.log || { echo "FAIL: try $r: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
               echo "try $r: caught ($(grep -E '^FAIL' "poison_mutant_$r.txt" | head -1))"; caught=$r; break
             fi
           done
