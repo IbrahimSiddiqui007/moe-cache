@@ -119,7 +119,7 @@ from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic
 )
 
 VERSION_LINE_NAME = "moe-cache"        # RELEASE-1853: line 1 of --version keeps the old name (installed updaters compare it exactly); a bare word, so the rename tool leaves it
-VERSION = "0.3.10.6"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.4.0"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
