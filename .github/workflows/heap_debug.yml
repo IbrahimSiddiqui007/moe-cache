@@ -83,7 +83,7 @@ jobs:
           for ($i = 1; $i -le $n; $i++) {
             $log = "$env:RUNNER_TEMP\loop_$i.log"
             $t0 = Get-Date
-            $p = Start-Process -FilePath "$k\llama\llama-perplexity.exe" -ArgumentList @("-m", "$env:GITHUB_WORKSPACE\dl\granite.gguf", "-f", "$o\text.txt", "-c", "512", "--chunks", "1", "-b", "8", "-ub", "8", "-ngl", "0", "-fa", "on", "--n-cpu-moe", "999", "--kl-divergence-base", "$env:RUNNER_TEMP\base_$i.kld") + $extra `
+            $p = Start-Process -FilePath "$k\llama\llama-perplexity.exe" -ArgumentList (@("-m", "$env:GITHUB_WORKSPACE\dl\granite.gguf", "-f", "$o\text.txt", "-c", "512", "--chunks", "1", "-b", "8", "-ub", "8", "-ngl", "0", "-fa", "on", "--n-cpu-moe", "999", "--kl-divergence-base", "$env:RUNNER_TEMP\base_$i.kld") + $extra) `
                  -NoNewWindow -PassThru -Wait -RedirectStandardError $log -RedirectStandardOutput "$log.out"
             $s = [int]((Get-Date) - $t0).TotalSeconds
             $code = $p.ExitCode
