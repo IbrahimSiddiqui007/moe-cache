@@ -68,7 +68,7 @@ def llama_search_dirs():
 
 # llama.cpp commits (first 9 digits) that CI ran this plugin against: the tested "yes" rows of .github/workflows/identity.yml; the @commit entries of
 # MOE_CACHE_TESTED_GGML in src/moe_cache_plugin.cpp are a subset. tests/tested_commits_test.py fails when they disagree.
-TESTED_COMMITS = ("998200491", "f5e6915c2", "74e7f4465")
+TESTED_COMMITS = ("998200491", "f5e6915c2", "74e7f4465", "223a76a1f")
 
 
 def tested_commit(ver):

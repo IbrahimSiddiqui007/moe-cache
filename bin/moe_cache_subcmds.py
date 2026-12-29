@@ -280,7 +280,7 @@ def check(argv, machine=None):
             ok("ggml version", f"matches a tested commit ({ver or 'b11669'})")
         else:
             warn("ggml version", "this llama.cpp build is not one we tested" + (f" ({ver})" if ver else "") + ": we tested " +
-                 ("b11669, b11966, b12064, b12207, b12651 and b12969 on Windows" if _mc.WINDOWS else "three llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651 and 74e7f4465 = b12969)") +
+                 ("b11669, b11966, b12064, b12207, b12651, b12969 and b13565 on Windows" if _mc.WINDOWS else "four llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651, 74e7f4465 = b12969 and 223a76a1f = b13565)") +
                  ". Other builds usually work; if the plugin does not load, the lines below say so (njae update --check shows the newest build)")
         if not _mc.WINDOWS:
             if "libggml-base" in machine.ldd(lsp):
