@@ -282,17 +282,6 @@ def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False, extr
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(cap))]
 
 
-def gpu_others_stage(env, stock):
-    """PLUGIN-1869 fit check (rule 6): the plugin keeps its long-prompt block buffer VRAM-only (patch 0131) only where the card keeps a margin free after the block AND
-    after other programs' GPU memory, which the driver's free figure ignores on Windows AMD (LAUNCHER-1133). The launcher already measures that use for the room stage
-    (REAL_ROOM["others_mib"], Windows counters, this card only) and passes it as MOE_CACHE_GPU_OTHERS_MIB. Not for stock, not over a value you set; without a reading
-    (Linux, no counters) nothing is passed and the plugin counts 0. Returns env."""
-    oth = REAL_ROOM.get("others_mib")
-    if stock or oth is None or os.environ.get("MOE_CACHE_GPU_OTHERS_MIB") or env_has(env, "MOE_CACHE_GPU_OTHERS_MIB"):
-        return env
-    return env + [("MOE_CACHE_GPU_OTHERS_MIB", str(max(0, int(oth))))]
-
-
 def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     """critic b29399c1 R1, b55c0972 S1: True when the CPU expert layers that really run are the planner's count (tuned n_cpu_moe). Only the launcher's own placement counts:
     with no launcher-made -ot, --n-cpu-moe alone (as before R1); a looped model's stage places the layers by its own -ot with --n-cpu-moe 0, so then its -ot layers plus

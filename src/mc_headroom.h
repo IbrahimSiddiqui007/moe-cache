@@ -38,7 +38,7 @@ struct fit_t {
     size_t margin;
 };
 
-// driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (the launcher's Windows counters,
+// driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (set by you; the launcher does not pass it yet, PLUGIN-1928;
 // MOE_CACHE_GPU_OTHERS_MIB; 0 when not known: the driver figure ignores it on Windows AMD, LAUNCHER-1133); need_extra: what the block still allocates.
 // An unknown size (total 0) never fits: the default buffer is kept.
 // others_known false (main 12-29: Windows with MOE_CACHE_GPU_OTHERS_MIB unset, where the driver figure does not leave other programs out): fails safe, never fits.
