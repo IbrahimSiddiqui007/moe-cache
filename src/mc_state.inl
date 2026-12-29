@@ -445,6 +445,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         gpu_check = mcenv::env_flag("MOE_CACHE_GPU_CHECK", true);
         gpu_giveback = mcenv::env_flag("MOE_CACHE_GPU_GIVEBACK", true);
         gpu_device_local = mcenv::env_flag("MOE_CACHE_GPU_DEVICE_LOCAL", true);
+        gpu_dl_forced = gpu_device_local && mcenv::is_set(getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));     // PLUGIN-1869: set on = no fit check
+        if (const char * v = getenv("MOE_CACHE_GPU_OTHERS_MIB")) {
+            gpu_others_mib = (size_t) std::max(0L, atol(v));
+        }
         if (const char * v = getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
             test_poison_gpu = atoi(v);
         }

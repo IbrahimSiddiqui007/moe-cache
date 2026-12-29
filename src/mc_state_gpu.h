@@ -25,6 +25,9 @@ struct state_gpu_t {
     // LAUNCHER-1462 (mc_block_check.h): the result of every GPU long-prompt block is checked for NaN / inf; a bad one is computed again on the CPU
     bool   gpu_giveback = true;                         // MOE_CACHE_GPU_GIVEBACK=0 turns the PLUGIN-1383 b give-back of the block buffer off
     bool   gpu_device_local = true;                     // PLUGIN-1869: MOE_CACHE_GPU_DEVICE_LOCAL=0: the block buffer comes from the GPU's default buffer type
+    bool   gpu_dl_forced = false;                       // PLUGIN-1869 fit check: MOE_CACHE_GPU_DEVICE_LOCAL=1 (set on): VRAM-only with no fit check
+    size_t gpu_others_mib = 0;                          // MOE_CACHE_GPU_OTHERS_MIB: other programs' use of the block's card (the launcher's Windows counters), 0 = not known
+    std::atomic<int> gpu_dl_fit{-1};                    // the fit check at the first block (mc_headroom.h mcdl): -1 not decided yet, 1 VRAM-only, 0 the default buffer
     bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off
     int    test_poison_gpu = 0;                         // MOE_CACHE_TEST_POISON_GPU_BLOCK=N: test switch, the Nth checked block's result gets a NaN before the check (-1: every block)
     std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0};   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"

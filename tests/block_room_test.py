@@ -193,6 +193,26 @@ env = mc.block_cap_stage([("A", "1")], t, False, None)
 check(("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(t["block_cap_mib"])) in env, f"launcher passes the cut room to the plugin ({env[-1]})")
 check(mc.block_cap_stage([("A", "1")], t, True, None) == [("A", "1")], "stock: no cap")
 check(mc.block_cap_stage([("A", "1")], t, False, "3") == [("A", "1")], "your --n-cpu-moe: no cap (the plan's room is not what runs)")
+# PLUGIN-1869 fit check: the launcher passes other programs' use of the card (REAL_ROOM["others_mib"]) to the plugin
+_rr = dict(mc.REAL_ROOM)
+try:
+    mc.REAL_ROOM.clear()
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], "others not measured (Linux, no counters): MOE_CACHE_GPU_OTHERS_MIB not passed")
+    mc.REAL_ROOM["others_mib"] = 1288.4
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1"), ("MOE_CACHE_GPU_OTHERS_MIB", "1288")], "others measured (PC 12-29: 1288 MiB): passed as whole MiB")
+    check(mc.gpu_others_stage([("A", "1")], True) == [("A", "1")], "stock: not passed")
+    check(mc.gpu_others_stage([("MOE_CACHE_GPU_OTHERS_MIB", "7")], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "7")], "a value already in env stands")
+    os.environ["MOE_CACHE_GPU_OTHERS_MIB"] = "9"
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], "your MOE_CACHE_GPU_OTHERS_MIB stands")
+    del os.environ["MOE_CACHE_GPU_OTHERS_MIB"]
+    mc.REAL_ROOM["others_mib"] = -5
+    check(mc.gpu_others_stage([], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "0")], "a negative reading is passed as 0")
+finally:
+    mc.REAL_ROOM.clear()
+    mc.REAL_ROOM.update(_rr)
+body = open(os.path.join(HERE, "bin", "mcinc_launch_body.py"), encoding="utf-8").read()
+i_cap, i_oth = body.find("env = block_cap_stage("), body.find("env = gpu_others_stage(env, stock)")
+check(0 <= i_cap < i_oth, "the launch body calls gpu_others_stage after block_cap_stage")
 check(mc.block_cap_stage([("A", "1")], plan(TWIN, 65536, 14.0), False, None) == [("A", "1")], "64k: no cap (full room, as before)")
 check(mc.block_cap_stage([("MOE_CACHE_GPU_BLOCK_CAP_MIB", "9")], t, False, None) == [("MOE_CACHE_GPU_BLOCK_CAP_MIB", "9")], "a value already set wins")
 check(mc.block_cap_stage([], None, False, None) == [], "no plan: nothing")

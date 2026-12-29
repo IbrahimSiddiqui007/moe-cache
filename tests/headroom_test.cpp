@@ -17,6 +17,27 @@ int main() {
     const size_t fr = 327 * MiB;
     CHECK(199 * MiB + mchead::for_need(199 * MiB) <= fr);
     CHECK(!(72 * MiB + 256 * MiB <= fr));                    // the old rule refused even a 72 MiB part
+    // PLUGIN-1869 fit check (mcdl): margin = max(2048 MiB, 15 % of the card)
+    CHECK(mcdl::margin(8188 * MiB) == 2048 * MiB);                      // laptop 8 GB card: the floor
+    CHECK(mcdl::margin(16304 * MiB) == 16304 * MiB / 100 * 15);           // RX 9070 XT: 2445.6 MiB
+    // the PC case (forecast inputs, 12-29): driver free ~3088 MiB, others 1288, block 924 -> ~876 MiB left: default buffer
+    {
+        const mcdl::fit_t f = mcdl::device_local_fit(3088 * MiB, 16304 * MiB, 1288 * MiB, 924 * MiB);
+        CHECK(!f.ok);
+        CHECK(f.left == 876 * MiB);
+    }
+    // the same without the others reading: 2164 MiB left, still under 2446: default buffer
+    CHECK(!mcdl::device_local_fit(3088 * MiB, 16304 * MiB, 0, 924 * MiB).ok);
+    // a card with room: 8 GiB free, 1 GiB block, no others -> VRAM only
+    CHECK(mcdl::device_local_fit(8192 * MiB, 16304 * MiB, 0, 1024 * MiB).ok);
+    // exactly the margin left fits; one byte less does not
+    CHECK(mcdl::device_local_fit(2048 * MiB + 100 * MiB, 8188 * MiB, 0, 100 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(2048 * MiB + 100 * MiB - 1, 8188 * MiB, 0, 100 * MiB).ok);
+    // others or the block over the free figure: 0 left, no underflow
+    CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 2000 * MiB, 0).left == 0);
+    CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 0, 2000 * MiB).left == 0);
+    // unknown card size: never VRAM only
+    CHECK(!mcdl::device_local_fit(8192 * MiB, 0, 0, 0).ok);
     printf("headroom_test: %s (%d failure(s))\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

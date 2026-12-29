@@ -8,6 +8,9 @@ static ggml_backend_buffer_type_t block_buft_for_dev(ggml_backend_dev_t dev) {
     if (!S().gpu_device_local || !dev) {
         return nullptr;
     }
+    if (!S().gpu_dl_forced && S().gpu_dl_fit.load() == 0) {      // the fit check at the first block said no (mc_headroom.h mcdl)
+        return nullptr;
+    }
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
     auto fn = reg ? (ggml_backend_buffer_type_t (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_local_buffer_type") : nullptr;
     return fn ? fn(dev) : nullptr;
@@ -1059,6 +1062,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         held = 0;
         ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
     }
+    const size_t gpu_free_raw = gpu_free;      // PLUGIN-1869 fit check: the driver's own figure, before the shared-memory and cap limits below
     if (shp.shared) {
         gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);
     }
@@ -1120,24 +1124,42 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     };
     struct split_stat_t { double ema = 0; int n = 0; };
     static split_stat_t split_stat[33];     // idea P12: per number of parts, nanoseconds per used expert
+    auto need_for = [&](size_t n_w) {          // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
+        size_t need = 0;
+        std::unordered_set<const ggml_tensor *> seen;
+        for (ggml_tensor * n : seg) {
+            need += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
+            for (int k = 0; k < GGML_MAX_SRC; k++) {
+                const ggml_tensor * src = n->src[k];
+                if (!src || inside.count(src) || !seen.insert(src).second) {
+                    continue;
+                }
+                const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0 && n_w > 0;
+                need += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
+            }
+        }
+        return need;
+    };
+    // PLUGIN-1869 fit check (rule 6): at the first block on the first card, with its size known, the VRAM-only buffer (patch 0131) is kept only when the card keeps
+    // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
+    // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
+    if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)) {
+        const size_t need = need_for(pack_ids ? pack_used.size() : 0);
+        const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0);
+        s.gpu_dl_fit = f.ok ? 1 : 0;
+        fprintf(stderr, "moe-cache: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
+                "always uses the default buffer, =1 always VRAM-only\n",
+                f.ok ? "VRAM only (device_local)" : "the GPU's default buffer type (VRAM-only would not fit)", f.left / 1048576.0, need / 1048576.0,
+                gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib, s.gpu_others_mib ? "" : ", not known", f.ok ? "at least" : "under", f.margin / 1048576.0,
+                f.ok ? "Windows cannot move this buffer to shared memory." : "A VRAM-only buffer there would make Windows move llama-server's other GPU memory to shared memory (slower).");
+        if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
+            ggml_gallocr_free(c->galloc);
+            c->galloc = ggml_gallocr_new(block_buft(c->gpu));
+        }
+    }
     size_t n_chunk = 1;
     if (chunks_env != 0 && full_ids && out->ne[1] == full_ids->ne[0] && out->ne[2] == full_ids->ne[1] && out->ne[3] == 1) {
-        auto need_for = [&](size_t n_w) {      // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
-            size_t need = 0;
-            std::unordered_set<const ggml_tensor *> seen;
-            for (ggml_tensor * n : seg) {
-                need += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
-                for (int k = 0; k < GGML_MAX_SRC; k++) {
-                    const ggml_tensor * src = n->src[k];
-                    if (!src || inside.count(src) || !seen.insert(src).second) {
-                        continue;
-                    }
-                    const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0 && n_w > 0;
-                    need += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
-                }
-            }
-            return need;
-        };
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {

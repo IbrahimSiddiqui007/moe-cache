@@ -17,3 +17,35 @@ inline size_t for_need(size_t need) {
 }
 
 }  // namespace mchead
+
+// PLUGIN-1869 fit check (rule 6, PC 12-29): a VRAM-only block buffer (patch 0131) cannot be moved to shared memory by Windows, so on a card that is nearly
+// full Windows moves llama-server's OTHER GPU memory instead (RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M, 64k, kit 2af4923a, n=1: decode -11 %, prompt -16 %, ~1016 MiB
+// moved, with ~886 MiB of the card left after the 924 MiB block). So the VRAM-only buffer is used only where the card keeps at least margin() free after
+// the block and after other programs' use; otherwise the GPU's default buffer type, as before 0131. The margin is a rule of ours, from that one PC: even the
+// default buffer was moved out at ~1650 MiB left (kit 77bafb5f), so it must sit above that; too large only keeps the old buffer.
+namespace mcdl {
+
+constexpr size_t MARGIN_MIN = (size_t) 2048 << 20;
+
+inline size_t margin(size_t total) {
+    const size_t p = total / 100 * 15;
+    return p > MARGIN_MIN ? p : MARGIN_MIN;
+}
+
+struct fit_t {
+    bool   ok;
+    size_t left;      // bytes the card would keep free after other programs' use and the block's new allocation
+    size_t margin;
+};
+
+// driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (the launcher's Windows counters,
+// MOE_CACHE_GPU_OTHERS_MIB; 0 when not known: the driver figure ignores it on Windows AMD, LAUNCHER-1133); need_extra: what the block still allocates.
+// An unknown size (total 0) never fits: the default buffer is kept.
+inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, size_t need_extra) {
+    const size_t m = margin(total);
+    const size_t after_others = driver_free > others ? driver_free - others : 0;
+    const size_t left = after_others > need_extra ? after_others - need_extra : 0;
+    return { total > 0 && left >= m, left, m };
+}
+
+}  // namespace mcdl

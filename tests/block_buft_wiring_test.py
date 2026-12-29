@@ -43,11 +43,29 @@ body = be[i:be.index("\n}\n", i)] if i >= 0 else ""
 names = re.findall(r'ggml_backend_reg_get_proc_address\([^,]+,\s*"([^"]+)"\s*\)', body)
 check(names == ["ggml_backend_vk_device_local_buffer_type"], f"block_buft_for_dev looks up exactly that one name: {names}")
 check(bool(re.search(r"if \(!S\(\)\.gpu_device_local[^)]*\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr when S().gpu_device_local is false")
+# (c2) PLUGIN-1869 fit check (rule 6, PC 12-29): after the fit check said no, block_buft_for_dev gives nothing (unless forced); the check runs once at the first
+# block on the first card with the driver's own free figure and other programs' use, and a not-yet-used allocator is made again with the default type
+check(bool(re.search(r"if \(!S\(\)\.gpu_dl_forced && S\(\)\.gpu_dl_fit\.load\(\) == 0\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr after a failed fit check (not forced)")
+bc = code(be)
+j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev)")
+fit = bc[j:bc.find("size_t n_chunk = 1;", j)] if j >= 0 else ""
+check(j >= 0, "the fit check runs at a block on the first card, once (gpu_dl_fit < 0), not when forced, only where a VRAM-only type is offered")
+check("mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20" in fit, "it uses the driver's raw free figure, the card size and MOE_CACHE_GPU_OTHERS_MIB")
+check("s.gpu_dl_fit = f.ok ? 1 : 0;" in fit, "its result is kept for the process")
+check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallocr_free\(c->galloc\);\s*c->galloc = ggml_gallocr_new\(block_buft\(c->gpu\)\);", fit)),
+      "a failed check makes an unused allocator again with the default type")
+check('"moe-cache: GPU block buffer type: %s:' in fit, "one line says which type and why")
+i_raw, i_sh = bc.find("const size_t gpu_free_raw = gpu_free;"), bc.find("gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);")
+check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap limits")
+st = rd("mc_state.inl")
+check('gpu_dl_forced = gpu_device_local && mcenv::is_set(getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "MOE_CACHE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
+check('getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "MOE_CACHE_GPU_OTHERS_MIB is read")
 # (d) the off switch is read through the plugin's one switch parser
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")
 # (e) the start line says which buffer type the blocks got
 ex = rd("mc_exec.inl")
-for word in (" gpu_block_buffer=device_local(VRAM only, not host-visible: Windows cannot move it to shared memory; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off)",
+for word in (" gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)",
+             " gpu_block_buffer=device_local(MOE_CACHE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)",
              " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)",
              " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)"):
     check(word in ex, f"start line word: {word.strip()[:70]}")
