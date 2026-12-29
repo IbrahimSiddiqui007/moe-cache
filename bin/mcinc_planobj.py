@@ -66,7 +66,7 @@ SERVER_HELP = """\
 --no-floor  do not hold the plan to plain llama.cpp's own plan. By default the launcher also plans the model the way --stock would and never keeps more expert layers
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
---no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
+--no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its compute and output host buffers is read every 2 s and a move of
            +128 MiB with the card near full is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
 --no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as MOE_CACHE_HANDOVER=0 and wins over MOE_CACHE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
