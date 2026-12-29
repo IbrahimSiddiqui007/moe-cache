@@ -385,6 +385,9 @@ check(ev == [], f"the clean warm-up start (residual 154 MiB, card full) does not
 det = vw.SpillDetector(pw, room_mib=14221)
 ev = feed_all(det, [(14566, 2718.0)] * 4)
 check(len(ev) == 1 and ev[0]["kind"] == "at_start", f"the same plan with the 09:22 shared figure warns at start ({[(e['kind'], e['moved']) for e in ev]})")
+line = vw.warning_line({"kind": "spill", "ded": 14811.0, "sha": 335.0, "moved": 334.0, "ded_peak": 15003.0, "pinned": pw.total(), "weak": False}, others_mib=898)
+check("shared GPU memory rose about 334 MiB since its first readings" in line and "Windows moved" not in line and "pinned compute + output host buffers 154 MiB" in line,
+      f"main 12-29: the growth line says the measured rise, not a cause, and names what the pinned figure counts ({line[:200]})")
 chk = vw.SpillDetector(pw, room_mib=14221)
 feed_all(chk, [(14566, 308.0)] * 3)
 check("residual (shared minus pinned) 154 to 154 MiB" in chk.summary(), f"the summary's residual uses compute + output ({chk.summary()[:120]})")

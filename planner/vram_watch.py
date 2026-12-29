@@ -243,7 +243,7 @@ class SpillDetector:
 def warning_line(ev, others_mib=None, ncmoe=None):
     """The user's line for one event (F-1: what was measured, both causes, no promise that it moves back)."""
     oth = f"; other programs hold {others_mib:.0f} MiB of this card" if others_mib is not None else ""
-    pin = f", pinned host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""
+    pin = f", pinned compute + output host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""      # critic-2 N2 12-29: not the start line's total, which includes the model buffer
     hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     if ev["kind"] in ("block_host", "block_host_visible"):
         where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
@@ -255,7 +255,10 @@ def warning_line(ev, others_mib=None, ncmoe=None):
     head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
             + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
-            "moe-cache: warning: GPU spill: Windows moved about {m:.0f} MiB of llama-server's GPU memory to shared system memory").format(m=ev["moved"])
+            "moe-cache: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
+            if not ev.get("weak") else
+            "moe-cache: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
+            # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
     return (f"{head} (dedicated {ev['ded']:.0f} MiB now, peak {ev['ded_peak']:.0f} MiB; shared {ev['sha']:.0f} MiB{pin}{oth}; {RULE_LABEL}){weak}. "
             f"Decode may stay slower while it lasts. Causes: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
