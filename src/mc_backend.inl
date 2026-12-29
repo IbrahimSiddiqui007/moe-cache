@@ -1181,10 +1181,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                                                     : gpu_tot == 0 ? "the GPU's default buffer type (the card's size is not known)"
                                                                    : "the GPU's default buffer type (VRAM-only would not fit)"), f.left / 1048576.0, need / 1048576.0,
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
-                !oth_known ? ", others not known, so counted as 0 in the room above: MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
+                !oth_known ? ", others not known, so counted as 0 in the room above: NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
                 f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)."
-                : !oth_known ? "Without a measured figure for other programs the default buffer is kept; MOE_CACHE_GPU_OTHERS_MIB=<MiB> lets the check run."
+                : !oth_known ? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run."
                 : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);

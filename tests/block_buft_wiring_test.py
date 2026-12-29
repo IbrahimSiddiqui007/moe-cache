@@ -57,7 +57,7 @@ check("const bool oth_known = dl_others_known();" in fit and "need > held ? need
 check("s.gpu_dl_fit = f.ok ? 1 : 0;" in fit, "its result is kept for the process")
 check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallocr_free\(c->galloc\);\s*c->galloc = ggml_gallocr_new\(block_buft\(c->gpu\)\);", fit)),
       "a failed check makes an unused allocator again with the default type")
-check('"moe-cache: GPU block buffer type: %s:' in fit, "one line says which type and why")
+check('"njae: GPU block buffer type: %s:' in fit, "one line says which type and why")
 check("other programs' GPU use is not known, so the check fails safe whatever the room" in fit and 'f.left >= f.margin ? "at least" : "under"' in fit,
       "with others not known the line names that as the reason and states the room against the margin truly, not 'would not fit' (conf_fn 12-29: 5643 MiB left)")
 check(bool(re.search(r': !oth_known \? "Without a measured figure for other programs the default buffer is kept; MOE_CACHE_GPU_OTHERS_MIB=<MiB> lets the check run\."\s*: "On a nearly full card', fit)),
