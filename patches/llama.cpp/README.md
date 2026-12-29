@@ -406,3 +406,5 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Output:** unchanged (only the free at the end of a buffer's life changes).
 
+**Upstream:** fixed the same way in llama.cpp pull request 34909 (merged 2026-12-29, after b13565); drop 0132 at the next pin bump that includes it.
+
