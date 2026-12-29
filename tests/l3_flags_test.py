@@ -33,7 +33,7 @@ def get(args, stock=False):
 for v in VARS:
     os.environ.pop(v, None)
 base = get([])
-check(base == {} and "MOE_CACHE_L3" not in OUT[0] and "--l3-" not in OUT[0], "no flag: no variable and no line (default plan unchanged)")
+check(base == {} and "MOE_CACHE_L3" not in OUT[0] and "NJAE_L3" not in OUT[0] and "--l3-" not in OUT[0], "no flag: no variable and no line (default plan unchanged)")
 check(get(["--l3-hot"]) == {"MOE_CACHE_L3_HOT": "1"} and "--l3-hot: NJAE_L3_HOT=1" in OUT[0] and "not measured" in OUT[0], "--l3-hot sets NJAE_L3_HOT=1 with a line")
 check(get(["--l3-hot", "--l3-nta", "--l3-pf", "--l3-cat", "--large-pages", "--ccd-wa"]) == {v: "1" for v in VARS}, "every flag sets its variable")
 check(get(["--l3-nta"]) == {} and "needs --l3-hot" in OUT[0], "--l3-nta alone is refused (needs the hot set)")
@@ -44,7 +44,7 @@ check(get(["--l3-nta"]) == {"MOE_CACHE_L3_NTA": "1"}, "--l3-nta with your NJAE_L
 check(get(["--l3-hot"]) == {} and "NJAE_L3_HOT=1 (" in OUT[0], "--l3-hot with your NJAE_L3_HOT=1: not added twice, said")
 os.environ.pop("MOE_CACHE_L3_HOT")
 check(get(["--exact", "--l3-hot", "--l3-cat"]) == {} and "--exact: --l3-hot not used" in OUT[0] and "--exact: --l3-cat not used" in OUT[0], "--exact refuses the flags, with a line each")
-check(get(["--exact"]) == {} and "MOE_CACHE_L3" not in OUT[0], "--exact with nothing set: nothing")
+check(get(["--exact"]) == {} and "MOE_CACHE_L3" not in OUT[0] and "NJAE_L3" not in OUT[0], "--exact with nothing set: nothing")
 os.environ["MOE_CACHE_LARGE_PAGES"] = "1"
 check(get(["--exact"]) == {} and "your NJAE_LARGE_PAGES='1' is kept" in OUT[0], "--exact keeps a value you set, and says so")
 os.environ["MOE_CACHE_LARGE_PAGES"] = "0"

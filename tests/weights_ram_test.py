@@ -58,7 +58,7 @@ CMD = lambda n: ["llama-server", "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", st
 # 1. fits: 20 expert layers on the CPU (7 GB) + embd 0.6 = 7.6 GB; 28 GiB available on 31.1 GiB (keep 4 GiB) -> room ~25.8 GB; the 6 GB table fits beside it too
 for win in (True, False):
     d, say, same = stage(28 * GIB, CMD(20), windows=win)
-    check(d is None and "moe-cache" not in say and same, f"fits ({'Windows' if win else 'Linux'}): no line, command unchanged")
+    check(d is None and "moe-cache" not in say and "njae" not in say and same, f"fits ({'Windows' if win else 'Linux'}): no line, command unchanged")
 
 # 2. does not fit: 40 layers on the CPU (14 GB) + 0.6 = 14.6 GB; the PC case, 31.1 GiB with ~18 GiB in use -> 13.4 GiB available, room 9.4 GiB (~10.1 GB)
 for win in (True, False):

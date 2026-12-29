@@ -641,7 +641,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 48 -Ctx 2048 -Extra "--no-repack"
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (file view) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "MOE_CACHE_WIN_VIEW|evictions|executor ran" | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "(MOE_CACHE|NJAE)_WIN_VIEW|evictions|executor ran" | ForEach-Object { $_.Line }
           if (-not (Select-String $log -Pattern "experts are kept in read-only views of the model file" -Quiet)) { throw "the file-view cache was not used" }
           # AUD-097: the biggest "evictions" of any stats line (not the last one: a final line printed after the cache emptied could read 0), 48 tokens so a 0.2 GiB cache must cycle;
           # on failure show every stats line so a missing line and a zero count can be told apart

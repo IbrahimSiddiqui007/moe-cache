@@ -117,7 +117,7 @@ check(said and rc == 1 and said in line(out, "plugin", "FAIL"), "a missing NJAE_
 # a plain good machine, and the facts come from the Machine
 m = Fake({SYS: "3"}, {LIB3: "3"}, {SYS: LIB3})
 rc, out = doctor(m)
-check(rc == 0 and "69 GB total, 40.0 GB available" in out and "MOE_CACHE_LIB" not in out, "RAM figures are the Machine's")
+check(rc == 0 and "69 GB total, 40.0 GB available" in out and "MOE_CACHE_LIB" not in out and "NJAE_LIB" not in out, "RAM figures are the Machine's")
 mc.default_llama_server = real_default
 mc._LS.clear(); mc._LS.update(real_ls)
 

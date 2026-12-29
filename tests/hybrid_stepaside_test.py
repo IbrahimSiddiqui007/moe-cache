@@ -31,7 +31,7 @@ d = body.find("static const bool hybrid_asked = hybrid_requested();")
 if d < 0 or (m and d > m.start()):
     fails.append("hybrid_asked not defined before the step-asides")
 # 4. the once-only guard line: says asked-for and that the run goes without it, counts small graphs only, no tracking code in the text
-g = re.search(r'fprintf\(stderr, "((?:moe-cache|njae): hybrid: asked for[^"]*)"', body)
+g = re.search(r'fprintf\(stderr, "(njae: hybrid: asked for[^"]*)"', body)
 if not g:
     fails.append("no 'hybrid: asked for ... never reached' guard line")
 else:
@@ -60,7 +60,7 @@ h = open(hpath, encoding="utf-8").read()
 hi = h.find("bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {")
 hb = h[hi:hi + 3000]
 k5 = hb.find("if (!s.gpu_dev || c->gpu_failed) {")
-m5 = k5 >= 0 and re.search(r'fprintf\(stderr, "(?:moe-cache|njae): hybrid: asked for[^"]*goes without it', hb[k5:k5 + 1600]) is not None and "return false;" in hb[k5:k5 + 1600]
+m5 = k5 >= 0 and re.search(r'fprintf\(stderr, "njae: hybrid: asked for[^"]*goes without it', hb[k5:k5 + 1600]) is not None and "return false;" in hb[k5:k5 + 1600]
 if hi < 0 or not m5:
     fails.append("hybrid_init returns false without a line when there is no GPU device or the GPU path failed")
 # 6. the no-device reason tells the block-off case (gpu_min_tokens 0: --no-op-offload, the floor's placement) apart from no GPU at all (laptop 12-26:

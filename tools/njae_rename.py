@@ -10,6 +10,8 @@ and src/njae_getenv.h; file, module, folder, arm, provider and marker names are 
   * docs (*.md): every standalone `moe-cache` -> `njae`, `MOE_CACHE_X` -> `NJAE_X`, `moe-cache-server` etc -> `njae-server`, `moe_cache.py <sub>` -> `njae <sub>`
   * code: STRING LITERALS that are messages (they contain a space, or a `moe-cache:` line prefix); never a bare single-word string (a key, folder, arm or provider name)
   * Python raw strings (regexes that parse printed lines) only learn the new prefix: `moe-cache:` -> `(?:moe-cache|njae):`
+KNOWN LIMIT (critic-3 / main 12-29): names inside raw regexes and other pattern strings are not followed (a positive pattern breaks CI and is fixed by hand; a NEGATIVE
+check on printed text that names MOE_CACHE_X would pass without testing anything, so such checks name both spellings: tests/ grep `not in` + `MOE_CACHE_`).
 Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, CHANGELOG, benchmarks/, archive/, installers (hand edits), the 13 names the patched llama-server reads.
 Standard library only (python 3.12+: f-string tokens)."""
 import argparse

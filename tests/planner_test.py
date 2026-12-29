@@ -299,10 +299,10 @@ else:
 check("--jinja" not in dry(), "no --agent: the command is unchanged (no --jinja added)")
 check("MOE_CACHE_RAM_GIB=3.725" in dry(), "--ram 4 (GB) reaches the plugin as NJAE_RAM_GIB=3.725 (GiB), not 4 (B1)")
 check("-ctk q8_0 -ctv q8_0" in dry("--fast") and "-ctk" not in dry("--vram", "8"), "--fast adds a q8_0 KV cache (I6); the default does not (f16 when it fits: --vram 8, whatever the machine's free GPU memory)")
-check("-ctk q8_0 -ctv q8_0" in dry("--fast=kv") and "MOE_CACHE_ROUTE" not in dry("--fast=kv"), "--fast=kv adds the q8_0 KV cache and no route skip")
-check("MOE_CACHE_FEWER=2" in dry("--fast=fewer") and "MOE_CACHE_ROUTE=skip" in dry("--fast=fewer") and "MOE_CACHE_FEWER" not in dry("--fast"), "--fast=fewer sets NJAE_FEWER=2 on top of --fast; --fast does not")
+check("-ctk q8_0 -ctv q8_0" in dry("--fast=kv") and "MOE_CACHE_ROUTE" not in dry("--fast=kv") and "NJAE_ROUTE" not in dry("--fast=kv"), "--fast=kv adds the q8_0 KV cache and no route skip")
+check("MOE_CACHE_FEWER=2" in dry("--fast=fewer") and "MOE_CACHE_ROUTE=skip" in dry("--fast=fewer") and "MOE_CACHE_FEWER" not in dry("--fast") and "NJAE_FEWER" not in dry("--fast"), "--fast=fewer sets NJAE_FEWER=2 on top of --fast; --fast does not")
 check(dry("--fast", "--", "-ctk", "f16").count("-ctk") == 1, "--fast keeps a -ctk given after the --")
-check("MOE_CACHE_ROUTE_DROP=4" in dry("--fast=2") and "MOE_CACHE_ROUTE_DROP" not in dry("--fast"), "--fast=2 sets NJAE_ROUTE_DROP=4, --fast does not")
+check("MOE_CACHE_ROUTE_DROP=4" in dry("--fast=2") and "MOE_CACHE_ROUTE_DROP" not in dry("--fast") and "NJAE_ROUTE_DROP" not in dry("--fast"), "--fast=2 sets NJAE_ROUTE_DROP=4, --fast does not")
 snip = L.agent_snippets(8099, "m1", 65536, None)
 check("base_url: http://127.0.0.1:8099/v1" in snip and '"baseURL": "http://127.0.0.1:8099/v1"' in snip and "context_length: 65536" in snip,
       "agent snippets: Hermes and OpenCode blocks name the base URL and the context")

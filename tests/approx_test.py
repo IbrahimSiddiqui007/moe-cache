@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as t:
     check(refused["rc"] != 0 and "no gate record" in refused["stderr"], "synthetic model without a record: --approx safe refused")
     U = base + ["--approx-unverified"]
     safe = lp.run_case("win", U + ["--approx", "safe"], [], m, t)
-    check(safe["rc"] == 0 and "-ctk q8_0 -ctv q8_0" in cmdline(safe) and "MOE_CACHE_ROUTE" not in safe["stdout"], "safe: q8_0 KV cache, no route skipping")
+    check(safe["rc"] == 0 and "-ctk q8_0 -ctv q8_0" in cmdline(safe) and "MOE_CACHE_ROUTE" not in safe["stdout"] and "NJAE_ROUTE" not in safe["stdout"], "safe: q8_0 KV cache, no route skipping")
     check("--approx safe" in safe["stdout"] and "NOT identical" in safe["stdout"], "safe: the launcher says the answers are not identical")
     care = lp.run_case("win", U + ["--approx", "careful"], [], m, t)
     check('MOE_CACHE_ROUTE="skip"' in care["stdout"] and "-ctk q8_0" in cmdline(care), "careful: route skipping + q8_0 KV")
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as t:
     byhand = lp.run_case("win", base + ["--fast=2"], [], m, t)
     check('MOE_CACHE_ROUTE_DROP="4"' in byhand["stdout"] and 'MOE_CACHE_ROUTE="skip"' in byhand["stdout"], "--fast=2 by hand gives the same switches")
     own = lp.run_case("win", U + ["--approx", "careful", "--fast=kv"], [], m, t)
-    check("wins over the tier" in own["stdout"] and "MOE_CACHE_ROUTE" not in own["stdout"], "--fast=kv given: wins, reported")
+    check("wins over the tier" in own["stdout"] and "MOE_CACHE_ROUTE" not in own["stdout"] and "NJAE_ROUTE" not in own["stdout"], "--fast=kv given: wins, reported")
     for bad in ("--exact", "--stock"):
         r = lp.run_case("win", U + ["--approx", "safe", bad], [], m, t)
         check(r["rc"] != 0 and "does not go with" in r["stderr"], f"--approx safe {bad}: refused")

@@ -153,7 +153,7 @@ check(l3.endswith("[the busiest of 2 runs]") and rr.env_of(rec3, "moe-cache")[0]
 rec4 = copy.deepcopy(rec2)
 rec4["runs"][0]["arm"] = "stock"
 l4 = rr.env_line_for(rec4, "stock")
-check("stock llama-server 9.0 GB" in l4 and "GPU: stock llama-server 10.9 GB" in l4 and "moe-cache" not in l4, f"the stock arm's line says 'stock llama-server', not njae ({l4[:90]})")
+check("stock llama-server 9.0 GB" in l4 and "GPU: stock llama-server 10.9 GB" in l4 and "moe-cache" not in l4 and "njae" not in l4, f"the stock arm's line says 'stock llama-server', not njae ({l4[:90]})")
 sec1, sec0 = rr.results_section(rec2, "T", 1), rr.results_section(rec, "T", 1)
 check("Environment: working desktop (at peak)" in sec1 and "Environment: working desktop" not in sec0, "RESULTS section: an 'Environment:' line only when the block exists")
 a = rr.assemble({"hardware": rec["hardware"], "software": rec["software"], "model": rec["model"]}, rec["settings"], rec["conditions"], rec["protocol"], rec2["runs"], reproduce=rec["reproduce"])
