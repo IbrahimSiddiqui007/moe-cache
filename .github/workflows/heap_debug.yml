@@ -10,7 +10,7 @@ permissions:
   actions: read
 
 env:
-  KIT_RUN: '52513883602'
+  KIT_RUN: '52554958128'
   LOOPS_PLAIN: '8'
   LOOPS_PH: '4'
 
@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [pageheap]
-        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        mode: [flip]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -67,8 +67,32 @@ jobs:
             --ram-env MOE_CACHE_SIZE_GIB=0.2 --out $o 2>&1 | Tee-Object $env:RUNNER_TEMP\gate0.txt
           Write-Host "gate exit $LASTEXITCODE"
           $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          Write-Host "CPU: $cpu"
+          if ("${{ matrix.mode }}" -eq "flip") {
+            # ENGINE-1939: the same llama-perplexity command twice (base logits, then --kl-divergence against them), stock (no plugin) and with the plugin.
+            $env:MOE_CACHE_GGUF = "$env:GITHUB_WORKSPACE\dl\granite.gguf"
+            $env:MOE_CACHE_SIZE_GIB = "0.2"
+            $env:MOE_CACHE_MAX_RAM_GB = "10.020"
+            $common = @("-m", "$env:GITHUB_WORKSPACE\dl\granite.gguf", "-f", "$o\text.txt", "-c", "512", "--chunks", "1", "-b", "8", "-ub", "8", "-ngl", "0", "-fa", "on", "--n-cpu-moe", "999")
+            foreach ($arm in @("stock", "stock2", "plugin", "plugin2")) {
+              if ($arm -like "plugin*") { $env:GGML_BACKEND_PATH = "$k\ggml-moe-cache-api4.dll" } else { Remove-Item Env:GGML_BACKEND_PATH -ErrorAction SilentlyContinue }
+              $kld = "$env:RUNNER_TEMP\flip_$arm.kld"
+              & "$k\llama\llama-perplexity.exe" @($common + @("--kl-divergence-base", $kld)) > "$env:RUNNER_TEMP\flip_${arm}_base.log" 2>&1
+              $b = $LASTEXITCODE
+              & "$k\llama\llama-perplexity.exe" @($common + @("--kl-divergence-base", $kld, "--kl-divergence")) > "$env:RUNNER_TEMP\flip_${arm}_kl.log" 2>&1
+              $t = $LASTEXITCODE
+              $same = (Select-String -Path "$env:RUNNER_TEMP\flip_${arm}_kl.log" -Pattern "Same top p" | Select-Object -Last 1).Line
+              $thr = (Select-String -Path "$env:RUNNER_TEMP\flip_${arm}_base.log" -Pattern "n_threads" | Select-Object -First 1).Line
+              Write-Host "FLIP $arm on ${cpu}: base exit $b, kl exit $t; $same"
+              Write-Host "  threads: $thr"
+              Remove-Item $kld -ErrorAction SilentlyContinue
+            }
+            $gs = (Select-String -Path "$env:RUNNER_TEMP\gate0.txt" -Pattern "same top token" | Select-Object -First 1).Line
+            Write-Host "FLIP gate on ${cpu}: $gs"
+            exit 0
+          }
           $amx = (Get-Content "$o\kl_plugin_base.log" -Raw) -match "AMX_INT8 = 1"
-          Write-Host "CPU: $cpu; AMX: $amx"
+          Write-Host "AMX: $amx"
           if (-not $amx) { Write-Host "RESULT ${{ matrix.mode }}: skipped (no AMX on this runner)"; exit 0 }
           $env:GGML_BACKEND_PATH = "$k\ggml-moe-cache-api4.dll"
           $env:MOE_CACHE_GGUF = "$env:GITHUB_WORKSPACE\dl\granite.gguf"
@@ -108,6 +132,7 @@ jobs:
           name: heap-debug-${{ matrix.mode }}-${{ matrix.rep }}
           path: |
             ${{ runner.temp }}/loop_*.log
+            ${{ runner.temp }}/flip_*.log
             ${{ runner.temp }}/gate0.txt
             ${{ runner.temp }}/kitgate/*.log
             ${{ runner.temp }}/dumps/*.dmp
