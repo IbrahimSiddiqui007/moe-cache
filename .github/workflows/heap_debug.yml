@@ -37,7 +37,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force dl | Out-Null
-          & tools\ci\fetch.ps1 -Url "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf" -Out dl\granite.gguf -Sha256 3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d081
+          & tools\ci\fetch.ps1 -Url "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf" -Out dl\granite.gguf -Sha256 3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d08142eb
           if ($LASTEXITCODE -ne 0) { throw "download host down or wrong sha256 for granite.gguf" }
       - name: Unpack, crash dumps on, page heap (pageheap mode), debugger check
         run: |
