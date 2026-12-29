@@ -113,8 +113,24 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("Linux", windows=False)
     unchanged("ctx 32k", ctx=32768)
     t3 = unchanged("plan fits the room", fit=dict(SPILL, fits=True))
-    t4 = unchanged("far over the room (2.4 GiB): the 1609 notice only", fit=dict(SPILL, over_gib=2.4))
-    check("shared GPU memory" in t4 and "-np 1 and a fit margin" not in t4, "far over: the 1609 notice prints, not the default's line")
+    # LAUNCHER-1932 (owner E-554): the margin applies up to 2.5 GiB over (the 09:22 bluescreen plan: 2.4); over it the warn-only line, as before at 1.25
+    t4, n4, a4 = run(fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in n4 and getattr(a4, "dense_margin_mib", None) and "beyond the measured range" in t4 and "more layers stay on the CPU than were measured" in t4,
+          f"LAUNCHER-1932: 2.4 GiB over: the margin applies and the line says it is beyond the measured range ({t4[:100]})")
+    t1, n1, a1 = run(fit=SPILL)
+    check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
+    unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
+    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
+    check("-np" not in n7 and "GiB over" in t7, "over the cap: the warn-only notice prints, not the default's line")
+    # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
+    mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
+    mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
+    t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check(kvc > 0.1 * 2**30 and "-np" not in n8 and "KV cache for the layers kept on the CPU" in t8, f"RAM floor: the KV of the CPU layers ({kvc / 2**30:.2f} GiB) is counted ({t8[-160:]})")
+    mc.mem_available_now = lambda: 64 * 2**30
+    # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
+    tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
