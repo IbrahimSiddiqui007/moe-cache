@@ -242,7 +242,7 @@ function Install-MoeCache {
     function Fail-At($step) { if ($failAt -eq $step) { throw "test failure injected at $step" } }
     $kitOld = Join-Path $Root 'kit.old'; $stage = Join-Path $Root 'kit.part'
     $same = $old -and $old.version -eq $Version -and (Test-Path -LiteralPath (Join-Path $kit 'bin\moe_cache.py')) -and (Test-Path -LiteralPath (Join-Path $kit '.moe-cache-complete')) -and -not $Force      # the marker is written last into the staged kit: a kit without it is not trusted
-    $swapped = $false; $shimTouched = $false; $oldShimText = $null; $recWritten = $false; $pathApplied = $false; $oldRecText = $null
+    $njaeWritten = $false; $oldNjaeText = $null; $swapped = $false; $shimTouched = $false; $oldShimText = $null; $recWritten = $false; $pathApplied = $false; $oldRecText = $null
     if (Test-Path -LiteralPath $shim) { $oldShimText = [IO.File]::ReadAllText($shim) }
     if (Test-Path -LiteralPath $rec) { $oldRecText = [IO.File]::ReadAllText($rec) }
     try {
@@ -371,7 +371,7 @@ function Install-MoeCache {
     [IO.File]::WriteAllText($shim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding))
     # RELEASE-1853: the command is njae.cmd; moe-cache.cmd (above) keeps working. Same marker, so -Uninstall removes both; a foreign njae.cmd is left alone.
     $njaeShim = Join-Path $bin 'njae.cmd'
-    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
+    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
     Fail-At 'shim'
 
     $added = $false
@@ -403,6 +403,7 @@ function Install-MoeCache {
         try {
             if ($pathApplied) { Set-UserPathRaw ((Split-PathList (Get-UserPathRaw) | Where-Object { -not (Same-Dir $_ $bin) }) -join ';') }
             if ($recWritten) { if ($null -ne $oldRecText) { [IO.File]::WriteAllText($rec, $oldRecText, (New-Object Text.UTF8Encoding($false))) } else { Remove-Item -LiteralPath $rec -Force -ErrorAction SilentlyContinue } }
+            if ($njaeWritten) { if ($null -ne $oldNjaeText) { [IO.File]::WriteAllText($njaeShim, $oldNjaeText, (New-Object Text.ASCIIEncoding)) } else { Remove-Item -LiteralPath $njaeShim -Force -ErrorAction SilentlyContinue } }
             if ($shimTouched) { if ($null -ne $oldShimText) { [IO.File]::WriteAllText($shim, $oldShimText, (New-Object Text.ASCIIEncoding)) } else { Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue } }
             if ($swapped) {
                 if (Test-Path -LiteralPath $kit) { Remove-Tree $kit }

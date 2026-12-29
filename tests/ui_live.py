@@ -55,7 +55,7 @@ try:
             break
         time.sleep(1)
     check(s.get("state") == "ready", f"ready after {time.time() - t0:.0f} s ({s.get('state')}); mode: {s.get('mode')}")
-    check(s.get("mode", "").startswith("moe-cache"), "the launcher kept the plugin")
+    check(s.get("mode", "").startswith("njae"), "the launcher kept the plugin")
     if s.get("state") == "ready":
         st, r = req("/v1/chat/completions", {"messages": [{"role": "user", "content": "Count from one to twenty in words."}], "max_tokens": 48, "temperature": 0},
                     timeout=600, base=f"http://127.0.0.1:{a.port}")
