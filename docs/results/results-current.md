@@ -8,7 +8,7 @@ The block between the `card` markers is generated from [benchmark-card.html](ben
 
 **Benchmark card · v0.4.0 · on our test PC**
 
-moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
+njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
 
 | Machine | |
 |---|---|

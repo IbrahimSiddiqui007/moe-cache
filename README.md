@@ -71,7 +71,7 @@ njae launch    # new terminal: checks this PC, offers a model, starts it
 - 🛑 **MTP drafting is off by default** (since 2026-12-28, a wrong-output guard: different or stuck answers in our check); `--mtp` turns it on. The scheduler hand-over is on by default only on an AMD RX 9000 series card (RDNA4) on Windows with the normal KV cache.
 - 🧩 **Long prompts on a nearly full card** run in token slices when a long-prompt GPU block does not fit its room. The output head of a dense model that does not fit the GPU stays in RAM by default (`--head-cpu`). A far edit in a long conversation is no longer read again from the start on models with recurrent or window layers.
 - 🪟 **Windows**: the kit carries its own Python (tested in Windows CI with no Python on the PATH); the launcher stops on Ctrl+Break like on Ctrl+C.
-- 📦 **`moe_cache.py ingest DIR`** converts and quantizes a Hugging Face safetensors folder on the first run and reuses the result.
+- 📦 **`njae ingest DIR`** converts and quantizes a Hugging Face safetensors folder on the first run and reuses the result.
 - 🔧 **Bug fixes**: the first-token probabilities of long prompts on CUDA, per-expert scales (also in v0.3.10.3), the control page, on-demand, the spill watch on machines with more than one GPU, the Windows kit and more. Every row, with its scope, is in the [CHANGELOG](CHANGELOG.md); what is still open is in [known issues](docs/reference/known-issues.md).
 
 This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never published; its change is in the v0.3.10.6 notes): [release notes v0.3.10.6](docs/releases/RELEASE_NOTES_v0.3.10.6.md), [v0.3.10.4](docs/releases/RELEASE_NOTES_v0.3.10.4.md), [v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md) · [CHANGELOG](CHANGELOG.md)

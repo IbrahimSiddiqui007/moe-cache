@@ -305,9 +305,9 @@ def build(plan):
     elif _has(uextra, "-np", "--parallel"):
         rows.append(_row("slots", np_, "user", "your -np"))
     elif getattr(a, "spill_locked", False):
-        rows.append(_row("slots", np_, "probe", "set by the dense spill rule (-np 1 with -ub 256 / 1024 when a dense model still spills at 128k and up; MOE_CACHE_DENSE_SPILL_RULE=0 turns it off)"))
+        rows.append(_row("slots", np_, "probe", "set by the dense spill rule (-np 1 with -ub 256 / 1024 when a dense model still spills at 128k and up; NJAE_DENSE_SPILL_RULE=0 turns it off)"))
     elif getattr(a, "margin_locked", False) and not getattr(a, "margin_slots_kept", False):      # critic-2 N1 on ebe29f1d: in agent / project mode the margin keeps the slots
-        rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (MOE_CACHE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
+        rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (NJAE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
     elif picked and pick == "np1":
         rows.append(_row("slots", np_, "measured", "the auto-tune pick 'np1'"))
     else:

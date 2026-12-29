@@ -36,7 +36,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     why = "NJAE_DENSE_SPILL_RULE=1, forced on" if forced else f"default at {DENSE_SPILL_DEFAULT_CTX // 1024}k+; NJAE_DENSE_SPILL_RULE=0 turns it off"
     if a.ub != "auto" or any(x in ("-np", "--parallel", "-ub", "--ubatch-size") or x.startswith(("--parallel=", "--ubatch-size=")) for x in user_argv):
-        say(f"moe-cache: dense spill rule ({why}): your own -np / -ub win: not applied", err=True)
+        say(f"njae: dense spill rule ({why}): your own -np / -ub win: not applied", err=True)
         try:            # LAUNCHER-1932 (critic-2 F4): say how far your plan is over, as below 128k (it said nothing)
             tr = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
             fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
@@ -73,7 +73,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     a.dense_spill_after_gib = after
     if after > 0 and machine.windows and fit.get("need_gib") is not None and fit.get("free_gib") is not None:      # critic-2 N4: a forced rule elsewhere says nothing of shared memory       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
         dense_over_note(ctx, 1, fit["need_gib"] - (fit["over_gib"] - after), fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub), "", np1_hint=False)
-    say(f"moe-cache: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
+    say(f"njae: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")
         + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; NJAE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed") + ("; the learned FFN-in-RAM placement in this command stays (the estimate does not count it)" if any(str(x).endswith(".weight=CPU") for x in cmd) else ""))

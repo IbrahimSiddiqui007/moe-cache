@@ -252,12 +252,12 @@ def warning_line(ev, others_mib=None, ncmoe=None):
         return (f"njae: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
                 "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
-    head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its compute and output host buffers"
+    head = ("njae: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its compute and output host buffers"
             + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
-            "moe-cache: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
+            "njae: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
             if not ev.get("weak") else
-            "moe-cache: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
+            "njae: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
             # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
     return (f"{head} (dedicated {ev['ded']:.0f} MiB now, peak {ev['ded_peak']:.0f} MiB; shared {ev['sha']:.0f} MiB{pin}{oth}; {RULE_LABEL}){weak}. "
@@ -271,7 +271,7 @@ def start_line(windows, on, pinned_known=None):
     if not on:
         return "njae: GPU spill watch: off (--no-vram-watch or NJAE_VRAM_WATCH=0)"
     mode = "" if pinned_known in (None, True) else "; pinned sizes not known at this log level, so only moves from dedicated to shared memory count"
-    return (f"moe-cache: GPU spill watch: on (llama-server's shared GPU memory beyond its compute and output host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
+    return (f"njae: GPU spill watch: on (llama-server's shared GPU memory beyond its compute and output host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
             "--no-vram-watch turns it off)")
 
 

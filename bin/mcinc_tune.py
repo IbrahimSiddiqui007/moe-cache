@@ -298,7 +298,7 @@ def dense_over_note(ctx, nslots, need_gib, free_gib, over_gib, how, tail, np1_hi
     """LAUNCHER-1932 (critic-2 F4): the plain over-room line for the cases the measured line below does not cover (your own -np, under 64k, 128k and over), in the same
     form chainkit's plan check reads ("dense model at Nk, N slots: the plan needs X GiB (...) against a GPU room of Y GiB, Z GiB over"); keeps the figure for the spill watch
     and adds the loud line over DENSE_OVER_LOUD_GIB. Windows only (the callers check): elsewhere the driver does not page a plan into shared memory."""
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k, {nslots} slots: the plan needs {need_gib:.1f} GiB ({how}) against a GPU room of {free_gib:.1f} GiB, "
+    say(f"njae: dense model at {int(ctx) // 1024}k, {nslots} slots: the plan needs {need_gib:.1f} GiB ({how}) against a GPU room of {free_gib:.1f} GiB, "
         f"{over_gib:.1f} GiB over; part of it may end up in shared GPU memory (slower){tail}", err=True)
     dense_over_loud(over_gib, np1_hint=np1_hint and str(nslots) != "1")
 
@@ -307,7 +307,7 @@ def dense_over_loud(over_gib, np1_hint=True):
     """LAUNCHER-1932: keep the over figure for the spill watch's at-start check; over DENSE_OVER_LOUD_GIB (judged on the printed figure, critic-2 F3) a WARNING of its own."""
     PLAN_OVER_MIB[0] = over_gib * 1024
     if round(over_gib, 1) > DENSE_OVER_LOUD_GIB:
-        say(f"moe-cache: WARNING: this plan is {over_gib:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
+        say(f"njae: WARNING: this plan is {over_gib:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
             f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a bluescreen there (bugcheck 0x133, DPC watchdog), one case). "
             f"The plan is not changed (your settings run as given); a smaller --ctx" + (" or `-- -np 1`" if np1_hint else "") + " brings it closer to the card", err=True)      # critic-2 N3: no -np 1 advice where it is already 1
 
@@ -343,7 +343,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     everything is placed on the GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of the raw record, kept outside this repository; the iGPU
     adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it
     was measured: Windows, 64k to below 128k, a dense model the estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. The fit sentence is left out when the
-    fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). MOE_CACHE_DEBUG=1 prints why the line did not appear (L5)."""
+    fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). NJAE_DEBUG=1 prints why the line did not appear (L5)."""
     PLAN_OVER_MIB[0] = None          # critic-2 F2: an early return leaves no figure from an earlier plan
     try:
         if a.exact or not getattr(machine, "windows", False) or int(ctx or 0) >= DENSE_SPILL_DEFAULT_CTX:
@@ -376,7 +376,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         dense_over_note(ctx, np_in(cmd), fit["need_gib"], fit["free_gib"], fit["over_gib"], f"{how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve",
                         f" ({fitnote}; " + ("with your own -np" if own_np else "under 64k") + ": not measured on our test PC; --ctx smaller or fewer slots are yours to choose)")
         return
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
+    say(f"njae: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
@@ -395,7 +395,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
     figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
     PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
-    per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, MOE_CACHE_DENSE_SPILL_RULE set,
+    per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, NJAE_DENSE_SPILL_MARGIN=0, NJAE_DENSE_SPILL_RULE set,
     your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), a learned (not fresh) room. --agent / --project (LAUNCHER-1932): their slots stay, the fit margin only. Returns (cmd, ub) when applied, else None."""
     try:
         sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
@@ -462,8 +462,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
             if left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
-                    say(f"moe-cache: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
-                        f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or MOE_CACHE_DENSE_SPILL_MARGIN=1 changes it", err=True)
+                    say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
+                        f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
@@ -476,7 +476,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     a.margin_locked = True          # critic-fable-1 L3: its own flag, so the auto-tune result is not filed under the 128k dense spill rule
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
+    say(f"njae: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
         + ("--" + ("agent" if a.agent else "project") + "'s slots stay (it serves several requests at once), and a fit margin of " if keep_slots else "-np 1 (one request at a time) and a fit margin of ") + f"{margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         + (f"This plan is {fit['over_gib']:.1f} GiB over, beyond the measured range (about {DENSE_MARGIN_MEASURED_OVER_GIB - 0.15:.1f} GiB over, at 64k): more layers stay on the CPU than were measured, and decode may be slower than below. " if fit["over_gib"] > DENSE_MARGIN_MEASURED_OVER_GIB else "") +
         f"On our test PC, two separate tests with different arms (not comparable with each other; both drafting off): (A) AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
