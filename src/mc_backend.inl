@@ -1177,10 +1177,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         fprintf(stderr, "moe-cache: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
                 "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
-                f.ok ? "VRAM only (device_local)" : "the GPU's default buffer type (VRAM-only would not fit)", f.left / 1048576.0, need / 1048576.0,
+                f.ok ? "VRAM only (device_local)" : (!oth_known ? "the GPU's default buffer type (other programs' GPU use is not known, so the check fails safe whatever the room)"
+                                                                : "the GPU's default buffer type (VRAM-only would not fit)"), f.left / 1048576.0, need / 1048576.0,
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
-                !oth_known ? ", others not known (MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in): the check fails safe" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
-                f.ok ? "at least" : (oth_known ? "under" : "whatever it says against"), f.margin / 1048576.0,
+                !oth_known ? ", others not known: MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
+                f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
                 f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)." : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);
