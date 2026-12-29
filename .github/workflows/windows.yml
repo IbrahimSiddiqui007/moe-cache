@@ -815,8 +815,8 @@ jobs:
           # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror) and checks the result itself.
           #    Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
           $env:MOE_CACHE_BASE_URL = 'file:///' + ($rel -replace '\\', '/'); $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'
-          # run from Windows PowerShell 5.1 as a user's terminal is: the installer the updater starts inherits this shell's PSModulePath, and pwsh 7's breaks 5.1's Get-FileHash
-          try { $uo = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$root\bin\moe-cache.cmd' update --apply --tag v0.4.0-ci --yes; exit `$LASTEXITCODE" 2>&1) -join "`n"; $urc = $LASTEXITCODE }
+          # run from PowerShell 7 on purpose (many users' default terminal): the old updater starts Windows PowerShell 5.1 with this shell's PSModulePath, and install.ps1 has to cope (the first run of this job failed with "Get-FileHash is not recognized")
+          try { $uo = (& "$root\bin\moe-cache.cmd" update --apply --tag v0.4.0-ci --yes 2>&1) -join "`n"; $urc = $LASTEXITCODE }
           finally { Remove-Item Env:MOE_CACHE_BASE_URL, Env:MOE_CACHE_ALLOW_UNVERIFIED -ErrorAction SilentlyContinue }
           Write-Host $uo
           if ($urc -ne 0) { throw "the old kit's update --apply failed ($urc)" }

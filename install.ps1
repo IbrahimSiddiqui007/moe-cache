@@ -38,6 +38,12 @@ param(
     [switch]$RequireAttestation
 )
 
+# Windows PowerShell 5.1 started from PowerShell 7 (the installed updater of v0.3.x does it: `moe-cache update --apply` run in a pwsh 7 terminal) inherits pwsh 7's PSModulePath, finds
+# pwsh 7's Core copies of its own modules first and then fails with "Get-FileHash is not recognized" (seen on CI, RELEASE-1853). Reset it to the 5.1 default for this process.
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $env:PSModulePath = (@((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'), (Join-Path $PSHOME 'Modules')) | Where-Object { $_ }) -join ';'
+    Import-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
+}
 # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 Get-ChildItem Env: | Where-Object { $_.Name -like 'NJAE_*' } | ForEach-Object { Set-Item -Path ('Env:MOE_CACHE_' + $_.Name.Substring(5)) -Value $_.Value }
 $Repo = 'IbrahimSiddiqui007/moe-cache'
