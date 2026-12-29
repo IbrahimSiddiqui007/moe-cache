@@ -293,6 +293,24 @@ DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner decision 2026-12-19)
 DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
 
 
+def dense_over_note(ctx, nslots, need_gib, free_gib, over_gib, how, tail):
+    """LAUNCHER-1932 (critic-2 F4): the plain over-room line for the cases the measured line below does not cover (your own -np, under 64k, 128k and over), in the same
+    form chainkit's plan check reads ("dense model at Nk, N slots: the plan needs X GiB (...) against a GPU room of Y GiB, Z GiB over"); keeps the figure for the spill watch
+    and adds the loud line over DENSE_OVER_LOUD_GIB. Windows only (the callers check): elsewhere the driver does not page a plan into shared memory."""
+    say(f"moe-cache: dense model at {int(ctx) // 1024}k, {nslots} slots: the plan needs {need_gib:.1f} GiB ({how}) against a GPU room of {free_gib:.1f} GiB, "
+        f"{over_gib:.1f} GiB over; part of it may end up in shared GPU memory (slower){tail}", err=True)
+    dense_over_loud(over_gib)
+
+
+def dense_over_loud(over_gib):
+    """LAUNCHER-1932: keep the over figure for the spill watch's at-start check; over DENSE_OVER_LOUD_GIB (judged on the printed figure, critic-2 F3) a WARNING of its own."""
+    PLAN_OVER_MIB[0] = over_gib * 1024
+    if round(over_gib, 1) > DENSE_OVER_LOUD_GIB:
+        say(f"moe-cache: WARNING: this plan is {over_gib:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
+            f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a bluescreen there (bugcheck 0x133, DPC watchdog), one case). "
+            f"The plan is not changed (your settings run as given); a smaller --ctx or `-- -np 1` brings it closer to the card", err=True)
+
+
 def dense_spill_ub(ctx):
     """The micro-batch of the dense spill rule at this context: 1024 at 128k exactly (measured), else 256."""
     return DENSE_SPILL_UB_128K if int(ctx or 0) == DENSE_SPILL_DEFAULT_CTX else DENSE_SPILL_UB
@@ -325,11 +343,12 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it
     was measured: Windows, 64k to below 128k, a dense model the estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. The fit sentence is left out when the
     fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). MOE_CACHE_DEBUG=1 prints why the line did not appear (L5)."""
+    PLAN_OVER_MIB[0] = None          # critic-2 F2: an early return leaves no figure from an earlier plan
     try:
-        if a.exact or not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+        if a.exact or not getattr(machine, "windows", False) or int(ctx or 0) >= DENSE_SPILL_DEFAULT_CTX:
             return
-        if any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in list(user_argv) + list(cmd)) or os.environ.get("LLAMA_ARG_N_PARALLEL"):
-            return
+        own_np = any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in list(user_argv) + list(cmd)) or bool(os.environ.get("LLAMA_ARG_N_PARALLEL"))
+        short = own_np or int(ctx or 0) < DENSE_SPILL_MIN_CTX          # LAUNCHER-1932 (critic-2 F4): these used to say nothing; the measured paragraph is for 64k+ with 4 slots only
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
     except Exception as e:
@@ -352,15 +371,15 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     else:
         fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
+    if short:
+        dense_over_note(ctx, np_in(cmd), fit["need_gib"], fit["free_gib"], fit["over_gib"], f"{how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve",
+                        f" ({fitnote}; " + ("with your own -np" if own_np else "under 64k") + ": not measured on our test PC; --ctx smaller or fewer slots are yours to choose)")
+        return
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
-    PLAN_OVER_MIB[0] = fit["over_gib"] * 1024
-    if fit["over_gib"] > DENSE_OVER_LOUD_GIB:
-        say(f"moe-cache: WARNING: this plan is {fit['over_gib']:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
-            f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a GPU driver hang and a bluescreen there, one case, cause not proven). "
-            f"The plan is not changed (your settings run as given); a smaller --ctx or `-- -np 1` brings it closer to the card", err=True)
+    dense_over_loud(fit["over_gib"])
 
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off

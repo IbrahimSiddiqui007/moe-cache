@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as t:
             finally:
                 mc.say = real_say
             txt = " ".join(out)
+            check("slots: the plan needs" not in txt, "stub with no need/free figures: no plain over line, no error (LAUNCHER-1932)")
             check(ub == want and new.count("-ub") == 1 and new[new.index("-ub") + 1] == want and new[new.index("-np") + 1] == "1", f"-np 1 frees {np1} GiB: the stage runs -ub {want} ({ub})")
             if want == "1024":
                 ot = "blk\\.(45|46)\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
@@ -83,14 +84,15 @@ with tempfile.TemporaryDirectory() as t:
         check("its own default margin" in run(spill, base)[0] and "256 MiB" not in run(spill, base)[0].split("figure")[0], "no -fitt on the command: no 256 MiB claim")
         check("measured on an earlier load of this plan" in run(dict(spill, measured=True), base)[0], "a measured need says measured")
         check(run(dict(spill, fits=True), base)[0] == "", "64k, fits: no line")
-        check(run(spill, base + ["-np", "1"])[0] == "" and run(spill, base + ["--parallel=2"])[0] == "", "-np / --parallel given: no line")
+        check(all("with your own -np" in t and "+959 MiB" not in t for t in (run(spill, base + ["-np", "1"])[0], run(spill, base + ["--parallel=2"])[0])),
+              "-np / --parallel given: the plain over line, not the measured paragraph (LAUNCHER-1932, critic-2 F4: it used to say nothing)")
         os.environ["LLAMA_ARG_N_PARALLEL"] = "1"
         try:
-            check(run(spill, base)[0] == "", "LLAMA_ARG_N_PARALLEL set: no line (the user already chose the slots)")
+            check("with your own -np" in run(spill, base)[0], "LLAMA_ARG_N_PARALLEL set: the plain over line (LAUNCHER-1932)")
         finally:
             del os.environ["LLAMA_ARG_N_PARALLEL"]
         check(run(spill, base, exact=True)[0] == "", "--exact: no line")
-        check(run(spill, base, ctx=32768)[0] == "" and run(spill, base, ctx=49152)[0] == "", "below 64k: no line")
+        check(all("under 64k" in t and "+959 MiB" not in t for t in (run(spill, base, ctx=32768)[0], run(spill, base, ctx=49152)[0])), "below 64k: the plain over line (LAUNCHER-1932)")
         mach_l = mach
         mach = type("M", (), {"windows": False})()
         check(run(spill, base)[0] == "", "not Windows (the figures were measured there only): no line")
@@ -112,7 +114,7 @@ with tempfile.TemporaryDirectory() as t:
             del os.environ["MOE_CACHE_DEBUG"]
         check(run(spill, base)[0] == "", "without MOE_CACHE_DEBUG the failure stays quiet")
         mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
-        check("the plan spills" in run(spill, base, ctx=131072)[0] and "over; " not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the new one")
+        check("the plan spills" in run(spill, base, ctx=131072)[0] and "+959 MiB" not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the 64k measured paragraph")
     finally:
         mc.say = real_say
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry

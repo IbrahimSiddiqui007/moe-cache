@@ -112,9 +112,22 @@ try:
         check(f"{4.0 - 19 * 150 / 1024:.1f} GiB over" in txt, f"the learned -ot covers part: the line says what is left ({txt[:120]})")
         mc.PLAN_OVER_MIB[0] = None
         txt = unruled(2.4, base)                      # LAUNCHER-1932: the 09:22 bluescreen plan (2.4 GiB over)
-        check("WARNING: this plan is 2.4 GiB over the GPU room" in txt and "cause not proven" in txt and abs(mc.PLAN_OVER_MIB[0] - 2.4 * 1024) < 1,
+        check("WARNING: this plan is 2.4 GiB over the GPU room" in txt and "bugcheck 0x133" in txt and "driver hang" not in txt and abs(mc.PLAN_OVER_MIB[0] - 2.4 * 1024) < 1,
               f"LAUNCHER-1932: over 2.0 GiB: the loud line, and the over figure kept for the spill watch ({txt[-200:]})")
         check("WARNING" not in unruled(2.0, base), "LAUNCHER-1932: at the 2.0 GiB bar: no loud line")
+        check("WARNING" not in unruled(2.04, base), "critic-2 F3: 2.04 prints as 2.0: no loud line")
+        import re as _re
+        CK = r"dense model at \d+k, \d+ slots: the plan needs [\d.]+ GiB \(.*?\) against a GPU room of [\d.]+ GiB, ([\d.]+) GiB over"      # chainkit plan.py's regex
+        said.clear(); mc.dense_spill_unruled_line(au, base + ["-np", "2"], 65536, "ls", mach, ["-np", "2"])
+        own = " ".join(said)
+        check(_re.search(CK, own) and "with your own -np" in own and "+959 MiB" not in own,
+              f"critic-2 F4: your own -np: the plain over line in chainkit's form, not the measured paragraph ({own[:140]})")
+        said.clear(); mc.dense_spill_unruled_line(au, base, 32768, "ls", mach, [])
+        low = " ".join(said)
+        check(_re.search(CK, low) and "under 64k" in low, f"critic-2 F4: under 64k: the plain over line ({low[:120]})")
+        check(_re.search(CK, unruled(2.4, base)).group(1) == "2.4", "the measured 64k line still matches chainkit's regex")
+        unruled(0.3, base + ["-ot", ot])
+        check(mc.PLAN_OVER_MIB[0] is None, "critic-2 F2: a start that says no spill line leaves no over figure from an earlier plan")
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
 finally:
