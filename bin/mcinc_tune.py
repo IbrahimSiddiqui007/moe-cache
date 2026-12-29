@@ -19,7 +19,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         locked.setdefault("ub", "set by the dense spill rule")
         locked.setdefault("np", "set by the dense spill rule")
     if getattr(a, "margin_locked", False):
-        locked.setdefault("np", "set by the dense spill margin option")
+        if not getattr(a, "margin_slots_kept", False):
+            locked.setdefault("np", "set by the dense spill margin option")
         locked.setdefault("ub", "kept by the dense spill margin option")
     # what else shapes the plan a pick was measured on (LAUNCHER-1041): the user's memory caps, the modes (--fast, --mtp, --approx, long-prompt, --hybrid) and the settings the
     # tuner does not touch but the speed depends on (the prompt cache size the USER asked for - the planner's own value is not keyed: on Windows it follows the free commit of the moment -,
@@ -471,6 +472,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         return None
     new = list(cmd) if keep_slots else set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
+    a.margin_slots_kept = bool(keep_slots)      # critic-2 N1 on ebe29f1d: --agent / --project keep their slots, so -np is not the margin's and stays the tuner's / plan's own
     a.margin_locked = True          # critic-fable-1 L3: its own flag, so the auto-tune result is not filed under the 128k dense spill rule
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"

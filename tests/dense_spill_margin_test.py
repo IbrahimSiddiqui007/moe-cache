@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory() as t:
         fitt = nk[nk.index("-fitt") + 1] if "-fitt" in nk else None
         check("-np" not in nk and fitt not in (None, "256") and getattr(ak, "dense_margin_mib", None) == int(fitt)
               and "slots stay" in tk and "and a fit margin of" in tk and "-np 1 (one request" not in tk, f"{what}: the fit margin applies and its slots stay (no -np 1), with its own line")
+        check(getattr(ak, "margin_locked", False) and getattr(ak, "margin_slots_kept", None) is True, f"{what}: margin_slots_kept marks that -np is not the margin's (critic-2 N1 on ebe29f1d)")
         tk2, nk2, ak2 = run(user=("--", "-np", "2"), **kw)
         check("-fitt" not in nk2 or nk2[nk2.index("-fitt") + 1] == "256", f"{what} with your own -np: nothing (your -np wins)")
     unchanged("a learned (not fresh) room", room_fresh=False)
@@ -124,6 +125,7 @@ with tempfile.TemporaryDirectory() as t:
     check("-np" in n4 and getattr(a4, "dense_margin_mib", None) and "beyond the measured range" in t4 and "more layers stay on the CPU than were measured" in t4,
           f"LAUNCHER-1932: 2.4 GiB over: the margin applies and the line says it is beyond the measured range ({t4[:100]})")
     t1, n1, a1 = run(fit=SPILL)
+    check(getattr(a1, "margin_slots_kept", None) is False, "the plain start: -np 1 is the margin's own (margin_slots_kept False)")
     check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
     unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
     t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
