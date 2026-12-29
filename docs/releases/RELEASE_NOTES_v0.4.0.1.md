@@ -1,6 +1,6 @@
 # njae v0.4.0.1
 
-**Why 0.4.0.1.** This is the v0.4.0 release. The v0.4.0 tag was never published: its release build stopped on a broken build check (fixed), and release tags here cannot be moved, so the release takes the next number. Nothing else changed.
+**Why 0.4.0.1.** This is the v0.4.0 release. No release was made from the v0.4.0 tag: its release build stopped on a broken build check (fixed). Release tags here cannot be moved, so the release takes the next number. Nothing else changed.
 
 **What this release is.** A larger release than the v0.3.10.x point releases. The launcher now holds the plugin's plan to plain llama.cpp's placement (the floor), the start check looks at the first answer for loops and garbage, long prompts on a nearly full card run in slices, the Windows kit carries its own Python, and several wrong-output risks were switched off or fixed. Who is affected: everyone who updates; the changes you may notice at start are the MTP default (off), the hand-over (on only on an AMD RX 9000 series card on Windows) and the floor line in the plan.
 

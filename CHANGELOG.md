@@ -2,7 +2,7 @@
 
 ## 0.4.0.1 (2026-12-30)
 
-The v0.4.0 release under the next number: the v0.4.0 tag was never published (its release build stopped on a broken build check, now fixed: `objdump` was given an `nm` option, and the same check in the quick CI was skipped without failing).
+The v0.4.0 release under the next number: no release was made from the v0.4.0 tag (its release build stopped on a broken build check, now fixed: `objdump` was given an `nm` option, and the same check in the quick CI was skipped without failing). Release tags cannot be moved, so the release takes the next number.
 
 | Area | Change |
 |---|---|

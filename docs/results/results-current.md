@@ -1,4 +1,4 @@
-# Current results (v0.4.0)
+# Current results (v0.4.0 and v0.4.0.1)
 
 > **The only speed figures claimed for v0.4.0** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.0 kit b86ac94c, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.0 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 

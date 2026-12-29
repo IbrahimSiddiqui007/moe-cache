@@ -1,6 +1,6 @@
 # Known issues and limits
 
-Covers v0.4.0. Each row says who sees it and what to do. What was found in the v0.3.10.x releases and has been fixed or has changed is kept in full in the [archive for v0.3.x](known-issues-v0.3.md); rows below that come from there are carried over unchanged unless a sentence says v0.4.0. The README keeps a short summary and links here.
+Covers v0.4.0 and v0.4.0.1 (the same release under the next number). Each row says who sees it and what to do. What was found in the v0.3.10.x releases and has been fixed or has changed is kept in full in the [archive for v0.3.x](known-issues-v0.3.md); rows below that come from there are carried over unchanged unless a sentence says v0.4.0. The README keeps a short summary and links here.
 
 ## Where it does not help
 

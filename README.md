@@ -65,7 +65,7 @@ njae launch    # new terminal: checks this PC, offers a model, starts it
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
 <sub>The control page (<code>njae</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
 
-## What's new in v0.4.0
+## What's new in v0.4.0 (released as v0.4.0.1)
 
 - 🧭 **The floor**: the launcher holds the plugin's plan to plain llama.cpp's placement (plus the room the plugin's long-prompt GPU block needs); `--no-floor` turns it off. Not measured against plain llama.cpp yet: no speed claim rests on it.
 - 🛑 **MTP drafting is off by default** (since 2026-12-28, a wrong-output guard: different or stuck answers in our check); `--mtp` turns it on. The scheduler hand-over is on by default only on an AMD RX 9000 series card (RDNA4) on Windows with the normal KV cache.
