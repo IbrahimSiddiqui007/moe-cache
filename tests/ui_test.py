@@ -1186,7 +1186,7 @@ if node:
     harness = ("const esc = s => String(s).replace(/[&<>\"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;'}[c]));\n" + fn +
                "const COL = {stock:'#444444', moe:'#555555', gpu:'#666666', ok:'#777777', warn:'#888888', bad:'#999999', text:'#333333', muted:'#444444', line:'#222222', panel:'#111111'};\n"
                "const rec = " + json.dumps(rec_res) + ";\nconst specs = resultCharts(rec);\n"
-               "console.log(JSON.stringify({titles: specs.map(s => s.title), types: specs.map(s => s.type), svgs: specs.map(s => chartSvg(s, COL, new Set())), hid: chartSvg(specs[0], COL, new Set(['njae'])),\n"
+               "console.log(JSON.stringify({titles: specs.map(s => s.title), types: specs.map(s => s.type), svgs: specs.map(s => chartSvg(s, COL, new Set())), hid: chartSvg(specs[0], COL, new Set(['moe-cache'])),\n"
                "  turns: turnsHtml(rec.runs[1]), none: turnsHtml({}), empty: resultCharts({runs: []}).length, ratio: specs[0].series.map(s => s.values)}));\n")
     hf = os.path.join(TMP, "charts.js"); open(hf, "w", encoding="utf-8").write(harness)
     o = subprocess.run([node, hf], capture_output=True, text=True, encoding="utf-8", timeout=30)
