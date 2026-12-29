@@ -148,7 +148,28 @@ def _replay(x, a, b, kind="conversation script, seed 42"):
         n = b if r is x[2][0] else a          # one run of arm "new" differs, every other run has a
         r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
     return x
-x = _replay(copy.deepcopy(items), 61314, 61226)
+for tol in (-1.0, 2.5):
+    try:
+        cm.merge(_replay(copy.deepcopy(items), 61314, 61226), "ABBA", replay_tol_pct=tol)
+        check(False, f"a replay tolerance of {tol} % is refused (allowed: 0 to 2)")
+    except ValueError:
+        check(True, f"a replay tolerance of {tol} % is refused (allowed: 0 to 2)")
+# three runs of one arm: each is judged against the running spread, not against the first run only (+1 % and -1 % of the first make a 2 % spread)
+y = copy.deepcopy(items)
+y.insert(3, (copy.deepcopy(y[2][0]), "new", "b3"))
+y[3][0]["created_utc"] = "2026-12-11 15:41"
+for r, _, _ in y:
+    r["protocol"]["prompt_set"] = "conversation script, seed 42"
+for tol, ok in ((1.0, False), (2.0, True)):
+    z = copy.deepcopy(y)
+    for r, arm, src in z:
+        n = {"b1": 100000, "b2": 101000, "b3": 99000}.get(src, 100000)
+        r["protocol"]["prompt_tokens"] = r["runs"][0]["prompt_tokens"] = n
+    try:
+        mz = cm.merge(z, "not recorded", replay_tol_pct=tol)
+        check(ok and any("99000 to 101000" in n for n in mz["notes"]), f"3 runs of an arm at {tol} % tolerance: accepted, spread 99000 to 101000 in the notes")
+    except ValueError:
+        check(not ok, f"3 runs of an arm at {tol} % tolerance: the 2 % spread is refused at 1 %")
 for tol, kind, ok in ((0.0, "conversation script, seed 42", False), (0.1, "conversation script, seed 42", False), (1.0, "conversation script, seed 42", True),
                       (1.0, "fixed prompt file", False)):
     y = _replay(copy.deepcopy(items), 61314, 61226, kind)

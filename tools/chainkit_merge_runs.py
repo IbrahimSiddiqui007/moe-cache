@@ -29,6 +29,7 @@ SAME = (("model", "file"), ("model", "quant"), ("model", "size_gb"),
 PLAN_FIELDS = ("ubatch", "n_cpu_moe", "gpu_expert_layers", "command_line", "environment", "fact_sources")     # the kit's own plan: may differ between arms
 WHEN_RECORDED = (("model", "sha256_full"), ("model", "source_url"))       # every recorded value must equal the first recorded one
 BY_ARM = ("protocol.sampler", "protocol.prompt_tokens")     # may differ between arms only when declared (--allow-diff), never within an arm
+MAX_REPLAY_TOL_PCT = 2.0     # the most --replay-tolerance-pct accepts
 ORDERS = ("ABBA", "single", "not recorded")         # the schema's protocol.order values
 NR = "not recorded"
 _NAME = r"(?:[^\\/\"'<>\r\n]|(?<=\w)'(?=\w))+"     # the WHOLE folder segment up to the next separator or quote (spaces, hyphens, O'Neil included)
@@ -81,6 +82,8 @@ def merge(items, order, notes=(), allow_diff=(), replay_tol_pct=0.0):
     bad = [f for f in allow_diff if f not in BY_ARM]
     if bad:
         raise ValueError(f"--allow-diff {', '.join(bad)}: only {', '.join(BY_ARM)} may differ between arms")
+    if not 0 <= replay_tol_pct <= MAX_REPLAY_TOL_PCT:
+        raise ValueError(f"--replay-tolerance-pct {replay_tol_pct:g}: between 0 and {MAX_REPLAY_TOL_PCT:g} (it is an allowance for the model's own answers feeding the next turn, not for different conversations)")
     check_order(order, [arm for _, arm, _ in items])
     seen = {}
     for rec, arm, src in items:          # each source once: a record given twice would count as two runs
@@ -139,9 +142,9 @@ def merge(items, order, notes=(), allow_diff=(), replay_tol_pct=0.0):
         for rec, arm, src in items:
             v = _get(rec, f)
             if vals.setdefault(arm, v) != v:
-                if f == "protocol.prompt_tokens" and _within_replay_tol(rec, v, vals[arm], replay_tol_pct):
-                    spread = tol_seen.setdefault(arm, [vals[arm], vals[arm]])
-                    spread[0], spread[1] = min(spread[0], v), max(spread[1], v)
+                spread = tol_seen.get(arm, [vals[arm], vals[arm]])      # the running min and max of the arm, not only its first run
+                if f == "protocol.prompt_tokens" and _within_replay_tol(rec, min(spread[0], v), max(spread[1], v), replay_tol_pct):
+                    tol_seen[arm] = [min(spread[0], v), max(spread[1], v)]
                     continue
                 raise ValueError(f"{src}: {f} is {v!r}, an earlier {arm} run has {vals[arm]!r} (must be the same within an arm"
                                  + (f"; --replay-tolerance-pct {replay_tol_pct:g} allows {replay_tol_pct:g} % on a replay record" if f == "protocol.prompt_tokens" else "") + ")")
