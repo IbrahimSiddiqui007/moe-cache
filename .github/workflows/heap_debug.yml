@@ -11,8 +11,8 @@ permissions:
 
 env:
   KIT_RUN: '52489791191'
-  LOOPS_PLAIN: '14'
-  LOOPS_PH: '6'
+  LOOPS_PLAIN: '10'
+  LOOPS_PH: '5'
 
 jobs:
   loop:
@@ -21,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, pageheap]
+        mode: [plain, pageheap, k512off]
+        rep: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -65,6 +66,11 @@ jobs:
             --lib "$k\ggml-moe-cache-api4.dll" --base-lib --level exact --smoke --report-only --no-tasks --no-floor --chunks 1 --ngl 0 `
             --ram-env MOE_CACHE_SIZE_GIB=0.2 --out $o 2>&1 | Tee-Object $env:RUNNER_TEMP\gate0.txt
           Write-Host "gate exit $LASTEXITCODE"
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          $avx512 = (Get-Content "$o\kl_plugin_base.log" -Raw) -match "AVX512 = 1"
+          Write-Host "CPU: $cpu; AVX512: $avx512"
+          if (-not $avx512) { Write-Host "RESULT ${{ matrix.mode }}: skipped (no AVX-512 on this runner)"; exit 0 }
+          if ("${{ matrix.mode }}" -eq "k512off") { $env:GGML_K_AVX512 = "0" }
           $env:GGML_BACKEND_PATH = "$k\ggml-moe-cache-api4.dll"
           $env:MOE_CACHE_GGUF = "$env:GITHUB_WORKSPACE\dl\granite.gguf"
           $env:MOE_CACHE_STATS = "1"
@@ -97,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: heap-debug-${{ matrix.mode }}
+          name: heap-debug-${{ matrix.mode }}-${{ matrix.rep }}
           path: |
             ${{ runner.temp }}/loop_*.log
             ${{ runner.temp }}/gate0.txt
