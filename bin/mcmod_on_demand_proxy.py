@@ -18,7 +18,7 @@ SECRET_FLAGS = ("--api-key", "--hf-token")
 LISTENER_LOG = os.path.join(mc.CACHE_DIR, "on-demand-listener.log")   # the listener's own lines when it has no console (Windows)
 LAUNCHER = [mc.python_cmd(), os.path.join(mc.HERE, "bin", "moe_cache.py"), "server"]     # tests replace it with a fake server
 UNIT = "moe-cache-on-demand.service"
-LINK = "njae on-demand.lnk"
+LINK = "moe-cache on-demand.lnk"
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host",
        "content-length"}
 OWN = ("--port", "--agent", "--dry-run", "--plan-json", "--open")      # options the listener sets itself
