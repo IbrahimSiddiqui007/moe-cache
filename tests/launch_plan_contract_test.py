@@ -420,13 +420,149 @@ def probe_check(out_dir):
     return 0
 
 
+SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
+SMI_MTF, SMI_MTU = "memory.total,memory.free", "memory.total,memory.used"
+GIB = 2**30
+
+
+def _amd(vendor="0x1002\n", total=8 * GIB, used=GIB):
+    return {"vendor": vendor, "mem_info_vram_total": f"{total}\n" if isinstance(total, int) else total, "mem_info_vram_used": f"{used}\n" if isinstance(used, int) else used}
+
+
+GPU_CASES = {
+    "none": ({}, {}),
+    "smi_ok": ({SMI_ALL: {"out": "8188, 7742, 300, NVIDIA GeForce RTX 4060 Laptop GPU, 560.35.03\n"}}, {}),
+    "smi_two_gpus": ({SMI_ALL: {"out": "24576, 20000, 4000, GPU A, 550.1\n12288, 12000, 100, GPU B, 550.1\n"}}, {}),
+    "smi_name_commas": ({SMI_ALL: {"out": "24576, 20000, 4000, Weird, Name, Here , 550.1 \n"}}, {}),
+    "smi_no_driver_comma": ({SMI_ALL: {"out": "1,2,3,NoDriver\n"}}, {}),
+    "smi_three_fields": ({SMI_ALL: {"out": "1,2,3\n"}, SMI_MTF: {"out": "4, 2\n"}}, {}),
+    "smi_rc_fail_fallback_free": ({SMI_ALL: {"out": "1000, 900, 100, G, 1\n", "rc": 1}, SMI_MTF: {"out": "1000, 900\n", "rc": 3}}, {}),
+    "smi_na_fallback_used": ({SMI_ALL: {"out": "[N/A], [N/A], [N/A], G, 1\n"}, SMI_MTF: {"out": "[N/A], [N/A]\n"}, SMI_MTU: {"out": "1000, 100\n"}}, {}),
+    "smi_float_forms": ({SMI_ALL: {"out": " 1_0e2 , inf, -nan, n, d\n+5., .5, 1E+2, x, y\n"}}, {}),
+    "smi_bad_underscore": ({SMI_ALL: {"out": "1__0, 2, 3, n, d\n"}, SMI_MTF: {"out": "_1, 2\n"}, SMI_MTU: {"out": "7, 2_\n"}}, {}),
+    "smi_empty_out": ({SMI_ALL: {"out": ""}}, {"card0": _amd()}),
+    "smi_blank_lines": ({SMI_ALL: {"out": "\n\n 100, 50, 50, G, 1 \n\n"}}, {}),
+    "smi_crlf": ({SMI_ALL: {"out": "100, 50, 50, G, 1\r\n200, 10, 190, H, 2\r\n"}}, {}),
+    "smi_cr_only": ({SMI_ALL: {"out": "100, 50, 50, G, 1\r200, 10, 190, H, 2\r"}}, {}),
+    "smi_inner_blank": ({SMI_ALL: {"out": "100, 50, 50, G, 1\n\n200, 10, 190, H, 2\n"}, SMI_MTF: {"out": "100, 50\n"}}, {}),
+    "smi_fallback_short_row": ({SMI_MTF: {"out": "10\n"}, SMI_MTU: {"out": "10, 3, 9\n"}}, {}),
+    "smi_fallback_blank": ({SMI_MTF: {"out": "\n"}, SMI_MTU: {"out": ""}}, {"card1": _amd(total=16 * GIB, used=2 * GIB)}),
+    "smi_stderr_only": ({SMI_ALL: {"err": "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n", "rc": 9},
+                         SMI_MTF: {"err": "x\n", "rc": 9}, SMI_MTU: {"err": "x\n", "rc": 9}}, {"card0": _amd()}),
+    "smi_timeout": ({SMI_ALL: {"sleep": True}, SMI_MTF: {"out": "10, 5\n"}}, {}),
+    "smi_bad_utf8": ({SMI_ALL: {"out": b"100, 50, 50, G\xff\xfeX, 1\n"}}, {}),
+    "smi_and_amd": ({SMI_ALL: {"out": "100, 50, 50, G, 1\n"}}, {"card0": _amd()}),
+    "amd_one": ({}, {"card0": _amd()}),
+    "amd_small": ({}, {"card0": _amd(total=GIB - 1, used=0)}),
+    "amd_exactly_1gib": ({}, {"card0": _amd(total=GIB, used=5)}),
+    "amd_two": ({}, {"card0": _amd(total=4 * GIB), "card1": _amd(total=16 * GIB, used=3 * GIB)}),
+    "amd_other_vendor": ({}, {"card0": _amd(vendor="0x10de\n"), "card1": _amd(vendor=" 0x1002 ", total=2 * GIB, used=0)}),
+    "amd_bad_int": ({}, {"card0": _amd(total="abc\n"), "card1": _amd(total=4 * GIB, used=" 7 \n"), "card2": _amd(total=8 * GIB, used="")}),
+    "amd_names": ({}, {"card0-eDP-1": _amd(total=4 * GIB), "cardX": _amd(total=32 * GIB), "renderD128": _amd(total=64 * GIB), "card12": _amd(total=6 * GIB)}),
+    "amd_used_over_total": ({}, {"card0": _amd(total=2 * GIB, used=3 * GIB)}),
+    "amd_no_device_dir": ({}, {"card1": None, "card2": _amd(total=3 * GIB)}),
+    "amd_missing_used": ({}, {"card0": {"vendor": "0x1002", "mem_info_vram_total": str(8 * GIB)}, "card1": _amd(total=2 * GIB)}),
+    "amd_underscore_sign": ({}, {"card0": _amd(total="+8_589_934_592\n", used="1_0\n")}),
+}
+
+SMI_FAKE = """#!/bin/sh
+PATH=/usr/bin:/bin
+d=$(dirname "$0")
+q=${1#--query-gpu=}
+[ -f "$d/$q.sleep" ] && exec sleep 7
+[ -f "$d/$q.out" ] && cat "$d/$q.out"
+[ -f "$d/$q.err" ] && cat "$d/$q.err" >&2
+exit $(cat "$d/$q.rc" 2>/dev/null || echo 0)
+"""
+
+
+def gpu_probe_check(out_dir):
+    """The GPU memory probes (planner/gguf_plan.py smi_rows, nvidia_total_free_bytes, gpu_total_free_bytes, free_vram_bytes and the source label they leave)
+    over generated cases: a fake nvidia-smi in out_dir/gpu/<case>/bin (it answers each --query-gpu from files beside it) and a /sys/class/drm tree; Python's
+    answers in out_dir/gpu/oracle.json for the Rust probes' parity test."""
+    import glob as glob_mod, importlib.util, builtins, stat
+    base = os.path.join(out_dir, "gpu")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("gguf_plan_probe_copy", os.path.join(HERE, "planner", "gguf_plan.py"))
+    gp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gp)
+    res = []
+    for name, (smi, cards) in GPU_CASES.items():
+        root = os.path.join(base, name)
+        bindir = os.path.join(root, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        if smi:
+            exe = os.path.join(bindir, "nvidia-smi")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(SMI_FAKE)
+            os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            for q, ans in smi.items():
+                for k, v in ans.items():
+                    mode = "wb" if isinstance(v, bytes) else "w"
+                    with open(os.path.join(bindir, f"{q}.{k}"), mode, **({} if mode == "wb" else {"encoding": "utf-8", "newline": ""})) as f:
+                        f.write(v if k != "sleep" and k != "rc" else str(int(v)) if k == "rc" else "")
+        drm = os.path.join(root, "sys", "class", "drm")
+        os.makedirs(drm, exist_ok=True)
+        for card, files in cards.items():
+            cdir = os.path.join(drm, card)
+            os.makedirs(cdir, exist_ok=True)
+            if files is None:
+                continue
+            os.makedirs(os.path.join(cdir, "device"), exist_ok=True)
+            for fn, text in files.items():
+                with open(os.path.join(cdir, "device", fn), "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+        real_open = builtins.open
+        redirect = lambda p: os.path.join(root, p.lstrip("/")) if isinstance(p, str) and p.startswith("/sys/") else p
+
+        class Glob:
+            @staticmethod
+            def glob(pat):
+                return ["/" + os.path.relpath(x, root) for x in glob_mod.glob(redirect(pat))]
+        old_path = os.environ.get("PATH")
+        os.environ["PATH"] = bindir
+        gp.open, gp.glob = (lambda p, *a, **k: real_open(redirect(p), *a, **k)), Glob
+        try:
+            r = {"case": name}
+            gp.smi_forget()
+            r["smi_rows"] = _probe_result(gp.smi_rows)
+            gp.smi_forget()
+            r["nvidia_total_free_bytes"] = _probe_result(gp.nvidia_total_free_bytes)
+            gp.smi_forget()
+            r["gpu_total_free_bytes"] = _probe_result(gp.gpu_total_free_bytes)
+            r["gpu_total_free_source"] = gp.LAST_FREE_SOURCE[0]
+            gp.smi_forget()
+            r["free_vram_bytes"] = _probe_result(gp.free_vram_bytes)
+            r["free_vram_source"] = gp.LAST_FREE_SOURCE[0]
+        finally:
+            del gp.open
+            gp.glob = glob_mod
+            gp.smi_forget()
+            if old_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = old_path
+        res.append(r)
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "planner/gguf_plan.py", "cases": res}, f, indent=0, ensure_ascii=True)
+    print(f"  gpu cases: {len(res)} fake nvidia-smi answers and /sys/class/drm trees through the planner's GPU memory probes; written to {base}")
+    return 0
+
+
 def _probe_result(call):
     import struct
     try:
         v = call()
     except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
         return {"err": type(e).__name__, "msg": str(e)}
-    enc = lambda x: {"f": "nan" if x != x else struct.pack(">d", x).hex()} if isinstance(x, float) else list(map(enc, x)) if isinstance(x, tuple) else x
+    def enc(x):
+        if isinstance(x, float):
+            return {"f": "nan" if x != x else struct.pack(">d", x).hex()}
+        if isinstance(x, (tuple, list)):
+            return [enc(y) for y in x]
+        if isinstance(x, dict):
+            return {k: enc(y) for k, y in x.items()}
+        return x
     return {"ok": enc(v)}
 
 
@@ -476,6 +612,7 @@ def reader_check(out_dir, models):
                 os.environ["MOE_CACHE_GGUF_CACHE"] = off
             gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
         bad += probe_check(d)
+        bad += gpu_probe_check(d)
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:

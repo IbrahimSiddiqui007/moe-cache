@@ -11,6 +11,9 @@
 //! names the limit; in a cgroup file it escapes cgroup_mem_limit), and a cgroup value Python's isdigit takes but int() refuses ("²") raises
 //! there; a NUL byte in a cgroup path raises ValueError in Python; `readable` opens the file (effective uid, a FIFO blocks) where os.access
 //! asks the kernel with the real uid. A `ram_gb` of 0 is the caller's to turn into None (Python's `if ram_gb:`).
+//! GPU memory (planner/gguf_plan.py): the same nvidia-smi queries and amdgpu sysfs files, parity-tested on a fake nvidia-smi and generated
+//! /sys/class/drm trees. Owed there: float() of Unicode digits or spaces; invalid UTF-8 in nvidia-smi's output is replaced by the Rust rules
+//! (the same as Python's for the usual cases); after the 5 s limit Rust returns at once where Python also waits for a grandchild holding the pipe.
 
 use mc_gguf::{Error, Result, py_int_value, py_isspace, py_repr};
 use std::path::{Path, PathBuf};
@@ -20,7 +23,7 @@ use std::path::{Path, PathBuf};
 pub struct Root(pub PathBuf);
 
 impl Root {
-    fn at(&self, abs: &str) -> PathBuf {
+    pub fn at(&self, abs: &str) -> PathBuf {
         self.0.join(abs.trim_start_matches('/'))
     }
 
@@ -285,6 +288,211 @@ pub fn dense_core_mask(r: &Root) -> Option<(String, usize)> {
     Some((hex_sum(&cpus)?, cpus.len()))
 }
 
+// ---- GPU memory: nvidia-smi, then the amdgpu sysfs (planner/gguf_plan.py smi_rows, nvidia_total_free_bytes, gpu_total_free_bytes, free_vram_bytes)
+
+/// float(s): Python's literal rules (surrounding whitespace, a sign, underscores only between digits, inf / infinity / nan in any case); None where
+/// Python raises ValueError.
+pub fn py_float(s: &str) -> Option<f64> {
+    let t = py_strip(s);
+    let b = t.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'_' && !(i > 0 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            return None;
+        }
+    }
+    let t: String = t.chars().filter(|&c| c != '_').collect();
+    let (neg, body) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, &t[..]),
+    };
+    let low = body.to_ascii_lowercase();
+    let v = if low == "inf" || low == "infinity" {
+        f64::INFINITY
+    } else if low == "nan" {
+        f64::NAN
+    } else {
+        let mut seen_digit = false;
+        let mut it = body.bytes().peekable();
+        while it.peek().is_some_and(u8::is_ascii_digit) { it.next(); seen_digit = true; }
+        if it.peek() == Some(&b'.') {
+            it.next();
+            while it.peek().is_some_and(u8::is_ascii_digit) { it.next(); seen_digit = true; }
+        }
+        if !seen_digit {
+            return None;
+        }
+        if matches!(it.peek(), Some(b'e' | b'E')) {
+            it.next();
+            if matches!(it.peek(), Some(b'+' | b'-')) { it.next(); }
+            let mut exp = false;
+            while it.peek().is_some_and(u8::is_ascii_digit) { it.next(); exp = true; }
+            if !exp {
+                return None;
+            }
+        }
+        if it.next().is_some() {
+            return None;
+        }
+        body.parse::<f64>().ok()?
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// subprocess.run([prog, *args], capture_output=True, text=True, errors="replace", timeout=5): (returncode, stdout with universal newlines);
+/// None where Python raises (the program cannot be started, or the time limit passed: the child is killed).
+pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i32, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(prog).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let mut err = child.stderr.take()?;
+    let ot = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); b });
+    let et = std::thread::spawn(move || { let mut b = Vec::new(); let _ = err.read_to_end(&mut b); b });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(5) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let b = ot.join().ok()?;
+    let _ = et.join();
+    #[cfg(unix)]
+    let rc = { use std::os::unix::process::ExitStatusExt; status.code().unwrap_or_else(|| -status.signal().unwrap_or(1)) };
+    #[cfg(not(unix))]
+    let rc = status.code().unwrap_or(1);
+    let s = String::from_utf8_lossy(&b).into_owned();
+    Some((rc, s.replace("\r\n", "\n").replace('\r', "\n")))
+}
+
+/// One GPU row of nvidia-smi's shared query (MiB, as nvidia-smi gives them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmiRow {
+    pub total: f64,
+    pub free: f64,
+    pub used: f64,
+    pub name: String,
+    pub driver: String,
+}
+
+pub const SMI_TTL_S: f64 = 2.0;
+static SMI: std::sync::Mutex<Option<(std::time::Instant, Vec<SmiRow>)>> = std::sync::Mutex::new(None);
+
+/// smi_forget: the next smi_rows runs nvidia-smi again.
+pub fn smi_forget() {
+    *SMI.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn smi_parse(rc: i32, out: &str) -> Option<Vec<SmiRow>> {
+    let mut rows = Vec::new();
+    for line in py_splitlines(py_strip(out)) {
+        let f: Vec<&str> = line.splitn(4, ',').map(py_strip).collect();
+        if f.len() != 4 {
+            return None;
+        }
+        let (name, driver) = match f[3].rfind(',') { Some(i) => (&f[3][..i], &f[3][i + 1..]), None => ("", f[3]) };
+        rows.push(SmiRow { total: py_float(f[0])?, free: py_float(f[1])?, used: py_float(f[2])?, name: py_strip(name).to_string(), driver: py_strip(driver).to_string() });
+    }
+    if rc != 0 || rows.is_empty() { None } else { Some(rows) }
+}
+
+/// smi_rows: one nvidia-smi query for memory total / free / used, name and driver, shared for SMI_TTL_S seconds; None when it is missing or does not answer.
+pub fn smi_rows(smi: &std::ffi::OsStr) -> Option<Vec<SmiRow>> {
+    if let Some((t0, rows)) = SMI.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if t0.elapsed().as_secs_f64() < SMI_TTL_S {
+            return Some(rows.clone());
+        }
+    }
+    let (rc, out) = run_text(smi, &["--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"])?;
+    let rows = smi_parse(rc, &out)?;
+    *SMI.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), rows.clone()));
+    Some(rows)
+}
+
+/// nvidia_total_free_bytes: (total, free, how) bytes of the first NVIDIA GPU; how is "memory.free" or "total minus used" (the old-nvidia-smi fallback).
+pub fn nvidia_total_free_bytes(smi: &std::ffi::OsStr) -> Option<(f64, f64, &'static str)> {
+    if let Some(rows) = smi_rows(smi) {
+        return Some((rows[0].total * 1048576.0, rows[0].free * 1048576.0, "memory.free"));
+    }
+    for (fields, how) in [("memory.total,memory.free", "memory.free"), ("memory.total,memory.used", "total minus used")] {
+        let Some((_, out)) = run_text(smi, &[&format!("--query-gpu={fields}"), "--format=csv,noheader,nounits"]) else { continue };
+        let Some(first) = py_splitlines(py_strip(&out)).first().copied() else { continue };
+        let row: Vec<&str> = first.split(',').collect();
+        let (Some(tot), Some(b)) = (py_float(row[0]), row.get(1).and_then(|x| py_float(x))) else { continue };
+        let free = if how == "memory.free" { b } else { tot - b };
+        return Some((tot * 1048576.0, free * 1048576.0, how));
+    }
+    None
+}
+
+/// The AMD card (vendor 0x1002) with the most dedicated VRAM, at least 1 GiB: (mem_info_vram_total, total - mem_info_vram_used), in the order Python's
+/// glob of /sys/class/drm/card[0-9]*/device lists them (the directory's own order; a tie keeps the first).
+pub fn amd_best(r: &Root) -> Option<(i128, i128)> {
+    let mut best: Option<(i128, i128)> = None;
+    for e in std::fs::read_dir(r.at("/sys/class/drm")).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("card") && name.as_bytes().get(4).is_some_and(u8::is_ascii_digit)) {
+            continue;
+        }
+        let d = format!("/sys/class/drm/{name}/device");
+        if std::fs::symlink_metadata(r.at(&d)).is_err() {
+            continue;
+        }
+        let Some(v) = r.text(&format!("{d}/vendor")) else { continue };
+        if py_strip(&v) != "0x1002" {
+            continue;
+        }
+        let (Some(tot), Some(used)) = (r.text(&format!("{d}/mem_info_vram_total")).and_then(|x| py_int_value(&x)),
+                                       r.text(&format!("{d}/mem_info_vram_used")).and_then(|x| py_int_value(&x))) else { continue };
+        if tot >= 1 << 30 && best.map_or(true, |b| tot > b.0) {
+            best = Some((tot, tot - used));
+        }
+    }
+    best
+}
+
+/// Where the last GPU memory figure came from: "nvidia-smi-free" (memory.free), "nvidia-smi" (total - used), "amd-sysfs", or None.
+pub type FreeSource = Option<&'static str>;
+
+/// A figure in bytes as Python returns it: an int (the AMD free figure of free_vram_bytes) or a float.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+fn nv_source(how: &str) -> &'static str {
+    if how == "memory.free" { "nvidia-smi-free" } else { "nvidia-smi" }
+}
+
+/// gpu_total_free_bytes: (total, free) bytes of the GPU the planner uses (NVIDIA first, else the biggest AMD card), and its source.
+pub fn gpu_total_free_bytes(r: &Root, smi: &std::ffi::OsStr) -> (Option<(f64, f64)>, FreeSource) {
+    if let Some((t, f, how)) = nvidia_total_free_bytes(smi) {
+        return (Some((t, f)), Some(nv_source(how)));
+    }
+    match amd_best(r) {
+        Some((t, f)) => (Some((t as f64, f as f64)), Some("amd-sysfs")),
+        None => (None, None),
+    }
+}
+
+/// free_vram_bytes: free bytes of that GPU (a float from nvidia-smi, an int from the sysfs), and its source.
+pub fn free_vram_bytes(r: &Root, smi: &std::ffi::OsStr) -> (Option<Num>, FreeSource) {
+    if let Some((_, f, how)) = nvidia_total_free_bytes(smi) {
+        return (Some(Num::Float(f)), Some(nv_source(how)));
+    }
+    match amd_best(r) {
+        Some((_, f)) => (Some(Num::Int(f)), Some("amd-sysfs")),
+        None => (None, None),
+    }
+}
+
 pub fn root_path(p: &Path) -> Root {
     Root(p.to_path_buf())
 }
@@ -307,5 +515,10 @@ mod tests {
         assert_eq!(hex_sum(&[0, 0]).as_deref(), Some("0x2"));
         assert_eq!(hex_sum(&[]).as_deref(), Some("0x0"));
         assert_eq!(hex_sum(&[64]).as_deref(), Some("0x10000000000000000"));
+        for (s, want) in [(" 1_0e2 ", Some(1000.0)), ("+5.", Some(5.0)), (".5", Some(0.5)), ("1E+2", Some(100.0)), ("-Infinity", Some(f64::NEG_INFINITY)),
+                          ("1__0", None), ("_1", None), ("2_", None), ("1_.5", None), ("e5", None), ("1e", None), (".", None), ("", None), ("[N/A]", None), ("0x10", None)] {
+            assert_eq!(py_float(s), want, "{s:?}");
+        }
+        assert!(py_float("-nan").is_some_and(f64::is_nan));
     }
 }

@@ -69,3 +69,62 @@ fn probes_match_python() {
     println!("{} probe cases, {} differences from the launcher's Linux probes", cases.len(), bad.len());
     assert!(bad.is_empty(), "{} probe differences (each listed above)", bad.len());
 }
+
+fn num(n: Num) -> Value {
+    match n {
+        Num::Int(i) => int(i),
+        Num::Float(f) => float(f),
+    }
+}
+
+#[test]
+fn gpu_probes_match_python() {
+    let Ok(dir) = std::env::var("MC_GGUF") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
+        eprintln!("gpu_probes_match_python: skipped (no MC_GGUF)");
+        return;
+    };
+    let base = format!("{}/gpu", dir.trim_end_matches('/'));
+    let oracle: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no gpu/oracle.json")).expect("not JSON");
+    let cases = oracle["cases"].as_array().expect("no cases");
+    assert!(!cases.is_empty(), "gpu/oracle.json lists no cases");
+    let mut bad = Vec::new();
+    for c in cases {
+        let name = c["case"].as_str().expect("case name");
+        let r = Root(format!("{base}/{name}").into());
+        let smi = std::ffi::OsString::from(format!("{base}/{name}/bin/nvidia-smi"));
+        smi_forget();
+        let rows = smi_rows(&smi).map(|rows| json!(rows.iter().map(|x| json!({"total": float(x.total), "free": float(x.free), "used": float(x.used),
+            "name": x.name, "driver": x.driver})).collect::<Vec<_>>()));
+        smi_forget();
+        let nv = nvidia_total_free_bytes(&smi).map(|(t, f, how)| json!([float(t), float(f), how]));
+        smi_forget();
+        let (tf, tf_src) = gpu_total_free_bytes(&r, &smi);
+        smi_forget();
+        let (fv, fv_src) = free_vram_bytes(&r, &smi);
+        smi_forget();
+        let got = json!({
+            "smi_rows": { "ok": rows },
+            "nvidia_total_free_bytes": { "ok": nv },
+            "gpu_total_free_bytes": { "ok": tf.map(|(t, f)| json!([float(t), float(f)])) },
+            "gpu_total_free_source": tf_src,
+            "free_vram_bytes": { "ok": fv.map(num) },
+            "free_vram_source": fv_src,
+        });
+        for k in c.as_object().expect("case object").keys() {
+            if k != "case" && got.get(k).is_none() {
+                bad.push(format!("{name} {k}: python has it, the rust test does not compare it"));
+            }
+        }
+        for (k, v) in got.as_object().unwrap() {
+            if c[k] != *v {
+                bad.push(format!("{name} {k}: rust {v} python {}", c[k]));
+            }
+        }
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{} gpu cases, {} differences from the planner's GPU memory probes", cases.len(), bad.len());
+    assert!(bad.is_empty(), "{} gpu probe differences (each listed above)", bad.len());
+}
