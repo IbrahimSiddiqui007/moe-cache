@@ -1,5 +1,6 @@
-//! The placement planner, ported from the Python launcher with its rules kept: the same answer, bit for bit, on every input (checked against the Python
-//! planner by the planner fuzz in tests/launch_plan_contract_test.py --emit-fuzz, and the reader against its fixtures).
+//! The placement planner, ported from the Python launcher with its rules kept. Shown equal, bit for bit (answers, error classes and texts), on every
+//! input the planner fuzz gives (tests/launch_plan_contract_test.py --emit-fuzz: 10000 cases on 100 random headers, the machine stubs, the tables'
+//! arguments) and on every reader fixture; the rest is the same rule by reading, not shown equal: the owed list below says what.
 //!
 //! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
 //! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
@@ -17,9 +18,12 @@
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
 //! - kv: a str, list or None header value in the KV arithmetic raises TypeError as Python does, with another text.
 //! - kv: a block count past llama.cpp's 512 layers gives `Unsupported` (the per-layer lists are not built).
-//! - Compared by no fuzz case yet (the same rules, not shown equal): the looped-model and short-convolution KV rule, the KV error paths of headers
-//!   that miss or break key_length, value_length or the ssm keys, the machine readers' failure modes (a missing or broken file, no GPU), and the
-//!   `Unsupported` answers themselves.
+//! - Thin or no fuzz cases (the same rules by reading, not shown equal): the looped-model KV rule reaches its answer on a few headers only; the
+//!   `dense_first` window pattern (no table row in either language); an OSError from the model file; the machine readers' unreadable or garbled
+//!   /proc/meminfo and AMD files (the Rust Machine takes the figures, not the files); and the `Unsupported` answers themselves.
+//! - `Unsupported` where Python answers, by design (an input past what the port handles, never a silent other answer): gpu_layers_that_fit's
+//!   room // per-layer past 1.7e38 (Python: n_layers; no real memory is that large); loaded_layout with more MTP blocks than layers (Python
+//!   goes on with a negative top); a block count past llama.cpp's 512 layers in kv_bytes.
 
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};

@@ -252,7 +252,7 @@ pub fn block_weight_share(ctx: Option<i128>) -> Result<f64> {
 /// gguf_plan.small_ctx_block(full, weights, ctx, uncounted)
 pub fn small_ctx_block(full: f64, weights: f64, ctx: Option<i128>, uncounted: i128) -> Result<f64> {
     let give = (1.0 - block_weight_share(ctx)?) * weights;
-    let d = give - uncounted as f64; // float - int: exact for |uncounted| < 2^53 (the fuzz's range), as Python's
+    let d = give - uncounted as f64; // float - int: Python rounds the int to the nearest float first, as `as f64` does, for every size
     Ok(full - if d > 0.0 { d } else { 0.0 })
 }
 

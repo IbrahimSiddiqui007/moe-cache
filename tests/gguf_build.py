@@ -386,7 +386,9 @@ def fuzz_model(rnd, d, i):
     vocab = rnd.choice([1000, 32000, 151936, 262144])
     heads = rnd.choice([4, 8, 16, 32, 64])
     kvh = rnd.choice([h for h in (1, 2, 4, 8, heads) if heads % h == 0])
-    q35 = arch == "qwen35moe" and rnd.random() < 0.3       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
+    if i % 20 == 3 and not swa:               # a fixed share of headers with the measured shape, so its table branches always run (5 of 100 headers)
+        arch = "qwen35moe"
+    q35 = arch == "qwen35moe" and (i % 20 == 3 or rnd.random() < 0.3)       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
     if q35:
         n_main, n_next, dense, n_exp, used, emb, ff, heads, kvh = 40, 0, 0, 256, 8, 2048, 512, 16, 2
         blocks = n_main

@@ -120,7 +120,7 @@ fn plan_info_matches_python() {
         read += usize::from(given);
         let smi = given.then(|| (!m["smi_free"].is_null()).then(|| dec_float(&m["smi_free"]))).flatten();
         let amd = given.then(|| m["amd_free"].as_i64().map(|v| v as i128)).flatten();
-        let mem = given.then(|| m["mem_avail"].as_i64().expect("mem_avail") as i128);
+        let mem = given.then(|| m["mem_avail"].as_i64().map(|v| v as i128)).flatten(); // null: /proc/meminfo has no MemAvailable line
         let (s, am, me) = (move || if given { smi } else { panic!("case {i}: nvidia-smi read with no machine given") },
                            move || if given { amd } else { panic!("case {i}: the AMD files read with no machine given") },
                            move || if given { mem } else { panic!("case {i}: free RAM read with no machine given") });
@@ -306,11 +306,12 @@ fn table_helpers_match_python() {
             "gpu_fixed_weights_bytes": res(lay().map(|l| tables::gpu_fixed_weights_bytes(&l, flag("skip"))), int, &mask),
             "skip_mtp_head": res(lay().map(|l| tables::skip_mtp_head(&l, flag("mtp"), flag("head_loaded"))), |v| json!(v), &mask),
             "loaded_layout": res(lay().and_then(|l| tables::loaded_layout(&l, flag("mtp"), flag("head_loaded"))),
-                                 |l| json!({"n_layers": int(l.n_layers as i128), "mtp_blocks": l.mtp_blocks, "layers": l.expert_bytes_by_layer.len(),
-                                            "bytes": int(l.expert_bytes_by_layer.iter().map(|p| p.1 as i128).sum())}), &mask),
+                                 |l| json!({"n_layers": int(l.n_layers as i128), "mtp_blocks": l.mtp_blocks,
+                                            "by_layer": l.expert_bytes_by_layer.iter().map(|p| (p.0.to_string(), int(p.1 as i128))).collect::<serde_json::Map<String, Value>>()}), &mask),
             "smi_gap_gib": json!({"ok": float(tables::smi_gap_gib(b["free_source"].as_str()))}),
             "floor_block_pays_share": res(tables::floor_block_pays_share(b["env_share"].as_str()), float, &mask),
             "room_gap_first_start_mib": res(tables::room_gap_first_start_mib(b["env_gap"].as_str()), float, &mask),
+            "sum_floats": json!({"ok": num(mc_plan::py_sum_floats(b["floats"].as_array().expect("floats").iter().map(dec_float)))}),
         });
         if got != c["tbl_out"] {
             let keys: Vec<&String> = got.as_object().unwrap().keys().filter(|k| got[k.as_str()] != c["tbl_out"][k.as_str()]).collect();
