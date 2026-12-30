@@ -80,9 +80,14 @@ class MiniGGUF:
                 raise ValueError(f"unknown GGUF value type {t}")
             version, n_tensors, n_kv = rd("<I"), rd("<Q"), rd("<Q")
             if version < 2: raise ValueError("GGUF version 1 is not supported")
+            def counted(n, what, least):      # LAUNCHER-1966 (review N2): a count the rest of the file cannot hold is named, not read until the file ends
+                if n * least > fsize - f.tell():
+                    raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header): it says {n} {what}, more than its {fsize} bytes can hold")
+            counted(n_kv, "key/value pairs", 13)          # at least an 8-byte key length, a 4-byte type and a 1-byte value each
             for _ in range(n_kv):
                 key = rstr(); t = rd("<I"); self.fields[key] = _Field(rval(t))
             info = []
+            counted(n_tensors, "tensors", 24)             # at least an 8-byte name length, the dimension count, the type and the offset each
             for _ in range(n_tensors):
                 name = rstr(); nd = rd("<I")
                 if nd > 8: raise ValueError(f"{path}: tensor {name!r} has {nd} dimensions")
@@ -167,6 +172,8 @@ def _compute(a):
         raise PlanError(f"{a.model}: the header has no {arch}.expert_used_count: cannot plan the experts")
     n_used = whole(f"{arch}.expert_used_count", n_used_v)
     nextn = whole(f"{arch}.nextn_predict_layers", val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
+    if not 0 <= nextn <= n_blocks:      # review N1: more draft layers than blocks read as "not a MoE GGUF"
+        raise PlanError(f"{a.model}: the header's {arch}.nextn_predict_layers is {nextn}, outside 0..{arch}.block_count ({n_blocks}): cannot plan this model")
     kv_heads_key = f"{arch}.attention.head_count_kv" if val(f"{arch}.attention.head_count_kv", 0) else f"{arch}.attention.head_count"   # the key the value came from
     kv_heads_v = val(kv_heads_key)
     if kv_heads_v is None:      # a malformed header with neither attention key raised a raw TypeError from int(None); say what is wrong instead
