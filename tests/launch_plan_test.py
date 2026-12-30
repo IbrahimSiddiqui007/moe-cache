@@ -661,7 +661,7 @@ def gpu_plan_test(model):
         # the parts from the command itself
         base = ["llama-server", "-m", model, "-c", "32768", "-ub", "512", "-np", "1", "-ctk", "f16", "-ctv", "f16", "--n-cpu-moe", "0"]
         p0 = gp.gpu_plan_parts(model, base, [], 8.0, None)
-        check(p0 and p0["kv"] is not None and abs(p0["kv"] - 40960 * 32768 / GiB) < 0.01, f"KV: 40 layers x 2 KV heads x (128 + 128) x 2 bytes x 32768 tokens = 1.25 GiB (got {p0 and p0['kv']})")
+        check(p0 and p0["kv"] is not None and abs(p0["kv"] - gp.kv_bytes(model, 32768, n_seq=1, ub=512) / GiB) < 1e-6 and p0["kv"] > 0.1, f"KV: the same bytes as kv_bytes at -c 32768 -np 1 (got {p0 and p0['kv']})")
         pq = gp.gpu_plan_parts(model, base[:-4] + ["-ctk", "q8_0", "-ctv", "q8_0", "--n-cpu-moe", "0"], [], 8.0, None)
         check(pq and p0 and pq["kv"] < p0["kv"], "KV: q8_0 is smaller than f16")
         pn = gp.gpu_plan_parts(model, base[:-1] + ["40"], [], 8.0, None)

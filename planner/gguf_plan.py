@@ -2987,8 +2987,7 @@ def _cmd_value(cmd, *names):
 
 def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
     """LAUNCHER-1954 (--gpu-plan): the planned GPU memory of one final llama-server command, in GiB per part, from the GGUF header and the command alone (no server runs):
-    weights (every tensor the command leaves on the GPU: the file minus the host-side token embedding, minus the tensors its -ot rules send to the CPU, minus the experts of layers
-    0 .. --n-cpu-moe-1), kv (kv_bytes at the command's -c, KV types, -np, -ub), compute (the compute-buffer table at -c and -ub, which errs high where it was not measured), pinned
+    weights (every tensor the command leaves on the GPU: the file minus the host-side token embedding, minus the tensors its -ot / --cpu-moe / --n-cpu-moe rules send to the CPU), kv (kv_bytes at the command's -c, KV types, -np, -ub), compute (the compute-buffer table at -c and -ub, which errs high where it was not measured), pinned
     (the plugin's host reserve, MOE_CACHE_HOST_RESERVE_MIB: host memory, NOT counted in the GPU total) and others (the other programs' dedicated GPU memory, when it was read).
     -> dict(weights, kv, compute, pinned, others, total, free, ...) with None for a part that cannot be sized, or None when the model cannot be read. The same sizing as the planner's
     own fit, so the lines say what the plan assumed, not what a load will measure (a load's real figures come from llama-server's log)."""
@@ -3010,16 +3009,10 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
     ub = int(_cmd_value(cmd, "-ub", "--ubatch-size") or 512)
     nseq = int(_cmd_value(cmd, "-np", "--parallel") or 4)
     ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or "f16"
-    ncmoe = _cmd_value(cmd, "--n-cpu-moe", "-ncmoe")
     w = (total - host) + (head["bytes"] if head["tied"] else 0)           # a tied model's output copy of token_embd is on the GPU (LAUNCHER-1067)
     ov = cpu_override_bytes(model, cmd, only_experts=False)
     if ov:
         w -= ov["bytes"]
-    if ncmoe and ncmoe.isdigit():
-        lay = model_layout(model)
-        by = lay.get("expert_bytes_by_layer") or {}
-        moved = sum(v for k, v in by.items() if k < int(ncmoe))
-        w -= moved
     kv = kv_bytes(model, ctx, kv_q8=(ctk == "q8_0"), n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
     comp = compute_buffer_guess_mib(ctx, ub) if ctx else None
     pin = None
