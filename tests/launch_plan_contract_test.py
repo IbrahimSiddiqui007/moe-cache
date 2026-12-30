@@ -204,7 +204,7 @@ class _Reads:
 
         def rec_which(cmd, *a, **k):
             if cls.on:
-                cls.seen["which"].add(str(cmd))
+                cls.seen["which"].add(cls.mask(cmd))
             return which(cmd, *a, **k)
 
         def rec_cpu():
@@ -215,7 +215,20 @@ class _Reads:
 
     @classmethod
     def result(cls):
-        return {"schema": 1, **{k: sorted(v) for k, v in cls.seen.items()}}
+        return tidy_reads({"schema": 1, **{k: sorted(v) for k, v in cls.seen.items()}})
+
+
+def tidy_reads(r):
+    """What of a recorded read list is the launcher's and the same on every machine: environment names the code spells out (a copy of the whole
+    environment reads every name the machine has: that shows as its one marker line), no compiled-module writes, autotune entries as <key16>."""
+    import ast, glob, re
+    lit = set()
+    for f in glob.glob(os.path.join(HERE, "bin", "*.py")) + glob.glob(os.path.join(HERE, "planner", "*.py")):
+        lit |= {n.value for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    out = dict(r)
+    out["env"] = sorted(n for n in r["env"] if n.startswith("<") or n in lit)
+    out["open"] = sorted({re.sub(r"\.[0-9]+\.tmp$", ".<pid>.tmp", re.sub(r"/[0-9a-f]{16}\.json$", "/<key16>.json", p)) for p in r["open"] if "__pycache__" not in p})
+    return out
 
 
 class _Tee:
@@ -491,8 +504,7 @@ def main():
         old = json.load(open(reads_file)) if os.path.exists(reads_file) else {}
         print("  NOTE the golden runs' reads drifted from contract v1 (the Rust port owes them; --write-env records them):",
               {k: {"added": sorted(set(v) - set(old.get(k, []))), "dropped": sorted(set(old.get(k, [])) - set(v))} for k, v in reads.items() if k != "schema"})
-        if not os.path.exists(reads_file):
-            print("  READS " + json.dumps(reads))
+        print("  READS " + json.dumps(reads))
     bad += mask_test(plans_by_key, schema)
     bad += reader_check(emit_gguf, models)
     if emit:
