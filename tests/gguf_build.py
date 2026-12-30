@@ -1,6 +1,6 @@
 """GGUF header bytes for tests, in one place: the builders (once copied in tests/gguf_hostile_test.py and tests/twin35b.py), the hostile-header corpus
 of gguf_hostile_test.py, and the reader fixture matrix with its Python oracle that tests/launch_plan_contract_test.py checks on every run and writes out
-with --emit-gguf for the Rust reader's parity test (track plan section 11, A.2a1). No model needed: every file is small or sparse."""
+with --emit-gguf for the Rust reader's parity test. No model needed: every file is small or sparse."""
 import os
 import random
 import shutil
@@ -353,7 +353,7 @@ EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "
           "bad_type.gguf": "ValueError", "bad_elem_type.gguf": "ValueError", "tokens.gguf": "ok", "hostile_inarr.gguf": "ok"}
 
 
-# ---- the planner fuzz (track plan F7 / 6.1, A.2d0): random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
+# ---- the planner fuzz: random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
 # bytes per block and values per block of the ggml types the generator uses (ggml.c type traits)
 FUZZ_TYPES = {0: (4, 1), 1: (2, 1), 8: (34, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256), 18: (98, 256), 23: (136, 256)}
 FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch", "gemma2", "gemma3", "cohere2", "exaone4"]
@@ -369,13 +369,14 @@ def _nbytes(dims, t):
 
 def fuzz_model(rnd, d, i):
     """One random MoE model under d: [file names] (several when split). Layers, experts, dense prefix, expert quant types, attention shapes (plain, MLA,
-    sliding window, hybrid interval, per-layer KV heads), MTP head, router bias and shared experts, vocab and output head, split files."""
+    sliding window, hybrid interval, per-layer KV heads, SSM and indexer keys), MTP head, router bias and shared experts, vocab and output head, split files;
+    some headers are odd on purpose (a number key as a string, float or bool, or missing; an alignment), so the error paths run."""
     arch = rnd.choice(FUZZ_ARCHS)
     swa = rnd.random() < 0.2                  # a sliding-window architecture with a window (the planner's iSWA rule): forced on a fifth of the headers
     if swa:
         arch = rnd.choice(["gemma2", "gemma3", "cohere2", "exaone4"])
     n_main = rnd.randint(2, 64)
-    n_next = rnd.choice([0, 0, 0, 1])
+    n_next = rnd.choice([0, 0, 0, 1, 2])
     blocks = n_main + n_next
     dense = rnd.choice([0, 0, 0, 1, 3]) if n_main > 3 else 0
     n_exp = rnd.choice([4, 8, 16, 32, 64, 128, 256, 512])
@@ -424,6 +425,22 @@ def fuzz_model(rnd, d, i):
         kvs.append(kv_u32(f"{arch}.leading_dense_block_count", dense))
     if n_next:
         kvs.append(kv_u32(f"{arch}.nextn_predict_layers", n_next))
+    if rnd.random() < 0.15:                   # odd headers, so the error paths run: a number key stored as a string, a float or a bool, or dropped
+        for _ in range(rnd.randint(1, 2)):
+            key = f"{arch}." + rnd.choice(["block_count", "expert_count", "expert_used_count", "embedding_length", "attention.head_count",
+                                           "attention.head_count_kv", "context_length", "expert_feed_forward_length", "nextn_predict_layers"])
+            at = [j for j, x in enumerate(kvs) if x.startswith(s(key) + struct.pack("<I", 4))]
+            if at:
+                v = struct.unpack("<I", kvs[at[0]][-4:])[0]
+                how = rnd.choice(["str", "str_bad", "float", "float_frac", "bool", "drop"])
+                kvs[at[0]:at[0] + 1] = {"str": [kv_str(key, str(v))], "str_bad": [kv_str(key, "x" + str(v))], "float": [kv(key, 6, float(v))],
+                                        "float_frac": [kv(key, 6, v + 0.5)], "bool": [kv(key, 7, v % 2 == 1)], "drop": []}[how]
+    al = 32
+    if rnd.random() < 0.1:                    # general.alignment: a valid power of two (the data starts on it), or a bad one the reader refuses
+        al = rnd.choice([1, 8, 64, 256, 0, 48])
+        kvs.append(kv_u32("general.alignment", al))
+        if al & (al - 1) or al == 0:
+            al = 32
     shexp = rnd.random() < 0.3
     tens = [("token_embd.weight", [emb, vocab], rnd.choice([1, 12, 14]))]
     if rnd.random() < 0.7:
@@ -454,9 +471,9 @@ def fuzz_model(rnd, d, i):
         off, table = 0, b""
         for name, dims, t in part:
             table += tensor(name, dims, t, off)
-            off += -(-_nbytes(dims, t) // 32) * 32
+            off += -(-_nbytes(dims, t) // al) * al
         head = gguf((kvs if k == 0 else kvs[:1]) + extra, len(part), table)
-        head += b"\0" * ((-len(head)) % 32)
+        head += b"\0" * ((-len(head)) % al)
         name = f"fuzz{i:03d}.gguf" if n_files == 1 else f"fuzz{i:03d}-{k + 1:05d}-of-{n_files:05d}.gguf"
         write(d, name, head, sparse_to=len(head) + off)
         names.append(name)

@@ -56,7 +56,7 @@ fn oracle_dir(var: &str, sub: Option<&str>) -> String {
 }
 
 fn mini_diffs(dir: &str, bad: &mut Vec<String>) -> usize {
-    let mask = |t: &str| t.replace(dir, "<DIR>");
+    let mask = |t: &str| mask_dir(t, dir);
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}/oracle.json")).expect("no oracle.json")).expect("not JSON");
     let mut n = 0;
     for fx in o["fixtures"].as_array().expect("no fixtures") {
@@ -97,14 +97,16 @@ fn mini_reader_fixtures_match_python() {
 
 #[test]
 fn mini_reader_fuzz_headers_match_python() {
-    mini_check(&oracle_dir("MC_FUZZ", Some("fuzz")), 1);
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let models = fuzz_full(&dir)["models"].as_u64().expect("no model count") as usize;
+    mini_check(&dir, models); // every random header, each split part its own file
 }
 
 #[test]
 fn plan_info_matches_python() {
     let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
-    let mask = |t: &str| t.replace(&dir, "<DIR>");
-    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}/cases.json")).expect("no cases.json")).expect("not JSON");
+    let mask = |t: &str| mask_dir(t, &dir);
+    let o = fuzz_full(&dir);
     let home = format!("{dir}{SEP}home");
     let mach = Machine {
         smi_free: &|| panic!("the fuzz always gives vram_gib: nvidia-smi is never read"),
@@ -123,7 +125,7 @@ fn plan_info_matches_python() {
             mtp: p["mtp"].as_bool().expect("mtp"),
             vram_gib: (!p["vram_gib"].is_null()).then(|| dec_float(&p["vram_gib"])),
             ram_gib: (!p["ram_gib"].is_null()).then(|| dec_float(&p["ram_gib"])),
-            profile: None,
+            profile: p["profile"].as_str().map(String::from),
         };
         let got = match mc_plan::plan_info(&a, &mach) {
             Ok(r) => json!({"ok": {
@@ -143,9 +145,24 @@ fn plan_info_matches_python() {
     for l in &bad {
         eprintln!("  DIFF {l}");
     }
-    assert!(cases.len() >= 100, "only {} fuzz cases", cases.len());
+    assert_eq!(cases.len() as u64, o["n"].as_u64().expect("no case count"), "cases.json holds fewer cases than it says");
     assert!(bad.is_empty(), "{} of {} plan_info cases differ from Python", bad.len(), cases.len());
     eprintln!("plan_info: {} fuzz cases equal to Python", cases.len());
+}
+
+/// The fuzz's cases.json, refused unless it is the full CI size (10000 cases on 100 headers or more; a smaller emit is no check).
+fn fuzz_full(dir: &str) -> Value {
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}{SEP}cases.json")).expect("no cases.json")).expect("not JSON");
+    let n = o["n"].as_u64().expect("no case count");
+    assert!(n >= 10000, "only {n} fuzz cases: the check needs the CI size, 10000");
+    assert!(o["models"].as_u64().expect("no model count") >= n / 100, "fewer random headers than one per 100 cases");
+    o
+}
+
+/// The oracle's mask: the JSON-escaped folder first (Windows backslashes doubled, as a repr() of the path shows them), then the plain one.
+fn mask_dir(t: &str, dir: &str) -> String {
+    let esc = serde_json::to_string(dir).expect("a folder name");
+    t.replace(&esc[1..esc.len() - 1], "<DIR>").replace(dir, "<DIR>")
 }
 
 fn kv_one(v: &Value) -> KvOne {
@@ -168,8 +185,8 @@ fn num_or_none(r: mc_plan::Result<Option<Num>>, mask: &dyn Fn(&str) -> String) -
 #[test]
 fn kv_matches_python() {
     let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
-    let mask = |t: &str| t.replace(&dir, "<DIR>");
-    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}{SEP}cases.json")).expect("no cases.json")).expect("not JSON");
+    let mask = |t: &str| mask_dir(t, &dir);
+    let o = fuzz_full(&dir);
     let cases = o["cases"].as_array().expect("no cases");
     let mut bad = Vec::new();
     let mut n = 0;
@@ -194,7 +211,7 @@ fn kv_matches_python() {
     for l in &bad {
         eprintln!("  DIFF {l}");
     }
-    assert!(n >= 100, "only {n} kv cases");
+    assert_eq!(n, cases.len(), "a fuzz case without its kv outputs");
     assert!(bad.is_empty(), "{} of {n} kv cases differ from Python", bad.len());
     eprintln!("kv: {n} fuzz cases equal to Python");
 }

@@ -28,8 +28,8 @@
 //! Also not ported yet: win_gpu_stats (its 30 s adapter cache, utilisation only after a first good collect, the card count of non-software adapters),
 //! gpu_stats, amd_sysfs, win_memory_status / parse_memory_status. Not compared yet: the PDH values and statuses (only the instance names), values past
 //! u64 (compared as floats), registry binary values over 16 bytes (saturate here; Python's int grows), lone UTF-16 surrogates (Python keeps them, Rust
-//! replaces them). The Windows calls are declared here (extern "system") instead of with the windows-sys crate: a new crate's lock entries need a
-//! local cargo, which this port does not use; every declaration names its DLL.
+//! replaces them). The Windows calls are declared here (extern "system") instead of with the windows-sys crate: the lock file is written by hand;
+//! every declaration names its DLL.
 //! Windows GPU: the DXGI adapters, the registry's adapter memory and driver versions and the PDH adapter counters are compared on a Windows runner
 //! against Python's (budget and usage only present or not: they move, and usage is per process); the per-process PDH counters list other processes
 //! there, so only their reading is run. Owed: Python's \d (eng_<digits>) takes other scripts' digits, LUID parts past 128 bits saturate, a registry
@@ -1080,34 +1080,7 @@ pub fn py_bytes_repr(b: &[u8]) -> String {
 /// An adapter LUID as (high, low), as Python's luid_key gives it (u128 here: Python's ints have no limit; a LUID is two 32-bit parts).
 pub type Luid = (u128, u128);
 
-/// Python's repr() of a float: the shortest digits that read back to the same number, in fixed notation from 1e-4 up to below 1e16, else as d.ddde+XX.
-pub fn py_float_repr(x: f64) -> String {
-    if x.is_nan() {
-        return "nan".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf".into() } else { "-inf".into() };
-    }
-    let e = format!("{:e}", x.abs());                         // Rust's shortest round-trip digits, as "d.ddde<exp>"
-    let (mant, exp) = e.split_once('e').unwrap();
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let exp: i32 = exp.parse().unwrap();
-    let decpt = exp + 1;                                     // the value is 0.<digits> times 10^decpt
-    let n = digits.len() as i32;
-    let sign = if x.is_sign_negative() { "-" } else { "" };
-    if decpt <= -4 || decpt > 16 {
-        let tail = if n > 1 { format!(".{}", &digits[1..]) } else { String::new() };
-        let es = if exp < 0 { '-' } else { '+' };
-        return format!("{sign}{}{tail}e{es}{:02}", &digits[..1], exp.abs());
-    }
-    if decpt <= 0 {
-        format!("{sign}0.{}{digits}", "0".repeat((-decpt) as usize))
-    } else if decpt >= n {
-        format!("{sign}{digits}{}.0", "0".repeat((decpt - n) as usize))
-    } else {
-        format!("{sign}{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
-    }
-}
+pub use mc_gguf::py_float_repr;
 
 fn hex_run(s: &[u8], i: usize) -> usize {
     s[i..].iter().take_while(|b| b.is_ascii_hexdigit()).count()

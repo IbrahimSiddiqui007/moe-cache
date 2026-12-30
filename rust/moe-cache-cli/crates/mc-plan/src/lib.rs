@@ -8,8 +8,11 @@
 //! Owed (not ported, or not the same yet):
 //! - plan.py's optional `gguf` package reader: never used here (the Python oracle runs with MOE_PLAN_MINI=1, the built-in reader).
 //! - `\d` in the split-name pattern matches ASCII digits only (Python's matches every Unicode decimal digit).
-//! - ZeroDivisionError texts are Python 3.12's ("float division by zero", "float floor division by zero", "integer division or modulo by zero"): the CI
-//!   oracle's interpreter; Python 3.14 says "division by zero".
+//! - The oracle is Python 3.15.3, the interpreter the Windows kit ships: its texts are the ones kept (every ZeroDivisionError says "division by zero";
+//!   Python 3.12 and older word some forms otherwise).
+//! - Non-ASCII characters in a layer tensor name, and int() of a string past i128 or with non-ASCII characters, give `Unsupported` (Python takes every
+//!   Unicode digit, and integers of any size).
+//! - Windows paths: the OS lowercase map of glob's normcase (Rust's to_lowercase differs on a few letters).
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
 //! - kv: a str, list or None header value in the KV arithmetic raises TypeError as Python does, with another text.
 
@@ -82,6 +85,9 @@ pub fn int_truediv(a: i128, b: i128) -> Result<f64> {
     }
     let neg = (a < 0) != (b < 0);
     let (x, y) = (a.unsigned_abs(), b.unsigned_abs());
+    if x == 0 {
+        return Ok(if neg { -0.0 } else { 0.0 }); // Python: 0 / -5 is -0.0
+    }
     let q = if x < (1 << 53) && y < (1 << 53) {
         x as f64 / y as f64
     } else {
@@ -112,7 +118,7 @@ pub fn int_truediv(a: i128, b: i128) -> Result<f64> {
 /// Python's float // float (CPython's float_floor_div).
 pub fn py_floordiv(vx: f64, wx: f64) -> Result<f64> {
     if wx == 0.0 {
-        return raise("ZeroDivisionError", "float floor division by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let mut m = vx % wx;
     let mut div = (vx - m) / wx;
@@ -135,7 +141,7 @@ pub fn py_floordiv(vx: f64, wx: f64) -> Result<f64> {
 /// Python's int // int.
 fn int_floordiv(a: i128, b: i128) -> Result<i128> {
     if b == 0 {
-        return raise("ZeroDivisionError", "integer division or modulo by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let q = a.checked_div(b).map_or_else(|| unsupported("an integer past i128"), Ok)?;
     Ok(if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q })
@@ -172,8 +178,11 @@ pub fn py_int(v: Option<&Meta>) -> Result<i128> {
         Some(Meta::Int(i)) => Ok(*i),
         Some(Meta::Bool(b)) => Ok(*b as i128),
         Some(Meta::Float(x)) => float_int(*x),
+        // mc-gguf's parse saturates past i128 and takes ASCII digits only: both cases are not answered here (Python reads any size and every Unicode digit)
         Some(Meta::Str(s)) => match mc_gguf::py_int_value(s) {
+            Some(i) if i == i128::MAX || i == -i128::MAX => unsupported("int() of a string past i128"),
             Some(i) => Ok(i),
+            None if !s.is_ascii() => unsupported("int() of a string with non-ASCII characters (Python takes every Unicode digit)"),
             None => raise("ValueError", format!("invalid literal for int() with base 10: {}", mc_gguf::py_repr(s))),
         },
         _ => raise("TypeError", format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(v))),
@@ -208,7 +217,7 @@ pub fn py_str(v: Option<&Meta>) -> String {
         Some(Meta::Str(s)) => s.clone(),
         Some(Meta::Int(i)) => i.to_string(),
         Some(Meta::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
-        Some(Meta::Float(x)) => mc_probe::py_float_repr(*x),
+        Some(Meta::Float(x)) => mc_gguf::py_float_repr(*x),
         Some(Meta::List(_)) => py_repr_meta(v.unwrap()),
     }
 }
@@ -342,7 +351,7 @@ fn val_err(m: String) -> RdErr {
 
 fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
     let file = File::open(path).map_err(|e| RdErr::Py(mc_gguf::os_err(e, path).into()))?;
-    let fsize = file.metadata().map(|m| m.len()).unwrap_or(0) as u128;
+    let fsize = file.metadata().map_err(|e| RdErr::Py(mc_gguf::os_err(e, path).into()))?.len() as u128; // Python's fstat raises OSError
     let mut f = Rd { f: BufReader::new(file), pos: 0, fsize };
     let magic = f.bytes(4);
     if !matches!(&magic, Ok(m) if m == b"GGUF") {
@@ -556,9 +565,11 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
     };
     let indexer = mc_gguf::mtp_has_indexer(path);
     let comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub as f64;
-    let over = ctx - MTP_DRAFT_FIT_CTX;
-    let score = if ctx > MTP_DRAFT_FIT_CTX && indexer { int_truediv(draft_ub * over * 4, 1048576)? } else { 0.0 };
-    let mask = if ctx > MTP_DRAFT_FIT_CTX && score == 0.0 { int_truediv(draft_ub * over * 2, 1048576)? } else { 0.0 };
+    let big = || unsupported("an integer past i128");
+    let over = ctx.checked_sub(MTP_DRAFT_FIT_CTX).map_or_else(big, Ok)?;
+    let times = |k: i128| draft_ub.checked_mul(over).and_then(|v| v.checked_mul(k)).map_or_else(big, Ok);
+    let score = if ctx > MTP_DRAFT_FIT_CTX && indexer { int_truediv(times(4)?, 1048576)? } else { 0.0 };
+    let mask = if ctx > MTP_DRAFT_FIT_CTX && score == 0.0 { int_truediv(times(2)?, 1048576)? } else { 0.0 };
     let hn = MTP_DRAFT_HNEXTN_MIB * if indexer {
         let r = int_truediv(ctx, MTP_DRAFT_FIT_CTX)?;
         if r > 1.0 { r } else { 1.0 }
@@ -580,7 +591,8 @@ pub struct Machine<'a> {
     pub amd_free: &'a dyn Fn() -> Option<i128>,
     /// free RAM in bytes (an int: MemAvailable x 1024; 8 GiB when the Windows query fails), None when /proc/meminfo has no MemAvailable line
     pub mem_avail: &'a dyn Fn() -> Option<i128>,
-    /// the home folder Python's os.path.expanduser uses: $HOME (POSIX) or %USERPROFILE% (Windows); None: no such variable
+    /// the home folder Python's os.path.expanduser uses: $HOME (POSIX), or on Windows %USERPROFILE%, else %HOMEDRIVE% + %HOMEPATH% (the caller
+    /// joins them); None: no such variable
     pub home: Option<&'a str>,
 }
 
@@ -619,7 +631,7 @@ pub struct PlanInfo {
 
 /// os.path.basename
 fn basename(p: &str) -> &str {
-    let p = if cfg!(windows) && p.len() >= 2 && p.as_bytes()[1] == b':' { &p[2..] } else { p };
+    let p = if cfg!(windows) { &p[mc_gguf::win_drive_len(p)..] } else { p };
     match p.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')) {
         Some(i) => &p[i + 1..],
         None => p,
@@ -646,7 +658,7 @@ fn split_name(p: &str) -> Option<(usize, &str, &str)> {
         }
         let r2 = &r[d1 + 4..];
         let d2 = r2.len() - r2.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        if d2 > 0 && &r2[d2..] == ".gguf" {
+        if d2 > 0 && (&r2[d2..] == ".gguf" || &r2[d2..] == ".gguf\n") { // Python's `$` also matches before a final newline
             return Some((i, &r[..d1], &r2[..d2]));
         }
     }
@@ -735,6 +747,9 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let (mut core, mut mtp_core, mut _table) = (0i128, 0i128, 0i128);
     let ck = |x: i128, y: i128| x.checked_add(y).map_or_else(|| unsupported("an integer past i128"), Ok);
     for (name, nb) in &tensors {
+        if name.starts_with("blk.") && !name.is_ascii() {
+            return unsupported("a layer tensor name with non-ASCII characters (Python's \\d takes every Unicode digit)");
+        }
         let layer = name.strip_prefix("blk.").and_then(|r| {
             let d = r.len() - r.trim_start_matches(|c: char| c.is_ascii_digit()).len();
             (d > 0 && r[d..].starts_with('.')).then(|| r[..d].parse::<i128>().unwrap_or(i128::MAX)) // past i128: only ever compared with n_main, as a huge number
@@ -832,10 +847,10 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let mut env = vec![("MOE_CACHE_SIZE_GIB".to_string(), "auto".to_string()), ("MOE_CACHE_GGUF".to_string(), a.model.clone()),
                        ("MOE_CACHE_PROFILE".to_string(), usage), ("MOE_CACHE_STATS".to_string(), "1".to_string())];
     if let Some(g) = a.ram_gib {
-        env.push(("MOE_CACHE_RAM_GIB".to_string(), mc_probe::py_float_repr(g)));
+        env.push(("MOE_CACHE_RAM_GIB".to_string(), mc_gguf::py_float_repr(g)));
     }
     if n_exp == 0 {
-        return raise("ZeroDivisionError", "float division by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let free_gib = match free_vram {
         Some(Num::Float(x)) if x != 0.0 => x / GIB,
@@ -893,11 +908,25 @@ mod tests {
     }
 
     #[test]
+    fn basenames_as_python() {
+        // os.path.basename from Python's posixpath and ntpath
+        #[cfg(not(windows))]
+        let cases = [("a/b.gguf", "b.gguf"), ("/x/", ""), ("x", "x"), ("a\\b", "a\\b")];
+        #[cfg(windows)]
+        let cases = [("\\\\host\\share", ""), ("\\\\host\\share\\m.gguf", "m.gguf"), ("C:m.gguf", "m.gguf"), ("\\:a", ":a"), ("\\\\?\\UNC\\h\\s\\x", "x"), ("a/b\\c", "c"), ("\\\\\\x", "")];
+        for (p, b) in cases {
+            assert_eq!(basename(p), b, "{p}");
+        }
+    }
+
+    #[test]
     fn split_names_as_the_regex() {
         assert_eq!(split_name("/m/a-00001-of-00003.gguf"), Some((4, "00001", "00003")));
         assert_eq!(split_name("/m/a-1-2-of-3.gguf"), Some((6, "2", "3")));
         assert_eq!(split_name("/m/a-1-of-3.gguf.part"), None);
         assert_eq!(split_name("/m/a.gguf"), None);
+        assert_eq!(split_name("/m/a-1-of-2.gguf\n"), Some((4, "1", "2"))); // Python's `$` also matches before a final newline
+        assert_eq!(split_name("/m/a-1-of-2.gguf\n\n"), None);
     }
 
     #[test]

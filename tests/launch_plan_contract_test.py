@@ -12,7 +12,7 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
                                                               and DIR/_manifest.json with the run counts
    python3 tests/launch_plan_contract_test.py --emit-gguf DIR also write the GGUF reader fixtures and DIR/oracle.json (what planner/gguf_plan.py's reader gives
                                                               on each) for the Rust reader's parity test; the fixtures are checked on every run either way"""
-import io, json, os, sys, tempfile
+import io, json, os, struct, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
@@ -1032,7 +1032,8 @@ def _fuzz_inputs(rnd, n_main):
         if rnd.random() < 0.5:
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
     # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: the fuzz always gives both, so the answers are the planner's alone
-    p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "q8_0"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]), "ram_gib": rnd.uniform(4, 128)}
+    p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "f16", "q8_0", "q8_0", "q4_0", "bf16"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]),
+         "ram_gib": rnd.uniform(4, 128), "profile": rnd.choice([None, None, None, "", "p.usage"])}   # bf16: plan.py refuses it (PlanError)
     # gguf_plan.kv_bytes: every KV type form the planner holds (False / True / a name / a (K, V) pair; an unknown name sizes as f16)
     k = {"ctx": t["ctx"], "kv_q8": rnd.choice([False, True, "q4_0", "bf16", "f32", "q5_1", "q4_1", "iq4_nl", "zz9", ("q8_0", "q4_0"), ("f16", "q5_0")]),
          "n_seq": rnd.randint(1, 8), "ub": rnd.choice([None, 128, 512, 2048]), "swa_full": rnd.random() < 0.1}
@@ -1040,7 +1041,7 @@ def _fuzz_inputs(rnd, n_main):
 
 
 def fuzz_check(out_dir, seed, n):
-    """A.2d0 (track plan F7 / 6.1): n random planner cases on random MoE headers (gguf_build.fuzz_model), the oracle for the Rust planner port. Written to
+    """n random planner cases on random MoE headers (gguf_build.fuzz_model), the oracle for the Rust planner port. Written to
     out_dir/fuzz: the headers (sparse), oracle.json (each header through the reader, as --emit-gguf's fixtures) and cases.json (tune() and plan_info() answers,
     floats as IEEE bits). Same seed, same files and answers. -> number of problems with the run itself (a crash of the harness, not a planner error)."""
     import importlib.util, random, time
@@ -1071,7 +1072,10 @@ def fuzz_check(out_dir, seed, n):
         for k in range(n):
             name = rnd.choice(models)
             p = os.path.join(d, name)
-            n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
+            try:                              # only the range of floor_ncmoe: a header the reader refuses (an odd one) still makes cases
+                n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
+            except (ValueError, OSError, struct.error):
+                n_main = 1
             ti, pi, ki = _fuzz_inputs(rnd, n_main)
             def run(fn):
                 try:
@@ -1094,7 +1098,29 @@ def fuzz_check(out_dir, seed, n):
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
     print(f"  fuzz: seed {seed}, {n} cases on {len(models)} random headers ({len(fixtures)} files) in {secs:.1f} s; tune answered {ok}, errors seen {errs}; written to {d}")
+    sha, want = fuzz_sha(d), FUZZ_SHA.get((seed, n))
+    print(f"  fuzz: oracle sha256 {sha} (both files, the Python version left out, path separators as /); recorded {want or 'none for this seed and size'}")
+    if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
+        print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
+        return 1
     return 0 if len(cases) == n and ok > n // 2 else 1
+
+
+# The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, the same on Linux and Windows: a planner answer that differs on Windows fails the emit there (a
+# generator or planner change records the new value, printed by the emit; Python 3.14 gave the same hash).
+FUZZ_SHA = {(20261230, 10000): "9fef4a730aa01be9679e32d3688953a8e5a68c2a1fd2e549a19e8bd44d47885c"}
+
+
+def fuzz_sha(d):
+    """sha256 of the fuzz's oracle.json and cases.json with the interpreter version dropped and every path separator written as /."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in ("oracle.json", "cases.json"):
+        with open(os.path.join(d, f), encoding="utf-8") as fh:
+            o = json.load(fh)
+        o.pop("python", None)
+        h.update(json.dumps(o, sort_keys=True).replace("\\\\", "/").encode())
+    return h.hexdigest()
 
 
 def compare_fuzz(a, b):
