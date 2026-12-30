@@ -72,7 +72,8 @@ fn value<T>(m: String) -> Result<T> {
     Err(Error::Value(m))
 }
 
-fn os_err(e: std::io::Error, path: &str) -> Error {
+/// The Python OSError for a failed open of `path` (FileNotFoundError with its errno text; other errors as OSError).
+pub fn os_err(e: std::io::Error, path: &str) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         Error::NotFound(format!("[Errno 2] No such file or directory: {}", py_repr(path)))
     } else {

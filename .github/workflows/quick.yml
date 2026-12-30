@@ -201,9 +201,11 @@ jobs:
 
       - name: The planner fuzz (tests/launch_plan_contract_test.py --emit-fuzz; 10000 cases on 100 random MoE headers, fixed seed, sparse files)
         run: |
-          time python3 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz" 20261230 10000
+          # the oracle's interpreter is named (the runner's own Python 3.12; its float sum() and error texts are what the Rust planner copies)
+          /usr/bin/python3.12 --version
+          time /usr/bin/python3.12 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz" 20261230 10000
           # the oracle must not depend on the run: a second emit into another folder gives the same bytes (paths are masked)
-          python3 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz_again" 20261230 10000 > /dev/null
+          /usr/bin/python3.12 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz_again" 20261230 10000 > /dev/null
           for f in cases.json oracle.json; do cmp "$RUNNER_TEMP/mc_fuzz/fuzz/$f" "$RUNNER_TEMP/mc_fuzz_again/fuzz/$f"; sha256sum "$RUNNER_TEMP/mc_fuzz/fuzz/$f"; done
 
       - name: cargo test, every crate of rust/moe-cache-cli, on the emitted bundles

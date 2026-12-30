@@ -27,6 +27,7 @@ sys.argv = _argv
 mc = lp.mc
 sys.path.insert(0, os.path.join(HERE, "planner"))
 import gguf_plan                                  # noqa: E402
+import plan as plan_py                            # noqa: E402  (planner/plan.py: its built-in reader is in the reader oracle)
 
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
@@ -731,7 +732,7 @@ def oracle_loop(entries, d, models, oracle):
     """reader_check's pass over the fixtures: appends each fixture's oracle record, -> number of failures."""
     bad = 0
     for name, exists in entries:
-        res = gguf_build.oracle(gguf_plan, d, name)
+        res = gguf_build.oracle(gguf_plan, d, name, plan_py)
         for fn, r in res.items():
             if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
                 bad += 1
@@ -1061,7 +1062,7 @@ def fuzz_check(out_dir, seed, n):
             names = gguf_build.fuzz_model(rnd, d, i)
             models.append(names[0])
             for name in names:
-                fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name)})
+                fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name, pl)})
         mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
         cases = []
         for k in range(n):

@@ -289,7 +289,7 @@ def _result(fn, mask):
     return {"ok": v}
 
 
-def oracle(gp, d, name):
+def oracle(gp, d, name, pl=None):
     """What planner/gguf_plan.py's reader gives for fixture d/name: {function: {"ok": value} or {"err": class, "msg": text}}, paths masked as <DIR>.
     read_tensors is compared uncached (_read_tensors); the readers built on the cached one run with the memo cleared and the disk cache off (reader_check),
     and the disk cache has its own cases (cache_path_cases, disk_cache_case)."""
@@ -313,7 +313,14 @@ def oracle(gp, d, name):
             "mtp_layers": _result(lambda: list(gp.mtp_layers(p)), mask),
             "model_layout": _result(lambda: enc(gp.model_layout(p)), mask),
             "nextn_bytes": _result(lambda: gp.nextn_bytes(p), mask),
-            "draft_gguf_is_mtp": _result(lambda: gp.draft_gguf_is_mtp(p), mask)}
+            "draft_gguf_is_mtp": _result(lambda: gp.draft_gguf_is_mtp(p), mask),
+            **({"mini": _result(lambda: mini(pl, p), mask)} if pl else {})}
+
+
+def mini(pl, p):
+    """planner/plan.py's built-in reader (MiniGGUF, the one plan_info uses with MOE_PLAN_MINI=1) on p: its fields in order and its tensor sizes."""
+    r = pl.MiniGGUF(p)
+    return {"fields": [[k, enc(f.v)] for k, f in r.fields.items()], "tensors": [[x.name, x.n_bytes] for x in r.tensors]}
 
 
 def enc(v):
@@ -335,7 +342,8 @@ ALLOWED = {"kv_index": {"ValueError", "FileNotFoundError"}, "model_key": {"Value
            "read_meta": {"ValueError", "error", "FileNotFoundError"}, "sampling_meta": {"ValueError", "error", "FileNotFoundError", "IndexError"},
            "head_shape": {"ValueError", "error", "FileNotFoundError", "IndexError"}, "ngram_header_facts": set(), "mtp_has_indexer": set(),
            "model_shape": set(), "kv_is_mla": set(), "mtp_layers": {"ValueError", "error", "FileNotFoundError", "IndexError"},
-           "model_layout": {"ValueError", "FileNotFoundError"}, "nextn_bytes": set(), "draft_gguf_is_mtp": set()}
+           "model_layout": {"ValueError", "FileNotFoundError"}, "nextn_bytes": set(), "draft_gguf_is_mtp": set(),
+           "mini": {"ValueError", "FileNotFoundError", "TypeError", "OverflowError"}}
 # and named fixtures whose read_tensors outcome is fixed: "ok", or the error class
 EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "ValueError", "absent.gguf": "FileNotFoundError", "v1.gguf": "ok",
           "align_u32_64.gguf": "ok", "align_u32_65536.gguf": "ok", "align_u32_65537.gguf": "ValueError", "align_u32_0.gguf": "ValueError",

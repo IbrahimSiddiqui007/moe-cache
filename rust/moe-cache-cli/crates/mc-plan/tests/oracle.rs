@@ -1,0 +1,134 @@
+//! The planner against the Python planner. With MC_GGUF=DIR (tests/launch_plan_contract_test.py --emit-gguf DIR) the built-in reader is compared on
+//! every reader fixture; with MC_FUZZ=DIR (--emit-fuzz DIR SEED N) the reader on every fuzz header and plan_info on every fuzz case, field by field,
+//! floats by their bits. A missing variable fails the test: it never skips.
+
+use mc_gguf::Meta;
+use mc_plan::{Machine, PlanArgs, PyErr};
+use serde_json::{Value, json};
+use std::fs;
+
+fn float(x: f64) -> Value {
+    if x.is_nan() { json!({"f": "nan"}) } else { json!({"f": format!("{:016x}", x.to_bits())}) }
+}
+
+fn int(i: i128) -> Value {
+    if let Ok(v) = i64::try_from(i) {
+        json!(v)
+    } else if let Ok(v) = u64::try_from(i) {
+        json!(v)
+    } else {
+        json!(format!("int past u64: {i}"))
+    }
+}
+
+fn meta(v: &Meta) -> Value {
+    match v {
+        Meta::Int(i) => int(*i),
+        Meta::Float(x) => float(*x),
+        Meta::Bool(b) => json!(b),
+        Meta::Str(s) => json!(s),
+        Meta::List(l) => Value::Array(l.iter().map(meta).collect()),
+    }
+}
+
+fn err(e: &PyErr, mask: &dyn Fn(&str) -> String) -> Value {
+    json!({"err": e.class, "msg": mask(&e.msg)})
+}
+
+fn dec_float(v: &Value) -> f64 {
+    match v["f"].as_str().expect("a float as {\"f\": hex}") {
+        "nan" => f64::NAN,
+        h => f64::from_bits(u64::from_str_radix(h, 16).expect("hex bits")),
+    }
+}
+
+fn oracle_dir(var: &str, sub: &str) -> String {
+    let d = std::env::var(var).unwrap_or_else(|_| panic!("{var} is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)"));
+    format!("{}{sub}", d.trim_end_matches('/'))
+}
+
+fn mini_diffs(dir: &str, bad: &mut Vec<String>) -> usize {
+    let mask = |t: &str| t.replace(dir, "<DIR>");
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}/oracle.json")).expect("no oracle.json")).expect("not JSON");
+    let mut n = 0;
+    for fx in o["fixtures"].as_array().expect("no fixtures") {
+        let Some(want) = fx.get("mini") else { continue };
+        let name = fx["file"].as_str().expect("fixture without a file name");
+        let got = match mc_plan::mini_gguf(&format!("{dir}/{name}")) {
+            Ok(r) => json!({"ok": {
+                "fields": r.fields.iter().map(|(k, v)| json!([k, meta(v)])).collect::<Vec<_>>(),
+                "tensors": r.tensors.iter().map(|(k, s)| json!([k, int(*s)])).collect::<Vec<_>>(),
+            }}),
+            Err(e) => err(&e, &mask),
+        };
+        n += 1;
+        if &got != want {
+            let s = |v: &Value| v.to_string().chars().take(300).collect::<String>();
+            bad.push(format!("mini {name}: rust {} python {}", s(&got), s(want)));
+        }
+    }
+    n
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (sparse headers): run by the Linux CI job")]
+fn mini_reader_matches_python() {
+    let mut bad = Vec::new();
+    let a = mini_diffs(&oracle_dir("MC_GGUF", ""), &mut bad);
+    let b = mini_diffs(&oracle_dir("MC_FUZZ", "/fuzz"), &mut bad);
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(a > 100 && b > 0, "too few reader cases: {a} fixtures, {b} fuzz headers");
+    assert!(bad.is_empty(), "{} of {} reader cases differ from Python", bad.len(), a + b);
+    eprintln!("mini reader: {a} fixtures and {b} fuzz headers equal to Python");
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (sparse headers): run by the Linux CI job")]
+fn plan_info_matches_python() {
+    let dir = oracle_dir("MC_FUZZ", "/fuzz");
+    let mask = |t: &str| t.replace(&dir, "<DIR>");
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}/cases.json")).expect("no cases.json")).expect("not JSON");
+    let home = format!("{dir}/home");
+    let mach = Machine {
+        smi_free: &|| panic!("the fuzz always gives vram_gib: nvidia-smi is never read"),
+        amd_free: &|| panic!("the fuzz always gives vram_gib: the AMD files are never read"),
+        mem_avail: &|| panic!("the fuzz always gives ram_gib: free RAM is never read"),
+        home: Some(&home),
+    };
+    let cases = o["cases"].as_array().expect("no cases");
+    let mut bad = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        let p = &c["plan_info"];
+        let a = PlanArgs {
+            model: format!("{dir}/{}", c["model"].as_str().expect("no model")),
+            ctx: p["ctx"].as_i64().expect("ctx") as i128,
+            kv: p["kv"].as_str().expect("kv").to_string(),
+            mtp: p["mtp"].as_bool().expect("mtp"),
+            vram_gib: (!p["vram_gib"].is_null()).then(|| dec_float(&p["vram_gib"])),
+            ram_gib: (!p["ram_gib"].is_null()).then(|| dec_float(&p["ram_gib"])),
+            profile: None,
+        };
+        let got = match mc_plan::plan_info(&a, &mach) {
+            Ok(r) => json!({"ok": {
+                "arch": mask(&r.arch), "layers": int(r.layers), "experts": int(r.experts), "used": int(r.used), "expert_MB": float(r.expert_mb),
+                "gpu_expert_layers": int(r.gpu_expert_layers), "n_cpu_moe": int(r.n_cpu_moe), "predicted_vram_GiB": float(r.predicted_vram_gib),
+                "free_vram_GiB": float(r.free_vram_gib), "cpu_experts_GiB": float(r.cpu_experts_gib), "ram_available_GiB": float(r.ram_available_gib),
+                "cache_GiB": float(r.cache_gib), "cache_holds_all_cpu_experts": r.cache_holds_all_cpu_experts, "note": r.note,
+                "env": r.env.iter().map(|(k, v)| (k.clone(), json!(mask(v)))).collect::<serde_json::Map<_, _>>(),
+                "command": r.command.iter().map(|s| json!(mask(s))).collect::<Vec<_>>(),
+            }}),
+            Err(e) => err(&e, &mask),
+        };
+        if got != c["plan_info_out"] {
+            bad.push(format!("case {i} ({}): rust {got} python {}", c["model"], c["plan_info_out"]));
+        }
+    }
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(cases.len() >= 100, "only {} fuzz cases", cases.len());
+    assert!(bad.is_empty(), "{} of {} plan_info cases differ from Python", bad.len(), cases.len());
+    eprintln!("plan_info: {} fuzz cases equal to Python", cases.len());
+}
