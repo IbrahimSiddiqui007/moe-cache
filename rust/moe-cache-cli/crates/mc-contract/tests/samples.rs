@@ -54,9 +54,15 @@ fn emitted_bundles() {
         eprintln!("emitted_bundles: skipped (no MC_BUNDLES)");
         return;
     };
-    let mut n = 0;
-    for e in fs::read_dir(dir).unwrap() {
+    // the run counts come from _manifest.json, written by the same --emit run, so a re-frozen contract needs no edit here
+    let manifest = json(&PathBuf::from(&dir).join("_manifest.json"));
+    let want = manifest["runs"].as_u64().expect("_manifest.json has no run count (re-run tests/launch_plan_contract_test.py --emit DIR)");
+    let mut n: u64 = 0;
+    for e in fs::read_dir(&dir).unwrap() {
         let p = e.unwrap().path();
+        if p.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.starts_with('_')) {
+            continue;
+        }
         let b: mc_contract::Bundle = serde_json::from_value(json(&p)).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         if let Some(plan) = &b.expected.plan {
             mc_contract::check_plan(plan).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
@@ -68,5 +74,6 @@ fn emitted_bundles() {
         assert_eq!(joined(&b.expected.stream, "out"), b.expected.stdout, "{}: plan-json stream vs stdout", p.display());
         n += 1;
     }
-    assert_eq!(n, 268, "expected 268 bundles");          // DEFAULTS-1761: + ngram_user (2 models x 2 machines)
+    assert!(n > 0, "no bundles in MC_BUNDLES");
+    assert_eq!(n, want, "{n} bundles, but _manifest.json says {want} runs");
 }

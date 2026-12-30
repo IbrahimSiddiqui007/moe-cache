@@ -77,4 +77,26 @@ you open the issue, a check comments within a minute: "Record check: valid" with
 text and runs nothing). The maintainer adds a valid record with `python bin/moe_cache.py bench-record ingest-issue NUMBER` (it lands in `benchmarks/runs/` as `DATE_community-NUMBER_ID.json`;
 claims on the board stay hand-made).
 
+## bench-pack: a benchmark spec for a tester
+
+`njae bench-pack SPEC.json --model MODEL.gguf --out DIR` runs the arms of a small JSON spec on your machine and writes one zip into `DIR`: `results.json`, `report.md`, `machine.json`, `spec.json` and the log of every server start (your home folder and the user and host names of three or more characters are removed from every line; shorter names stay). It opens no port to the network (the servers listen on this computer only, and a plan or `LLAMA_ARG_HOST` that says otherwise is refused), uploads nothing (you send the zip yourself) and writes only its zip into `DIR` (the launcher it starts keeps its usual files, such as its caches and the stored key, where it always does). Names are removed as `bench-report` removes them; a user or host name shorter than three characters, and the Windows domain name, are not, so look through the zip before you send it. Drafting is off on every arm. `--check` only checks the spec and prints what would run.
+
+The spec accepts only the keys below; anything else is refused with the key's name, and there is no field for command-line flags or paths.
+
+| Key | Where | Values | Default |
+|---|---|---|---|
+| `arms` | top | 1 to 6 arms | required |
+| `name` | arm | 1 to 16 letters, digits, `-` or `_` | required, each different |
+| `engine` | arm | `default` (the launcher's own pick) or `stock` (plain llama.cpp) | `default` |
+| `exact` | arm | `true`: the launcher's `--exact --no-long-prompt` plan; the exact arms are checked for byte identity | `false` |
+| `ctx`, `ram_gb` | arm or top | context 2048 to 262144; GB the server may use, 1 to 1024 | 8192; what is free |
+| `scenario` | top | `answer` (a long prompt and a greedy answer), `agent` (3 turns), `chat` (a long conversation, 30 to 120 minutes) | `answer` |
+| `tokens`, `prompt_tokens`, `pairs`, `max_turns`, `label`, `schema` | top | answer length 16 to 512; prompt 256 to 32768; pairs 1 to 3; chat turns 0 to 200 (0 = fill the context); a label of 1 to 40 letters, digits, space, `.`, `-`, `_`; `1` | 128; 2000; 1; 0; none; 1 |
+
+```json
+{"label": "my box", "arms": [{"name": "A"}, {"name": "B", "engine": "stock"}, {"name": "X", "exact": true}], "pairs": 1}
+```
+
+The arms run mirrored (A B X X B A), so every arm runs twice per pair. Two runs of one arm more than 5 % apart in decode or prompt speed make that arm **VOID** in the report. The file cache is not flushed (the report says WARM). The numbers are your own measurement on one machine, not a published claim.
+
 Answers look wrong, loop, or the speed is far from the README? See [TROUBLESHOOTING.md](troubleshooting.md) before you open an issue.

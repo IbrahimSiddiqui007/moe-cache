@@ -1,7 +1,7 @@
 # moe-cache CLI in Rust (LAUNCHER-1747, Track A). A.1: the launch-plan contract types and a scaffold binary; the Python launcher stays the source of truth.
 [workspace]
 resolver = "3"
-members = ["crates/mc-contract", "crates/moe-cache"]
+members = ["crates/mc-contract", "crates/mc-gguf", "crates/mc-probe", "crates/moe-cache"]
 
 [workspace.package]
 edition = "2024"
@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }      # floats read exactly as Python wrote them (the default parse can miss the last bit)
 
 [profile.release]
 opt-level = 3

@@ -155,13 +155,16 @@ jobs:
       - name: "drive figures on Windows (GetDriveTypeW on the system drive, the drive-kind cache; LAUNCHER-1758)"
         shell: powershell
         run: python tests\drive_fs_win_test.py
+      - name: "njae migrate --link on Windows (a real junction: made, read through, removed; the folder stays)"
+        shell: powershell
+        run: python tests\njae_rename_test.py --win-junction
       - name: install.ps1 in PowerShell 7
         shell: pwsh
         run: pwsh -NoProfile -File tests/install_ps1_test.ps1
       - name: launch (fake machine) and the launcher's command line
         shell: bash
         run: |
-          python tests/launch_test.py
+          python tests/windows_run_test.py --case launch_test
           python bin/moe_cache.py launch --help
 
   windows:
@@ -395,7 +398,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "bench_report_test failed" }
           python tests\bench_record_test.py
           if ($LASTEXITCODE -ne 0) { throw "bench_record_test failed" }
-          python tests\bench_bugs_1642_test.py
+          python tests\bench_flow_test.py --case bench_bugs_1642_test
           if ($LASTEXITCODE -ne 0) { throw "bench_bugs_1642_test failed" }
           $k ="$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
           Remove-Item Env:MOE_CACHE_LIB -ErrorAction SilentlyContinue
@@ -410,6 +413,22 @@ jobs:
           if ($md -notmatch "Checks: tokens (IDENTICAL|SAME TEXTS[^;]*|not judged[^;]*|DIFFERENT); answers readable yes; plugin active yes") { throw "bench-report: the answers were not readable or the plugin was not active" }
           if ($md -notmatch "\*\*Backend\*\* \| \*\*CPU only\*\*") { throw "bench-report: backend line wrong for the CPU release" }
           if ($md -match [regex]::Escape($env:USERNAME) -or $md -match [regex]::Escape($env:USERPROFILE)) { throw "bench-report: user name or home folder in the report" }
+          # LAUNCHER-1941: bench-pack for real (a default arm and an exact arm, A X X A, Granite, tokens 16): the spec is checked, the zip is written with its four server logs, no user name or home folder inside.
+          # Speeds and identity are NOT asserted (a CI runner is noisy; the unit cases cover VOID and IDENTICAL).
+          $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
+          Set-Content -Path "$env:RUNNER_TEMP\pack.json" -Value '{"label": "ci", "tokens": 16, "prompt_tokens": 300, "ctx": 2048, "arms": [{"name": "A"}, {"name": "X", "exact": true}]}'
+          Push-Location $k
+          python bin\moe_cache.py bench-pack "$env:RUNNER_TEMP\pack.json" --model "$env:GITHUB_WORKSPACE\granite.gguf" --out "$env:RUNNER_TEMP\pack out" --check
+          if ($LASTEXITCODE -ne 0) { throw "bench-pack --check exit $LASTEXITCODE" }
+          python bin\moe_cache.py bench-pack "$env:RUNNER_TEMP\pack.json" --model "$env:GITHUB_WORKSPACE\granite.gguf" --out "$env:RUNNER_TEMP\pack out" 2>&1 | Tee-Object $env:RUNNER_TEMP\bench_pack.txt
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { throw "bench-pack exit $rc" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem "$env:RUNNER_TEMP\pack out\*.zip" | Select-Object -First 1).FullName)
+          if ($z.Entries.Count -ne 8) { throw "bench-pack: the zip holds $($z.Entries.Count) files, expected results, report, machine, spec and four server logs" }
+          foreach ($e in $z.Entries) { $sr = New-Object IO.StreamReader($e.Open()); $t = $sr.ReadToEnd(); $sr.Close(); if ($t -match [regex]::Escape($env:USERNAME) -or $t -match [regex]::Escape($env:USERPROFILE)) { throw "bench-pack: user name or home folder in $($e.FullName)" } }
+          $z.Dispose()
 
       - name: jinja2 for tests/chat_template_fix_test.py (pinned like quick.yml; renders the real Qwen3.8 template, AGENTS-992)
         run: python -m pip install --retries 8 --timeout 60 --quiet jinja2==3.1.6
@@ -436,40 +455,40 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "model picker test failed" }
           python tests/connect_agents_test.py
           if ($LASTEXITCODE -ne 0) { throw "connect_agents test failed" }
-          python tests/connect_check_test.py
+          python tests/windows_run_test.py --case connect_check_test
           if ($LASTEXITCODE -ne 0) { throw "connect_check test failed" }
-          python tests/models_catalogue_test.py
+          python tests/windows_run_test.py --case models_catalogue_test
           if ($LASTEXITCODE -ne 0) { throw "models_catalogue test failed" }
-          python tests/model_parts_test.py
+          python tests/desktop_test.py --case model_parts_test
           if ($LASTEXITCODE -ne 0) { throw "model_parts test failed" }
-          python tests/multigpu_test.py
+          python tests/windows_run_test.py --case multigpu_test
           if ($LASTEXITCODE -ne 0) { throw "multigpu test failed" }
-          python tests/commit_guard_test.py       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
+          python tests/planner_win_test.py --case commit_guard_test       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
           if ($LASTEXITCODE -ne 0) { throw "commit_guard test failed" }
-          python tests/hw_win_test.py             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
+          python tests/planner_win_test.py --case hw_win_test             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
           if ($LASTEXITCODE -ne 0) { throw "hw_win test failed" }
-          python tests/autotune_test.py           # LAUNCHER-994: measured auto-tune (fake timings, a fake llama-server script)
+          python tests/windows_run_test.py --case autotune_test           # LAUNCHER-994: measured auto-tune (fake timings, a fake llama-server script)
           if ($LASTEXITCODE -ne 0) { throw "autotune test failed" }
-          python tests/room_test.py               # LAUNCHER-1133: the planner plans against the GPU room the card really gives (fake counters)
+          python tests/planner_win_test.py --case room_test               # LAUNCHER-1133: the planner plans against the GPU room the card really gives (fake counters)
           if ($LASTEXITCODE -ne 0) { throw "room test failed" }
-          python tests/real_room_test.py          # LAUNCHER-1131: paging detector, learned GPU ceiling, load measurements (fake counters, recorded log lines)
+          python tests/windows_run_test.py --case real_room_test          # LAUNCHER-1131: paging detector, learned GPU ceiling, load measurements (fake counters, recorded log lines)
           if ($LASTEXITCODE -ne 0) { throw "real_room test failed" }
-          python tests/vram_watch_test.py         # LAUNCHER-1744: the GPU spill watch (fake PDH readings; the real PDH path through the empty-counter case)
+          python tests/planner_win_test.py --case vram_watch_test         # LAUNCHER-1744: the GPU spill watch (fake PDH readings; the real PDH path through the empty-counter case)
           if ($LASTEXITCODE -ne 0) { throw "vram_watch test failed" }
-          python tests/stall_watch_test.py        # LAUNCHER-1744: the stall heartbeat (fake b13565 /slots JSON)
+          python tests/planner_win_test.py --case stall_watch_test        # LAUNCHER-1744: the stall heartbeat (fake b13565 /slots JSON)
           if ($LASTEXITCODE -ne 0) { throw "stall_watch test failed" }
-          python tests/vram_watch_wiring_test.py  # LAUNCHER-1744: the launcher's wiring of both (fake child, fake readings)
+          python tests/planner_win_test.py --case vram_watch_wiring_test  # LAUNCHER-1744: the launcher's wiring of both (fake child, fake readings)
           if ($LASTEXITCODE -ne 0) { throw "vram_watch_wiring test failed" }
-          python tests/win_counters_test.py       # LAUNCHER-1725: the native PDH read of the planner's GPU memory counters (same text as PowerShell; real readers must not raise)
+          python tests/planner_win_test.py --case win_counters_test       # LAUNCHER-1725: the native PDH read of the planner's GPU memory counters (same text as PowerShell; real readers must not raise)
           if ($LASTEXITCODE -ne 0) { throw "win_counters test failed" }
-          python tests/env_block_test.py          # BENCH-1150: the environment block of a published number (fake probe, fake gputaskman); the real commit_free ctypes call runs here
+          python tests/planner_win_test.py --case env_block_test          # BENCH-1150: the environment block of a published number (fake probe, fake gputaskman); the real commit_free ctypes call runs here
           if ($LASTEXITCODE -ne 0) { throw "env block test failed" }
-          python tests/load_mode_test.py          # LAUNCHER-1133 follow-up: low RAM keeps --load-mode none for a dense model that spills
+          python tests/planner_win_test.py --case load_mode_test          # LAUNCHER-1133 follow-up: low RAM keeps --load-mode none for a dense model that spills
           if ($LASTEXITCODE -ne 0) { throw "load mode test failed" }
-          python tests/avail_reserve_test.py      # the plugin's cache plans with the RAM available now minus the reserve (Windows)
+          python tests/planner_win_test.py --case avail_reserve_test      # the plugin's cache plans with the RAM available now minus the reserve (Windows)
           if ($LASTEXITCODE -ne 0) { throw "avail reserve test failed" }
           $env:REQUIRE_JINJA2 = "1"               # the rendering checks fail instead of skipping when jinja2 is missing
-          python tests/model_folders_test.py      # GUI-1052: model folders on every fixed drive (the real drive query runs here)
+          python tests/desktop_test.py --case model_folders_test      # GUI-1052: model folders on every fixed drive (the real drive query runs here)
           if ($LASTEXITCODE -ne 0) { throw "model_folders test failed" }
           python tests/chat_template_fix_test.py  # AGENTS-992: Qwen3.8 template and mid-conversation system messages
           if ($LASTEXITCODE -ne 0) { throw "chat_template_fix test failed" }
@@ -478,11 +497,11 @@ jobs:
           $env:REQUIRE_NODE = "1"
           python tests/ui_test.py       # control page (GUI1) without a model
           if ($LASTEXITCODE -ne 0) { throw "control page test failed" }
-          python tests/monitor_test.py  # GUI-041: the Monitor view's numbers, the Runner's hooks and the page's chart code
+          python tests/desktop_test.py --case monitor_test  # GUI-041: the Monitor view's numbers, the Runner's hooks and the page's chart code
           if ($LASTEXITCODE -ne 0) { throw "monitor test failed" }
-          python tests/mini_hw_test.py  # GUI-044/046: the mini window and the hardware readings (Windows kernel32 calls)
+          python tests/desktop_test.py --case mini_hw_test  # GUI-044/046: the mini window and the hardware readings (Windows kernel32 calls)
           if ($LASTEXITCODE -ne 0) { throw "mini/hw test failed" }
-          python tests/audit_test.py    # GUI-043: the audit's scoring and orchestration against a fake server
+          python tests/windows_run_test.py --case audit_test    # GUI-043: the audit's scoring and orchestration against a fake server
           if ($LASTEXITCODE -ne 0) { throw "audit test failed" }
 
       - name: Free disk after the launcher tests
@@ -501,6 +520,13 @@ jobs:
           if ($ok) { (Invoke-WebRequest -UseBasicParsing -Method Post -ContentType application/json -Headers @{ Authorization = "Bearer $key" } -Body $body http://127.0.0.1:8090/v1/chat/completions).Content }
           python bin/moe_cache.py connect opencode --url http://127.0.0.1:8090 --write --config "$env:RUNNER_TEMP\opencode.json"
           Get-Content "$env:RUNNER_TEMP\opencode.json"
+          # LAUNCHER-1942: connect claude --check against this real server: the "messages api" step (Anthropic event stream, plain message, count_tokens, error body) must pass.
+          # The other steps are not asserted (Granite on a CPU runner may not call tools; the window is 4096 here).
+          python bin/moe_cache.py connect claude --url http://127.0.0.1:8090 --write --config "$env:RUNNER_TEMP\claude.json" | Out-Null
+          $chk = (python bin/moe_cache.py connect claude --url http://127.0.0.1:8090 --config "$env:RUNNER_TEMP\claude.json" --check --json --timeout 120 | Out-String)
+          $chk
+          $m = ($chk | ConvertFrom-Json).steps | Where-Object { $_.step -eq "messages api" }
+          if (-not $m -or $m.result -ne "pass") { throw "connect claude --check: the messages api step did not pass against the real server: $($m.result) $($m.detail)" }
           Stop-Process -Id $p.Id
           Start-Sleep 3
           Get-Content launcher_real.err | Select-String "njae:" | Select-Object -First 30
@@ -523,24 +549,24 @@ jobs:
 
       - name: Keep-awake power request and doctor overview (no model)
         run: |
-          python tests/awake_test.py
+          python tests/desktop_test.py --case awake_test
           if ($LASTEXITCODE -ne 0) { throw "keep-awake test failed" }
-          python tests/doctor_test.py
+          python tests/desktop_test.py --case doctor_test
           if ($LASTEXITCODE -ne 0) { throw "doctor test failed" }
-          python tests/desk_margin_test.py
+          python tests/planner_win_test.py --case desk_margin_test
           if ($LASTEXITCODE -ne 0) { throw "desk margin test failed" }
-          python tests/oom_retry_test.py
+          python tests/windows_run_test.py --case oom_retry_test
           if ($LASTEXITCODE -ne 0) { throw "oom retry test failed" }
-          python tests/diffusion_test.py
+          python tests/desktop_test.py --case diffusion_test
           if ($LASTEXITCODE -ne 0) { throw "diffusion test failed" }
 
       - name: On-demand endpoint (fake server, then Granite; then autostart in the Startup folder, installed and removed)
         run: |
           $env:MOE_CACHE_LIB = "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll"
           $ls = "$env:LLAMA_DIR\llama-server.exe"
-          python tests/on_demand_test.py
+          python tests/windows_run_test.py --case on_demand_test
           if ($LASTEXITCODE -ne 0) { throw "on-demand test failed" }
-          python tests/warm_test.py
+          python tests/windows_run_test.py --case warm_test
           if ($LASTEXITCODE -ne 0) { throw "warm-session test failed" }
           python tests/security_test.py
           if ($LASTEXITCODE -ne 0) { throw "security test failed" }
@@ -697,29 +723,77 @@ jobs:
   # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
   # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
   # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
-  # RELEASE-1853 (critic-3): a real upgrade of an installed v0.3.10.6 to this branch's code, with an existing agent config (and on Windows an existing Startup link).
+  # RELEASE-1853 (critic-3): a real upgrade of an installed v${{ matrix.base }} to this branch's code, with an existing agent config (and on Windows an existing Startup link).
   # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
   # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
-  upgrade-linux:
-    runs-on: ubuntu-24.04
+  rust-windows:
+    # The Rust launcher's crates on real Windows: cargo test, and the Windows memory, commit and core probes against the Python launcher's on the same runner.
+    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip, the Windows ones run.
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
-      - name: Upgrade smoke - v0.3.10.6 installed, then this branch (Linux)
+      - name: Record the commit this job tests
+        shell: bash
+        run: git rev-parse HEAD
+      - name: The Windows probe oracle (tests/launch_plan_contract_test.py --emit-win; core records and the live memory, commit and core readings)
+        shell: pwsh
+        run: python tests/launch_plan_contract_test.py --emit-win "$env:RUNNER_TEMP\mc_win"
+      - name: cargo test, every crate of rust/moe-cache-cli (Linux-fixture tests skip here; the Windows probe tests run)
+        shell: pwsh
+        working-directory: rust/moe-cache-cli
+        env:
+          MC_WIN: ${{ runner.temp }}\mc_win
+        run: |
+          Remove-Item Env:CI -ErrorAction SilentlyContinue
+          cargo --version
+          cargo test --workspace --locked
+      - name: The live-readings probe (the Rust Windows readers as JSON, for a check against the Python launcher on a real GPU; not part of the kit)
+        shell: pwsh
+        working-directory: rust/moe-cache-cli
+        run: |
+          cargo build --release --locked -p mc-probe --example live
+          $o = & target\release\examples\live.exe "Microsoft Basic Render Driver"
+          if ($LASTEXITCODE -ne 0) { throw "live.exe exit $LASTEXITCODE" }
+          $o | ConvertFrom-Json | Out-Null
+          Write-Output $o
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-probe
+          path: rust/moe-cache-cli/target/release/examples/live.exe
+          if-no-files-found: error
+
+  upgrade-linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # LAUNCHER-1945 (v0.4.1): two real bases. names: njae = the new release lists the package under the njae name only (the installer must prefer it);
+          # old = a release with only the old name (a pre-twin release: the installer falls back). The stamp must be above the base (a lower one is refused as a downgrade).
+          - { base: "0.3.10.6", stamp: "0.4.0-ci", names: njae }
+          - { base: "0.4.0", stamp: "0.4.1-ci", names: old }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
+      - name: Upgrade smoke - v${{ matrix.base }} installed, then this branch (Linux)
         shell: bash
         run: |
           set -euo pipefail
           T="$RUNNER_TEMP/up"; PFX="$T/prefix"; BIN="$T/bin"; REL="$T/rel"; OLD="$T/old"
           mkdir -p "$T" "$BIN" "$REL" "$OLD"; cd "$T"
-          URL=https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v0.3.10.6
+          URL=https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v${{ matrix.base }}
           curl -fsSL -o "$OLD/install.sh" "$URL/install.sh"
           # 1. the old release, installed by its own installer
           MOE_CACHE_ALLOW_UNVERIFIED=1 bash "$OLD/install.sh" --prefix "$PFX" --bin-dir "$BIN"
           v0="$("$BIN/moe-cache" --version 2>&1)"; v0="${v0%%$'\n'*}"   # no pipe to head: the old kit prints more lines and dies on a closed pipe (pipefail)
           echo "old: $v0"
-          case "$v0" in "moe-cache 0.3.10.6"*) ;; *) echo "FAIL: the old install says '$v0'"; exit 1;; esac
+          case "$v0" in "moe-cache ${{ matrix.base }}"*) ;; *) echo "FAIL: the old install says '$v0'"; exit 1;; esac
           # 2. the user's own files: agent configs written by the old connect command (provider name moe-cache), a saved UI row
           mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache"
           printf '%s\n' 'model_provider = "moe-cache"' '' '[model_providers.moe-cache]' 'name = "moe-cache"' 'base_url = "http://127.0.0.1:8080/v1"' > "$HOME/.codex/config.toml"
@@ -727,29 +801,30 @@ jobs:
           printf '%s\n' 'export MOE_CACHE_SIZE_GIB=8' > "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/user.env"
           sha256sum "$HOME/.codex/config.toml" "$HOME/.config/opencode/opencode.json" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/user.env" > "$T/before.sha"
           # 3. the branch kit: the old release tarball with this branch's bin/ and planner/ laid over it, as a new version
-          NEW=moe-cache-v0.4.0-ci-ggml0.26-linux-x86_64
-          curl -fsSL -o "$T/old.tar.gz" "$URL/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64.tar.gz"
-          mkdir "$T/x"; tar -xzf "$T/old.tar.gz" -C "$T/x"; mv "$T/x/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64" "$T/x/$NEW"
+          NEW=moe-cache-v${{ matrix.stamp }}-ggml0.26-linux-x86_64
+          curl -fsSL -o "$T/old.tar.gz" "$URL/moe-cache-v${{ matrix.base }}-ggml0.26-linux-x86_64.tar.gz"
+          mkdir "$T/x"; tar -xzf "$T/old.tar.gz" -C "$T/x"; mv "$T/x/moe-cache-v${{ matrix.base }}-ggml0.26-linux-x86_64" "$T/x/$NEW"
           for d in bin planner ui; do if [ -d "$GITHUB_WORKSPACE/$d" ] && [ -d "$T/x/$NEW/$d" ]; then cp -r "$GITHUB_WORKSPACE/$d/." "$T/x/$NEW/$d/"; fi; done
-          # U1: the branch's launcher says 0.4.0-ci, so line 1 of --version shows which code runs after the upgrade
-          sed -i 's/^VERSION = "[^"]*"/VERSION = "0.4.0-ci"/' "$T/x/$NEW/bin/moe_cache.py"
-          grep -q '^VERSION = "0.4.0-ci"' "$T/x/$NEW/bin/moe_cache.py" || { echo "FAIL: the branch launcher could not be stamped"; exit 1; }
-          tar -czf "$REL/$NEW.tar.gz" -C "$T/x" "$NEW"
+          # U1: the branch's launcher says ${{ matrix.stamp }}, so line 1 of --version shows which code runs after the upgrade
+          sed -i 's/^VERSION = "[^"]*"/VERSION = "${{ matrix.stamp }}"/' "$T/x/$NEW/bin/moe_cache.py"
+          grep -q '^VERSION = "${{ matrix.stamp }}"' "$T/x/$NEW/bin/moe_cache.py" || { echo "FAIL: the branch launcher could not be stamped"; exit 1; }
+          if [ "${{ matrix.names }}" = njae ]; then F="njae-${NEW#moe-cache-}"; else F="$NEW"; fi   # the DOWNLOAD name; the folder inside stays moe-cache-v...
+          tar -czf "$REL/$F.tar.gz" -C "$T/x" "$NEW"
           mkdir -p "$T/new"; cp "$GITHUB_WORKSPACE/install.sh" "$T/new/install.sh"      # a copy alone in a folder: next to build.sh it would build from source
           cp "$T/new/install.sh" "$REL/install.sh"
-          ( cd "$REL" && sha256sum install.sh "$NEW.tar.gz" > SHA256SUMS )
+          ( cd "$REL" && sha256sum install.sh "$F.tar.gz" > SHA256SUMS )
           # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror), runs it with the old
           #    MOE_CACHE_* names and checks the result itself. Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
           "$BIN/moe-cache" update --help >/dev/null 2>&1 || true
-          MOE_CACHE_BASE_URL="file://$REL" MOE_CACHE_ALLOW_UNVERIFIED=1 "$BIN/moe-cache" update --apply --tag v0.4.0-ci --yes
-          ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed"; ls "$PFX/versions"; exit 1; }
+          MOE_CACHE_BASE_URL="file://$REL" MOE_CACHE_ALLOW_UNVERIFIED=1 "$BIN/moe-cache" update --apply --tag v${{ matrix.stamp }} --yes
+          ls "$PFX/versions" | grep -q "v${{ matrix.stamp }}" || { echo "FAIL: the new version is not installed"; ls "$PFX/versions"; exit 1; }
           for c in moe-cache njae; do
             v="$("$BIN/$c" --version 2>&1)"; v="${v%%$'\n'*}"; echo "$c: $v"
-            [ "$v" = "moe-cache 0.4.0-ci" ] || { echo "FAIL: $c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)"; exit 1; }
+            [ "$v" = "moe-cache ${{ matrix.stamp }}" ] || { echo "FAIL: $c --version line 1 is '$v', not the branch's launcher (moe-cache ${{ matrix.stamp }})"; exit 1; }
           done
           # the new names reach the installer (critic-3 B1): a refresh run with NJAE_REF names the installed version and does not download another one
-          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
-          [ "$(readlink "$PFX/current")" = "versions/$NEW" ] || { echo "FAIL: a run with NJAE_REF=v0.4.0-ci changed current to $(readlink "$PFX/current")"; exit 1; }
+          NJAE_REF=v${{ matrix.stamp }} NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
+          [ "$(readlink "$PFX/current")" = "versions/$NEW" ] || { echo "FAIL: a run with NJAE_REF=v${{ matrix.stamp }} changed current to $(readlink "$PFX/current")"; exit 1; }
           "$BIN/njae" --help >/dev/null 2>&1
           # NJAE_PYTHON picks the Python for both commands (B3): a Python that does not exist must make the command fail
           if NJAE_PYTHON=/nonexistent/python "$BIN/njae" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the njae command"; exit 1; fi
@@ -764,19 +839,27 @@ jobs:
 
   upgrade-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # LAUNCHER-1945 (v0.4.1): two real bases. names: njae = the new release lists the package under the njae name only (the installer must prefer it);
+          # old = a release with only the old name (a pre-twin release: the installer falls back). The stamp must be above the base (a lower one is refused as a downgrade).
+          - { base: "0.3.10.6", stamp: "0.4.0-ci", names: njae }
+          - { base: "0.4.0", stamp: "0.4.1-ci", names: old }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
-      - name: Upgrade smoke - v0.3.10.6 installed, then this branch (Windows PowerShell 5.1)
+      - name: Upgrade smoke - v${{ matrix.base }} installed, then this branch (Windows PowerShell 5.1)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $T = Join-Path $env:RUNNER_TEMP 'up'; $root = Join-Path $T 'root'; $old = Join-Path $T 'old'; $rel = Join-Path $T 'rel'
           New-Item -ItemType Directory -Force $T, $old, $rel | Out-Null
-          $url = 'https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v0.3.10.6'
-          foreach ($f in 'install.ps1', 'moe-cache-v0.3.10.6-windows-x64.zip', 'SHA256SUMS-windows') { Invoke-WebRequest -Uri "$url/$f" -OutFile (Join-Path $old $f) }
+          $url = 'https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v${{ matrix.base }}'
+          foreach ($f in 'install.ps1', 'moe-cache-v${{ matrix.base }}-windows-x64.zip', 'SHA256SUMS-windows') { Invoke-WebRequest -Uri "$url/$f" -OutFile (Join-Path $old $f) }
           function Run-Installer($script, $argv) {
             $o = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @argv 2>&1) -join "`n"
             Write-Host $o
@@ -786,7 +869,7 @@ jobs:
           Run-Installer (Join-Path $old 'install.ps1') @('-Root', $root, '-BaseUrl', $old, '-NoPath', '-YesUnverified')
           $v0 = (& "$root\bin\moe-cache.cmd" --version 2>&1 | Select-Object -First 1)
           Write-Host "old: $v0"
-          if ("$v0" -notmatch '^moe-cache 0\.3\.10\.6') { throw "the old install says '$v0'" }
+          if ("$v0" -notmatch ('^moe-cache ' + [regex]::Escape('${{ matrix.base }}'))) { throw "the old install says '$v0'" }
           # 2. the user's own files: a Startup link (as `on-demand` makes it), agent configs written by the old connect command
           $startup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
           New-Item -ItemType Directory -Force $startup | Out-Null
@@ -797,26 +880,27 @@ jobs:
           Set-Content -Encoding ascii "$env:USERPROFILE\.config\opencode\opencode.json" '{"provider": {"moe-cache": {"name": "moe-cache", "options": {"baseURL": "http://127.0.0.1:8080/v1"}}}}'
           $mine = @($lnk, "$env:USERPROFILE\.codex\config.toml", "$env:USERPROFILE\.config\opencode\opencode.json")
           $before = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
-          # 3. the branch kit: the old zip with this branch's bin/ and planner/ laid over it, as a new version; its launcher says 0.4.0-ci (U1)
-          $newName = 'moe-cache-v0.4.0-ci-windows-x64'
-          Expand-Archive (Join-Path $old 'moe-cache-v0.3.10.6-windows-x64.zip') -DestinationPath (Join-Path $T 'x')
-          Rename-Item (Join-Path $T 'x\moe-cache-v0.3.10.6-windows-x64') $newName
+          # 3. the branch kit: the old zip with this branch's bin/ and planner/ laid over it, as a new version; its launcher says ${{ matrix.stamp }} (U1)
+          $newName = 'moe-cache-v${{ matrix.stamp }}-windows-x64'
+          Expand-Archive (Join-Path $old 'moe-cache-v${{ matrix.base }}-windows-x64.zip') -DestinationPath (Join-Path $T 'x')
+          Rename-Item (Join-Path $T 'x\moe-cache-v${{ matrix.base }}-windows-x64') $newName
           foreach ($d in 'bin', 'planner', 'ui') { if ((Test-Path "$env:GITHUB_WORKSPACE\$d") -and (Test-Path "$T\x\$newName\$d")) { Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\$d\*" "$T\x\$newName\$d" } }
           $mc = "$T\x\$newName\bin\moe_cache.py"
-          [IO.File]::WriteAllText($mc, ([IO.File]::ReadAllText($mc) -replace '(?m)^VERSION = "[^"]*"', 'VERSION = "0.4.0-ci"'))
-          if (-not (Select-String -Path $mc -Pattern '^VERSION = "0.4.0-ci"' -Quiet)) { throw "the branch launcher could not be stamped" }
-          Compress-Archive -Path "$T\x\$newName" -DestinationPath "$rel\$newName.zip"
-          $h = (Get-FileHash -Algorithm SHA256 "$rel\$newName.zip").Hash.ToLower()
-          Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $newName.zip"
+          [IO.File]::WriteAllText($mc, ([IO.File]::ReadAllText($mc) -replace '(?m)^VERSION = "[^"]*"', 'VERSION = "${{ matrix.stamp }}"'))
+          if (-not (Select-String -Path $mc -Pattern '^VERSION = "${{ matrix.stamp }}"' -Quiet)) { throw "the branch launcher could not be stamped" }
+          $fileName = if ('${{ matrix.names }}' -eq 'njae') { $newName -replace '^moe-cache-', 'njae-' } else { $newName }   # the DOWNLOAD name; the folder inside stays moe-cache-v...
+          Compress-Archive -Path "$T\x\$newName" -DestinationPath "$rel\$fileName.zip"
+          $h = (Get-FileHash -Algorithm SHA256 "$rel\$fileName.zip").Hash.ToLower()
+          Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $fileName.zip"
           # install.ps1 as a release has it (the version baked in), with its line in SHA256SUMS (the updater checks the script against it)
-          [IO.File]::WriteAllText("$rel\install.ps1", ([IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\install.ps1") -replace '@VERSION@', '0.4.0-ci'))
+          [IO.File]::WriteAllText("$rel\install.ps1", ([IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\install.ps1") -replace '@VERSION@', '${{ matrix.stamp }}'))
           $hs = (Get-FileHash -Algorithm SHA256 "$rel\install.ps1").Hash.ToLower()
           Set-Content -Encoding ascii "$rel\SHA256SUMS" "$hs  install.ps1"
           # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror) and checks the result itself.
           #    Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
           $env:MOE_CACHE_BASE_URL = 'file:///' + ($rel -replace '\\', '/'); $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'
           # run from PowerShell 7 on purpose (many users' default terminal): the old updater starts Windows PowerShell 5.1 with this shell's PSModulePath, and install.ps1 has to cope (the first run of this job failed with "Get-FileHash is not recognized")
-          try { $uo = (& "$root\bin\moe-cache.cmd" update --apply --tag v0.4.0-ci --yes 2>&1) -join "`n"; $urc = $LASTEXITCODE }
+          try { $uo = (& "$root\bin\moe-cache.cmd" update --apply --tag v${{ matrix.stamp }} --yes 2>&1) -join "`n"; $urc = $LASTEXITCODE }
           finally { Remove-Item Env:MOE_CACHE_BASE_URL, Env:MOE_CACHE_ALLOW_UNVERIFIED -ErrorAction SilentlyContinue }
           Write-Host $uo
           if ($urc -ne 0) { throw "the old kit's update --apply failed ($urc)" }
@@ -824,7 +908,7 @@ jobs:
             if (-not (Test-Path "$root\bin\$c")) { throw "$c is not installed" }
             $v = (& "$root\bin\$c" --version 2>&1 | Select-Object -First 1)
             Write-Host "${c}: $v"
-            if ("$v" -ne 'moe-cache 0.4.0-ci') { throw "$c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)" }
+            if ("$v" -ne 'moe-cache ${{ matrix.stamp }}') { throw "$c --version line 1 is '$v', not the branch's launcher (moe-cache ${{ matrix.stamp }})" }
           }
           # NJAE_PYTHON picks the Python for both commands (critic-3 B2): a Python that does not exist must make the command fail
           foreach ($c in 'moe-cache.cmd', 'njae.cmd') {

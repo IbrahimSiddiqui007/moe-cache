@@ -217,7 +217,7 @@ function Install-MoeCache {
         }
         Remove-Item -LiteralPath $rec -Force
         foreach ($d in $bin, $Root) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d -Force } }
-        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { 'the njae folder under your user cache' }
+        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { $realCache = 'moe-cache'; ('the ' + $realCache + ' folder under your user cache, and the njae link beside it if you made one') }      # the real folder keeps its old name: njae is only a link to it
         Say "njae was removed. Kept: your models and your settings ($keptCache), and any other file you put in these folders."
         return 0
     }
@@ -266,6 +266,13 @@ function Install-MoeCache {
         try {
             Say '1/3 download (nothing is installed until the hash matches)'
             Get-File $BaseUrl 'SHA256SUMS-windows' (Join-Path $tmp 'SHA256SUMS-windows')
+            # LAUNCHER-1945 (v0.4.1): a release lists the kit under two names (njae-v...-windows-x64.zip and moe-cache-v...-windows-x64.zip, same bytes; the
+            # old name stays for old installers). The njae name is taken when SHA256SUMS-windows has a line for it, else the old name. Only the download
+            # name differs: Expand-Kit drops the zip's top folder whatever it is called, so nothing else depends on it.
+            $njaeName = "njae-v$Version-windows-x64"
+            foreach ($l in Get-Content -LiteralPath (Join-Path $tmp 'SHA256SUMS-windows')) {
+                if ($l -match '^\s*[0-9A-Fa-f]{64}\s+\*?(\S+)\s*$' -and $Matches[1] -eq "$njaeName.zip") { $name = $njaeName; break }
+            }
             Get-File $BaseUrl "$name.zip" (Join-Path $tmp "$name.zip")
             $want = $null
             foreach ($line in Get-Content -LiteralPath (Join-Path $tmp 'SHA256SUMS-windows')) {
@@ -347,6 +354,7 @@ function Install-MoeCache {
         '@echo off',
         ($Marker + ' (remove: install.ps1 -Uninstall)'),
         'setlocal',
+        'set "NJAE_INVOKED_AS=@AS@"',
         'set "KIT=%~dp0..\kit"',
         'if defined NJAE_PYTHON set "MOE_CACHE_PYTHON=%NJAE_PYTHON%"',
         'set "PY=%MOE_CACHE_PYTHON%"',
@@ -380,10 +388,11 @@ function Install-MoeCache {
         'exit /b %errorlevel%'
     ) -join "`r`n"
     $shimTouched = $true
-    [IO.File]::WriteAllText($shim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding))
+    $asOld = 'moe-cache'      # LAUNCHER-1947: the shim says which command name started the program (the launcher pops NJAE_INVOKED_AS at once)
+    [IO.File]::WriteAllText($shim, $cmd.Replace('@AS@', $asOld) + "`r`n", (New-Object Text.ASCIIEncoding))
     # RELEASE-1853: the command is njae.cmd; moe-cache.cmd (above) keeps working. Same marker, so -Uninstall removes both; a foreign njae.cmd is left alone.
     $njaeShim = Join-Path $bin 'njae.cmd'
-    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
+    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd.Replace('@AS@', 'njae') + "`r`n", (New-Object Text.ASCIIEncoding)) }
     Fail-At 'shim'
 
     $added = $false
@@ -455,6 +464,8 @@ function Install-MoeCache {
     Say ('           or, without the file:  & ([scriptblock]::Create((irm https://github.com/' + $Repo + '/releases/latest/download/install.ps1))) -Uninstall')
     Say ''
     Say 'Next:  njae launch     (a guided start: checks this PC, suggests a model, starts the server)'
+    # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here; NJAE_NO_NOTICE=1 silences it
+    if ($env:NJAE_NO_NOTICE -ne '1' -and ($old -or $kitExistedBefore)) { $oldCmd = 'moe-cache'; Say ('njae: ' + $oldCmd + ' is now njae; run "njae migrate" to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)') }
     Say '       (a terminal that was already open needs to be closed and opened again to find the command)'
     return 0
 }

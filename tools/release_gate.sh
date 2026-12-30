@@ -54,7 +54,7 @@ if [ "${GATE_SKIP_LOST_WORK:-0}" = "1" ] && [ -n "${FAKE_DATA:-}" ]; then
   echo "lost-work check: SKIPPED (test use only)"
 elif ! git -C "$ROOT" rev-parse -q --verify refs/remotes/origin/experimental >/dev/null 2>&1; then
   echo "lost-work check: skipped here, no origin/experimental in this checkout (shallow CI checkout: the check runs before the tag, TOOLS-1305; before tagging run this script from a full clone after 'git fetch --prune origin')"
-elif out="$(cd "$ROOT" && python3 tools/lost_work_check.py --repo . --base origin/experimental --public --records archive/README.md --accept tools/lost_work_accepted.tsv 2>&1)"; then
+elif out="$(cd "$ROOT" && python3 tools/lost_work_check.py --repo . --base origin/experimental --public --records docs/reference/archive-index.md --accept tools/lost_work_accepted.tsv 2>&1)"; then
   echo "lost-work check: ok"
 else
   lwrc=$?

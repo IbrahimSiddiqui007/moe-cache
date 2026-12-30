@@ -8,18 +8,25 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
    python3 tests/launch_plan_contract_test.py                 check
    python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
    python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a drift NOTE otherwise)
-   python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness"""
+   python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness,
+                                                              and DIR/_manifest.json with the run counts
+   python3 tests/launch_plan_contract_test.py --emit-gguf DIR also write the GGUF reader fixtures and DIR/oracle.json (what planner/gguf_plan.py's reader gives
+                                                              on each) for the Rust reader's parity test; the fixtures are checked on every run either way"""
 import io, json, os, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
 CONTRACT = os.path.join(HERE, "rust", "moe-cache-cli", "contract")
 SCHEMA = os.path.join(CONTRACT, "launch_plan.v1.schema.json")
+EXPECTED_RUNS = 268     # the frozen run count of contract v1 (rust/moe-cache-cli/CONTRACT.md): changed only with a line in its change log
 _argv, sys.argv = sys.argv, sys.argv[:1]          # launch_plan_test reads sys.argv at import time only in main(); keep ours apart anyway
 import launch_plan_test as lp                     # noqa: E402
 from twin35b import make_twin                     # noqa: E402
+import gguf_build                                 # noqa: E402
 sys.argv = _argv
 mc = lp.mc
+sys.path.insert(0, os.path.join(HERE, "planner"))
+import gguf_plan                                  # noqa: E402
 
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
@@ -105,11 +112,124 @@ def env_names():
     """C1b: every environment name the launcher and planner read (NJAE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
     (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
     import glob, re
-    out = {}
+    import ast
+    out, uses = {}, {}
     for f in sorted(glob.glob(os.path.join(HERE, "bin", "*.py")) + glob.glob(os.path.join(HERE, "planner", "*.py"))):
-        for name in set(re.findall(r"\b(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", open(f, encoding="utf-8").read())):
+        text = open(f, encoding="utf-8").read()
+        for name in set(re.findall(r"\b(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", text)):
             out.setdefault(name, []).append(os.path.relpath(f, HERE))
-    return {"schema": 1, "names": sorted(out)}
+        tree = ast.parse(text)
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", n.value):
+                uses.setdefault(n.value, set()).add(env_use(n, parents))
+    names = sorted(out)
+    return {"schema": 1, "names": names, "uses": {k: sorted(uses.get(k, ["named only in text"])) for k in names}}
+
+
+def env_use(node, parents):
+    """C1b parse rule of one place a name is used, as Python writes it (line moves do not change it): "written" (a key of an env dict, or env[NAME] = ...),
+    "read: <the whole expression that reads and parses it>", or "listed: <the statement>" for a name in a tuple or list that a loop then reads."""
+    import ast
+    p = parents.get(node)
+    if (isinstance(p, ast.Dict) and node in p.keys) or (isinstance(p, ast.Subscript) and isinstance(p.ctx, ast.Store)):
+        return "written"
+    if isinstance(p, ast.Call) and isinstance(parents.get(p), ast.Subscript) and isinstance(parents.get(p).ctx, ast.Store):
+        return "written"
+    if isinstance(p, (ast.Tuple, ast.List, ast.Set)):
+        s = p
+        while not isinstance(s, ast.stmt) and parents.get(s) is not None:
+            s = parents[s]
+        return "listed: " + ast.unparse(s).split("\n")[0][:240]
+    e = node
+    while isinstance(parents.get(e), (ast.Call, ast.Attribute, ast.BoolOp, ast.Compare, ast.UnaryOp, ast.Subscript, ast.IfExp, ast.BinOp)):
+        e = parents[e]
+    if e is node:
+        s = node
+        while not isinstance(s, ast.stmt) and parents.get(s) is not None:
+            s = parents[s]
+        return "named: " + ast.unparse(s).split("\n")[0][:240]
+    return "read: " + ast.unparse(e)[:400]
+
+
+class _Reads:
+    """C1a's 'not covered' list: what the golden runs read that the fakes do not replace (files opened, folders listed, programs started, which() and
+    os.cpu_count() calls, environment names), paths masked. Recorded during the runs only; contract/reads.v1.json holds it (--write-env)."""
+    on = False
+    subs = []
+    seen = {"env": set(), "open": set(), "listdir": set(), "run": set(), "which": set(), "cpu_count": set()}
+
+    @classmethod
+    def mask(cls, p):
+        import re
+        p = os.fsdecode(p) if isinstance(p, bytes) else str(p)
+        for a, b in cls.subs:
+            if a:
+                p = p.replace(a, b)
+        return re.sub(r"tmp[a-z0-9_]{8}", "<R>", p)
+
+    @classmethod
+    def hook(cls, ev, args):
+        if not cls.on:
+            return
+        if ev == "open" and isinstance(args[0], (str, bytes)):
+            p = os.fsdecode(args[0])
+            if not p.endswith((".py", ".pyc")) and not p.startswith((sys.prefix, sys.base_prefix)):
+                cls.seen["open"].add(cls.mask(p))
+        elif ev in ("os.listdir", "os.scandir") and args and args[0] is not None:
+            cls.seen["listdir"].add(cls.mask(args[0]))
+        elif ev == "subprocess.Popen":
+            prog = args[0] or (args[1][0] if isinstance(args[1], (list, tuple)) and args[1] else args[1])
+            cls.seen["run"].add(os.path.basename(cls.mask(prog)))
+        elif ev == "os.system":
+            cls.seen["run"].add("system: " + cls.mask(args[0])[:120])
+
+    @classmethod
+    def install(cls):
+        import shutil
+        sys.addaudithook(cls.hook)
+
+        class Env(type(os.environ)):
+            def __getitem__(self, k):
+                if _Reads.on:
+                    _Reads.seen["env"].add(k)
+                return super().__getitem__(k)
+
+            def copy(self):
+                if _Reads.on:
+                    _Reads.seen["env"].add("<the whole environment copied>")
+                return super().copy()
+        e = os.environ
+        os.environ = Env(e._data, e.encodekey, e.decodekey, e.encodevalue, e.decodevalue)
+        which, cpu = shutil.which, os.cpu_count
+
+        def rec_which(cmd, *a, **k):
+            if cls.on:
+                cls.seen["which"].add(cls.mask(cmd))
+            return which(cmd, *a, **k)
+
+        def rec_cpu():
+            if cls.on:
+                cls.seen["cpu_count"].add("called")
+            return cpu()
+        shutil.which, os.cpu_count = rec_which, rec_cpu
+
+    @classmethod
+    def result(cls):
+        return tidy_reads({"schema": 1, **{k: sorted(v) for k, v in cls.seen.items()}})
+
+
+def tidy_reads(r):
+    """What of a recorded read list is the launcher's and the same on every machine: environment names the code spells out (a copy of the whole
+    environment reads every name the machine has: that shows as its one marker line), no compiled-module writes, autotune entries as <key16>."""
+    import ast, glob, re
+    lit = set()
+    for f in glob.glob(os.path.join(HERE, "bin", "*.py")) + glob.glob(os.path.join(HERE, "planner", "*.py")):
+        lit |= {n.value for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    out = dict(r)
+    out["env"] = sorted(n for n in r["env"] if n.startswith("<") or n in lit)
+    out["open"] = sorted({re.sub(r"\.[0-9]+\.tmp$", ".<pid>.tmp", re.sub(r"/[0-9a-f]{16}\.json$", "/<key16>.json", p)) for p in r["open"] if "__pycache__" not in p})
+    return out
 
 
 class _Tee:
@@ -180,10 +300,686 @@ def mask_test(plans_by_key, schema):
     return bad
 
 
+PROBE_MEMINFO = {
+    "normal": "MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   20000000 kB\nSwapTotal: 0 kB\n",
+    "cr_lines": "MemTotal: 16 kB\rMemAvailable: 8 kB\r",
+    "tabs_sign_underscore": "MemTotal:\t+1_000 kB\nMemAvailable:\t 2_0 kB\n",
+    "garbage_total": "MemTotal: abc kB\nMemAvailable: 5 kB\n",
+    "bare_total": "MemTotal:\nMemAvailable: 5 kB\n",
+    "garbage_avail": "MemTotal: 7 kB\nMemAvailable: x kB\n",
+    "bare_avail": "MemTotal: 7 kB\nMemAvailable\n",
+    "avail_prefix": "MemTotal: 7 kB\nMemAvailableX 9 kB\n",
+    "total_prefix_only": "MemTotalX: 7 kB\nMemAvailable: 3 kB\n",
+    "unicode_space": "MemTotal:  12 kB\nMemAvailable:\x1c4 kB\n",
+    "empty": "",
+    "long_token": "MemTotal: " + "a" * 300 + " kB\nMemAvailable: 1 kB\n",
+    "mid_token": "MemTotal: " + "b" * 190 + " kB\n",
+    "dup": "MemTotal: 1 kB\nMemTotal: 2 kB\nMemAvailable: 3 kB\nMemAvailable: 4 kB\n",
+    "crlf": "MemTotal: 5 kB\r\nMemAvailable: 6 kB\r\n",
+}
+PROBE_CGROUP = {
+    "none": {},
+    "v2_leaf_max": {"proc/self/cgroup": "0::/user.slice/app.scope\n", "sys/fs/cgroup/user.slice/app.scope/memory.max": "max\n",
+                    "sys/fs/cgroup/user.slice/memory.max": "8000000000\n", "sys/fs/cgroup/memory.max": "max\n"},
+    "v2_high_lower": {"proc/self/cgroup": "0::/a\n", "sys/fs/cgroup/a/memory.max": "5000\n", "sys/fs/cgroup/a/memory.high": " 4000 \n"},
+    "v2_root": {"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "123\n"},
+    "v2_empty_rel": {"proc/self/cgroup": "0::\n", "sys/fs/cgroup/memory.max": "77\n"},
+    "v2_huge_and_text": {"proc/self/cgroup": "0::/b/c\n", "sys/fs/cgroup/b/c/memory.max": "1152921504606846976\n", "sys/fs/cgroup/b/memory.max": "12a\n",
+                         "sys/fs/cgroup/b/memory.high": "1152921504606846975\n"},
+    "v1": {"proc/self/cgroup": "12:cpu,cpuacct:/x\n4:memory:/docker/abc\n0::/\n", "sys/fs/cgroup/memory/docker/abc/memory.limit_in_bytes": "9223372036854771712\n",
+           "sys/fs/cgroup/memory/docker/memory.limit_in_bytes": "2000\n", "sys/fs/cgroup/memory.max": "max\n"},
+    "v1_multi_ctrl": {"proc/self/cgroup": "5:cpu,memory:/m\n", "sys/fs/cgroup/memory/m/memory.limit_in_bytes": "3000\n"},
+    "short_lines": {"proc/self/cgroup": "\nfoo\n1:2\n0::/q//\n", "sys/fs/cgroup/q/memory.max": "900\n"},
+    "trailing_slash_dirs": {"proc/self/cgroup": "0::/p/q/\n", "sys/fs/cgroup/p/q/memory.max": "10\n", "sys/fs/cgroup/p/memory.max": "20\n"},
+    "with_meminfo": {"proc/self/cgroup": "0::/z\n", "sys/fs/cgroup/z/memory.max": "max\n", "proc/meminfo": "MemTotal: 9 kB\nMemAvailable: 4 kB\n"},
+}
+PROBE_CPU = {
+    "smt": "processor\t: 0\nphysical id\t: 0\ncore id\t\t: 0\n\nprocessor\t: 1\nphysical id\t: 0\ncore id\t\t: 0\n\nprocessor\t: 2\nphysical id\t: 0\ncore id\t\t: 1\n",
+    "two_sockets": "physical id : 0\ncore id : 0\nphysical id : 1\ncore id : 0\nphysical id:1\ncore id:1\n",
+    "no_physical": "core id : 3\ncore id : 4\ncore id : 3\n",
+    "no_cores": "processor : 0\nmodel name : x\n",
+    "spaces": "  core id  :  7 \n",
+}
+PROBE_HYBRID = {
+    "none": {},
+    "hybrid": {"sys/devices/cpu_atom/cpus": "4-7\n", "sys/devices/cpu_core/cpus": "0-3\n", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list": s
+               for c, s in [(0, "0-1"), (1, "0-1"), (2, "2,3"), (3, "2,3")]}},
+    "six_p": {"sys/devices/cpu_atom/cpus": "12-15", "sys/devices/cpu_core/cpus": "0-11", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list":
+              f"{c - c % 2}-{c - c % 2 + 1}" for c in range(12)}},
+    "gaps": {"sys/devices/cpu_atom/cpus": "8,,10-11\n", "sys/devices/cpu_core/cpus": " 0-1,4 \n", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list": str(c)
+             for c in (0, 1, 4)}},
+    "bad_text": {"sys/devices/cpu_atom/cpus": "a-b", "sys/devices/cpu_core/cpus": "0-1"},
+    "missing_siblings": {"sys/devices/cpu_core/cpus": "0-1", "sys/devices/system/cpu/cpu0/topology/thread_siblings_list": "0"},
+}
+
+
+def probe_cases():
+    """[(name, {relative path: text}, args)] for the Linux probe parity test: /proc and /sys trees under a root folder."""
+    out = []
+    for k, v in PROBE_MEMINFO.items():
+        out.append((f"meminfo_{k}", {"proc/meminfo": v}, {}))
+    out.append(("meminfo_missing", {}, {}))
+    for k, v in PROBE_CGROUP.items():
+        out.append((f"cgroup_{k}", dict(v), {}))
+    for k, v in PROBE_CPU.items():
+        out.append((f"cpu_{k}", {"proc/cpuinfo": v}, {"cpu_count": 16}))
+    out.append(("cpu_missing", {}, {"cpu_count": 7}))
+    out.append(("cpu_missing_count_none", {}, {"cpu_count": None}))
+    for k, v in PROBE_HYBRID.items():
+        out.append((f"hybrid_{k}", dict(v), {}))
+    return out
+
+
+def probe_check(out_dir):
+    """The Linux probes (memory, cgroup limit, physical cores, hybrid-CPU sysfs) over generated /proc and /sys trees: each tree in out_dir/probe/<case>/,
+    and Python's answers in out_dir/probe/oracle.json for the Rust probes' parity test. open() and os.access() of /proc and /sys are sent to the tree."""
+    import builtins, importlib.util
+    base = os.path.join(out_dir, "probe")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_probe_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    mc = importlib.util.module_from_spec(spec)          # a copy of the launcher of its own: launch_plan_test replaces some probes of the imported one
+    spec.loader.exec_module(mc)
+    m = mc.Machine.__new__(mc.Machine)
+    res = []
+    for name, files, args in probe_cases():
+        root = os.path.join(base, name)
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        os.makedirs(root, exist_ok=True)
+        redirect = lambda p: os.path.join(root, p.lstrip("/")) if isinstance(p, str) and p.startswith(("/proc/", "/sys/")) else p
+        said = []
+        real_open, real_access, real_cpu = builtins.open, os.access, os.cpu_count
+        saved = (mc.say, set(mc._SAID_ONCE), mc.WINDOWS)
+        mc.open = lambda p, *a, **k: real_open(redirect(p), *a, **k)
+        os.access = lambda p, mode, *a, **k: real_access(redirect(p), mode, *a, **k)
+        os.cpu_count = lambda: args.get("cpu_count")
+        mc.say = lambda msg, err=True: said.append([msg, err])
+        mc._SAID_ONCE.clear()
+        mc.WINDOWS = False
+        try:
+            r = {"case": name, "args": args}
+            for fn, call in [("mem_total", mc.mem_total), ("mem_for_server_none", lambda: mc._mem_for_server(None)),
+                             ("mem_for_server_12", lambda: mc._mem_for_server("12")), ("mem_for_server_0.5", lambda: mc._mem_for_server(0.5)),
+                             ("cgroup_mem_limit", mc.cgroup_mem_limit), ("physical_cores", mc.physical_cores), ("has_cpu_atom", m.has_cpu_atom),
+                             ("has_cpu_core", m.has_cpu_core), ("cpu_atom_count", m.cpu_atom_count), ("perf_core_mask", m.perf_core_mask),
+                             ("dense_core_mask", m.dense_core_mask)]:
+                r[fn] = _probe_result(call)
+            r["said"] = said
+        finally:
+            del mc.open
+            os.access, os.cpu_count = real_access, real_cpu
+            mc.say, mc.WINDOWS = saved[0], saved[2]
+            mc._SAID_ONCE.clear()
+            mc._SAID_ONCE.update(saved[1])
+        res.append(r)
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
+    print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
+    return 0 if len(res) == len(probe_cases()) > 0 else 1
+
+
+SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
+SMI_MTF, SMI_MTU = "memory.total,memory.free", "memory.total,memory.used"
+GIB = 2**30
+
+
+def _amd(vendor="0x1002\n", total=8 * GIB, used=GIB):
+    return {"vendor": vendor, "mem_info_vram_total": f"{total}\n" if isinstance(total, int) else total, "mem_info_vram_used": f"{used}\n" if isinstance(used, int) else used}
+
+
+GPU_CASES = {
+    "none": ({}, {}),
+    "smi_ok": ({SMI_ALL: {"out": "8188, 7742, 300, NVIDIA GeForce RTX 4060 Laptop GPU, 560.35.03\n"}}, {}),
+    "smi_two_gpus": ({SMI_ALL: {"out": "24576, 20000, 4000, GPU A, 550.1\n12288, 12000, 100, GPU B, 550.1\n"}}, {}),
+    "smi_name_commas": ({SMI_ALL: {"out": "24576, 20000, 4000, Weird, Name, Here , 550.1 \n"}}, {}),
+    "smi_no_driver_comma": ({SMI_ALL: {"out": "1,2,3,NoDriver\n"}}, {}),
+    "smi_three_fields": ({SMI_ALL: {"out": "1,2,3\n"}, SMI_MTF: {"out": "4, 2\n"}}, {}),
+    "smi_rc_fail_fallback_free": ({SMI_ALL: {"out": "1000, 900, 100, G, 1\n", "rc": 1}, SMI_MTF: {"out": "1000, 900\n", "rc": 3}}, {}),
+    "smi_na_fallback_used": ({SMI_ALL: {"out": "[N/A], [N/A], [N/A], G, 1\n"}, SMI_MTF: {"out": "[N/A], [N/A]\n"}, SMI_MTU: {"out": "1000, 100\n"}}, {}),
+    "smi_float_forms": ({SMI_ALL: {"out": " 1_0e2 , inf, -nan, n, d\n+5., .5, 1E+2, x, y\n"}}, {}),
+    "smi_bad_underscore": ({SMI_ALL: {"out": "1__0, 2, 3, n, d\n"}, SMI_MTF: {"out": "_1, 2\n"}, SMI_MTU: {"out": "7, 2_\n"}}, {}),
+    "smi_empty_out": ({SMI_ALL: {"out": ""}}, {"card0": _amd()}),
+    "smi_blank_lines": ({SMI_ALL: {"out": "\n\n 100, 50, 50, G, 1 \n\n"}}, {}),
+    "smi_crlf": ({SMI_ALL: {"out": "100, 50, 50, G, 1\r\n200, 10, 190, H, 2\r\n"}}, {}),
+    "smi_cr_only": ({SMI_ALL: {"out": "100, 50, 50, G, 1\r200, 10, 190, H, 2\r"}}, {}),
+    "smi_inner_blank": ({SMI_ALL: {"out": "100, 50, 50, G, 1\n\n200, 10, 190, H, 2\n"}, SMI_MTF: {"out": "100, 50\n"}}, {}),
+    "smi_fallback_short_row": ({SMI_MTF: {"out": "10\n"}, SMI_MTU: {"out": "10, 3, 9\n"}}, {}),
+    "smi_fallback_blank": ({SMI_MTF: {"out": "\n"}, SMI_MTU: {"out": ""}}, {"card1": _amd(total=16 * GIB, used=2 * GIB)}),
+    "smi_stderr_only": ({SMI_ALL: {"err": "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n", "rc": 9},
+                         SMI_MTF: {"err": "x\n", "rc": 9}, SMI_MTU: {"err": "x\n", "rc": 9}}, {"card0": _amd()}),
+    "smi_timeout": ({SMI_ALL: {"sleep": True}, SMI_MTF: {"out": "10, 5\n"}}, {}),
+    "smi_bad_utf8": ({SMI_ALL: {"out": b"100, 50, 50, G\xff\xfeX, 1\n"}}, {}),
+    "smi_and_amd": ({SMI_ALL: {"out": "100, 50, 50, G, 1\n"}}, {"card0": _amd()}),
+    "amd_one": ({}, {"card0": _amd()}),
+    "amd_small": ({}, {"card0": _amd(total=GIB - 1, used=0)}),
+    "amd_exactly_1gib": ({}, {"card0": _amd(total=GIB, used=5)}),
+    "amd_two": ({}, {"card0": _amd(total=4 * GIB), "card1": _amd(total=16 * GIB, used=3 * GIB)}),
+    "amd_other_vendor": ({}, {"card0": _amd(vendor="0x10de\n"), "card1": _amd(vendor=" 0x1002 ", total=2 * GIB, used=0)}),
+    "amd_bad_int": ({}, {"card0": _amd(total="abc\n"), "card1": _amd(total=4 * GIB, used=" 7 \n"), "card2": _amd(total=8 * GIB, used="")}),
+    "amd_names": ({}, {"card0-eDP-1": _amd(total=4 * GIB), "cardX": _amd(total=32 * GIB), "renderD128": _amd(total=64 * GIB), "card12": _amd(total=6 * GIB)}),
+    "amd_used_over_total": ({}, {"card0": _amd(total=2 * GIB, used=3 * GIB)}),
+    "amd_no_device_dir": ({}, {"card1": None, "card2": _amd(total=3 * GIB)}),
+    "amd_missing_used": ({}, {"card0": {"vendor": "0x1002", "mem_info_vram_total": str(8 * GIB)}, "card1": _amd(total=2 * GIB)}),
+    "amd_underscore_sign": ({}, {"card0": _amd(total="+8_589_934_592\n", used="1_0\n")}),
+    "amd_equal_totals": ({}, {"card0": _amd(total=8 * GIB, used=GIB), "card1": _amd(total=8 * GIB, used=2 * GIB), "card2": _amd(total=8 * GIB, used=0)}),
+}
+
+SMI_FAKE = """#!/bin/sh
+PATH=/usr/bin:/bin
+d=$(dirname "$0")
+q=${1#--query-gpu=}
+[ -f "$d/$q.sleep" ] && exec sleep 7
+[ -f "$d/$q.out" ] && cat "$d/$q.out"
+[ -f "$d/$q.err" ] && cat "$d/$q.err" >&2
+exit $(cat "$d/$q.rc" 2>/dev/null || echo 0)
+"""
+
+
+def gpu_probe_check(out_dir):
+    """The GPU memory probes (planner/gguf_plan.py smi_rows, nvidia_total_free_bytes, gpu_total_free_bytes, free_vram_bytes and the source label they leave)
+    over generated cases: a fake nvidia-smi in out_dir/gpu/<case>/bin (it answers each --query-gpu from files beside it) and a /sys/class/drm tree; Python's
+    answers in out_dir/gpu/oracle.json for the Rust probes' parity test."""
+    import glob as glob_mod, importlib.util, builtins, stat
+    base = os.path.join(out_dir, "gpu")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("gguf_plan_probe_copy", os.path.join(HERE, "planner", "gguf_plan.py"))
+    gp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gp)
+    res = []
+    for name, (smi, cards) in GPU_CASES.items():
+        root = os.path.join(base, name)
+        bindir = os.path.join(root, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        if smi:
+            exe = os.path.join(bindir, "nvidia-smi")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(SMI_FAKE)
+            os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            for q, ans in smi.items():
+                for k, v in ans.items():
+                    mode = "wb" if isinstance(v, bytes) else "w"
+                    with open(os.path.join(bindir, f"{q}.{k}"), mode, **({} if mode == "wb" else {"encoding": "utf-8", "newline": ""})) as f:
+                        f.write(v if k != "sleep" and k != "rc" else str(int(v)) if k == "rc" else "")
+        drm = os.path.join(root, "sys", "class", "drm")
+        os.makedirs(drm, exist_ok=True)
+        for card, files in cards.items():
+            cdir = os.path.join(drm, card)
+            os.makedirs(cdir, exist_ok=True)
+            if files is None:
+                continue
+            os.makedirs(os.path.join(cdir, "device"), exist_ok=True)
+            for fn, text in files.items():
+                with open(os.path.join(cdir, "device", fn), "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+        real_open = builtins.open
+        redirect = lambda p: os.path.join(root, p.lstrip("/")) if isinstance(p, str) and p.startswith("/sys/") else p
+
+        class Glob:
+            @staticmethod
+            def glob(pat):
+                return ["/" + os.path.relpath(x, root) for x in glob_mod.glob(redirect(pat))]
+        old_path = os.environ.get("PATH")
+        os.environ["PATH"] = bindir
+        gp.open, gp.glob = (lambda p, *a, **k: real_open(redirect(p), *a, **k)), Glob
+        try:
+            r = {"case": name}
+            gp.smi_forget()
+            r["smi_rows"] = _probe_result(gp.smi_rows)
+            gp.smi_forget()
+            r["nvidia_total_free_bytes"] = _probe_result(gp.nvidia_total_free_bytes)
+            gp.smi_forget()
+            r["gpu_total_free_bytes"] = _probe_result(gp.gpu_total_free_bytes)
+            r["gpu_total_free_source"] = gp.LAST_FREE_SOURCE[0]
+            gp.smi_forget()
+            r["free_vram_bytes"] = _probe_result(gp.free_vram_bytes)
+            r["free_vram_source"] = gp.LAST_FREE_SOURCE[0]
+        finally:
+            del gp.open
+            gp.glob = glob_mod
+            gp.smi_forget()
+            if old_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = old_path
+        res.append(r)
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "planner/gguf_plan.py", "cases": res}, f, indent=0, ensure_ascii=True)
+    print(f"  gpu cases: {len(res)} fake nvidia-smi answers and /sys/class/drm trees through the planner's GPU memory probes; written to {base}")
+    return 0 if len(res) == len(GPU_CASES) > 0 and any(r["smi_rows"].get("ok") for r in res) else 1
+
+
+LISTING_EXTRA = {
+    "blank_then_dev": "Available devices:\n\n   \n  CUDA0: X (100 MiB, 50 MiB free)\n",
+    "no_mem_line": "Available devices:\n  Vulkan0: Some GPU  \r\n",
+    "no_mem_after_bad": "Available devices:\n  ROCm1: Card (4 MiB, 8 MiB free)\n  Vulkan2: Other\n",
+    "metal": "Available devices:\n  Metal: Apple M3 Max (98304 MiB, 98000 MiB free)",
+    "two_on_line": "  CUDA0: A (1 MiB, 1 MiB free) (2 MiB, 2 MiB free)\n",
+    "lazy_name": "  CUDA0: A (B) (3 MiB, 2 MiB free)\n",
+    "tie_free": "  CUDA0: A (8 MiB, 5 MiB free)\n  CUDA1: B (9 MiB, 5 MiB free)\n",
+    "arc": "  SYCL0: Intel(R) Arc(TM) Graphics (8000 MiB, 7000 MiB free)\n  SYCL1: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 1000 MiB free)\n",
+    "no_indent": "CUDA0: A (1 MiB, 1 MiB free)\n",
+    "tab_indent": "\tCUDA0: A (1 MiB, 1 MiB free)",
+    "unknown_backend": "Available devices:\n  OpenCL0: A (1 MiB, 1 MiB free)\n",
+    "cuda_no_digit": "  CUDA: A (5 MiB, 4 MiB free)\n",
+    "empty": "",
+    "header_only": "Available devices:\n",
+    "big_numbers": "  CUDA0: A (9999999999999999999 MiB, 9 MiB free)\n",
+    "leading_zeros": "  CUDA0: A (0008 MiB, 007 MiB free)\n",
+    "radeon_890m": "  Vulkan0: AMD Radeon 890M Graphics (30000 MiB, 29000 MiB free)\n  Vulkan1: AMD Radeon RX 7600 (8176 MiB, 8000 MiB free)\n",
+    "graphics_paren": "  Vulkan0: Foo Graphics (RADV X) (20 MiB, 19 MiB free)\n  Vulkan1: Bar (10 MiB, 9 MiB free)\n",
+    "case_insensitive": "  Vulkan0: amd RADEON graphics (90 MiB, 90 MiB free)\n  Vulkan1: dGPU (10 MiB, 1 MiB free)\n",
+    "crlf_rows": "Available devices:\r\n  CUDA0: A (10 MiB, 9 MiB free)\r\n  CUDA1: B (20 MiB, 19 MiB free)\r\n",
+    "space_in_backend": "  CUDA 0: A (10 MiB, 9 MiB free)\n  HIP7: B (5 MiB, 5 MiB free)\n",
+    "warning_row": "Available devices:\nwarning: no usable GPU found\n",
+}
+IGPU_NAMES = ["AMD Radeon(TM) Graphics", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", "AMD Radeon RX 9070 XT (RADV GFX1201)", "AMD Radeon 780M", "Radeon  8060S",
+              "Radeon 8050S", "Radeon 8070S", "Radeon\t890M Graphics", "Intel(R) UHD Graphics 770", "Iris Xe", "Intel(R) Graphics", "Intel(R) Arc(TM) Graphics",
+              "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) Pro A60", "Arc  B580 Graphics", "XArc A770 Graphics", "_Arc A770 Graphics", "1Arc A770 Graphics",
+              "Arc(tm) b580 Graphics", "Arc A7 Graphics", "GRAPHICS (x)", "Graphics (x) y", "Graphics ()", "Graphics(x)", "foo graphics", "Graphics (a\nb)",
+              "Graphics\n", "Graphics\n\n", "Graphics (x)\n", "NVIDIA GeForce RTX 4060", "radeon(tm) graphics", "Radeon(TM)Graphics", "Radeon 123m", "Radeon 12M",
+              "Arc Pro  B50 Graphics", "Arc Pro B5 Graphics", "Graphics ) (", "x Graphics (y) (z)", "",
+              "Graph\u0131cs", "Graph\u0130Cs", "Graphic\u017f", "Radeon 8060\u017f", "\u0131r\u0131s Xe", "Intel(R) Arc(TM) Pro A60 Graphic\u017f", "UHD Graph\u0131cs"]
+DEDICATED = [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060": 8}), ("AMD Radeon(TM) RX 7600", {"AMD Radeon RX 7600": 8, "AMD Radeon RX 7600 XT": 16}),
+             ("amd radeon rx 7600 (radv navi33)", {"AMD Radeon RX 7600": 8}), ("Short", {"Short": 1, "Shortish name": 2}), ("Shrt", {"Shrt x": 3}),
+             ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16}), ("A  B   C  D E", {"a b c d e f": 4}), ("X", {}), ("Name (C) Corp", {"name corp": 5})]
+CRASH_TEXTS = {
+    "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",
+    "crlf_blank": "Available devices:  \r\n\r\n \t\r\n  CUDA0: X (1 MiB, 1 MiB free)\r\n",
+    "warning_first": "Available devices:\nwarning: x\n  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "warning_indented": "Available devices:\n  warning: foo 5 MiB\n",
+    "no_header": "  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "header_mid_line": "x Available devices:\n  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "no_mib": "Available devices:\n  CUDA0: X\n",
+    "colon_late": "Available devices:\n  a:b: X 12 MiB\n",
+    "colon_no_space": "Available devices:\n  CUDA0:X 12 MiB\n",
+    "mib_glued": "Available devices:\n  CUDA0: 12MiB\n",
+    "second_header": "Available devices:\n\nAvailable devices:\n  Vulkan0: Y (2 MiB, 1 MiB free)\n",
+}
+CRASH_RCS = [0, 1, -11, -6, -7, -4, -8, -2, -9, 132, 134, 135, 136, 139, 0xC0000005, -1073741819, 0xC000013A, -1073741510, 0x80000003, 2**31, -(1 << 21), -65, 255]
+LS_FAKE = """#!/bin/sh
+PATH=/usr/bin:/bin
+d=$(dirname "$0")
+[ "$1" = "--list-devices" ] || exit 2
+[ -n "$ZES_ENABLE_SYSMAN" ] && echo "ZES_ENABLE_SYSMAN=$ZES_ENABLE_SYSMAN"
+echo "cwd=$(basename "$(pwd)")"
+[ -f "$d/out" ] && cat "$d/out"
+[ -f "$d/err" ] && cat "$d/err" >&2
+[ -f "$d/sig" ] && kill -s "$(cat "$d/sig")" $$
+exit $(cat "$d/rc" 2>/dev/null || echo 0)
+"""
+LS_RUNS = {
+    "ok": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n"},
+    "stderr_too": {"out": "Available devices:\n", "err": "  Vulkan0: V (100 MiB, 90 MiB free)\nggml_vulkan: warning\n"},
+    "fail_rc": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n", "rc": "3"},
+    "segv_after_list": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n", "sig": "SEGV"},
+    "segv_no_list": {"out": "loading\n", "sig": "SEGV"},
+    "abort_rc_134": {"out": "Available devices:\n  Vulkan0: G (8188 MiB, 7600 MiB free)\n", "rc": "134"},
+    "crlf_out": {"out": "Available devices:\r\n  CUDA0: G (1 MiB, 1 MiB free)\r\n"},
+    "bad_utf8": {"out": b"Available devices:\n  CUDA0: G\xff (1 MiB, 1 MiB free)\n"},
+    "sycl_lib": {"out": "Available devices:\n  SYCL0: Arc (16000 MiB, 15000 MiB free)\n", "libggml-SYCL.so": ""},
+    "missing": None,
+}
+
+
+def listing_probe_check(out_dir):
+    """The --list-devices readers (bin/mcinc_sysinfo.py pick_gpu_full, pick_gpu, cpu_only_decision, dedicated_for, list_devices_crash_note, sycl_sysman_env,
+    list_devices with its memo, bin/mcinc_draftwrap.py is_igpu_name) over the C1d corpus (rust/moe-cache-cli/contract/llama_texts/corpus.v1.json), extra
+    listings, names and exit codes, and a fake llama-server; Python's answers in out_dir/listing/oracle.json for the Rust readers' parity test."""
+    import importlib.util, stat
+    base = os.path.join(out_dir, "listing")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_listing_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.WINDOWS = False
+    corpus = json.load(open(os.path.join(CONTRACT, "llama_texts", "corpus.v1.json"), encoding="utf-8"))
+    texts = [(x["id"], x["text"]) for x in corpus["list_devices"]] + list(LISTING_EXTRA.items())
+    out = {"listings": [], "igpu": [], "dedicated": [], "crash": [], "sycl": [], "runs": []}
+    for k, text in texts:
+        out["listings"].append({"id": k, "text": text, **{fn: _probe_result(c) for fn, c in [
+            ("pick_gpu_full", lambda: m.pick_gpu_full(text)), ("pick_gpu", lambda: m.pick_gpu(text)),
+            ("cpu_only", lambda: m.cpu_only_decision(False, [], text)), ("cpu_only_forced", lambda: m.cpu_only_decision(True, [], text)),
+            ("cpu_only_device", lambda: m.cpu_only_decision(True, ["--device=none"], text)), ("cpu_only_dev", lambda: m.cpu_only_decision(False, ["-dev", "x"], text)),
+            ("cpu_only_vram", lambda: m.cpu_only_decision(False, [], text, True))]}})
+    for nm in IGPU_NAMES:
+        out["igpu"].append({"name": nm, "is_igpu": _probe_result(lambda: m.is_igpu_name(nm))})
+    for nm, ded in DEDICATED:
+        out["dedicated"].append({"name": nm, "ded": ded, "value": _probe_result(lambda: m.dedicated_for(nm, ded))})
+    for k, text in CRASH_TEXTS.items():
+        for rc in CRASH_RCS:
+            out["crash"].append({"text": k, "body": text, "rc": rc, "note": _probe_result(lambda: m.list_devices_crash_note("/opt/llama/llama-server", rc, text))})
+    sy = os.path.join(base, "sycl")
+    for files, listing, user in [((), None, False), (("libggml-sycl.so",), None, False), (("GGML-SYCL.DLL",), None, False), ((), "  SYCL0: x\n", False),
+                                 ((), "SYCL0: x\n", False), ((), " SYCL12: x", False), (("libggml-sycl.so",), None, True), ((), "\n\tSYCL: y\n", False)]:
+        d = os.path.join(sy, str(len(out["sycl"])))
+        os.makedirs(d, exist_ok=True)
+        for f in files:
+            open(os.path.join(d, f), "w").close()
+        old = os.environ.pop("ZES_ENABLE_SYSMAN", None)
+        if user:
+            os.environ["ZES_ENABLE_SYSMAN"] = "0"
+        try:
+            v = _probe_result(lambda: m.sycl_sysman_env(os.path.join(d, "llama-server"), listing))
+        finally:
+            os.environ.pop("ZES_ENABLE_SYSMAN", None)
+            if old is not None:
+                os.environ["ZES_ENABLE_SYSMAN"] = old
+        out["sycl"].append({"dir": os.path.relpath(d, base), "listing": listing, "user_set": user, "env": v})
+    old_zes = os.environ.pop("ZES_ENABLE_SYSMAN", None)
+    try:
+        for name, files in LS_RUNS.items():
+            d = os.path.join(base, "runs", name)
+            os.makedirs(d, exist_ok=True)
+            ls = os.path.join(d, "llama-server")
+            if files is not None:
+                with open(ls, "w", encoding="utf-8") as f:
+                    f.write(LS_FAKE)
+                os.chmod(ls, os.stat(ls).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                for fn, v in files.items():
+                    with open(os.path.join(d, fn), "wb" if isinstance(v, bytes) else "w", **({} if isinstance(v, bytes) else {"encoding": "utf-8", "newline": ""})) as f:
+                        f.write(v)
+            said = []
+            m.say = lambda msg, err=True: said.append([msg, err])
+            r = {"name": name, "ls": os.path.relpath(ls, base)}
+            r["first"] = _probe_result(lambda: m.list_devices(ls))
+            if files is not None:
+                with open(os.path.join(d, "out"), "a", encoding="utf-8") as f:
+                    f.write("changed\n")
+            r["cached"] = _probe_result(lambda: m.list_devices(ls))
+            r["fresh"] = _probe_result(lambda: m.list_devices(ls, ttl=0))
+            r["rc"] = m._LIST_DEVICES_RC.get(ls)
+            st = m._LIST_DEVICES_STDOUT.get(ls)
+            r["stdout"] = st[1] if st else None
+            r["said"] = said
+            out["runs"].append(r)
+            if files is not None and "out" in files:      # back as it was: the Rust test runs the same three calls on the same script
+                with open(os.path.join(d, "out"), "wb" if isinstance(files["out"], bytes) else "w",
+                          **({} if isinstance(files["out"], bytes) else {"encoding": "utf-8", "newline": ""})) as f:
+                    f.write(files["out"])
+            elif files is not None:
+                os.remove(os.path.join(d, "out"))
+    finally:
+        if old_zes is not None:
+            os.environ["ZES_ENABLE_SYSMAN"] = old_zes
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=0, ensure_ascii=True)
+    print(f"  listing cases: {len(texts)} listings ({len(corpus['list_devices'])} from the C1d corpus), {len(out['igpu'])} names, {len(out['crash'])} exit codes,"
+          f" {len(out['runs'])} runs of a fake llama-server through the launcher's device readers; written to {base}")
+    return 0 if texts and out["igpu"] and out["crash"] and any(r["first"].get("ok") for r in out["runs"]) else 1
+
+
+def _probe_result(call):
+    import struct
+    try:
+        v = call()
+    except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
+        return {"err": type(e).__name__, "msg": str(e)}
+    def enc(x):
+        if isinstance(x, float):
+            return {"f": "nan" if x != x else struct.pack(">d", x).hex()}
+        if isinstance(x, (tuple, list)):
+            return [enc(y) for y in x]
+        if isinstance(x, dict):
+            return {k: enc(y) for k, y in x.items()}
+        return x
+    return {"ok": enc(v)}
+
+
+def oracle_loop(entries, d, models, oracle):
+    """reader_check's pass over the fixtures: appends each fixture's oracle record, -> number of failures."""
+    bad = 0
+    for name, exists in entries:
+        res = gguf_build.oracle(gguf_plan, d, name)
+        for fn, r in res.items():
+            if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
+                bad += 1
+                print("  FAIL reader", name, fn, "raised", r["err"], r["msg"][:120])
+        want = gguf_build.EXPECT.get(name, "ok" if name in (os.path.basename(m) for m in models.values()) else None)
+        got = "ok" if "ok" in res["read_tensors"] else res["read_tensors"]["err"]
+        if want is not None and got != want:
+            bad += 1
+            print("  FAIL reader", name, "read_tensors gave", got, "not", want)
+        oracle.append({"file": name, "exists": exists, "size": os.path.getsize(os.path.join(d, name)) if exists else None, **res})
+    return bad
+
+
+def reader_check(out_dir, models):
+    """The GGUF reader fixtures (tests/gguf_build.py) through planner/gguf_plan.py's reader, on every run: each function may raise only its allowed classes,
+    the named fixtures give their fixed outcome, and the synthetic and twin headers read clean. With out_dir (--emit-gguf) the fixtures and the oracle are kept
+    there for the Rust reader's parity test. -> number of failures."""
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        d = out_dir or tmp
+        os.makedirs(d, exist_ok=True)
+        entries = []
+        for name, data, sparse in gguf_build.fixtures():
+            if data is not None:
+                gguf_build.write(d, name, data, sparse)
+            entries.append((name, data is not None))
+        for mk, model in models.items():            # the two golden headers, made again in d so the oracle reads them from there
+            name = os.path.basename(model)
+            (lp.make_synthetic_model if mk == "synth" else make_twin)(os.path.join(d, name))
+            entries.append((name, True))
+        oracle = []
+        off = os.environ.get("MOE_CACHE_GGUF_CACHE")
+        os.environ["MOE_CACHE_GGUF_CACHE"] = "0"      # the oracle's readers never touch the user's disk cache (its own cases follow)
+        try:
+            bad += oracle_loop(entries, d, models, oracle)
+        finally:
+            os.environ.pop("MOE_CACHE_GGUF_CACHE")
+            if off is not None:
+                os.environ["MOE_CACHE_GGUF_CACHE"] = off
+            gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
+        bad += probe_check(d)
+        bad += gpu_probe_check(d)
+        bad += listing_probe_check(d)
+        bad += win_check(d)
+        paths = gguf_build.cache_path_cases(gguf_plan)
+        disk = gguf_build.disk_cache_case(gguf_plan, d)
+        if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:
+            bad += 1
+            print("  FAIL reader: the cached read_tensors differs from the uncached one", disk["gguf"])
+        if out_dir:
+            with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
+                json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": oracle, "cache_paths": paths, "disk_cache": disk},
+                          f, indent=0, ensure_ascii=True)
+        print(f"  reader fixtures: {len(entries)} files through gguf_plan's reader, {bad} problem(s)" + (f"; written to {out_dir}" if out_dir else ""))
+    return bad
+
+
+def read_back(d):
+    """C7, the other way: after the Rust parity test, Python reads the cache file the Rust reader wrote in d/disk_cache: it must parse, be byte for byte
+    what json.dump writes for it, and hold Python's planted entry and the Rust entry (the uncached table) for the second file. -> number of failures."""
+    case = json.load(open(os.path.join(d, "oracle.json"), encoding="utf-8"))["disk_cache"]
+    f = os.path.join(d, case["file"])
+    text = open(f, encoding="utf-8").read()
+    doc = json.loads(text)
+    bad = 0
+    if json.dumps(doc, separators=(",", ":")) != text:
+        bad += 1
+        print("  FAIL read back: the file Rust wrote is not what json.dump writes for it")
+    gguf_plan.launcher_cache_dir = lambda: os.path.dirname(f)
+    os.environ.pop("MOE_CACHE_GGUF_CACHE", None)
+    os.environ.pop("MOE_CACHE_LOAD_RECORD", None)
+    gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
+    gguf_plan._TENSORS.clear()
+    got = {k: [list(x) for x in gguf_plan.read_tensors(os.path.join(d, case[k]))] for k in ("gguf", "gguf2")}
+    if got != {"gguf": case["planted"], "gguf2": case["real2"]}:
+        bad += 1
+        print("  FAIL read back: Python read", got, "from the cache file Rust wrote")
+    print(f"  read back: Python read the cache file the Rust reader wrote ({len(doc.get('t', {}))} entries), {bad} problem(s)")
+    return bad
+
+
+def _core_record(rel=0, eff=0, mask=1, group=0, size=48, flags=0):
+    import struct
+    head = struct.pack("<II", rel, size) + bytes([flags, eff]) + bytes(20) + struct.pack("<H", 1)      # GroupMask at offset 32
+    rec = head + struct.pack("<QH", mask, group) + bytes(6)
+    return rec + bytes(max(0, size - len(rec))) if size >= len(rec) else rec[:size]
+
+
+def core_cases():
+    """[(name, buffer)] for the Windows core-record parser: hand-made edge cases and seeded random layouts (GetLogicalProcessorInformationEx records)."""
+    import random
+    out = [("empty", b""), ("one", _core_record()), ("short_tail", _core_record() + b"\x00" * 47), ("size_small_stops", _core_record(size=40) + _core_record()),
+           ("other_relation_skipped", _core_record(rel=2, mask=0xff) + _core_record(mask=2)), ("group1", _core_record(mask=3, group=1) + _core_record(mask=4)),
+           ("hybrid", b"".join(_core_record(eff=1, mask=3 << (2 * i)) for i in range(4)) + b"".join(_core_record(eff=0, mask=1 << (8 + i)) for i in range(8))),
+           ("one_class", b"".join(_core_record(eff=2, mask=1 << i) for i in range(6))), ("bit63", _core_record(mask=1 << 63)), ("big_size", _core_record(size=80) + _core_record(mask=8)),
+           ("zero_mask", _core_record(mask=0)), ("three_classes", _core_record(eff=0, mask=1) + _core_record(eff=1, mask=2) + _core_record(eff=2, mask=12))]
+    rnd = random.Random(20261231)
+    for k in range(60):
+        recs = []
+        for _ in range(rnd.randint(0, 24)):
+            recs.append(_core_record(rel=rnd.choice([0, 0, 0, 1, 2, 3]), eff=rnd.randint(0, 3), mask=rnd.getrandbits(64) if rnd.random() < 0.2 else 1 << rnd.randint(0, 63),
+                                     group=rnd.choice([0, 0, 0, 1]), size=rnd.choice([48, 48, 48, 56, 64, 47, 200]), flags=rnd.randint(0, 255)))
+        buf = b"".join(recs)
+        if rnd.random() < 0.2:
+            buf = buf[:rnd.randint(0, len(buf))]
+        out.append((f"random{k:02d}", buf))
+    return out
+
+
+def _win_gpu_cases():
+    """The cases of the Windows GPU parsers (bin/moe_cache_hw.py luid_key, parse_gpu_engine, parse_adapter_memory, pick_adapter, merge_gpu; planner/win_counters.py
+    as_text, whose numbers use Python's float repr): hand-made edge cases and seeded random ones."""
+    import random
+    rnd = random.Random(20261230)
+    L1, L2 = "luid_0x00000000_0x0000A1B2", "luid_0x00000000_0x0000C3D4"
+    luids = ["", "luid_0x0_0x1", "LUID_0x1_0x2", "luid_0xAbC_0x00000000ffffffff_phys_0", "luid_0x_0x1", "xluid_0x1_0x2luid_0x3_0x4", "luid_0x1_0xg",
+             "luid_0x123456789abcdef0123456789_0x1", "pid_12_luid_0x1_0x2_phys_0_eng_3_engtype_Copy", "luid_0x1_0x2_", "luid_0x1__0x2", "luid_0x1_0X2", "luid_0x١_0x2"]
+    eng = [[], [[f"pid_1_{L1}_phys_0_eng_0_engtype_3D", 12.5], [f"pid_2_{L1}_phys_0_eng_0_engtype_3D", 30.0], [f"pid_2_{L1}_phys_0_eng_1_engtype_Copy", 50.0]],
+           [[f"pid_1_{L1}_phys_0_eng_0_engtype_3D", 80.0], [f"pid_2_{L1}_phys_0_eng_0_engtype_3D", 70.0], [f"pid_3_{L2}_phys_0_eng_2_engtype_Compute_0", 5.0]],
+           [[None, 5.0], [f"pid_1_{L1}_eng_0_engtype_3D", None], [f"pid_1_{L1}_eng_x_engtype_3D", 9.0], [f"pid_1_eng_0_engtype_3D", 9.0], [f"{L1}_eng_0_engtype_", 4.0]],
+           [[f"pid_1_{L1}_eng_0_engtype_3D", float("nan")], [f"pid_1_{L1}_eng_1_engtype_3D", 1.0]], [[f"pid_1_{L1}_eng_1_engtype_3D", 1.0], [f"pid_1_{L1}_eng_0_engtype_3D", float("nan")]],
+           [[f"pid_1_{L1}_eng_0_engtype_VideoDecode", 0.0], [f"pid_1_{L1}_eng_00_engtype_VideoDecode", 3.0], [f"pid_1_{L1}_eng_0_engtype_videodecode", 2.0]],
+           [[f"pid_1_{L1}_eng_0_engtype_3D", -4.0]], [[f"pid_1_{L1}_eng_0_engtype_3D", float("inf")]], [[f"pid_1_{L1}_eng_0_engtype_3D_x-y", 7.0], [f"pid_1_{L1}_eng_0_engtype_3D_x", 1.0]]]
+    for k in range(20):
+        eng.append([[f"pid_{rnd.randint(1, 4)}_luid_0x0_0x{rnd.choice(['A1', 'B2', 'C3'])}_phys_0_eng_{rnd.randint(0, 3)}_engtype_{rnd.choice(['3D', 'Copy', 'Compute_0'])}",
+                     rnd.choice([0.0, rnd.uniform(0, 60), rnd.uniform(0, 1e-3), 100.0])] for _ in range(rnd.randint(0, 12))])
+    mem = [[], [[f"{L1}_phys_0", 1024.0], [f"{L2}_phys_0", 2048.0], [f"{L1}_phys_1", 1.5]], [[None, 1.0], [f"{L1}_phys_0", None], ["nothing", 3.0]],
+           [[f"{L1}_phys_0", 0.1], [f"{L1}_phys_0", 0.2], [f"{L1}_phys_0", 0.3]]]
+    A = lambda name, ded, sh=0, bud=None, use=None, sw=False, lo=1: {"name": name, "luid": [0, lo], "dedicated": ded, "shared": sh, "budget": bud, "usage": use, "software": sw}
+    picks = [[], [A("Basic", 0, 4 << 30, sw=True)], [A("Basic", 0, 9 << 30, sw=True), A("iGPU", 128 << 20, 8 << 30, lo=2)],
+             [A("a", 8 << 30, 1, lo=1), A("b", 8 << 30, 2, lo=2), A("c", 8 << 30, 2, lo=3)], [A("x", None, None), A("y", 0, 0, lo=2)],
+             [A("big", 16 << 30, 0, sw=True), A("small", 1 << 30, 0, lo=2)], [{"name": "partial", "luid": [0, 9]}, A("z", 1, 0, lo=3)]]
+    merges = [(None, 1.0, 2.0, 3.0, 4, 1), (A("d", 8 << 30, 16 << 30, 7 << 30, 123), 40.0, 5e9, 1e8, 123, 2), (A("i", 128 << 20, 16 << 30, 8 << 30, 9), None, 1e6, 3e9, 9, 1),
+              (A("i0", 0, 16 << 30, 8 << 30, 9), 5.0, None, None, 9, 1), (A("i1", 0, 16 << 30, None, None), None, None, None, None, 3),
+              (A("n", 0, 0, 0, 0), None, 7.0, None, 5, 1), (A("e", (1 << 30) - 1, 0, 0), None, 2.0, None, None, 1), (A("f", 1 << 30, 0, 4 << 30), None, None, 6.0, 77, 1),
+              ({"name": "partial", "luid": [0, 1]}, None, None, None, None, 1), (A("g", 0, 0, 2 << 30), 1.0, 3.0, 0.0, 1, 1), (A("h", 4 << 30, 0, 0, 0), None, None, None, 0, 1)]
+    texts = [[], [["noparen", [["a", 1.0]]]], [["\\GPU X(*)\\Y", [[None, 1.0], ["i", None], ["i2", 3.0]]]],
+             [["\\GPU Process Memory(*)\\Dedicated Usage", [["pid_1_luid_0x0_0x1_phys_0", 1e16], ["pid_2_luid_0x0_0x1_phys_0", 123456789.0], ["p3", 0.0001], ["p4", 1e-05], ["p5", -0.0]]],
+              ["\\GPU Adapter Memory(*)\\Dedicated Usage", [["luid_0x0_0x1_phys_0", 1.5e300], ["x", float("nan")], ["y", float("inf")], ["z", -float("inf")]]]],
+             [["a(b)c(d)e", [["I", 2.5]]], ["(x", [["I", 1e15]]], [")y", [["I", 0.1]]], ["p(q", [["I", 1 / 3]]]]]
+    floats = [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
+              float("inf"), -float("inf"), float("nan"), 12345.678, -987654321.0, 1e22, 1e21, 123456789012345680.0]
+    import struct
+    for _ in range(200):
+        f = struct.unpack("<d", struct.pack("<Q", rnd.getrandbits(64)))[0]
+        floats.append(f)
+    return luids, eng, mem, picks, merges, texts, floats
+
+
+def win_gpu_check(base, hw, wc):
+    """The Windows GPU parsers through _win_gpu_cases, in base/gpu.json; -> number of problems with the cases themselves."""
+    luids, eng, mem, picks, merges, texts, floats = _win_gpu_cases()
+    pr = _probe_result
+    items = lambda d: [[k[0], k[1], v] for k, v in d.items()]
+    out = {"luid": [[x, pr(lambda: hw.luid_key(x))] for x in luids],
+           "engine": [[x, pr(lambda: items(hw.parse_gpu_engine([tuple(i) for i in x])))] for x in eng],
+           "memory": [[x, pr(lambda: items(hw.parse_adapter_memory([tuple(i) for i in x])))] for x in mem],
+           "pick": [[x, pr(lambda: hw.pick_adapter(x))] for x in picks],
+           "merge": [[list(x), pr(lambda: hw.merge_gpu(*x))] for x in merges],
+           "as_text": [[x, pr(lambda: wc.as_text([(p, [tuple(i) for i in its]) for p, its in x]))] for x in texts],
+           "float_repr": [[struct_hex(f), repr(f)] for f in floats]}
+    # input floats go as "h:<hex bits>": JSON has no nan or inf, and a decimal float read back may differ in its last bit
+    def bits(x):
+        if isinstance(x, float):
+            return "h:" + struct_hex(x)
+        if isinstance(x, (list, tuple)):
+            return [bits(y) for y in x]
+        if isinstance(x, dict):
+            return {k: bits(y) for k, y in x.items()}
+        return x
+    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k != "float_repr" else v for k, v in out.items()}
+    with open(os.path.join(base, "gpu.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=0)
+    n = sum(len(v) for v in out.values())
+    print(f"  win gpu cases: {n} inputs through the Windows GPU parsers and Python's float repr; written to {base}")
+    return 0 if n > 250 and any(r[1].get("ok") for r in out["engine"]) else 1
+
+
+def struct_hex(f):
+    import struct
+    return struct.pack(">d", f).hex()
+
+
+def win_gpu_live(base, m, hw, wc):
+    """On Windows: the live DXGI adapters, the registry's adapter memory and driver versions, and the PDH GPU memory counters, in base/live_gpu.json."""
+    ads = hw.dxgi_adapters()
+    ded = m.win_dedicated_vram()
+    names = sorted(set(list(ded) + [a["name"] for a in ads] + ["no such adapter"]))
+    paths = [wc.ADAPTER_DEDICATED, wc.PROC_DEDICATED, "\\No Such Object(*)\\No Such Counter"]
+    try:
+        got = wc.pdh_read(paths)
+        pdh = {p: sorted(str(i) for i, _ in items) for p, items in got}
+    except Exception as e:  # noqa: BLE001
+        pdh = {"error": type(e).__name__}
+    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh}
+    with open(os.path.join(base, "live_gpu.json"), "w", encoding="utf-8") as f:
+        json.dump(live, f, indent=0)
+    print(f"  win gpu live: {len(ads)} DXGI adapters, {len(ded)} registry adapters, PDH {[(k, len(v)) for k, v in pdh.items()]}; written to {base}")
+
+
+def win_check(out_dir):
+    """The Windows CPU and memory probes. On every OS: bin/mcinc_sysinfo.py parse_core_records and hybrid_masks over core_cases(), in
+    out_dir/win/cores.json. On Windows also the live readings (win_memory, win_commit, win_cores, physical_cores) in out_dir/win/live.json, for the Rust
+    probes' test on the same runner."""
+    import importlib.util
+    base = os.path.join(out_dir, "win")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_win_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    res = []
+    for name, buf in core_cases():
+        groups = set()
+        cores = m.parse_core_records(buf, groups)
+        hm = m.hybrid_masks(cores)
+        res.append({"case": name, "buf": buf.hex(), "cores": cores, "groups": sorted(groups), "hybrid": [hm[0], hm[1]] if hm else None})
+    with open(os.path.join(base, "cores.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "bin/mcinc_sysinfo.py parse_core_records, hybrid_masks", "cases": res}, f, indent=0)
+    print(f"  win cases: {len(res)} core-record buffers through parse_core_records and hybrid_masks; written to {base}")
+    def load(name, path):
+        s = importlib.util.spec_from_file_location(name, os.path.join(HERE, *path))
+        mod = importlib.util.module_from_spec(s)
+        s.loader.exec_module(mod)
+        return mod
+    hw, wc = load("moe_cache_hw_copy", ["bin", "moe_cache_hw.py"]), load("win_counters_copy", ["planner", "win_counters.py"])
+    bad = win_gpu_check(base, hw, wc)
+    if m.WINDOWS:
+        said = []
+        m.say = lambda msg, err=True: said.append([msg, err])
+        cores = m.win_cores()
+        live = {"win_memory": list(m.win_memory()), "win_commit": list(m.win_commit()), "win_cores": cores, "groups": getattr(m.win_cores, "groups", None),
+                "physical_cores": m.physical_cores(), "cpu_count": os.cpu_count(), "said": said}
+        with open(os.path.join(base, "live.json"), "w", encoding="utf-8") as f:
+            json.dump(live, f, indent=0)
+        print(f"  win live: {len(cores)} cores, memory {live['win_memory']}, commit {live['win_commit']}; written to {base}")
+        win_gpu_live(base, m, hw, wc)
+    return bad
+
+
 def main():
+    if "--emit-win" in sys.argv:
+        return win_check(sys.argv[sys.argv.index("--emit-win") + 1])
+    if "--read-back-gguf" in sys.argv:
+        return 1 if read_back(sys.argv[sys.argv.index("--read-back-gguf") + 1]) else 0
     write_facts = "--write-facts" in sys.argv
     write_env = "--write-env" in sys.argv
     emit = sys.argv[sys.argv.index("--emit") + 1] if "--emit" in sys.argv else None
+    emit_gguf = sys.argv[sys.argv.index("--emit-gguf") + 1] if "--emit-gguf" in sys.argv else None
     schema = json.load(open(SCHEMA))
     lp.io = _TeeIO()              # record the interleaved stream of every case (F5b); run_case's own buffers keep working
     bad = 0
@@ -206,9 +1002,11 @@ def main():
             f.write("\n")
         print("wrote", os.path.relpath(env_file, HERE))
     elif not os.path.exists(env_file) or json.load(open(env_file)) != got_env:
-        old = set(json.load(open(env_file))["names"]) if os.path.exists(env_file) else set()
+        old_env = json.load(open(env_file)) if os.path.exists(env_file) else {"names": [], "uses": {}}
+        old = set(old_env["names"])
         print("  NOTE env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
-              "dropped", sorted(old - set(got_env["names"])))
+              "dropped", sorted(old - set(got_env["names"])), "uses changed:", sorted(k for k, v in got_env["uses"].items() if old_env.get("uses", {}).get(k) != v))
+    _Reads.install()
     d = lp._mkdtemp()
     models = {"synth": os.path.join(d, "synthetic-moe.gguf"), "twin35b": os.path.join(d, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")}
     lp.make_synthetic_model(models["synth"])
@@ -227,6 +1025,8 @@ def main():
                     key = f"{mk}/{mname}/{cname}"
                     # the dry run first, as in the golden test (the child-call list depends on the in-process memo and the case order: CONTRACT.md C4)
                     _Tee.log = []
+                    _Reads.subs, _Reads.on = [(model, "<MODEL>"), (tmp, "<TMP>"), (d, "<D>"), (HERE, "<HERE>"), (os.path.expanduser("~"), "<HOME>"),
+                                              (tempfile.gettempdir(), "<TEMP>")], True
                     dr = lp.run_case(mname, opts, extra, model, tmp)
                     dstream, _Tee.log = _Tee.log, None
                     gold = goldens[mk].get(f"{mname}/{cname}")
@@ -236,6 +1036,7 @@ def main():
                     tied += gold is not None
                     _Tee.log = []
                     r = lp.run_case(mname, opts, extra, model, tmp, flag="--plan-json")
+                    _Reads.on = False
                     stream, _Tee.log = _Tee.log, None
                     masked = lambda t: t.replace(model, "<MODEL>").replace(tmp, "<TMP>").replace(HERE, "<HERE>")
                     if "".join(t for tag, t in stream if tag == "out") and masked("".join(t for tag, t in stream if tag == "out")) != r["stdout"]:
@@ -285,7 +1086,25 @@ def main():
         if plans_by_key.get(k) is None or not field_identical(json.load(open(os.path.join(CONTRACT, "samples", f))), plans_by_key[k]):
             bad += 1
             print("  FAIL sample", f, "is not the current plan of", k, "(copy it again from an --emit bundle)")
+    reads_file, reads = os.path.join(CONTRACT, "reads.v1.json"), _Reads.result()
+    if write_env:
+        with open(reads_file, "w") as f:
+            json.dump(reads, f, indent=1)
+            f.write("\n")
+        print("wrote", os.path.relpath(reads_file, HERE))
+    elif not os.path.exists(reads_file) or json.load(open(reads_file)) != reads:
+        old = json.load(open(reads_file)) if os.path.exists(reads_file) else {}
+        print("  NOTE the golden runs' reads drifted from contract v1 (the Rust port owes them; --write-env records them):",
+              {k: {"added": sorted(set(v) - set(old.get(k, []))), "dropped": sorted(set(old.get(k, [])) - set(v))} for k, v in reads.items() if k != "schema"})
+        print("  READS " + json.dumps(reads))
+    if n != EXPECTED_RUNS:
+        bad += 1
+        print(f"  FAIL {n} runs, contract v1 is frozen at {EXPECTED_RUNS} (a change of the run set re-freezes it on purpose: EXPECTED_RUNS and a CONTRACT.md change-log line)")
     bad += mask_test(plans_by_key, schema)
+    bad += reader_check(emit_gguf, models)
+    if emit:
+        with open(os.path.join(emit, "_manifest.json"), "w") as f:            # the Rust side reads the counts here, not from a number in its source
+            json.dump({"contract": 1, "runs": n, "plans": plans, "refusals": refusals}, f, indent=1)
     print(f"{n - bad} of {n} runs keep contract v1 ({plans} plans, {refusals} refusals, {tied} dry runs equal to the golden files); facts files {'written' if write_facts else 'checked'}")
     return 1 if bad else 0
 

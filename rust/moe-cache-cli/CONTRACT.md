@@ -8,10 +8,11 @@ Parts marked **frozen** are checked today. Parts marked **defined** say what wil
 
 ## The runs it is frozen on
 
-`tests/launch_plan_test.py` has 63 option sets (CASES) × 2 fake machines (MACHINES: a Linux laptop with an 8 GB NVIDIA card, a Windows PC with a 16 GB
-AMD card) = 126 runs per GGUF header. Two headers: the synthetic 18 GB MoE (`tests/launch_plan_golden_synth.json`) and the Qwen3.6-35B-A3B-UD-IQ3_XXS
-header twin (`tests/twin35b.py`, `tests/launch_plan_golden.json`). So the contract covers **252 runs**: 234 give a plan, 18 are refusals (no plan,
-rc 1, one `SystemExit:` line). Every run's `--dry-run` record is checked equal to its golden file record, and its plan's `dry_run_lines` equal to
+`tests/launch_plan_test.py` has 67 option sets (CASES) × 2 fake machines (MACHINES: a Linux laptop with an 8 GB NVIDIA card, a Windows PC with a 16 GB
+AMD card) = 134 runs per GGUF header. Two headers: the synthetic 18 GB MoE (`tests/launch_plan_golden_synth.json`) and the Qwen3.6-35B-A3B-UD-IQ3_XXS
+header twin (`tests/twin35b.py`, `tests/launch_plan_golden.json`). So the contract covers **268 runs**: 250 give a plan, 18 are refusals (no plan,
+rc 1, one `SystemExit:` line). These are the runs at the v0.4.0 tag (32b7e018), which the Rust port is built against; the count is re-frozen only
+on purpose, with a line in the change log below. `--emit DIR` writes the counts to `DIR/_manifest.json`, and the Rust test reads them there. Every run's `--dry-run` record is checked equal to its golden file record, and its plan's `dry_run_lines` equal to
 its `--dry-run` lines, on every run of the test (not only with `--emit`).
 
 The golden test fakes the planner's answer (`PLANNER_ANSWER`, tests/launch_plan_test.py), so these runs fix the launcher's decisions and text, **not**
@@ -25,10 +26,10 @@ are not exercised by them.
 | Part | State | What |
 |---|---|---|
 | argv | frozen | `server MODEL --llama-server PATH [--dry-run | --plan-json] OPTIONS [-- LLAMA-SERVER OPTIONS]` |
-| C1a machine facts | frozen | the fake machines' answers to the probes the golden test fakes (27 patched functions: memory, Windows commit, GPU listing, free/total VRAM, drivers, CPU cores, plugin API, stored key, default llama-server, other servers). `contract/facts/{linux,win}.v1.json`, written with `--write-facts`, drift-checked. `other_llama_servers`, `cpu_hybrid_sysfs` and `files` are fixed constants of the fake. **Not covered:** reads the fake does not replace (os.cpu_count, /proc, /sys, `which`, the environment): A.2a runs the goldens under a read tracer and lists them |
-| C1b environment | names recorded, parse rules defined (A.2a) | `contract/env_names.v1.json`: every `MOE_CACHE_*` / `LLAMA_ARG_*` name in bin/ and planner/ (names only). A new or dropped name prints a drift NOTE (not a failure: Python is the truth until cut-over); `--write-env` records it. A.2a adds per name: type, parse rule (env_on, flag, int), default. Also read: XDG_CACHE_HOME, LOCALAPPDATA |
+| C1a machine facts | frozen | the fake machines' answers to the probes the golden test fakes (27 patched functions: memory, Windows commit, GPU listing, free/total VRAM, drivers, CPU cores, plugin API, stored key, default llama-server, other servers). `contract/facts/{linux,win}.v1.json`, written with `--write-facts`, drift-checked. `other_llama_servers`, `cpu_hybrid_sysfs` and `files` are fixed constants of the fake. **Not covered by the fake, listed instead:** `contract/reads.v1.json`, recorded by a tracer during every golden run (an audit hook and a recording environment): the environment names read, the files opened and folders listed (paths masked), the programs started, `shutil.which` and `os.cpu_count` calls. A change prints a drift NOTE; `--write-env` records it. The list is not everything the runs touch: checks that only stat a path (`os.path.exists`, `os.stat`), sockets, `os.spawn*`, environment names built at run time or not spelled out in bin/ and planner/, and reads made while the modules are imported are not recorded |
+| C1b environment | names and parse rules recorded | `contract/env_names.v1.json`: every `MOE_CACHE_*` / `LLAMA_ARG_*` name in bin/ and planner/, and per name its `uses`: each expression that reads and parses it, exactly as Python writes it (`read: ...`, so the default, the comparison and the conversion are all there), `written` (set for llama-server), `listed: <statement>` (a name in a tuple a loop then reads), `named: <statement>` (passed on as a value), `named only in text` (a fragment from a comment or docstring, not a name the code reads: not ported). A new or dropped name, or a changed use, prints a drift NOTE (not a failure: Python is the truth until cut-over); `--write-env` records it. Each Rust slice that reads a name ports its listed uses. Also read: XDG_CACHE_HOME, LOCALAPPDATA, HOME and the rest in `reads.v1.json` |
 | C1c state tree | defined (A.2a list, A.2e checks) | the files a plan reads: load records, learned room ceilings and overheads, profiles/*.usage, never_list.json, models.json, plan files, install.json / .installed (own_cache), the GGUF tensor cache. The goldens run with none of them |
-| C1d llama-server texts | defined (A.2b) | the real `--help`, `--version` and `--list-devices` output per supported llama.cpp pin and backend (CUDA, Vulkan, CPU; Linux and Windows), as a corpus; parity runs over the corpus, not only the two strings the goldens fake |
+| C1d llama-server texts | defined (A.2b) | the real `--help`, `--version` and `--list-devices` output per supported llama.cpp pin and backend (CUDA, Vulkan, CPU; Linux and Windows), as a corpus; parity runs over the corpus, not only the two strings the goldens fake. The corpus is `contract/llama_texts/corpus.v1.json`: real Linux texts (CUDA and Vulkan builds of b13565 and one distribution build, on our test laptop) and the listings the tests use (marked hand-written); the Windows texts and a CPU-only build are still to be captured |
 | GGUF header | frozen (by the two headers) | header and tensor table only; the file size counts, the weights are never read |
 
 ## C2 plan JSON (`--plan-json`) — frozen
@@ -102,6 +103,8 @@ pass-through. A trace is argv, env, signals sent, exit codes, the interleaved st
 
 During the opt-in release and for a rollback both launchers read and write the same files (load records, room ceilings and learned overheads,
 `gguf_tensors_v1.json`, XUSE profiles, plan files). Each format gets a spec and cross-read tests both ways (Python writes, Rust reads, and back).
+The specs: `contract/state_files.v1.md` (every file, its writer and reader, path rule, format, write method and damaged-file rule). Cross-read both ways
+in CI so far: `gguf_tensors_v1.json` (the Rust parity test reads Python's file and writes its own entry; `--read-back-gguf` has Python read that back).
 
 ## Cut-over
 
@@ -112,4 +115,6 @@ branch (version 2 and a line below).
 
 | Version | Date | Change |
 |---|---|---|
+| 1 (re-based) | 2026-12-29 | the Rust port's target: the 268 runs at experimental 874184649f18 (4 option sets added on the Python side since 91042e91; plan shape and the rules above unchanged). The count is pinned in `tests/launch_plan_contract_test.py` (EXPECTED_RUNS), which fails on any other. Counts in `_manifest.json`; the GGUF reader fixtures and their oracle (`--emit-gguf`, `tests/gguf_build.py`) added for the reader port |
+| 1 (re-frozen) | 2026-12-30 | the same 268 runs at the v0.4.0 tag (32b7e018), merged in: printed text and environment names in messages changed (the new name prefix), plan shape, run count and the rules above unchanged |
 | 1 | 2026-12-25 | frozen from the 252 runs at experimental 91042e91; review fixes (env names, interleaved stream, dry-run tied to goldens, masks test, bool rule, oracle version); second review fixes: C4 per fresh process, dry-run checks on every run, facts +2, env names only and a drift note, all synthetic cases in the mask test, samples checked current, exact int/float compare in Rust |

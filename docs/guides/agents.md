@@ -224,6 +224,7 @@ If a GUI does not show the model, add the provider by hand in its settings: type
 ```bash
 python3 bin/moe_cache.py connect codex --check            # after (or without) --write; add --json for scripts; exit code 0 = works, 1 = something failed
 python3 bin/moe_cache.py connect opencode --write --check # write the config, then check it
+python3 bin/moe_cache.py connect claude --go              # the one-click form: the same as --write --check (claude, codex, opencode and the others)
 ```
 
 `--check` reads the agent's own config file (URL, key, model, window; if there is none yet it checks what `--write` would write), then talks to the server the way that agent does and prints one row per step:
@@ -234,6 +235,8 @@ python3 bin/moe_cache.py connect opencode --write --check # write the config, th
 | models | `GET /v1/models` answers with that key and lists the model |
 | chat | one short streamed request returns text: OpenAI chat completions (Hermes, OpenCode, Pi, OpenClaw, Aider, Qwen Code), `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code) |
 | tool call | one request with a `read_file` tool returns a well-formed call; the tool result is sent back and the model answers (Aider sends no tools: skipped, text only is checked) |
+| system messages | Claude Code only: a system message in the middle of a conversation is accepted (some chat templates refuse it) |
+| messages api | Claude Code only: the answers have the shape the Anthropic SDK reads. Checked on the answers of the chat and tool-call steps (no extra model call): the `event:` lines match the data types, `message_start` first and `message_stop` last, every block started, filled and stopped, one `message_delta` with the `stop_reason` and `usage.output_tokens`, `tool_use` blocks end with `stop_reason` `tool_use` and a JSON object as input. Then one small plain request (`type` message, content blocks, `stop_reason`, `usage`), `/v1/messages/count_tokens` (a missing endpoint is a note, not a failure) and an error answer for an empty request (`error.message`; a body without `"type": "error"` is a note). Tested against a fake server, not yet against a real llama-server |
 | window | the window in the agent's config is at or below the server's context (`/props`); Hermes needs 64000 and Claude Code a server context of 64000 or more |
 
 The last line says what to do about the first failure: wrong key (rerun `connect NAME --write`), model name that the server does not list, window bigger than the server's, a server not in agent mode (`--agent` adds `--jinja`, which tool calls need), a missing endpoint (older llama.cpp), or no server (`server MODEL.gguf --agent`, or `on-demand`). It never starts or stops a server and writes nothing itself. `--timeout SEC` (default 180) is how long each model reply may take; the first request to a cold large model can be slow.
