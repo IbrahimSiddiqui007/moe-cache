@@ -1504,6 +1504,7 @@ pub fn pdh_read(paths: &[&str]) -> Option<Vec<(String, Vec<(String, f64)>)>> {
 
 /// A registry value as winreg gives it.
 #[cfg(windows)]
+#[derive(Clone)]
 enum RegVal {
     Str(String),
     Int(u64),
@@ -1591,6 +1592,29 @@ fn reg_text(v: RegVal) -> Option<String> {
         RegVal::NoneValue => "None".to_string(),
     };
     Some(s.trim_matches(|c| mc_gguf::py_isspace(c)).to_string())
+}
+
+/// A value under HKEY_CURRENT_USER\\path as the registry readers see it: (str(value).strip(), the value as win_dedicated_vram takes a memory size:
+/// an int, or bytes read little-endian; None where Python's bytes() raises). None when the key or the value is missing. For the readers' parity test.
+#[cfg(windows)]
+pub fn hkcu_value(path: &str, name: &str) -> Option<(String, Option<i128>)> {
+    const HKCU: isize = 0x80000001u32 as i32 as isize;
+    let w = wide(path);
+    let mut k = 0isize;
+    // SAFETY: a registry open with an out pointer; the key is closed below
+    if unsafe { winapi::RegOpenKeyExW(HKCU, w.as_ptr(), 0, 0x20019, &mut k) } != 0 {
+        return None;
+    }
+    let v = reg_value(k, name);
+    // SAFETY: k was opened above
+    unsafe { winapi::RegCloseKey(k) };
+    let v = v?;
+    let mem = match &v {
+        RegVal::Int(i) => Some(*i as i128),
+        RegVal::Bytes(b) => Some(b.iter().rev().fold(0i128, |acc, x| acc.saturating_mul(256).saturating_add(*x as i128))),
+        _ => None,
+    };
+    Some((reg_text(v)?, mem))
 }
 
 /// win_dedicated_vram: [(adapter name, dedicated VRAM bytes)] from the registry, in Python's dict order (a repeated name keeps its first place, last value).

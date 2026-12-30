@@ -121,13 +121,10 @@ fn fixture_diffs(dir: &str, fixtures: &[Value]) -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (fake /proc and /sys trees, shell scripts, sparse headers): run by the Linux CI job")]
 fn reader_matches_python() {
-    // in CI the fixtures are required (a silent skip would read as a pass); locally the test is skipped without MC_GGUF
-    let Ok(dir_env) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err() || cfg!(windows), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
-        eprintln!("reader_matches_python: skipped (no MC_GGUF)");
-        return;
-    };
+    // the fixtures are required: a skip would read as a pass, so a missing MC_GGUF fails the test
+    let dir_env = std::env::var("MC_GGUF").expect("MC_GGUF is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     // the oracle's readers run with the disk cache off (tests/launch_plan_contract_test.py reader_check); its own cases come after the fixtures
     unsafe { std::env::set_var("MOE_CACHE_GGUF_CACHE", "0") };      // the only test of this binary: no other thread reads the environment
     let dir = dir_env.trim_end_matches('/').to_string();      // Python joins with os.path.join, so a trailing / would change the masked paths
@@ -151,7 +148,7 @@ fn reader_matches_python() {
             println!("fuzz: seed {}, {} random headers ({} files) through the reader, {} differences; {} planner cases read", cs["seed"], cs["models"], ff.len(), fb.len(), cases.len());
             bad.extend(fb.into_iter().map(|b| format!("fuzz {b}")));
         }
-        Err(_) => assert!(std::env::var("CI").is_err() || cfg!(windows), "CI is set but MC_FUZZ is not: run tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N first"),
+        Err(_) => panic!("MC_FUZZ is not set: run tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N first (this test never skips)"),
     }
     // the cache file's place under each environment (Python's own answers, POSIX rules)
     let cases = oracle["cache_paths"].as_array().expect("oracle.json has no cache_paths");

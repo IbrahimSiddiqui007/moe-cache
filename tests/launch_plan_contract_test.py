@@ -921,6 +921,9 @@ def struct_hex(f):
     return struct.pack(">d", f).hex()
 
 
+REG_TEST_KEY = "Software\\moe-cache-ci-regtest"      # a CI runner's own key for the registry value cases (written only on Windows, by win_gpu_live)
+
+
 def win_gpu_live(base, m, hw, wc):
     """On Windows: the live DXGI adapters, the registry's adapter memory and driver versions, and the PDH GPU memory counters, in base/live_gpu.json."""
     ads = hw.dxgi_adapters()
@@ -932,7 +935,22 @@ def win_gpu_live(base, m, hw, wc):
         pdh = {p: sorted(str(i) for i, _ in items) for p, items in got}
     except Exception as e:  # noqa: BLE001
         pdh = {"error": type(e).__name__}
-    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh}
+    # registry value kinds (the readers' str() and bytes() rules): written under HKEY_CURRENT_USER on the CI runner, read back the way winreg gives them
+    import winreg
+    reg = {}
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_TEST_KEY) as k:
+        for n, kind, v in [("sz", winreg.REG_SZ, "  Name  "), ("esz", winreg.REG_EXPAND_SZ, "x%y%"), ("dw", winreg.REG_DWORD, 7), ("qw", winreg.REG_QWORD, 2 ** 40),
+                           ("multi", winreg.REG_MULTI_SZ, ["a", "b c"]), ("multi0", winreg.REG_MULTI_SZ, []), ("bin", winreg.REG_BINARY, b"\x01\x02'"),
+                           ("bin0", winreg.REG_BINARY, b""), ("none", winreg.REG_NONE, b""), ("none1", winreg.REG_NONE, b"\x05"),
+                           ("be", winreg.REG_DWORD_BIG_ENDIAN, b"\x00\x00\x00\x07"), ("link", winreg.REG_LINK, b"a\x00"), ("res", winreg.REG_RESOURCE_LIST, b"\x01")]:
+            winreg.SetValueEx(k, n, 0, kind, v)
+            got = winreg.QueryValueEx(k, n)[0]
+            try:
+                mem = got if isinstance(got, int) else int.from_bytes(bytes(got), "little")
+            except TypeError:
+                mem = None
+            reg[n] = [str(got).strip(), mem]
+    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh, "registry": reg}
     with open(os.path.join(base, "live_gpu.json"), "w", encoding="utf-8") as f:
         json.dump(live, f, indent=0)
     print(f"  win gpu live: {len(ads)} DXGI adapters, {len(ded)} registry adapters, PDH {[(k, len(v)) for k, v in pdh.items()]}; written to {base}")
