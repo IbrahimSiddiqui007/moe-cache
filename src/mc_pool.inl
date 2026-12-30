@@ -133,8 +133,10 @@ struct exec_pool_t {
     // on other CCDs to decrement `inside`. Only the recycled slot's counter is waited on before refilling jobs[which].
     struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
     const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
-    const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF);
+    bool hybrid_bad = false;           // MOE_CACHE_HYBRID_PHASE holds a word it does not know: off, and said at the first job
+    const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF, &hybrid_bad);
     std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
+    std::atomic<int> n_typed{0};       // workers past their pin and core-type read (critic-2 F2: the start line waits for them, so its count is whole)
     bool opt_said = false;             // the start lines of the two switches above, once, at the first pool job
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
@@ -368,6 +370,7 @@ struct exec_pool_t {
                 }
 #endif
                 (void) pinned;
+                n_typed.fetch_add(1, std::memory_order_release);
                 static const int spin_limit = [] {
                     const char * e = njae_getenv("MOE_CACHE_POOL_SPIN");
                     int v = e && *e ? atoi(e) : 40000;
@@ -438,19 +441,30 @@ struct exec_pool_t {
             work(&lj, nullptr, false);
             return;
         }
-        if (!opt_said && (fast_barrier || hybrid_mode != mcccd::HYBRID_OFF)) {
+        if (!opt_said && (fast_barrier || hybrid_mode != mcccd::HYBRID_OFF || hybrid_bad)) {
             opt_said = true;
             if (fast_barrier) {
                 fprintf(stderr, "njae: NJAE_POOL_FAST_BARRIER=1: an executor op returns once its last chunk is written, without waiting for idle "
                                 "worker threads to leave it (unset or 0 turns it off)\n");
             }
+            if (hybrid_bad) {
+                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s is not a value it knows (auto, p-only or off): it stays off\n", njae_getenv("MOE_CACHE_HYBRID_PHASE"));
+            }
             if (hybrid_mode != mcccd::HYBRID_OFF) {
-                const int ne = n_ecore.load(std::memory_order_relaxed);
-                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s; unset or 0 turns it off)\n",
+                // every worker counts itself once its core type is read; wait for them (at most 1 s, once) so the count below is whole
+                const uint64_t t0 = exec_now_ns();
+                while (n_typed.load(std::memory_order_acquire) < (int) th.size() && exec_now_ns() - t0 < 1000000000ull) {
+                    std::this_thread::yield();
+                }
+                const int ne = n_ecore.load(std::memory_order_relaxed), nt = n_typed.load(std::memory_order_relaxed);
+                const bool hot_lists = l3hot_on && l3_nosteal && ccd.pin_experts && ccd.n_groups() > 0;
+                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s%s; unset or 0 turns it off)\n",
                         hybrid_mode == mcccd::HYBRID_P_ONLY ? "p-only" : "auto",
-                        hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
+                        hot_lists ? "changes nothing while the L3 hot set is on (its hot lists must be run by their own group's threads)"
+                        : hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
                                                             : "single-token executor ops do not run on efficiency-core threads",
-                        ne, (int) th.size(), ne == 0 ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
+                        ne, (int) th.size(), nt < (int) th.size() ? ", not all threads had started" : "",
+                        ne == 0 && !hot_lists ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
             }
         }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):

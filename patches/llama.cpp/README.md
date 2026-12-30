@@ -412,7 +412,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 ## 0133-moe-cache-dynamic-cpu-share (off; LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 turns it on)
 
-**What:** for llama.cpp's own GPU expert cache (`--moe-cache-mib`) with `--moe-cache-cpu-share` above 0: batches of 8 or more tokens leave no misses to the CPU, and single-token steps raise the CPU share by up to 2x while the rolling miss rate (EMA, weight 1/16) is over 35 %. One start line when the variable is set (it also says when there is no CPU share, so the switch changes nothing).
+**What:** for llama.cpp's own GPU expert cache (`--moe-cache-mib`) with `--moe-cache-cpu-share` above 0: batches of 8 or more tokens leave no misses to the CPU, and single-token steps raise the CPU share by up to 2x while the rolling miss rate (EMA, weight 1/16) is over 35 %. Only ubatches looked up on the host change: by default ubatches of up to 8 tokens (every decode step) are looked up inside the graph with the fixed share, so the single-token half acts only with `LLAMA_MOE_CACHE_IN_GRAPH=0` (or when in-graph lookup is off for another reason, such as a trace). One start line when the variable is set (it also says when there is no CPU share, so the switch changes nothing).
 
 **Status:** built, not measured. The njae launcher's default does not use `--moe-cache-mib` (and `--gpu-cache` is Linux-only), so on the default path it changes nothing. Unset or `0` = upstream behaviour.
 

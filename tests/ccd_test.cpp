@@ -513,34 +513,15 @@ int main() {
     CHECK(split_mode("split", SPLIT_PINNED) == SPLIT_LOAD && split_mode("LOAD", SPLIT_PINNED) == SPLIT_LOAD);
     CHECK(split_mode("Pinned", SPLIT_OFF) == SPLIT_PINNED && split_mode("pin", SPLIT_OFF) == SPLIT_PINNED);
 
-    // Intel Hybrid P/E-Core phase-aware scheduling (NJAE_HYBRID_PHASE)
+    // MOE_CACHE_HYBRID_PHASE words (ENGINE-1965; critic-2 F1: p_only is P-only, unknown text is off and flagged, never a silent auto)
     {
-        CHECK(hybrid_phase_mode(nullptr) == HYBRID_OFF && hybrid_phase_mode("") == HYBRID_OFF && hybrid_phase_mode("off") == HYBRID_OFF);
-        CHECK(hybrid_phase_mode("auto") == HYBRID_AUTO && hybrid_phase_mode("PHASE") == HYBRID_AUTO && hybrid_phase_mode("on") == HYBRID_AUTO);
-        CHECK(hybrid_phase_mode("p-only") == HYBRID_P_ONLY && hybrid_phase_mode("P") == HYBRID_P_ONLY);
-
-        // Non-hybrid CPU (e.g. Ryzen 7950X): no E-cores -> invalid hybrid plan
-        CHECK(!make_hybrid_plan({ 0, 1, 2, 3, 4, 5, 6, 7 }, {}, 200).valid());
-
-        // Raptor Lake i9-14900K (8 P-cores + 16 E-cores, 2:1 P:E weight -> equal aggregate throughput 1600:1600)
-        const hybrid_plan_t rl = make_hybrid_plan({ 0, 2, 4, 6, 8, 10, 12, 14 }, { 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 }, 200);
-        CHECK(rl.valid());
-        const hybrid_split_t d1 = hybrid_phase_split(rl, HYBRID_AUTO, 1, 64);
-        CHECK(d1.active_p == 8 && d1.active_e == 0 && d1.p_chunks == 64 && d1.e_chunks == 0);   // decode: P-cores only
-        const hybrid_split_t m4 = hybrid_phase_split(rl, HYBRID_AUTO, 4, 64);
-        CHECK(m4.active_p == 8 && m4.active_e == 16 && m4.p_chunks == 32 && m4.e_chunks == 32); // MTP verify: 50/50 split (8*200 vs 16*100)
-        const hybrid_split_t po = hybrid_phase_split(rl, HYBRID_P_ONLY, 4, 64);
-        CHECK(po.active_p == 8 && po.active_e == 0 && po.p_chunks == 64 && po.e_chunks == 0);
-
-        // Arrow Lake Core Ultra 9 285K (8 P-cores + 16 Skymont E-cores, 1.4:1 weight -> 1120 vs 1600)
-        const hybrid_plan_t al = make_hybrid_plan({ 0, 1, 2, 3, 4, 5, 6, 7 }, { 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 }, 140);
-        const hybrid_split_t al4 = hybrid_phase_split(al, HYBRID_AUTO, 4, 68);
-        CHECK(al4.p_chunks == 28 && al4.e_chunks == 40 && al4.p_chunks + al4.e_chunks == 68);
-
-        // Laptop i7-13620H (6 P-cores + 4 E-cores, 2:1 weight -> 1200 vs 400 = 75/25)
-        const hybrid_plan_t lap = make_hybrid_plan({ 0, 2, 4, 6, 8, 10 }, { 12, 13, 14, 15 }, 200);
-        const hybrid_split_t lap4 = hybrid_phase_split(lap, HYBRID_AUTO, 4, 64);
-        CHECK(lap4.p_chunks == 48 && lap4.e_chunks == 16);
+        bool bad = true;
+        CHECK(hybrid_phase_mode(nullptr, HYBRID_OFF, &bad) == HYBRID_OFF && !bad && hybrid_phase_mode("") == HYBRID_OFF && hybrid_phase_mode("off") == HYBRID_OFF);
+        CHECK(hybrid_phase_mode("0") == HYBRID_OFF && hybrid_phase_mode(" No ") == HYBRID_OFF && hybrid_phase_mode("false") == HYBRID_OFF);
+        CHECK(hybrid_phase_mode("auto") == HYBRID_AUTO && hybrid_phase_mode("PHASE") == HYBRID_AUTO && hybrid_phase_mode("on") == HYBRID_AUTO && hybrid_phase_mode("1") == HYBRID_AUTO);
+        CHECK(hybrid_phase_mode("p-only") == HYBRID_P_ONLY && hybrid_phase_mode("p_only") == HYBRID_P_ONLY && hybrid_phase_mode("P_ONLY") == HYBRID_P_ONLY && hybrid_phase_mode("P") == HYBRID_P_ONLY);
+        CHECK(hybrid_phase_mode("auot", HYBRID_OFF, &bad) == HYBRID_OFF && bad);
+        CHECK(hybrid_phase_mode("p-only", HYBRID_OFF, &bad) == HYBRID_P_ONLY && !bad);
     }
 
 #if defined(__linux__)

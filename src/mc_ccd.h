@@ -390,65 +390,22 @@ inline int split_mode(const char * v, int def) {
     return mcenv::flag_value(s.c_str(), def != SPLIT_OFF) ? SPLIT_PINNED : SPLIT_OFF;
 }
 
-// ---- Intel Hybrid P/E-Core Phase-Aware Scheduling (NJAE_HYBRID_PHASE / MOE_CACHE_HYBRID_PHASE, opt-in default off) ----
-// On hybrid Intel CPUs (12th-14th gen Raptor Lake, Core Ultra 200S Arrow Lake, Lunar Lake), single-token decode (ncol <= 1) is DDR5-bandwidth
-// bound so P-cores alone saturate memory while E-cores add barrier stall and L3 contention. Multi-token verify / prefill (ncol >= 2) is
-// compute-bound and benefits from E-cores when given a throughput-weighted chunk share (e.g. 200 = 2:1 P:E on Raptor Lake, 140 = 1.4:1 on Arrow Lake).
+// MOE_CACHE_HYBRID_PHASE (opt-in, default off; ENGINE-1965): on a CPU with efficiency cores, keep executor work off the worker threads pinned to
+// one (core_kind_now() == kCoreEff). "auto" / "phase" (or on, 1, true, yes): single-token ops only; "p-only" / "p_only" / "ponly" / "p": every op;
+// off, 0, false, no, unset or blank: off. Any other text is off too, and *bad is set so the caller can say so (critic-2 F1: never a silent guess).
+// Not measured: whether it helps is for a run on a hybrid CPU.
 enum { HYBRID_OFF = 0, HYBRID_AUTO = 1, HYBRID_P_ONLY = 2 };
 
-inline int hybrid_phase_mode(const char * v, int def = HYBRID_OFF) {
+inline int hybrid_phase_mode(const char * v, int def = HYBRID_OFF, bool * bad = nullptr) {
+    if (bad) { *bad = false; }
     std::string s = mcenv::trimmed(v);
     for (char & ch : s) ch = (char) tolower((unsigned char) ch);
     if (s.empty()) { return def; }
-    if (s == "auto" || s == "phase") { return HYBRID_AUTO; }
-    if (s == "p-only" || s == "ponly" || s == "p") { return HYBRID_P_ONLY; }
-    return mcenv::flag_value(s.c_str(), def != HYBRID_OFF) ? HYBRID_AUTO : HYBRID_OFF;
-}
-
-struct hybrid_plan_t {
-    std::vector<int> p_cpus;
-    std::vector<int> e_cpus;
-    int p_weight_pct = 200;     // relative throughput of one P-core thread vs one E-core thread (100 = equal, 200 = 2:1)
-    bool valid() const { return !p_cpus.empty() && !e_cpus.empty(); }
-};
-
-inline hybrid_plan_t make_hybrid_plan(const std::vector<int> & p_cpus, const std::vector<int> & e_cpus, int p_weight_pct = 200) {
-    hybrid_plan_t hp;
-    if (p_cpus.empty() || e_cpus.empty()) { return hp; }
-    hp.p_cpus = p_cpus;
-    hp.e_cpus = e_cpus;
-    hp.p_weight_pct = std::max(100, std::min(400, p_weight_pct));
-    return hp;
-}
-
-struct hybrid_split_t {
-    int active_p = 0;
-    int active_e = 0;
-    int p_chunks = 0;
-    int e_chunks = 0;
-};
-
-// Pure phase split: for single-token decode (ncol <= 1) or HYBRID_P_ONLY, assign 100% of chunks to P-cores (zero E-core barrier stall).
-// For multi-token verify / prefill (ncol >= 2) under HYBRID_AUTO, split chunks proportionally to (n_p * p_weight_pct) : (n_e * 100).
-inline hybrid_split_t hybrid_phase_split(const hybrid_plan_t & hp, int mode, int ncol, int total_chunks) {
-    hybrid_split_t out;
-    if (!hp.valid() || mode == HYBRID_OFF || total_chunks <= 0) { return out; }
-    out.active_p = (int) hp.p_cpus.size();
-    if (mode == HYBRID_P_ONLY || ncol <= 1 || total_chunks <= out.active_p) {
-        out.active_e = 0;
-        out.p_chunks = total_chunks;
-        out.e_chunks = 0;
-        return out;
-    }
-    out.active_e = (int) hp.e_cpus.size();
-    const int64_t pw = (int64_t) out.active_p * (int64_t) hp.p_weight_pct;
-    const int64_t ew = (int64_t) out.active_e * 100ll;
-    int pc = (int) (((int64_t) total_chunks * pw + (pw + ew) / 2) / (pw + ew));
-    if (pc < 1) { pc = 1; }
-    if (pc > total_chunks) { pc = total_chunks; }
-    out.p_chunks = pc;
-    out.e_chunks = total_chunks - pc;
-    return out;
+    if (s == "auto" || s == "phase" || s == "on" || s == "1" || s == "true" || s == "yes") { return HYBRID_AUTO; }
+    if (s == "p-only" || s == "p_only" || s == "ponly" || s == "p") { return HYBRID_P_ONLY; }
+    if (s == "off" || s == "0" || s == "false" || s == "no") { return HYBRID_OFF; }
+    if (bad) { *bad = true; }
+    return HYBRID_OFF;
 }
 
 inline std::string describe(const plan_t & p) {

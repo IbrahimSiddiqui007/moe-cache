@@ -42,6 +42,14 @@ int main() {
     for (auto & b : cols) { b = (uint8_t) (rng() % 7); }
     for (int groups : { 2, 3 }) {
         exec_pool_t plain, split, pinned, hot, ns;
+        // ENGINE-1963 (critic-2 F5): the fast barrier (run() returns at done == total, per-slot counters guard the slot reuse), on a split pool and on a
+        // no-steal pool, with MOE_CACHE_HYBRID_PHASE=auto too (no worker here is on an efficiency core, so it must change nothing): the same values
+        setenv("MOE_CACHE_POOL_FAST_BARRIER", "1", 1);
+        setenv("MOE_CACHE_HYBRID_PHASE", "auto", 1);
+        exec_pool_t fb, fbns;
+        unsetenv("MOE_CACHE_POOL_FAST_BARRIER");
+        unsetenv("MOE_CACHE_HYBRID_PHASE");
+        CHECK(fb.fast_barrier && fbns.fast_barrier && !plain.fast_barrier && fb.hybrid_mode == mcccd::HYBRID_AUTO && plain.hybrid_mode == mcccd::HYBRID_OFF);
         split.ccd = mcccd::make_plan(topo(groups, 4), 6);
         pinned.ccd = split.ccd;
         pinned.ccd.pin_experts = true;      // ENGINE-1767
@@ -51,6 +59,9 @@ int main() {
         ns.ccd = pinned.ccd;                // ENGINE-1873 P4: hot lists for their own group only (the guard opens them)
         ns.l3hot_on = true;
         ns.l3_pf = groups == 3 ? 2 : 1;     // ENGINE-1873 P5b: cold rows 4 ahead, NTA (3-group pass) or T0, hot rows none: same values
+        fb.ccd = split.ccd;
+        fbns.ccd = pinned.ccd;
+        fbns.l3hot_on = true;
         CHECK(split.ccd.n_groups() == groups);
         std::vector<int> cpus(split.ccd.cpu.begin() + 1, split.ccd.cpu.end());
         plain.start(std::vector<int>(5, -1), 5);
@@ -58,9 +69,11 @@ int main() {
         pinned.start(cpus, 5);
         hot.start(cpus, 5);
         ns.start(cpus, 5);
+        fb.start(cpus, 5);
+        fbns.start(cpus, 5);
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
-            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a;
             std::vector<uint8_t> flag((size_t) ntask, 0);
             auto build = [&](std::vector<float> & out, bool late, bool multi = false) {
                 std::vector<exec_task_t> v((size_t) ntask);
@@ -81,8 +94,10 @@ int main() {
             const auto ta = build(a, false), tb = build(b, it % 50 == 0), tc = build(c, false, true), td = build(d, it % 50 == 25);
             auto th = build(h, false);
             auto tq = build(q, it % 50 == 10);      // P4: a late hot expert (its home threads wait on the read)
+            auto tf = build(f, false, it % 3 == 0), tf2 = build(f2, false), tg = build(g, false);
             for (int i = 0; i < ntask; i++) { th[(size_t) i].home = i % 3 == 0 ? -1 : (i * 7 + it) % (groups + 1) - (i % 5 == 0 ? 2 : 0); }   // some -1, some out of range
             for (int i = 0; i < ntask; i++) { tq[(size_t) i].home = it % 7 == 0 ? 0 : th[(size_t) i].home; }      // P4: sometimes every task hot on group 0 (lopsided)
+            for (int i = 0; i < ntask; i++) { tg[(size_t) i].home = tq[(size_t) i].home; }
             std::thread loader;
             if (it % 50 == 10) {
                 __atomic_store_n(&flag[(size_t) ntask - 1], 1, __ATOMIC_RELEASE);
@@ -99,6 +114,12 @@ int main() {
             hot.run(th.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "hot");
             if (it % 50 == 10 && loader.joinable()) { ns.run(tq.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "nosteal"); loader.join(); }
             else { ns.run(tq.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "nosteal"); }
+            fb.run(tf.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fast");      // back to back on one pool: the second refills the other slot,
+            fb.run(tf2.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fast2");    // the next iteration's first refills this one while stragglers may be inside
+            fbns.run(tg.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fastns");
+            CHECK(a == f);
+            CHECK(a == f2);
+            CHECK(a == g);
             const int mc0 = multi_calls;
             split.run(tc.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "multi");
             CHECK(a == b);

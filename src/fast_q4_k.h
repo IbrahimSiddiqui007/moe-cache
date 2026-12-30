@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <immintrin.h>
+#include "fast_q2_0.h"     // fastk::up_hsum_float_8: llama.cpp's hsum_float_8 (one copy, critic-2 F9)
 
 namespace fastk4 {
 
@@ -25,13 +26,6 @@ struct block_q8_K {
 };
 static_assert(sizeof(block_q8_K) == 292, "block_q8_K layout");
 
-__attribute__((target("avx2,fma,f16c")))
-static inline float hsum_float_8(__m256 x) {
-    __m128 r = _mm_add_ps(_mm256_castps256_ps128(x), _mm256_extractf128_ps(x, 1));
-    r = _mm_add_ps(r, _mm_movehl_ps(r, r));
-    r = _mm_add_ss(r, _mm_movehdup_ps(r));
-    return _mm_cvtss_f32(r);
-}
 
 static inline void unpack_scales_mins(const uint8_t * sc, int32_t s[8], int32_t m[8]) {
     for (int j = 0; j < 4; j++) {
@@ -79,7 +73,7 @@ __attribute__((target("avx2,fma,f16c")))
 static inline float q4_k_finish(__m256 acc_f, __m128 acc_m) {
     acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
     acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
-    return hsum_float_8(acc_f) + _mm_cvtss_f32(acc_m);
+    return fastk::up_hsum_float_8(acc_f) + _mm_cvtss_f32(acc_m);
 }
 
 __attribute__((target("avx2,fma,f16c")))
