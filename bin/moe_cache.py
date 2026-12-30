@@ -9,6 +9,7 @@
   njae check   [MODEL.gguf] [--llama-server PATH] [--ram GB]       check that this machine, llama-server and the model are ready
   njae update --check                                            is a newer njae or llama.cpp out? (downloads nothing)
   njae update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
+  njae migrate [--dir PROJECT] [--json]                          the old names in what njae set up and in your project: a report, nothing is changed
   njae bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs njae on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
   njae bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
   njae learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
@@ -500,6 +501,9 @@ def main():
     if sys.argv[1:2] == ["launch"]:     # the guided start (bin/moe_cache_launch.py)
         from moe_cache_launch import launch
         return launch(sys.argv[2:]) or 0
+    if sys.argv[1:2] == ["migrate"]:     # LAUNCHER-1946: report-only: the old names in what njae set up and in a project (bin/njae_migrate.py; imported here only, so an import problem cannot fail another command)
+        from njae_migrate import run as migrate_run
+        return migrate_run(sys.argv[2:]) or 0
     if sys.argv[1:2] == ["bench-report"]:     # R2-1: stock vs moe-cache on this machine, a report to paste into a GitHub issue
         from moe_cache_bench import bench_report
         return bench_report(sys.argv[2:]) or 0

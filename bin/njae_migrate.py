@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""njae migrate (LAUNCHER-1946, v0.4.1, part M2 of LAUNCHER-1944): REPORT ONLY. It finds the old moe-cache names in the places njae set up on this machine and, with
+--dir, in a project of yours, and shows each hit as  file:line  old -> new  with a class:
+  SAFE   a command word that is the first word of a command in a shell script (.sh .bash .zsh .ps1 .bat .cmd) and this machine has the njae command: replace it by hand or
+         with sed; the old command keeps working too.
+  CHECK  a name that could be changed, but only you know what else reads it (an environment name another machine or an older install reads, a compose or CI file, a path,
+         a call of moe_cache.py, a name an agent looks up): look at it, then decide.
+  STAYS  a name that is data and must not change (the connect agent entries, the cache folder, the login item, the PATH folders, the 5 settings the patched llama-server reads).
+Nothing is written, nothing is moved, no file is touched. Both spellings keep working: `moe-cache` and `njae` are the same command, MOE_CACHE_X and NJAE_X the same setting.
+Standard library only, Python 3.8 and up.
+
+  njae migrate                      the places njae set up on this machine
+  njae migrate --dir PROJECT        also scripts, .env files, compose and unit files under PROJECT (more than one --dir is fine)
+  njae migrate --json               the same as one JSON document"""
+import json
+import os
+import re
+import shutil
+import sys
+
+import njae_env
+
+OLD = "moe-cache"
+NEW = "njae"
+MAX_FILE = 1 << 20
+SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", "site-packages"}
+SHELL_EXT = (".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd")
+OTHER_EXT = (".env", ".yml", ".yaml", ".toml", ".service", ".mk", ".conf", ".cfg", ".ini", ".json")
+BASENAMES = ("makefile", "dockerfile", "procfile", "justfile")
+# the command words that have an njae twin (bin/njae-server, njae-check, ...); anything else after moe-cache- is left to the reader
+TWINS = ("server", "check", "learn", "project", "diffusion", "bench-report", "ui")
+CMD_RE = re.compile(r"(?<![\w./\\~@:$%-])moe-cache(?:-(@TWINS@))?(?![\w\\/-]|\.(?:py|sh|bat|exe|cmd|ps1|zip|json|md|yml|yaml|toml|txt|log|cfg|lock|tar|gz|ico|html|js|csv|service)\b|:)".replace("@TWINS@", "|".join(TWINS)))
+PYCALL_RE = re.compile(r"(?<![\w./\\~@-])(?:[\w./\\~:-]*[/\\])?moe_cache\.py\b")
+ENV_RE = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_([A-Z0-9_]+)")
+# a command starts a line, or follows one of these (an assignment prefix, sudo and call count as part of the start)
+POS_RE = re.compile(r"(?:^|[;&|(`]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?:@?(?:call|start|sudo|exec|nohup|env(?:\s+\w+=\S+)*)\s+)*$", re.I)
+
+SAFE, CHECK, STAYS = "SAFE", "CHECK", "STAYS"
+
+
+def new_name(word):
+    """moe-cache -> njae, moe-cache-server -> njae-server (the old name keeps working)."""
+    return NEW + word[len(OLD):]
+
+
+def have_njae_command(which=shutil.which):
+    """The path of the njae command that install.sh / install.ps1 wrote (it carries the install marker), else None. A hand-made file called njae does not count."""
+    p = which(NEW) or (which("njae.cmd") if os.name == "nt" else None)
+    if not p:
+        return None
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+    except OSError:
+        return None
+    return p if ("command written by" in head or "NJAE_PYTHON" in head or "njae_entry" in head or "moe_cache_entry" in head) else None
+
+
+def scan_text(text, shell=False, njae=False):
+    """The hits in one file's text: [(line number, old, new, class, why)]. Pure: it reads nothing and writes nothing."""
+    hits = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if OLD not in line and "MOE_CACHE_" not in line and "moe_cache.py" not in line:
+            continue
+        for m in ENV_RE.finditer(line):
+            name = m.group(1)
+            if any(name == p or name.startswith(p + "_") for p in njae_env.PATCH_READ):
+                hits.append((n, m.group(0), m.group(0), STAYS, "the patched llama-server reads this one under its old name"))
+            elif name == "API_KEY":
+                hits.append((n, m.group(0), "NJAE_API_KEY", CHECK, "agents and old installs read the old name: change both sides together"))
+            else:
+                hits.append((n, m.group(0), "NJAE_" + name, CHECK, "both names work; another machine or an install older than v0.4.0 reads only the old one"))
+        for m in CMD_RE.finditer(line):
+            old = m.group(0)
+            if shell and njae and POS_RE.search(line[:m.start()]):
+                hits.append((n, old, new_name(old), SAFE, "the first word of a command; the old name keeps working"))
+            elif not shell:
+                hits.append((n, old, new_name(old), CHECK, "not a shell script: the file may run somewhere that has no njae command (a container, a CI job)"))
+            elif not njae:
+                hits.append((n, old, new_name(old), CHECK, "this machine has no njae command yet: run `njae update --apply` first"))
+            else:
+                hits.append((n, old, new_name(old), CHECK, "not the first word of a command (an argument, a path part or text)"))
+        for m in PYCALL_RE.finditer(line):
+            hits.append((n, m.group(0), NEW, CHECK, "this runs one particular copy; njae runs the installed one"))
+    return hits
+
+
+def want_file(name):
+    low = name.lower()
+    return low.endswith(SHELL_EXT) or low.endswith(OTHER_EXT) or low in BASENAMES or low.startswith(".env") or low.startswith("docker-compose") or low.startswith("compose.")
+
+
+def read_text(path):
+    """The file's text, or None for a symlink, a file over 1 MiB, a binary or an unreadable file."""
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > MAX_FILE:
+            return None
+        with open(path, "rb") as f:
+            raw = f.read(MAX_FILE + 1)
+    except OSError:
+        return None
+    if b"\0" in raw[:4096]:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def scan_dir(root, njae):
+    """Walk `root` (symlinked folders and files are not followed) -> ({path: hits}, files looked at)."""
+    out, seen = {}, 0
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(d, x)))
+        for fn in sorted(files):
+            if not want_file(fn):
+                continue
+            p = os.path.join(d, fn)
+            t = read_text(p)
+            if t is None:
+                continue
+            seen += 1
+            hits = scan_text(t, shell=fn.lower().endswith(SHELL_EXT), njae=bool(njae))
+            if hits:
+                out[p] = hits
+    return out, seen
+
+
+def own_places(home, environ, njae):
+    """What njae set up on this machine, as [(path, line or 0, old, new, class, why)]."""
+    rows = []
+    cache = os.path.join(environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), OLD)
+    if os.path.isdir(cache):
+        rows.append((cache, 0, OLD, OLD, STAYS, "the cache and settings folder keeps its name: njae reads it under this name (key, settings, chats)"))
+    if njae:
+        rows.append((njae, 0, NEW, NEW, STAYS, "the njae command is installed (the moe-cache command stays beside it as an alias)"))
+    else:
+        rows.append(("", 0, OLD, NEW, CHECK, "no njae command found: run `njae update --apply` (or install.sh / install.ps1) to get it"))
+    for rel, what in ((".codex/config.toml", "codex: the provider entry is looked up by its old name"),
+                      (".config/opencode/opencode.json", "opencode: the provider entry is looked up by its old name"),
+                      (".aider.moe-cache.conf.yml", "aider: the file name is the one `njae connect aider` wrote"),
+                      (".claude/settings.json", "Claude Code: njae connect wrote ANTHROPIC_* settings, nothing to rename")):
+        p = os.path.join(home, rel)
+        if os.path.isfile(p):
+            rows.append((p, 0, OLD, OLD, STAYS, what + " (still works; change it only with `njae connect`)"))
+    unit = os.path.join(environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "systemd", "user", "moe-cache-on-demand.service")
+    if os.path.isfile(unit):
+        rows.append((unit, 0, OLD, OLD, STAYS, "login item: njae finds it by this name (--remove-autostart); fine as it is"))
+    app = environ.get("APPDATA")
+    if app:
+        lnk = os.path.join(app, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "moe-cache on-demand.lnk")
+        if os.path.isfile(lnk):
+            rows.append((lnk, 0, OLD, OLD, STAYS, "login item: njae finds it by this name (--remove-autostart); fine as it is"))
+    for rc in (".bashrc", ".bash_profile", ".zshrc", ".profile", ".config/fish/config.fish"):
+        p = os.path.join(home, rc)
+        t = read_text(p) if os.path.isfile(p) else None
+        if not t:
+            continue
+        for n, old, new, cls, why in scan_text(t, shell=True, njae=bool(njae)):
+            if cls == SAFE:
+                cls, why = CHECK, "a shell start-up file: you decide"       # an rc file is never touched by a tool, even a SAFE word
+            rows.append((p, n, old, new, cls, why))
+        for n, line in enumerate(t.splitlines(), 1):
+            if re.search(r"\bPATH\b", line) and OLD in line:
+                rows.append((p, n, OLD, OLD, STAYS, "a PATH folder: the install folders keep the moe-cache name"))
+    return rows
+
+
+def run(argv, environ=None, out=print, which=shutil.which):
+    environ = os.environ if environ is None else environ
+    dirs, as_json, i = [], False, 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            out((__doc__ or "").strip())
+            return 0
+        if a == "--json":
+            as_json = True
+        elif a == "--dir" and i + 1 < len(argv):
+            i += 1
+            dirs.append(argv[i])
+        elif a.startswith("--dir="):
+            dirs.append(a[6:])
+        else:
+            out("njae migrate: unknown option %s (njae migrate --help)" % a)
+            return 2
+        i += 1
+    for d in dirs:
+        if not os.path.isdir(d):
+            out("njae migrate: %s is not a folder" % d)
+            return 2
+    home = os.path.expanduser("~")
+    njae = have_njae_command(which)
+    rows = [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for p, n, o, w, c, y in own_places(home, environ, njae)]
+    looked = 0
+    for d in dirs:
+        found, seen = scan_dir(d, njae)
+        looked += seen
+        for p, hits in found.items():
+            rows += [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for n, o, w, c, y in hits]
+    counts = {k: sum(1 for r in rows if r["class"] == k) for k in (SAFE, CHECK, STAYS)}
+    if as_json:
+        out(json.dumps({"hits": rows, "counts": counts, "files_looked_at": looked, "njae_command": njae, "writes": 0}, indent=1))
+        return 0
+    out("njae migrate: report only; nothing is written. Both names keep working (moe-cache = njae, MOE_CACHE_X = NJAE_X).")
+    for r in rows:
+        where = r["file"] + (":%d" % r["line"] if r["line"] else "") if r["file"] else "(this machine)"
+        arrow = "%s -> %s" % (r["old"], r["new"]) if r["old"] != r["new"] else r["old"]
+        out("  %-5s %s  %s   [%s]" % (r["class"], where, arrow, r["why"]))
+    out("%d SAFE, %d CHECK, %d STAYS%s" % (counts[SAFE], counts[CHECK], counts[STAYS], "; %d project file(s) looked at" % looked if dirs else ""))
+    if not dirs:
+        out("to look through a project too: njae migrate --dir PROJECT")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

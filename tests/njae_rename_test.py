@@ -117,5 +117,58 @@ check("--version" not in res[0] and "--version" not in res[1] and "--version" in
 # ---- the tool refuses where it must
 r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
 check(("changed: 0 files" in r.stdout) if r.returncode == 0 else bool(r.stderr.strip() or r.stdout.strip()), "apply on the finished tree changes nothing (or refuses with a message on a protected branch / dirty tree)")
+# ---- LAUNCHER-1946: njae migrate is a report: classes, the stay list, and not one byte written
+import hashlib
+import tempfile
+import njae_migrate as nm
+OLDW, OLDE = "moe-cache", "MOE_CACHE_"      # bare words: the rename tool leaves them
+sh = "#!/bin/sh\n" + OLDW + " launch m.gguf\ncd x && " + OLDW + "-server m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\nexport " + OLDE + "WARMUP=1\n" + "python3 /opt/" + OLDW + "/bin/moe_cache.py launch m.gguf\nexport " + OLDE + "API_KEY=x\n"
+hs = {n: (o, w, c) for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True)}
+check(hs[2] == (OLDW, "njae", "SAFE") and hs[3] == (OLDW + "-server", "njae-server", "SAFE"), "migrate: a command word at the start of a command (and after &&) is SAFE")
+check(hs[4][2] == "CHECK" and hs[5][1] == "NJAE_SIZE_GIB" and hs[5][2] == "CHECK", "migrate: a word inside text and an env name are CHECK (both spellings work, others read the old one)")
+check(hs[6][2] == "STAYS" and hs[6][1] == OLDE + "WARMUP", "migrate: the 5 settings the patched llama-server reads stay")
+check([c for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True) if n == 7][0] == "CHECK" and hs[8][1] == "NJAE_API_KEY" and hs[8][2] == "CHECK", "migrate: a moe_cache.py call and the API key name are CHECK")
+check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=False)), "migrate: with no njae command on this machine nothing is SAFE")
+check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(OLDW + " launch\n", shell=False, njae=True)), "migrate: a compose / yml / Dockerfile word is never SAFE")
+check(not nm.scan_text("see github.com/IbrahimSiddiqui007/" + OLDW + "/releases and ~/.cache/" + OLDW + "/ui.json and " + OLDW + "-v0.4.0.tar.gz and " + OLDW + ".exe\n", shell=True, njae=True), "migrate: URLs, folders, file names and asset names are not hits")
+def tree_hash(root):
+    h = hashlib.sha256()
+    for d, ds, fs in os.walk(root):
+        ds.sort()
+        for f in sorted(fs):
+            p_ = os.path.join(d, f)
+            h.update(p_.encode() + (os.readlink(p_).encode() if os.path.islink(p_) else open(p_, "rb").read()))
+    return h.hexdigest()
+with tempfile.TemporaryDirectory() as tmp:
+    proj, home = os.path.join(tmp, "proj"), os.path.join(tmp, "home")
+    os.makedirs(os.path.join(proj, "sub")); os.makedirs(os.path.join(proj, "node_modules")); os.makedirs(os.path.join(home, ".config", "systemd", "user")); os.makedirs(os.path.join(home, ".cache", OLDW))
+    open(os.path.join(proj, "run.sh"), "w").write(sh)
+    open(os.path.join(proj, "sub", ".env"), "w").write(OLDE + "SIZE_GIB=4\n")
+    open(os.path.join(proj, "node_modules", "x.sh"), "w").write(OLDW + " launch\n")          # skipped folder
+    open(os.path.join(proj, "bin.sh"), "wb").write(b"\0\0" + OLDW.encode())                     # binary: skipped
+    open(os.path.join(proj, "big.sh"), "w").write(("# " + OLDW + "\n") * 200000)                 # over 1 MiB: skipped
+    os.symlink(os.path.join(proj, "run.sh"), os.path.join(proj, "link.sh"))                      # a symlink is not followed
+    open(os.path.join(home, ".bashrc"), "w").write('export PATH="$HOME/.local/share/' + OLDW + '/current/bin:$PATH"\nexport ' + OLDE + 'SIZE_GIB=8\n')
+    open(os.path.join(home, ".config", "systemd", "user", OLDW + "-on-demand.service"), "w").write("[Service]\n")
+    shim = os.path.join(tmp, "bin", "njae"); os.makedirs(os.path.dirname(shim)); open(shim, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\nexec x\n"); os.chmod(shim, 0o755)
+    before = tree_hash(tmp)
+    lines = []
+    env = {"HOME": home}
+    real_home = os.environ.get("HOME"); os.environ["HOME"] = home
+    try:
+        rc = nm.run(["--dir", proj], environ=env, out=lines.append, which=lambda n: shim if n == "njae" else None)
+    finally:
+        os.environ["HOME"] = real_home
+    txt = "\n".join(lines)
+    check(rc == 0 and tree_hash(tmp) == before, "migrate: a run changes nothing (the whole tree hashes the same)")
+    check("run.sh:2" in txt and "SAFE" in txt and "sub/.env:1" in txt.replace(os.sep, "/"), "migrate --dir: finds the script and the .env with file:line")
+    check("node_modules" not in txt and "bin.sh" not in txt and "big.sh" not in txt and "link.sh" not in txt, "migrate --dir: skips node_modules, binaries, files over 1 MiB and symlinks")
+    check(".bashrc:2" in txt and "PATH folder" in txt and "login item" in txt and "STAYS" in txt, "migrate: own places: the rc export is CHECK, the PATH folder, the login unit and the cache folder STAY")
+    import json as _j
+    jl = []
+    nm.run(["--dir", proj, "--json"], environ=env, out=jl.append, which=lambda n: shim if n == "njae" else None)
+    doc = _j.loads("\n".join(jl))
+    check(doc["writes"] == 0 and doc["counts"]["SAFE"] >= 2 and doc["files_looked_at"] == 2, "migrate --json: counts, 2 project files looked at, writes: 0")
+    check(nm.run(["--dir", os.path.join(tmp, "nope")], environ=env, out=lines.append) == 2 and nm.run(["--apply"], environ=env, out=lines.append) == 2, "migrate: a missing folder and an unknown option (--apply is not in this version) exit 2")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
