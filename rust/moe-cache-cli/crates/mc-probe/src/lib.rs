@@ -1612,6 +1612,7 @@ pub fn hkcu_value(path: &str, name: &str) -> Option<(String, Option<i128>)> {
     let mem = match &v {
         RegVal::Int(i) => Some(*i as i128),
         RegVal::Bytes(b) => Some(b.iter().rev().fold(0i128, |acc, x| acc.saturating_mul(256).saturating_add(*x as i128))),
+        RegVal::List(l) if l.is_empty() => Some(0),          // bytes([]) is b"": 0; a list of strings raises
         _ => None,
     };
     Some((reg_text(v)?, mem))
@@ -1626,6 +1627,7 @@ pub fn win_dedicated_vram() -> Vec<(String, i128)> {
         let mem = match reg_value(d, "HardwareInformation.qwMemorySize") {
             Some(RegVal::Int(i)) => i as i128,
             Some(RegVal::Bytes(b)) => b.iter().rev().fold(0i128, |acc, x| acc.saturating_mul(256).saturating_add(*x as i128)),
+            Some(RegVal::List(l)) if l.is_empty() => 0,        // bytes([]) is b"" in Python: 0, and the read goes on
             Some(_) => return false,                       // bytes() of a str, a list or None raises a TypeError in Python: the read ends with what it has
             None => return true,
         };
