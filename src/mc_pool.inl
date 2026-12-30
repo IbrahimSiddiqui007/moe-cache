@@ -127,6 +127,11 @@ struct exec_pool_t {
     std::atomic<exec_job_t *> cur{nullptr};
     std::atomic<bool> stop{false};
     alignas(64) std::atomic<int> inside{0};
+    // Sub-operator fast barrier (MOE_CACHE_POOL_FAST_BARRIER=1, opt-in default off): track active workers per double-buffered job slot
+    // so run() returns as soon as j->done == j->total (every output float written & release-fenced) without waiting for straggler workers
+    // on other CCDs to decrement `inside`. Only the recycled slot's counter is waited on before refilling jobs[which].
+    struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
+    const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
@@ -382,12 +387,21 @@ struct exec_pool_t {
                         }
                     }
                     seen = gen.load(std::memory_order_acquire);
-                    inside.fetch_add(1, std::memory_order_acq_rel);
-                    exec_job_t * j = cur.load(std::memory_order_acquire);
-                    if (j) {
-                        work(j, this, true, home);
+                    if (fast_barrier) {
+                        const int s = (int) ((seen - 1u) & 1u);
+                        slot_inside[s].v.fetch_add(1, std::memory_order_seq_cst);
+                        if (gen.load(std::memory_order_seq_cst) == seen) {
+                            work(&jobs[s], this, true, home);
+                        }
+                        slot_inside[s].v.fetch_sub(1, std::memory_order_release);
+                    } else {
+                        inside.fetch_add(1, std::memory_order_acq_rel);
+                        exec_job_t * j = cur.load(std::memory_order_acquire);
+                        if (j) {
+                            work(j, this, true, home);
+                        }
+                        inside.fetch_sub(1, std::memory_order_release);
                     }
-                    inside.fetch_sub(1, std::memory_order_release);
                 }
             });
         }
@@ -416,8 +430,14 @@ struct exec_pool_t {
         }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):
         // wait for it to leave before this job slot is rewritten, so no worker ever reads a job while it is being filled
-        while (inside.load(std::memory_order_acquire) > 0) {
-            cpu_relax();
+        if (fast_barrier) {
+            while (slot_inside[which].v.load(std::memory_order_seq_cst) > 0) {
+                cpu_relax();
+            }
+        } else {
+            while (inside.load(std::memory_order_acquire) > 0) {
+                cpu_relax();
+            }
         }
         exec_job_t * j = &jobs[which];
         which ^= 1;
@@ -472,8 +492,14 @@ struct exec_pool_t {
         }
         work(j, this, false, ccd.n_groups() ? ccd.group[0] : 0);
         const uint64_t w1 = times ? exec_now_ns() : 0;
-        while (j->done.load(std::memory_order_acquire) < j->total || inside.load(std::memory_order_acquire) > 0) {
-            cpu_relax();
+        if (fast_barrier) {
+            while (j->done.load(std::memory_order_acquire) < j->total) {
+                cpu_relax();
+            }
+        } else {
+            while (j->done.load(std::memory_order_acquire) < j->total || inside.load(std::memory_order_acquire) > 0) {
+                cpu_relax();
+            }
         }
         if (times) {
             t_disp_ns += w0 - j->t_pub_ns;     // publish + wake-up call
