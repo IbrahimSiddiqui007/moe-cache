@@ -79,12 +79,12 @@ if os.name == "posix":
                 r = subprocess.run(["bash", "-c", line[0].split("   #")[0] + '; printf %s "${MOE_CACHE_REF:-}"'], capture_output=True, text=True, env=dict(os.environ, **env))
                 check(r.stdout == want, "%s mirror: %s -> MOE_CACHE_REF=%s (got %r)" % (sh, what, want, r.stdout))
     ins = src("install.sh")
-    pf = [l for l in ins.splitlines() if l.lstrip().startswith("printf '#!/bin/sh\\n%s\\nif [ -f %s ]")]
+    pf = [l for l in ins.splitlines() if l.lstrip().startswith("printf '#!/bin/sh\\n%s\\nNJAE_INVOKED_AS=%s; export NJAE_INVOKED_AS\\nif [ -f %s ]") and l.rstrip().endswith('> "$NEWSHIM"')]
     check(len(pf) == 1, "install.sh: one line writes the Linux release shim")
     if pf:
         with tempfile.TemporaryDirectory() as td:
             shim = os.path.join(td, "shim")
-            r = subprocess.run(["bash", "-c", 'REL_MARK="# m"; QENTRY="\'/nonexistent/entry.py\'"; QPY="\'/py/moe_cache.py\'"; NEWSHIM="%s"; %s' % (shim, pf[0].strip())], capture_output=True, text=True)
+            r = subprocess.run(["bash", "-c", 'REL_MARK="# m"; OLD_CMD=moe-cache; QENTRY="\'/nonexistent/entry.py\'"; QPY="\'/py/moe_cache.py\'"; NEWSHIM="%s"; %s' % (shim, pf[0].strip())], capture_output=True, text=True)
             check(r.returncode == 0 and os.path.exists(shim), "the Linux release shim is written")
             for env, ok, what in (({"NJAE_PYTHON": "/bin/echo"}, True, "NJAE_PYTHON picks the Python"), ({"MOE_CACHE_PYTHON": "/bin/echo"}, True, "the old MOE_CACHE_PYTHON still does"),
                                   ({"NJAE_PYTHON": "/bin/echo", "MOE_CACHE_PYTHON": "/bin/false"}, True, "both set: NJAE_PYTHON wins")):
@@ -117,5 +117,214 @@ check("--version" not in res[0] and "--version" not in res[1] and "--version" in
 # ---- the tool refuses where it must
 r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
 check(("changed: 0 files" in r.stdout) if r.returncode == 0 else bool(r.stderr.strip() or r.stdout.strip()), "apply on the finished tree changes nothing (or refuses with a message on a protected branch / dirty tree)")
+# ---- LAUNCHER-1946: njae migrate is a report: classes, the stay list, and not one byte written
+import hashlib
+import tempfile
+import njae_migrate as nm
+OLDW, OLDE = "moe-cache", "MOE_CACHE_"      # bare words: the rename tool leaves them
+sh = "#!/bin/sh\n" + OLDW + " launch m.gguf\ncd x && " + OLDW + "-server m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\nexport " + OLDE + "WARMUP=1\n" + "python3 /opt/" + OLDW + "/bin/moe_cache.py launch m.gguf\nexport " + OLDE + "API_KEY=x\n"
+hs = {n: (o, w, c) for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True)}
+check(hs[2] == (OLDW, "njae", "SAFE") and hs[3] == (OLDW + "-server", "njae-server", "SAFE"), "migrate: a command word at the start of a command (and after &&) is SAFE")
+check(hs[4][2] == "CHECK" and hs[5][1] == "NJAE_SIZE_GIB" and hs[5][2] == "CHECK", "migrate: a word inside text and an env name are CHECK (both spellings work, others read the old one)")
+check(hs[6][2] == "STAYS" and hs[6][1] == OLDE + "WARMUP", "migrate: the 5 settings the patched llama-server reads stay")
+check([c for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True) if n == 7][0] == "CHECK" and hs[8][1] == "NJAE_API_KEY" and hs[8][2] == "CHECK", "migrate: a moe_cache.py call and the API key name are CHECK")
+check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=False)), "migrate: with no njae command on this machine nothing is SAFE")
+check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(OLDW + " launch\n", shell=False, njae=True)), "migrate: a compose / yml / Dockerfile word is never SAFE")
+check(not nm.scan_text("see github.com/IbrahimSiddiqui007/" + OLDW + "/releases and ~/.cache/" + OLDW + "/ui.json and " + OLDW + "-v0.4.0.tar.gz and " + OLDW + ".exe\n", shell=True, njae=True), "migrate: URLs, folders, file names and asset names are not hits")
+def tree_hash(root):
+    h = hashlib.sha256()
+    for d, ds, fs in os.walk(root):
+        ds.sort()
+        for f in sorted(fs):
+            p_ = os.path.join(d, f)
+            h.update(p_.encode() + (os.readlink(p_).encode() if os.path.islink(p_) else open(p_, "rb").read()))
+    return h.hexdigest()
+f1 = ('echo "run; ' + OLDW + ' server"\n' + OLDW + ' launch a \\\n  ' + OLDW + '\ncat <<EOF\n' + OLDW + ' server\nEOF\n' + OLDW + '.conf\ncat ' + OLDW + '.conf\n' + OLDW + ' launch\n')
+f1h = {n: c for n, o, w, c, y in nm.scan_text(f1, shell=True, njae=True)}
+f2 = OLDW + " a <<A 3<<B\n" + OLDW + " first\nA\n" + OLDW + " second\nB\n" + OLDW + " after\n"
+f2h = {n: c for n, o, w, c, y in nm.scan_text(f2, shell=True, njae=True)}
+check(f2h.get(2) == "CHECK" and f2h.get(4) == "CHECK" and f2h.get(6) == "SAFE", "migrate: two here-documents on one line: both bodies are CHECK, the line after is SAFE (critic F2)")
+f3 = "$s = @'\n" + OLDW + " server\n'@\n" + OLDW + " launch\n"
+f3h = {n: c for n, o, w, c, y in nm.scan_text(f3, shell=True, njae=True)}
+check(f3h.get(2) == "CHECK" and f3h.get(4) == "SAFE", "migrate: a PowerShell here-string body is CHECK (critic F2)")
+check(f1h.get(1) == "CHECK" and f1h.get(3) == "CHECK" and f1h.get(5) == "CHECK" and 7 not in f1h and 8 not in f1h and f1h.get(9) == "SAFE" and f1h.get(2) == "SAFE",
+      "migrate: inside quotes, a continued line and a here-document are CHECK; a file name (.conf) is no hit; a real command stays SAFE (critic F1)")
+with tempfile.TemporaryDirectory() as tmp:
+    proj, home = os.path.join(tmp, "proj"), os.path.join(tmp, "home")
+    os.makedirs(os.path.join(proj, "sub")); os.makedirs(os.path.join(proj, "node_modules")); os.makedirs(os.path.join(home, ".config", "systemd", "user")); os.makedirs(os.path.join(home, ".cache", OLDW))
+    open(os.path.join(proj, "run.sh"), "w").write(sh)
+    open(os.path.join(proj, "sub", ".env"), "w").write(OLDE + "SIZE_GIB=4\n")
+    open(os.path.join(proj, "node_modules", "x.sh"), "w").write(OLDW + " launch\n")          # skipped folder
+    open(os.path.join(proj, "bin.sh"), "wb").write(b"\0\0" + OLDW.encode())                     # binary: skipped
+    open(os.path.join(proj, "big.sh"), "w").write(("# " + OLDW + "\n") * 200000)                 # over 1 MiB: skipped
+    os.symlink(os.path.join(proj, "run.sh"), os.path.join(proj, "link.sh"))                      # a symlink is not followed
+    open(os.path.join(home, ".bashrc"), "w").write('export PATH="$HOME/.local/share/' + OLDW + '/current/bin:$PATH"\nexport ' + OLDE + 'SIZE_GIB=8\n')
+    open(os.path.join(home, ".config", "systemd", "user", OLDW + "-on-demand.service"), "w").write("[Service]\n")
+    shim = os.path.join(tmp, "bin", "njae"); os.makedirs(os.path.dirname(shim)); open(shim, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\nexec x\n"); os.chmod(shim, 0o755)
+    before = tree_hash(tmp)
+    lines = []
+    env = {"HOME": home}
+    real_home = os.environ.get("HOME"); os.environ["HOME"] = home
+    try:
+        rc = nm.run(["--dir", proj], environ=env, out=lines.append, which=lambda n: shim if n == "njae" else None)
+    finally:
+        os.environ["HOME"] = real_home
+    txt = "\n".join(lines)
+    check(rc == 0 and tree_hash(tmp) == before, "migrate: a run changes nothing (the whole tree hashes the same)")
+    check("run.sh:2" in txt and "SAFE" in txt and "sub/.env:1" in txt.replace(os.sep, "/"), "migrate --dir: finds the script and the .env with file:line")
+    check("node_modules" not in txt and "bin.sh" not in txt and "big.sh" not in txt and "link.sh" not in txt, "migrate --dir: skips node_modules, binaries, files over 1 MiB and symlinks")
+    check(".bashrc:2" in txt and "PATH folder" in txt and "login item" in txt and "STAYS" in txt, "migrate: own places: the rc export is CHECK, the PATH folder, the login unit and the cache folder STAY")
+    import json as _j
+    jl = []
+    nm.run(["--dir", proj, "--json"], environ=env, out=jl.append, which=lambda n: shim if n == "njae" else None)
+    doc = _j.loads("\n".join(jl))
+    check(doc["writes"] == 0 and doc["counts"]["SAFE"] >= 2 and doc["files_looked_at"] == 2, "migrate --json: counts, 2 project files looked at, writes: 0")
+    # a start-up file that is a link (stow, chezmoi) is read through the link
+    os.rename(os.path.join(home, ".bashrc"), os.path.join(tmp, "dot-bashrc")); os.symlink(os.path.join(tmp, "dot-bashrc"), os.path.join(home, ".bashrc"))
+    ln = []
+    os.environ["HOME"] = home
+    try:
+        nm.run([], environ=env, out=ln.append, which=lambda n: shim if n == "njae" else None)
+    finally:
+        os.environ["HOME"] = real_home
+    check(any(".bashrc:2" in x for x in ln), "migrate: a symlinked ~/.bashrc is read through the link")
+    check(nm.run(["--dir", os.path.join(tmp, "nope")], environ=env, out=lines.append) == 2 and nm.run(["--apply"], environ=env, out=lines.append) == 2, "migrate: a missing folder and an unknown option (--apply is not in this version) exit 2")
+# ---- LAUNCHER-1947: the once-a-day notice
+import io as _io
+class _Tty(_io.StringIO):
+    def isatty(self): return True
+class _NoTty(_io.StringIO):
+    def isatty(self): return False
+with tempfile.TemporaryDirectory() as cd_:
+    cdir = os.path.join(cd_, "cache"); os.makedirs(cdir)
+    def note(args, out=None, err=None, env=None, cache=cdir, now=None, which=lambda n: "/x/njae"):
+        e = _io.StringIO() if err is None else err
+        r = nm.maybe_notice(args, cache, environ=env or {}, stdout=_Tty() if out is None else out, stderr=e, which=which, now=now)
+        return r, e.getvalue()
+    r, txt = note(["launch", "m.gguf"])
+    check(r and txt.startswith("njae: " + OLDW + " is now njae; run `njae migrate`") and "NJAE_NO_NOTICE=1" in txt and os.path.isfile(os.path.join(cdir, "njae-notice")), "notice: shown on a terminal for a person's command, and the marker is written")
+    r, txt = note(["launch"])
+    check(not r and not txt, "notice: not again within 24 hours")
+    import time as _t
+    r, txt = note(["launch"], now=_t.time() + 25 * 3600)
+    check(r, "notice: again after 24 hours")
+    os.remove(os.path.join(cdir, "njae-notice"))
+    check(not note(["launch"], out=_NoTty())[0], "notice: never when stdout is not a terminal (a pipe, a script)")
+    check(not note(["launch"], env={"NJAE_NO_NOTICE": "1"})[0], "notice: NJAE_NO_NOTICE=1 silences it")
+    for a in (["key"], ["server", "m"], ["on-demand"], ["ui"], ["--version"], ["launch", "--json"], []):
+        check(not note(a)[0], "notice: not for %r (a script reads it, or it is not a command a person runs)" % (a,))
+    check(not nm.maybe_notice(["launch"], cdir, environ={}, stdout=None, stderr=_io.StringIO()) and not nm.maybe_notice(["launch"], cdir, environ={}, stdout=_Tty(), stderr=None), "notice: no stdout or stderr (pythonw, a daemon): nothing, no error")
+    check(not os.path.isfile(os.path.join(cdir, "njae-notice")) and not note(["launch"], cache=os.path.join(cd_, "none"))[0] and not os.path.exists(os.path.join(cd_, "none")), "notice: a missing cache folder is never created")
+    r, txt = note(["launch"], which=lambda n: None)
+    check(r and "`" + OLDW + " migrate`" in txt, "notice: without an njae command it names the old command's migrate (an install with no njae on PATH)")
+    out_ = []
+    check(nm.run(["--no-notice"], cache_dir=cdir, out=out_.append) == 0 and open(os.path.join(cdir, "njae-notice")).read().strip() == "off" and not note(["launch"], now=_t.time() + 99 * 3600)[0], "notice: `njae migrate --no-notice` remembers off for good")
+    out_ = []
+    check(nm.run(["--no-notice"], cache_dir=os.path.join(cd_, "none"), out=out_.append) == 0 and not os.path.exists(os.path.join(cd_, "none")) and "NJAE_NO_NOTICE=1" in out_[0], "notice: --no-notice with no cache folder creates nothing and names the environment switch")
+# ---- LAUNCHER-1948: --apply changes only the SAFE words, keeps a copy of every file, and --undo puts them back
+with tempfile.TemporaryDirectory() as ap:
+    proj, cache = os.path.join(ap, "proj"), os.path.join(ap, "cache")
+    os.makedirs(proj); os.makedirs(cache)
+    shim_ = os.path.join(ap, "njae"); open(shim_, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(shim_, 0o755)
+    wh = lambda n: shim_ if n == "njae" else None
+    def put(name, data, mode=None):
+        pth = os.path.join(proj, name); open(pth, "wb").write(data)
+        if mode: os.chmod(pth, mode)
+        return pth
+    run_sh = put("run.sh", ("#!/bin/sh\n" + OLDW + " launch m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\n").encode(), 0o755)
+    bat = put("go.bat", ("@echo off\r\ncall " + OLDW + " launch\r\necho " + OLDW + " done\r\n").encode())
+    env_f = put(".env", (OLDE + "SIZE_GIB=8\n" + OLDW + " launch\n").encode())
+    badu = put("latin.sh", b"\xe9 " + OLDW.encode() + b" launch\n")
+    hl_a = put("hl.sh", (OLDW + " launch\n").encode()); os.link(hl_a, os.path.join(proj, "hl2.sh"))
+    orig = {k: open(k, "rb").read() for k in (run_sh, bat, env_f, badu, hl_a)}
+    lines = []
+    rc = nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lines.append, which=wh, cache_dir=cache)
+    txt = "\n".join(lines)
+    check(rc == 0 and open(run_sh).read() == "#!/bin/sh\nnjae launch m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\n", "apply: only the command word at the start of a command changed (the text word and the env name did not)")
+    check(os.stat(run_sh).st_mode & 0o777 == 0o755, "apply: the +x bit is kept")
+    check(open(bat, "rb").read() == b"@echo off\r\ncall njae launch\r\necho " + OLDW.encode() + b" done\r\n", "apply: a .bat keeps its CRLF line endings")
+    check(open(env_f, "rb").read() == orig[env_f] and open(badu, "rb").read() == orig[badu], "apply: a .env and a file that is not UTF-8 are not touched")
+    check(open(hl_a, "rb").read() == orig[hl_a] and "hard link" in txt, "apply: a hard-linked file is skipped and named")
+    import re as _re2
+    m_ = _re2.search(r"njae migrate --undo (\S+)", txt)
+    rid = m_.group(1) if m_ else ""
+    rdir = os.path.join(cache, "njae-migrate", rid)
+    check(bool(rid) and os.path.isfile(os.path.join(rdir, "journal.json")) and os.stat(os.path.join(rdir, "0.orig")).st_mode & 0o077 == 0, "apply: the run has a journal and a private copy of each file in the cache folder")
+    check(not [f for f in os.listdir(proj) if f.endswith((".bak", ".bak-njae", ".orig"))], "apply: no backup file is left beside the project's files")
+    lines2 = []
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lines2.append, which=wh, cache_dir=cache) == 0 and "nothing to change" in "\n".join(lines2), "apply: a second run finds nothing left to change")
+    lines3 = []
+    check(nm.run(["--undo", rid], environ={}, out=lines3.append, cache_dir=cache) == 0 and open(run_sh, "rb").read() == orig[run_sh] and open(bat, "rb").read() == orig[bat] and os.stat(run_sh).st_mode & 0o777 == 0o755, "undo: the files are byte-identical again, the mode too")
+    nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lambda x: None, which=wh, cache_dir=cache)
+    rid2 = sorted(os.listdir(os.path.join(cache, "njae-migrate")))[-1]
+    open(run_sh, "a").write("# my own edit\n")
+    lines4 = []
+    rc4 = nm.run(["--undo", rid2], environ={}, out=lines4.append, cache_dir=cache)
+    check(rc4 == 1 and open(run_sh).read().endswith("# my own edit\n") and "changed after this run" in "\n".join(lines4) and open(bat, "rb").read() == orig[bat], "undo: a file you changed since is left alone and named; the others are restored")
+    check(nm.run(["--undo", "nope"], environ={}, out=lines4.append, cache_dir=cache) == 2, "undo: an unknown run exits 2")
+    l5 = []
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=l5.append, which=lambda n: None, cache_dir=cache) == 2, "apply: with no njae command on this machine nothing is applied")
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=l5.append, which=wh, cache_dir=os.path.join(ap, "none")) == 2 and not os.path.exists(os.path.join(ap, "none")), "apply: with no cache folder it refuses and creates nothing")
+    check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=False) == 2 and nm.run(["--apply", "--yes"], environ={}, out=l5.append, which=wh, cache_dir=cache) == 2, "apply: no --yes and no terminal, or no --dir: refused")
+    ans = []
+    check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=True, ask=lambda q: ans.append(q) or "n") == 0 and ans, "apply: answering n changes nothing")
+# critic-3 on M4: njae's own folders are never walked; one failing file does not stop the run; a journal that is not ours is refused; a forged path outside the roots is refused
+with tempfile.TemporaryDirectory() as bp:
+    home_, cache_ = os.path.join(bp, "home"), os.path.join(bp, "home", ".cache", OLDW)
+    pfx_ = os.path.join(home_, "share", "pfx"); os.makedirs(os.path.join(pfx_, "versions", "k", "tools")); os.makedirs(cache_); os.makedirs(os.path.join(home_, "proj"))
+    open(os.path.join(pfx_, ".installed"), "w").write("version=1\nprefix=" + pfx_ + "\n")
+    open(os.path.join(pfx_, "versions", "k", "tools", "x.sh"), "w").write(OLDW + " launch\n")
+    open(os.path.join(cache_, "y.sh"), "w").write(OLDW + " launch\n")
+    open(os.path.join(home_, "proj", "z.sh"), "w").write(OLDW + " launch\n")
+    shim2 = os.path.join(bp, "njae"); open(shim2, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(shim2, 0o755)
+    wh2 = lambda n: shim2 if n == "njae" else None
+    l_ = []
+    nm.run(["--dir", home_, "--apply", "--yes"], environ={}, out=l_.append, which=wh2, cache_dir=cache_)
+    check(open(os.path.join(pfx_, "versions", "k", "tools", "x.sh")).read().startswith(OLDW) and open(os.path.join(cache_, "y.sh")).read().startswith(OLDW) and open(os.path.join(home_, "proj", "z.sh")).read().startswith("njae"), "apply: --dir above njae's install prefix and cache folder edits the project only, never njae's own files")
+    lr = []
+    nm.run(["--dir", home_], environ={}, out=lr.append, which=wh2, cache_dir=cache_)
+    check("x.sh" not in "\n".join(lr) and "y.sh" not in "\n".join(lr), "report: njae's own folders are not walked either")
+    rid3 = sorted(os.listdir(os.path.join(cache_, "njae-migrate")))[-1]
+    jf = os.path.join(cache_, "njae-migrate", rid3, "journal.json")
+    import json as _j2
+    doc_ = _j2.load(open(jf)); doc_["files"][0]["file"] = os.path.join(bp, "elsewhere.sh"); open(os.path.join(bp, "elsewhere.sh"), "w").write("x\n")
+    _j2.dump(doc_, open(jf, "w")); lf = []
+    check(nm.run(["--undo", rid3], environ={}, out=lf.append, cache_dir=cache_) == 1 and "outside the folders" in "\n".join(lf) and open(os.path.join(bp, "elsewhere.sh")).read() == "x\n", "undo: a journal naming a file outside the run's folders is refused for that file")
+    os.chmod(os.path.dirname(jf), 0o777); lf = []
+    check(nm.run(["--undo", rid3], environ={}, out=lf.append, cache_dir=cache_) == 2 and "not yours alone" in "\n".join(lf), "undo: a run folder that others can write is refused")
+    os.chmod(os.path.dirname(jf), 0o700)
+    ro = os.path.join(home_, "proj2"); os.makedirs(ro); open(os.path.join(ro, "a.sh"), "w").write(OLDW + " launch\n"); open(os.path.join(ro, "b.sh"), "w").write(OLDW + " launch\n")
+    import unittest.mock as _mk
+    real_replace = os.replace
+    def flaky(a_, b_):
+        if str(b_).endswith("a.sh"):
+            raise PermissionError("locked")
+        return real_replace(a_, b_)
+    lf = []
+    with _mk.patch("os.replace", flaky):
+        rcf = nm.run(["--dir", ro, "--apply", "--yes"], environ={}, out=lf.append, which=wh2, cache_dir=cache_)
+    tf = "\n".join(lf)
+    check(rcf == 1 and "could not be written" in tf and "njae migrate --undo" in tf and open(os.path.join(ro, "b.sh")).read().startswith("njae") and open(os.path.join(ro, "a.sh")).read().startswith(OLDW), "apply: one file that cannot be written is named and skipped; the others are edited and the undo line is printed")
+# critic-3 F3/F4 on M4
+with tempfile.TemporaryDirectory() as qp:
+    cache3 = os.path.join(qp, "cache"); os.makedirs(cache3)
+    prj = os.path.join(qp, "proj"); os.makedirs(os.path.join(prj, "sub")); open(os.path.join(prj, "sub", ".installed"), "w").write("")     # a Makefile stamp, not njae's record
+    open(os.path.join(prj, "sub", "a.sh"), "w").write(OLDW + " launch\n")
+    pfx3 = os.path.join(prj, "pfx"); os.makedirs(os.path.join(pfx3, "versions")); open(os.path.join(pfx3, ".installed"), "w").write("version=1\nprefix=" + pfx3 + "\n"); open(os.path.join(pfx3, "b.sh"), "w").write(OLDW + " launch\n")
+    sh3 = os.path.join(qp, "njae"); open(sh3, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(sh3, 0o755)
+    wh3 = lambda n: sh3 if n == "njae" else None
+    l3 = []
+    nm.run(["--dir", prj, "--apply", "--yes"], environ={}, out=l3.append, which=wh3, cache_dir=cache3)
+    check(open(os.path.join(prj, "sub", "a.sh")).read().startswith("njae") and open(os.path.join(pfx3, "b.sh")).read().startswith(OLDW) and "skipped " + pfx3 in "\n".join(l3), "apply: a bare .installed stamp does not hide a project folder; a real install prefix is left out and named")
+    lr3 = []
+    nm.run(["--dir", prj], environ={}, out=lr3.append, which=wh3, cache_dir=cache3)
+    check("skipped " + pfx3 in "\n".join(lr3) and "b.sh" not in "\n".join(lr3), "report: the real install prefix is left out and named, its files are not listed")
+    open(os.path.join(prj, "sub", "c.sh"), "w").write(OLDW + " launch\n")
+    import unittest.mock as _mk3
+    real3 = os.replace
+    l4 = []
+    with _mk3.patch("os.replace", lambda a_, b_: (_ for _ in ()).throw(PermissionError("locked")) if str(b_).endswith(".sh") else real3(a_, b_)):
+        rc4 = nm.run(["--dir", os.path.join(prj, "sub"), "--apply", "--yes"], environ={}, out=l4.append, which=wh3, cache_dir=cache3)
+    check(rc4 == 1 and "could not be written; nothing was changed" in "\n".join(l4), "apply: when every write fails it says so and exits 1 (not 'nothing to change')")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

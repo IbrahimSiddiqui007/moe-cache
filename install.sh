@@ -47,7 +47,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   [[ "$MOE_CACHE_REF" =~ ^v[0-9]+(\.[0-9]+)*([.-][A-Za-z0-9]+)*$ ]] || { echo "REFUSED: NJAE_REF '$MOE_CACHE_REF' does not look like a release tag (v0.3.8, v0.3.8-beta1)"; exit 1; }
   case "$REL_BASE" in http://*@*) echo "REFUSED: the download address $REL_BASE has a user part (user@host)"; exit 1;; https://*|file://*|http://127.0.0.1[:/]*|http://localhost[:/]*|http://\[::1\][:/]*) ;; *) echo "REFUSED: the download address $REL_BASE is not https (NJAE_BASE_URL may be https, a file:// folder or this machine)"; exit 1;; esac
   REL_VER="${MOE_CACHE_REF#v}"; REL_NAME="moe-cache-v$REL_VER-ggml0.26-linux-x86_64"
-  REL_SHIM="$BINDIR/moe-cache"; REL_MARK="# moe-cache command written by install.sh"; REL_REC="$REL_PREFIX/.installed"
+  OLD_CMD=moe-cache; REL_SHIM="$BINDIR/$OLD_CMD"; REL_MARK="# moe-cache command written by install.sh"; REL_REC="$REL_PREFIX/.installed"
   rec() { [ -f "$REL_REC" ] && sed -n "s/^$1=//p" "$REL_REC" | tail -1; }
   if [ $UNINSTALL = 1 ]; then
     [ -f "$REL_REC" ] || { echo "njae: nothing to remove: $REL_REC does not exist (this installer added nothing under $REL_PREFIX)"; exit 0; }
@@ -166,7 +166,9 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   # single-quoted path: bash's %q writes $'..' for non-ASCII names, which /bin/sh (dash) cannot read (AUD-055)
   QENTRY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache_entry.py" | sed "s/'/'\\\\''/g")'"
   QPY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache.py" | sed "s/'/'\\\\''/g")'"
-  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"; fi\nexec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
+  # LAUNCHER-1947 (v0.4.1): the shim says which command name started the program (NJAE_INVOKED_AS; the launcher pops it at once and, run as the old name on a terminal,
+  # shows the once-a-day "njae migrate" notice). The njae command is its own shim below (not an exec of this one), so the two names can be told apart.
+  printf '#!/bin/sh\n%s\nNJAE_INVOKED_AS=%s; export NJAE_INVOKED_AS\nif [ -f %s ]; then exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"; fi\nexec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$OLD_CMD" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
   chmod +x "$NEWSHIM"
   ln -sfn "versions/$REL_NAME" "$NEWLINK"
   # LAUNCHER-1222 item 5: an install under its own --prefix keeps its own launcher cache (<prefix>/cache/moe-cache; bin/moe_cache.py reads own_cache=1 from this record).
@@ -189,7 +191,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   # RELEASE-1853: the command is `njae`; `moe-cache` (written above) keeps working. The njae command is one more small shim with the same marker (uninstall removes both); a foreign file called njae is left alone.
   NJAE_SHIM="$(dirname "$REL_SHIM")/njae"
   if [ ! -e "$NJAE_SHIM" ] || grep -qF "$REL_MARK" "$NJAE_SHIM" 2>/dev/null; then
-    printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "'$(printf %s "$REL_SHIM" | sed "s/'/'\\\\''/g")'" > "$NJAE_SHIM" && chmod +x "$NJAE_SHIM"
+    printf '#!/bin/sh\n%s\nNJAE_INVOKED_AS=njae; export NJAE_INVOKED_AS\nif [ -f %s ]; then exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"; fi\nexec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NJAE_SHIM" && chmod +x "$NJAE_SHIM"
   fi
   rm -rf "$BACKUP"
   for d in "$REL_PREFIX"/versions/moe-cache-v*-ggml0.26-linux-x86_64; do [ -d "$d" ] && [ "$d" != "$REL_PREFIX/versions/$REL_NAME" ] && { [ "${MOE_CACHE_KEEP_PREVIOUS:-}" = 1 ] && [ "$d" = "$REL_PREFIX/$PREV_LINK" ] || rm -rf "$d"; }; done     # older versions this installer unpacked, deleted last; MOE_CACHE_KEEP_PREVIOUS=1 (set by `moe_cache.py update --apply`) keeps the one that was current, for a roll back
@@ -208,6 +210,8 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   fi
   case ":$PATH:" in *":$BINDIR:"*) ;; *) echo "note: $BINDIR is not on your PATH; add it (bash: echo 'export PATH=\"$BINDIR:\$PATH\"' >> ~/.bashrc) or run $REL_SHIM"; esac
   echo; echo "Next: njae launch     (a guided start: checks this PC, suggests a model, starts the server)"
+  # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here (the old code cannot print it); only when an install was here before (OLD), never on a first install; NJAE_NO_NOTICE=1 silences it
+  [ "${NJAE_NO_NOTICE:-}" = 1 ] || [ -z "${OLD:-}" ] || echo "njae: $OLD_CMD is now njae; run \`njae migrate\` to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)"
   exit 0
 fi
 PREFIX="${PREFIX:-$HOME/moe-cache-setup}"

@@ -354,6 +354,7 @@ function Install-MoeCache {
         '@echo off',
         ($Marker + ' (remove: install.ps1 -Uninstall)'),
         'setlocal',
+        'set "NJAE_INVOKED_AS=@AS@"',
         'set "KIT=%~dp0..\kit"',
         'if defined NJAE_PYTHON set "MOE_CACHE_PYTHON=%NJAE_PYTHON%"',
         'set "PY=%MOE_CACHE_PYTHON%"',
@@ -387,10 +388,11 @@ function Install-MoeCache {
         'exit /b %errorlevel%'
     ) -join "`r`n"
     $shimTouched = $true
-    [IO.File]::WriteAllText($shim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding))
+    $asOld = 'moe-cache'      # LAUNCHER-1947: the shim says which command name started the program (the launcher pops NJAE_INVOKED_AS at once)
+    [IO.File]::WriteAllText($shim, $cmd.Replace('@AS@', $asOld) + "`r`n", (New-Object Text.ASCIIEncoding))
     # RELEASE-1853: the command is njae.cmd; moe-cache.cmd (above) keeps working. Same marker, so -Uninstall removes both; a foreign njae.cmd is left alone.
     $njaeShim = Join-Path $bin 'njae.cmd'
-    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
+    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd.Replace('@AS@', 'njae') + "`r`n", (New-Object Text.ASCIIEncoding)) }
     Fail-At 'shim'
 
     $added = $false
@@ -462,6 +464,8 @@ function Install-MoeCache {
     Say ('           or, without the file:  & ([scriptblock]::Create((irm https://github.com/' + $Repo + '/releases/latest/download/install.ps1))) -Uninstall')
     Say ''
     Say 'Next:  njae launch     (a guided start: checks this PC, suggests a model, starts the server)'
+    # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here; NJAE_NO_NOTICE=1 silences it
+    if ($env:NJAE_NO_NOTICE -ne '1' -and ($old -or $kitExistedBefore)) { $oldCmd = 'moe-cache'; Say ('njae: ' + $oldCmd + ' is now njae; run "njae migrate" to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)') }
     Say '       (a terminal that was already open needs to be closed and opened again to find the command)'
     return 0
 }
