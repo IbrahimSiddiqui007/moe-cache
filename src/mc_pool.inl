@@ -134,7 +134,8 @@ struct exec_pool_t {
     struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
     const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
     bool hybrid_bad = false;           // MOE_CACHE_HYBRID_PHASE holds a word it does not know: off, and said at the first job
-    const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF, &hybrid_bad);
+    const std::string hybrid_word = [] { const char * v = njae_getenv("MOE_CACHE_HYBRID_PHASE"); return std::string(v ? v : ""); }();   // read once: the note quotes it
+    const int hybrid_mode = mcccd::hybrid_phase_mode(hybrid_word.c_str(), mcccd::HYBRID_OFF, &hybrid_bad);
     std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
     std::atomic<int> n_typed{0};       // workers past their pin and core-type read (critic-2 F2: the start line waits for them, so its count is whole)
     bool opt_said = false;             // the fast-barrier line and the bad-word note, once, at the first pool job
@@ -456,7 +457,7 @@ struct exec_pool_t {
                                 "worker threads to leave it (unset or 0 turns it off)\n");
             }
             if (hybrid_bad) {
-                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s is not a value it knows (auto, p-only or off): it stays off\n", njae_getenv("MOE_CACHE_HYBRID_PHASE"));
+                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s is not a value it knows (auto, p-only or off): it stays off\n", hybrid_word.c_str());
             }
         }
         // critic-2 F2: the E-core line is printed only once every worker has read its core type (checked at each job until then), so its count is whole

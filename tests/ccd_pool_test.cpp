@@ -56,7 +56,7 @@ int main() {
         setenv("MOE_CACHE_HYBRID_PHASE", "auot", 1);        // critic-2 N5: a word it does not know: off, and the note is printed at the first job
         exec_pool_t bw;
         unsetenv("MOE_CACHE_HYBRID_PHASE");
-        CHECK(bw.hybrid_bad && bw.hybrid_mode == mcccd::HYBRID_OFF && !bw.opt_said);
+        CHECK(bw.hybrid_bad && bw.hybrid_mode == mcccd::HYBRID_OFF && !bw.opt_said && bw.hybrid_word == "auot");
         CHECK(po.hybrid_mode == mcccd::HYBRID_P_ONLY && !po.fast_barrier);
         CHECK(fb.fast_barrier && fbns.fast_barrier && !plain.fast_barrier && fb.hybrid_mode == mcccd::HYBRID_AUTO && plain.hybrid_mode == mcccd::HYBRID_OFF);
         split.ccd = mcccd::make_plan(topo(groups, 4), 6);
@@ -124,7 +124,7 @@ int main() {
             plain.run(ta.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "plain");
             plain_ecore += ecore_dots.load();
             if (it == 0) {
-                std::vector<float> bv = a;
+                std::vector<float> bv(a.size(), 0.f);
                 auto tbw = build(bv, false);
                 bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
                 CHECK(bw.opt_said && bv == a);
