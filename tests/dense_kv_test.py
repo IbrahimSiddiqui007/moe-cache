@@ -828,7 +828,9 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             _r = subprocess.run([sys.executable, "-c", _code, os.path.join(HERE, "planner"), _g, str(_n)], capture_output=True, text=True, timeout=30)
             _out = _r.stdout.split()
-            _ok = len(_out) == 3 and ((_out == ["None", "None", "True"]) if _want is None else (_out[0] != "None" and _out[2] == "False"))
+            # 512 layers, default pattern 6: layers 5, 11, ..., 509 full (85 x the context), the other 427 keep pad256(1024 x 4 + 512) = 4608 cells
+            _ok = len(_out) == 3 and ((_out == ["None", "None", "True"]) if _want is None else
+                                      (_out[0] != "None" and float(_out[0]) == 85 * 131072 * per_tok_layer + 427 * 4608 * per_tok_layer and _out[2] == "False"))
             check(_ok, f"LAUNCHER-1982: block_count {_n}: kv_bytes, ckpt_bytes, swa_layers -> {_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None, None'})")
         except subprocess.TimeoutExpired:
             check(False, f"LAUNCHER-1982: block_count {_n} still runs past 30 s")
