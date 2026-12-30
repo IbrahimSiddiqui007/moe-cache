@@ -59,6 +59,7 @@ ui.PEEK_PORTS = [P1, P2, P3]               # the test servers use random ports; 
 # TEST-1819: free_port() closes the port it picked, so another job may take it before the fake binds (seen 12-26 under load). Take P2 on purpose, every run,
 # so the start below always meets a taken port: the test must recover from that (a lost port is the test's race, not the page's bug).
 _taken = socket.socket(); _taken.bind(("127.0.0.1", P2)); _taken.listen(1)
+_taken3 = socket.socket(); _taken3.bind(("127.0.0.1", P3)); _taken3.listen(1)      # TEST-1959: the same for P3, so the PAGE's own refusal ("already in use") is met every run and the retry is tested, not left to luck
 
 TOKEN = "srv-token"
 srv = ui.make_server(0, "llama-server", token=TOKEN)
@@ -103,7 +104,14 @@ def start_ready(path, model, port, tries=3):
     -> (status, body, port actually used); on failure the run stops with its report (critic N1)."""
     for i in range(tries):
         st, body = req(path, {"model": model, "port": port})
+        if st == 400 and "already in use" in body and i + 1 < tries:      # TEST-1959: the page itself refused: another program took the port between free_port() and the start (seen 12-30, shard 2). The same race as a fake that exits: fresh port.
+            print(f"  note port {port} was taken by another program before the start (try {i + 1} of {tries}); fresh port")
+            ui.PEEK_PORTS = [p for p in ui.PEEK_PORTS if p != port]
+            port = free_port()
+            ui.PEEK_PORTS = list(ui.PEEK_PORTS) + [port]
+            continue
         if st != 200:
+            print(f"  note start of {os.path.basename(model)} on {port} answered {st}: {body[:300]}")      # TEST-1959: the 12-30 CI failure left no trace of the refusal's text
             return st, body, port
         why = wait_why(port, listed=True)
         if why == "ready":
@@ -122,7 +130,7 @@ def start_ready(path, model, port, tries=3):
 check(json.loads(req("/api/servers")[1])["managed"] == [], "no server: nothing managed")
 _P1_first, _P3_first = P1, P3
 st, body, P1 = start_ready("/api/start", alpha, P1)
-check(st == 200 and P1 == _P1_first, f"main server ready on {P1}, the port first given (only the forced P2 may need a retry)")
+check(st == 200, f"main server ready on {P1} (first given {_P1_first}; a taken port is retried on a fresh one, TEST-1959)")
 st, body = req("/api/servers/start", {"model": beta, "port": P1})
 check(st == 400 and "another server of this page" in body, "a second server on the main server's port: refused")
 _P2_taken = P2
@@ -133,7 +141,8 @@ check(P2 != _P2_taken, f"...after its first port {_P2_taken} was taken by anothe
 m = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
 check(set(m) == {P1, P2} and m[P1]["main"] and not m[P2]["main"] and "Beta" in m[P2]["model"], f"managed list: main and extra ({[(p, x['main'], x['state']) for p, x in m.items()]})")
 st, body, P3 = start_ready("/api/servers/start", gamma, P3)
-check(st == 200 and P3 == _P3_first, "a third server (the second extra) is allowed, on the port first given")     # ready, so the fourth below meets two live extras (TEST-1819)
+_taken3.close()
+check(st == 200 and P3 != _P3_first, f"a third server (the second extra) is allowed: its first port {_P3_first} was taken, the page refused it, and it started on {P3} (TEST-1959)")     # ready, so the fourth below meets two live extras (TEST-1819)
 st, body = req("/api/servers/start", {"model": delta, "port": free_port()})
 check(st == 400 and "at most 2" in body, "a fourth server is refused")
 check(req("/api/servers/start", {"model": "/etc/passwd", "port": free_port()})[0] == 400, "an unlisted model is refused (the same checks as Start)")
