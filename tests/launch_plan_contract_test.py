@@ -300,6 +300,134 @@ def mask_test(plans_by_key, schema):
     return bad
 
 
+PROBE_MEMINFO = {
+    "normal": "MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   20000000 kB\nSwapTotal: 0 kB\n",
+    "cr_lines": "MemTotal: 16 kB\rMemAvailable: 8 kB\r",
+    "tabs_sign_underscore": "MemTotal:\t+1_000 kB\nMemAvailable:\t 2_0 kB\n",
+    "garbage_total": "MemTotal: abc kB\nMemAvailable: 5 kB\n",
+    "bare_total": "MemTotal:\nMemAvailable: 5 kB\n",
+    "garbage_avail": "MemTotal: 7 kB\nMemAvailable: x kB\n",
+    "bare_avail": "MemTotal: 7 kB\nMemAvailable\n",
+    "avail_prefix": "MemTotal: 7 kB\nMemAvailableX 9 kB\n",
+    "total_prefix_only": "MemTotalX: 7 kB\nMemAvailable: 3 kB\n",
+    "unicode_space": "MemTotal:  12 kB\nMemAvailable:\x1c4 kB\n",
+    "empty": "",
+    "dup": "MemTotal: 1 kB\nMemTotal: 2 kB\nMemAvailable: 3 kB\nMemAvailable: 4 kB\n",
+    "crlf": "MemTotal: 5 kB\r\nMemAvailable: 6 kB\r\n",
+}
+PROBE_CGROUP = {
+    "none": {},
+    "v2_leaf_max": {"proc/self/cgroup": "0::/user.slice/app.scope\n", "sys/fs/cgroup/user.slice/app.scope/memory.max": "max\n",
+                    "sys/fs/cgroup/user.slice/memory.max": "8000000000\n", "sys/fs/cgroup/memory.max": "max\n"},
+    "v2_high_lower": {"proc/self/cgroup": "0::/a\n", "sys/fs/cgroup/a/memory.max": "5000\n", "sys/fs/cgroup/a/memory.high": " 4000 \n"},
+    "v2_root": {"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "123\n"},
+    "v2_empty_rel": {"proc/self/cgroup": "0::\n", "sys/fs/cgroup/memory.max": "77\n"},
+    "v2_huge_and_text": {"proc/self/cgroup": "0::/b/c\n", "sys/fs/cgroup/b/c/memory.max": "1152921504606846976\n", "sys/fs/cgroup/b/memory.max": "12a\n",
+                         "sys/fs/cgroup/b/memory.high": "1152921504606846975\n"},
+    "v1": {"proc/self/cgroup": "12:cpu,cpuacct:/x\n4:memory:/docker/abc\n0::/\n", "sys/fs/cgroup/memory/docker/abc/memory.limit_in_bytes": "9223372036854771712\n",
+           "sys/fs/cgroup/memory/docker/memory.limit_in_bytes": "2000\n", "sys/fs/cgroup/memory.max": "max\n"},
+    "v1_multi_ctrl": {"proc/self/cgroup": "5:cpu,memory:/m\n", "sys/fs/cgroup/memory/m/memory.limit_in_bytes": "3000\n"},
+    "short_lines": {"proc/self/cgroup": "\nfoo\n1:2\n0::/q//\n", "sys/fs/cgroup/q/memory.max": "900\n"},
+    "trailing_slash_dirs": {"proc/self/cgroup": "0::/p/q/\n", "sys/fs/cgroup/p/q/memory.max": "10\n", "sys/fs/cgroup/p/memory.max": "20\n"},
+    "with_meminfo": {"proc/self/cgroup": "0::/z\n", "sys/fs/cgroup/z/memory.max": "max\n", "proc/meminfo": "MemTotal: 9 kB\nMemAvailable: 4 kB\n"},
+}
+PROBE_CPU = {
+    "smt": "processor\t: 0\nphysical id\t: 0\ncore id\t\t: 0\n\nprocessor\t: 1\nphysical id\t: 0\ncore id\t\t: 0\n\nprocessor\t: 2\nphysical id\t: 0\ncore id\t\t: 1\n",
+    "two_sockets": "physical id : 0\ncore id : 0\nphysical id : 1\ncore id : 0\nphysical id:1\ncore id:1\n",
+    "no_physical": "core id : 3\ncore id : 4\ncore id : 3\n",
+    "no_cores": "processor : 0\nmodel name : x\n",
+    "spaces": "  core id  :  7 \n",
+}
+PROBE_HYBRID = {
+    "none": {},
+    "hybrid": {"sys/devices/cpu_atom/cpus": "4-7\n", "sys/devices/cpu_core/cpus": "0-3\n", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list": s
+               for c, s in [(0, "0-1"), (1, "0-1"), (2, "2,3"), (3, "2,3")]}},
+    "six_p": {"sys/devices/cpu_atom/cpus": "12-15", "sys/devices/cpu_core/cpus": "0-11", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list":
+              f"{c - c % 2}-{c - c % 2 + 1}" for c in range(12)}},
+    "gaps": {"sys/devices/cpu_atom/cpus": "8,,10-11\n", "sys/devices/cpu_core/cpus": " 0-1,4 \n", **{f"sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list": str(c)
+             for c in (0, 1, 4)}},
+    "bad_text": {"sys/devices/cpu_atom/cpus": "a-b", "sys/devices/cpu_core/cpus": "0-1"},
+    "missing_siblings": {"sys/devices/cpu_core/cpus": "0-1", "sys/devices/system/cpu/cpu0/topology/thread_siblings_list": "0"},
+}
+
+
+def probe_cases():
+    """[(name, {relative path: text}, args)] for the Linux probe parity test: /proc and /sys trees under a root folder."""
+    out = []
+    for k, v in PROBE_MEMINFO.items():
+        out.append((f"meminfo_{k}", {"proc/meminfo": v}, {}))
+    out.append(("meminfo_missing", {}, {}))
+    for k, v in PROBE_CGROUP.items():
+        out.append((f"cgroup_{k}", dict(v), {}))
+    for k, v in PROBE_CPU.items():
+        out.append((f"cpu_{k}", {"proc/cpuinfo": v}, {"cpu_count": 16}))
+    out.append(("cpu_missing", {}, {"cpu_count": 7}))
+    out.append(("cpu_missing_count_none", {}, {"cpu_count": None}))
+    for k, v in PROBE_HYBRID.items():
+        out.append((f"hybrid_{k}", dict(v), {}))
+    return out
+
+
+def probe_check(out_dir):
+    """The Linux probes (memory, cgroup limit, physical cores, hybrid-CPU sysfs) over generated /proc and /sys trees: each tree in out_dir/probe/<case>/,
+    and Python's answers in out_dir/probe/oracle.json for the Rust probes' parity test. open() and os.access() of /proc and /sys are sent to the tree."""
+    import builtins, importlib.util
+    base = os.path.join(out_dir, "probe")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_probe_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    mc = importlib.util.module_from_spec(spec)          # a copy of the launcher of its own: launch_plan_test replaces some probes of the imported one
+    spec.loader.exec_module(mc)
+    m = mc.Machine.__new__(mc.Machine)
+    res = []
+    for name, files, args in probe_cases():
+        root = os.path.join(base, name)
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        os.makedirs(root, exist_ok=True)
+        redirect = lambda p: os.path.join(root, p.lstrip("/")) if isinstance(p, str) and p.startswith(("/proc/", "/sys/")) else p
+        said = []
+        real_open, real_access, real_cpu = builtins.open, os.access, os.cpu_count
+        saved = (mc.say, set(mc._SAID_ONCE), mc.WINDOWS)
+        mc.open = lambda p, *a, **k: real_open(redirect(p), *a, **k)
+        os.access = lambda p, mode, *a, **k: real_access(redirect(p), mode, *a, **k)
+        os.cpu_count = lambda: args.get("cpu_count")
+        mc.say = lambda msg, err=True: said.append([msg, err])
+        mc._SAID_ONCE.clear()
+        mc.WINDOWS = False
+        try:
+            r = {"case": name, "args": args}
+            for fn, call in [("mem_total", mc.mem_total), ("mem_for_server_none", lambda: mc._mem_for_server(None)),
+                             ("mem_for_server_12", lambda: mc._mem_for_server("12")), ("mem_for_server_0.5", lambda: mc._mem_for_server(0.5)),
+                             ("cgroup_mem_limit", mc.cgroup_mem_limit), ("physical_cores", mc.physical_cores), ("has_cpu_atom", m.has_cpu_atom),
+                             ("has_cpu_core", m.has_cpu_core), ("cpu_atom_count", m.cpu_atom_count), ("perf_core_mask", m.perf_core_mask),
+                             ("dense_core_mask", m.dense_core_mask)]:
+                r[fn] = _probe_result(call)
+            r["said"] = said
+        finally:
+            del mc.open
+            os.access, os.cpu_count = real_access, real_cpu
+            mc.say, mc.WINDOWS = saved[0], saved[2]
+            mc._SAID_ONCE.clear()
+            mc._SAID_ONCE.update(saved[1])
+        res.append(r)
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
+    print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
+    return 0
+
+
+def _probe_result(call):
+    import struct
+    try:
+        v = call()
+    except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
+        return {"err": type(e).__name__, "msg": str(e)}
+    enc = lambda x: {"f": "nan" if x != x else struct.pack(">d", x).hex()} if isinstance(x, float) else list(map(enc, x)) if isinstance(x, tuple) else x
+    return {"ok": enc(v)}
+
+
 def oracle_loop(entries, d, models, oracle):
     """reader_check's pass over the fixtures: appends each fixture's oracle record, -> number of failures."""
     bad = 0
@@ -345,6 +473,7 @@ def reader_check(out_dir, models):
             if off is not None:
                 os.environ["MOE_CACHE_GGUF_CACHE"] = off
             gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
+        bad += probe_check(d)
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:
