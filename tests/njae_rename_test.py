@@ -79,12 +79,12 @@ if os.name == "posix":
                 r = subprocess.run(["bash", "-c", line[0].split("   #")[0] + '; printf %s "${MOE_CACHE_REF:-}"'], capture_output=True, text=True, env=dict(os.environ, **env))
                 check(r.stdout == want, "%s mirror: %s -> MOE_CACHE_REF=%s (got %r)" % (sh, what, want, r.stdout))
     ins = src("install.sh")
-    pf = [l for l in ins.splitlines() if l.lstrip().startswith("printf '#!/bin/sh\\n%s\\nif [ -f %s ]")]
+    pf = [l for l in ins.splitlines() if l.lstrip().startswith("printf '#!/bin/sh\\n%s\\nNJAE_INVOKED_AS=%s; export NJAE_INVOKED_AS\\nif [ -f %s ]") and l.rstrip().endswith('> "$NEWSHIM"')]
     check(len(pf) == 1, "install.sh: one line writes the Linux release shim")
     if pf:
         with tempfile.TemporaryDirectory() as td:
             shim = os.path.join(td, "shim")
-            r = subprocess.run(["bash", "-c", 'REL_MARK="# m"; QENTRY="\'/nonexistent/entry.py\'"; QPY="\'/py/moe_cache.py\'"; NEWSHIM="%s"; %s' % (shim, pf[0].strip())], capture_output=True, text=True)
+            r = subprocess.run(["bash", "-c", 'REL_MARK="# m"; OLD_CMD=moe-cache; QENTRY="\'/nonexistent/entry.py\'"; QPY="\'/py/moe_cache.py\'"; NEWSHIM="%s"; %s' % (shim, pf[0].strip())], capture_output=True, text=True)
             check(r.returncode == 0 and os.path.exists(shim), "the Linux release shim is written")
             for env, ok, what in (({"NJAE_PYTHON": "/bin/echo"}, True, "NJAE_PYTHON picks the Python"), ({"MOE_CACHE_PYTHON": "/bin/echo"}, True, "the old MOE_CACHE_PYTHON still does"),
                                   ({"NJAE_PYTHON": "/bin/echo", "MOE_CACHE_PYTHON": "/bin/false"}, True, "both set: NJAE_PYTHON wins")):
@@ -183,5 +183,37 @@ with tempfile.TemporaryDirectory() as tmp:
         os.environ["HOME"] = real_home
     check(any(".bashrc:2" in x for x in ln), "migrate: a symlinked ~/.bashrc is read through the link")
     check(nm.run(["--dir", os.path.join(tmp, "nope")], environ=env, out=lines.append) == 2 and nm.run(["--apply"], environ=env, out=lines.append) == 2, "migrate: a missing folder and an unknown option (--apply is not in this version) exit 2")
+# ---- LAUNCHER-1947: the once-a-day notice
+import io as _io
+class _Tty(_io.StringIO):
+    def isatty(self): return True
+class _NoTty(_io.StringIO):
+    def isatty(self): return False
+with tempfile.TemporaryDirectory() as cd_:
+    cdir = os.path.join(cd_, "cache"); os.makedirs(cdir)
+    def note(args, out=None, err=None, env=None, cache=cdir, now=None, which=lambda n: "/x/njae"):
+        e = _io.StringIO() if err is None else err
+        r = nm.maybe_notice(args, cache, environ=env or {}, stdout=_Tty() if out is None else out, stderr=e, which=which, now=now)
+        return r, e.getvalue()
+    r, txt = note(["launch", "m.gguf"])
+    check(r and txt.startswith("njae: " + OLDW + " is now njae; run `njae migrate`") and "NJAE_NO_NOTICE=1" in txt and os.path.isfile(os.path.join(cdir, "njae-notice")), "notice: shown on a terminal for a person's command, and the marker is written")
+    r, txt = note(["launch"])
+    check(not r and not txt, "notice: not again within 24 hours")
+    import time as _t
+    r, txt = note(["launch"], now=_t.time() + 25 * 3600)
+    check(r, "notice: again after 24 hours")
+    os.remove(os.path.join(cdir, "njae-notice"))
+    check(not note(["launch"], out=_NoTty())[0], "notice: never when stdout is not a terminal (a pipe, a script)")
+    check(not note(["launch"], env={"NJAE_NO_NOTICE": "1"})[0], "notice: NJAE_NO_NOTICE=1 silences it")
+    for a in (["key"], ["server", "m"], ["on-demand"], ["ui"], ["--version"], ["launch", "--json"], []):
+        check(not note(a)[0], "notice: not for %r (a script reads it, or it is not a command a person runs)" % (a,))
+    check(not nm.maybe_notice(["launch"], cdir, environ={}, stdout=None, stderr=_io.StringIO()) and not nm.maybe_notice(["launch"], cdir, environ={}, stdout=_Tty(), stderr=None), "notice: no stdout or stderr (pythonw, a daemon): nothing, no error")
+    check(not os.path.isfile(os.path.join(cdir, "njae-notice")) and not note(["launch"], cache=os.path.join(cd_, "none"))[0] and not os.path.exists(os.path.join(cd_, "none")), "notice: a missing cache folder is never created")
+    r, txt = note(["launch"], which=lambda n: None)
+    check(r and "`" + OLDW + " migrate`" in txt, "notice: without an njae command it names the old command's migrate (an install with no njae on PATH)")
+    out_ = []
+    check(nm.run(["--no-notice"], cache_dir=cdir, out=out_.append) == 0 and open(os.path.join(cdir, "njae-notice")).read().strip() == "off" and not note(["launch"], now=_t.time() + 99 * 3600)[0], "notice: `njae migrate --no-notice` remembers off for good")
+    out_ = []
+    check(nm.run(["--no-notice"], cache_dir=os.path.join(cd_, "none"), out=out_.append) == 0 and not os.path.exists(os.path.join(cd_, "none")) and "NJAE_NO_NOTICE=1" in out_[0], "notice: --no-notice with no cache folder creates nothing and names the environment switch")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

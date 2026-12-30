@@ -485,6 +485,13 @@ def win_break_as_ctrl_c(sig=None):
 def main():
     restore_sigint()
     njae_env.apply_aliases()      # RELEASE-1853: a variable set after import (a test, a wrapper) is mapped too
+    invoked_as = os.environ.pop("NJAE_INVOKED_AS", None)      # LAUNCHER-1947: the shim says which command name started us; popped at once so no child process or server sees it
+    if invoked_as == "moe-cache":
+        try:
+            from njae_migrate import maybe_notice      # a failure here must never stop a command
+            maybe_notice(sys.argv[1:], CACHE_DIR)
+        except Exception:
+            pass
     win_break_as_ctrl_c()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes

@@ -21,7 +21,8 @@ Standard library only, Python 3.8 and up.
 
   njae migrate                      the places njae set up on this machine
   njae migrate --dir PROJECT        also scripts, .env files, compose and unit files under PROJECT (more than one --dir is fine)
-  njae migrate --json               the same as one JSON document"""
+  njae migrate --json               the same as one JSON document
+  njae migrate --no-notice          stop the once-a-day "the old name is now njae" line (the one thing this command writes: a marker in the cache folder)"""
 DOC = DOC.replace("@OLD@", OLD).replace("@OLDE@", OLDE)
 NEW = "njae"
 MAX_FILE = 1 << 20
@@ -179,7 +180,64 @@ def own_places(home, environ, njae):
     return rows
 
 
-def run(argv, environ=None, out=print, which=shutil.which):
+# ---- the once-a-day notice (LAUNCHER-1947) ----
+NOTICE_FILE = "njae-notice"
+NOTICE_COMMANDS = ("launch", "models", "pick", "doctor", "check", "room", "update", "learn", "connect", "bench-report")      # commands a person reads; never key, server, on-demand, ui or --json output a script parses
+NOTICE_EVERY = 24 * 3600
+
+
+_SYS = object()      # the default: use sys.stdout / sys.stderr (None itself means there is no stream)
+
+
+def maybe_notice(args, cache_dir, environ=None, stdout=_SYS, stderr=_SYS, which=shutil.which, now=None):
+    """Print the one-line "the old name is now njae" notice on stderr, at most once a day, only when ALL of these hold: the program was started as the old command name
+    (the caller checks NJAE_INVOKED_AS), the subcommand is one a person reads, stdout and stderr exist and stdout is a terminal (a script, a pipe and the pythonw login
+    items never see it), NJAE_NO_NOTICE is not 1, the cache folder already exists (this never creates it: the key folder is hardened only when it creates it) and the
+    marker says neither "off" nor "shown in the last 24 hours". Never raises. -> True when it printed."""
+    import time
+    try:
+        environ = os.environ if environ is None else environ
+        stdout = sys.stdout if stdout is _SYS else stdout
+        stderr = sys.stderr if stderr is _SYS else stderr
+        if environ.get("NJAE_NO_NOTICE") == "1" or not args or args[0] not in NOTICE_COMMANDS or "--json" in args or "--plan-json" in args:
+            return False
+        if stdout is None or stderr is None or not stdout.isatty():
+            return False
+        if not os.path.isdir(cache_dir):
+            return False
+        marker = os.path.join(cache_dir, NOTICE_FILE)
+        t = time.time() if now is None else now
+        if os.path.isfile(marker):
+            with open(marker, encoding="utf-8", errors="replace") as f:
+                if f.read(16).strip() == "off":
+                    return False
+            if t - os.path.getmtime(marker) < NOTICE_EVERY:
+                return False
+        cmd = NEW if which(NEW) else OLD
+        stderr.write("njae: " + OLD + " is now " + NEW + "; run `" + cmd + " migrate` to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1 or `" + cmd + " migrate --no-notice`)\n")
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write("shown\n")
+        return True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def silence_notice(cache_dir, out=print):
+    """`njae migrate --no-notice`: remember "off" in the cache folder. Creates nothing else; with no cache folder yet it says how to silence it by the environment."""
+    if not os.path.isdir(cache_dir):
+        out("njae migrate: there is no cache folder yet to remember it in; set NJAE_NO_NOTICE=1 in your shell profile instead")
+        return 0
+    try:
+        with open(os.path.join(cache_dir, NOTICE_FILE), "w", encoding="utf-8") as f:
+            f.write("off\n")
+    except OSError as e:
+        out("njae migrate: could not write the marker (%s); set NJAE_NO_NOTICE=1 instead" % e)
+        return 1
+    out("njae migrate: the notice is off (remembered in " + os.path.join(cache_dir, NOTICE_FILE) + ")")
+    return 0
+
+
+def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None):
     environ = os.environ if environ is None else environ
     dirs, as_json, i = [], False, 0
     while i < len(argv):
@@ -187,6 +245,8 @@ def run(argv, environ=None, out=print, which=shutil.which):
         if a in ("-h", "--help"):
             out(DOC.strip())
             return 0
+        if a == "--no-notice":
+            return silence_notice(cache_dir if cache_dir is not None else os.path.join(environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), OLD), out)
         if a == "--json":
             as_json = True
         elif a == "--dir" and i + 1 < len(argv):
