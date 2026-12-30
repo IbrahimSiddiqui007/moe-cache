@@ -1,4 +1,4 @@
-// DECODE-818: the multi-column IQ3_XXS and Q2_0 kernels (one weight row, 1-8 activation columns) must give, for every column, the same bits as the
+// DECODE-818 / ENGINE-1964: the multi-column IQ3_XXS, Q2_0 and Q4_K kernels (one weight row, 1-8 activation columns) must give, for every column, the same bits as the
 // one-column kernel the executor uses today. Also times both on one core (data in cache) as the cheap ceiling check: ncol separate calls vs
 // one multi call.
 //   g++ -O2 -std=c++17 -Isrc tests/multi_col_kernel_test.cpp -o /tmp/multi_col_kernel_test && /tmp/multi_col_kernel_test [bench]
@@ -176,41 +176,73 @@ static raw_t raw_q4k(int rows, int nb, std::mt19937 & rng) {
     return r;
 }
 
-__attribute__((target("f16c"))) static int check_q4k_scalar(const raw_t & d, int rows, int nb) {
-    int bad = 0;
-    const int n = nb * 256;
-    for (int r = 0; r < rows; r++) {
-        const auto * x = (const fastk4::block_q4_K *) (d.w.data() + (size_t) r * d.rowb);
-        const auto * y = (const fastk4::block_q8_K *) d.y[0].data();
-        double ref = 0.0;
-        for (int i = 0; i < nb; i++) {
-            const double dx = (double) _cvtsh_ss(x[i].d);
-            const double dm = (double) _cvtsh_ss(x[i].dmin);
-            int32_t sc[8], mn[8];
-            fastk4::unpack_scales_mins(x[i].scales, sc, mn);
-            double sum_q = 0.0, sum_m = 0.0;
-            for (int c = 0; c < 4; c++) {
-                for (int l = 0; l < 32; l++) {
-                    const uint8_t q = x[i].qs[32 * c + l];
-                    sum_q += (double) sc[2 * c]     * (double) (q & 0x0F) * (double) y[i].qs[64 * c + l];
-                    sum_q += (double) sc[2 * c + 1] * (double) (q >> 4)   * (double) y[i].qs[64 * c + 32 + l];
-                }
-                sum_m += (double) mn[2 * c]     * (double) ((int32_t) y[i].bsums[4 * c]     + (int32_t) y[i].bsums[4 * c + 1]);
-                sum_m += (double) mn[2 * c + 1] * (double) ((int32_t) y[i].bsums[4 * c + 2] + (int32_t) y[i].bsums[4 * c + 3]);
-            }
-            ref += dx * (double) y[i].d * sum_q - dm * (double) y[i].d * sum_m;
+// llama.cpp's AVX2 Q4_K x Q8_K kernel (b13565 arch/x86/quants.c), written out lane by lane: the 8 int32 lanes of scale x pair sums, one fused
+// multiply-add per block into 8 float lanes, the mins as 4 int32 lanes into 4 float lanes, then its horizontal sums in its order. Patch 0118's
+// AVX-512 forms give these bits too (kernel_variants.cpp). target("fma"): the fused instruction, not the C runtime's fmaf (see kernel_check.cpp)
+__attribute__((target("fma,f16c"))) static float ref_q4k_llama(int n, const void * vx, const void * vy) {
+    const auto * x = (const fastk4::block_q4_K *) vx;
+    const auto * y = (const fastk4::block_q8_K *) vy;
+    float acc[8] = {}, accm[4] = {};
+    for (int i = 0; i < n / 256; i++) {
+        const float d    = y[i].d * _cvtsh_ss(x[i].d);
+        const float dmin = -y[i].d * _cvtsh_ss(x[i].dmin);
+        int32_t sc[8], mn[8];
+        fastk4::unpack_scales_mins(x[i].scales, sc, mn);
+        for (int k = 0; k < 4; k++) {
+            const int32_t prod = mn[2 * k] * ((int32_t) y[i].bsums[4 * k] + y[i].bsums[4 * k + 1]) + mn[2 * k + 1] * ((int32_t) y[i].bsums[4 * k + 2] + y[i].bsums[4 * k + 3]);
+            accm[k] = __builtin_fmaf(dmin, (float) prod, accm[k]);
         }
-        float got = 0.0f;
-        fastk4::dot_q4_k_avx2(n, &got, x, y);
-        const double err = std::abs((double) got - ref);
-        const double tol = 1e-4 * std::max(1.0, std::abs(ref));
-        if (err > tol) {
-            if (bad < 5) fprintf(stderr, "q4_k scalar row %d: ref=%.9g got=%.9g err=%.3g\n", r, ref, (double) got, err);
-            bad++;
+        int32_t sumi[8] = {};
+        for (int j = 0; j < 4; j++) {
+            for (int l = 0; l < 8; l++) {
+                for (int h = 0; h < 2; h++) {      // h 0: low nibbles x y[64j..], h 1: high nibbles x y[64j+32..]
+                    int32_t lane = 0;
+                    for (int p = 0; p < 2; p++) {  // vpmaddubsw pairs (no saturation: |pair| <= 2 * 15 * 128), vpmaddwd pairs
+                        int32_t m = 0;
+                        for (int b = 0; b < 2; b++) {
+                            const int idx = 4 * l + 2 * p + b;
+                            const uint8_t q = x[i].qs[32 * j + idx];
+                            m += (int32_t) (h ? q >> 4 : q & 0x0F) * (int32_t) y[i].qs[64 * j + 32 * h + idx];
+                        }
+                        lane += sc[2 * j + h] * m;
+                    }
+                    sumi[l] += lane;
+                }
+            }
+        }
+        for (int l = 0; l < 8; l++) {
+            acc[l] = __builtin_fmaf(d, (float) sumi[l], acc[l]);
         }
     }
-    printf("q4_k scalar: %d rows, %d differ\n", rows, bad);
-    return bad;
+    float r[4];
+    for (int k = 0; k < 4; k++) r[k] = acc[k + 4] + acc[k];
+    const float sf = (r[0] + r[2]) + (r[1] + r[3]);
+    const float sm = (accm[0] + accm[2]) + (accm[1] + accm[3]);
+    return sf + sm;
+}
+
+static void q4k_ref(int n, float * s, const void * x, const void * y) { *s = ref_q4k_llama(n, x, y); }
+
+// edge blocks: every scale and min 63, all nibbles 15, activations -128 / 127 (the largest products and pair sums)
+static void q4k_edges(raw_t & r, int rows, int nb) {
+    for (int row = 0; row < rows; row += 5) {
+        auto * w = (fastk4::block_q4_K *) (r.w.data() + (size_t) row * r.rowb);
+        for (int i = 0; i < nb; i += 2) {
+            memset(w[i].scales, 0xFF, sizeof(w[i].scales));
+            memset(w[i].qs, row % 10 ? 0xFF : 0x0F, sizeof(w[i].qs));
+        }
+    }
+    for (int k = 0; k < 8; k += 3) {
+        auto * y = (fastk4::block_q8_K *) r.y[(size_t) k].data();
+        for (int i = 0; i < nb; i++) {
+            for (int j = 0; j < 256; j++) y[i].qs[j] = (int8_t) (k == 0 ? -128 : (j & 1 ? 127 : -128));
+            for (int g = 0; g < 16; g++) {
+                int16_t sum = 0;
+                for (int j = 0; j < 16; j++) sum += (int16_t) y[i].qs[g * 16 + j];
+                y[i].bsums[g] = sum;
+            }
+        }
+    }
 }
 
 int main(int argc, char ** argv) {
@@ -243,14 +275,22 @@ int main(int argc, char ** argv) {
         bench("q2_0 perm", q2_perm, fastk::multi_q2_0_perm_avx2, raw_q2(256, 2048, false, rng), 256, 2048);
         bench("q2_0 ys", q2_ys, fastk::multi_q2_0_ys_avx2, raw_q2(256, 2048, true, rng), 256, 2048);
     }
-    {   // Q4_K: 2048-wide rows (nb = 8 superblocks of 256)
-        const int rows = 64, nb = 8, n = nb * 256;
-        const raw_t d = raw_q4k(rows, nb, rng);
-        bad += check_q4k_scalar(d, rows, nb);
-        bad += check("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, d, rows, n);
-        if (do_bench) {
-            bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, nb, rng), 256, n);
-        }
+    // Q4_K (ENGINE-1964): the one-column kernel and every column of the multi kernel give llama.cpp's AVX2 bits, for 1-8 columns; rows of 1, 3,
+    // 8 and 11 superblocks (256 / 768 / 2048 / 2816 weights) and an odd row count, random and edge blocks
+    for (int nb : {1, 3, 8, 11}) {
+        const int rows = 37, n = nb * 256;
+        raw_t d = raw_q4k(rows, nb, rng);
+        if (nb != 8) q4k_edges(d, rows, nb);
+        char name[64];
+        snprintf(name, sizeof(name), "q4_k one vs llama.cpp nb %d", nb);
+        bad += check(name, q4k_ref, [](int nn, int ncol, float * const * out, const void * x, const void * const * y) {
+            for (int k = 0; k < ncol; k++) fastk4::dot_q4_k_avx2(nn, out[k], x, y[k]);
+        }, d, rows, n);
+        snprintf(name, sizeof(name), "q4_k multi vs llama.cpp nb %d", nb);
+        bad += check(name, q4k_ref, fastk4::multi_q4_k_avx2, d, rows, n);
+    }
+    if (do_bench) {
+        bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, 8, rng), 256, 2048);
     }
     printf("multi_col_kernel: %s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;

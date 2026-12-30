@@ -1,8 +1,9 @@
 #pragma once
 // Multi-column AVX2+FMA+F16C Q4_K x Q8_K dot-product kernel (1-8 activation columns).
-// Unpacks each 144-byte block_q4_K superblock (d, dmin, 8x 6-bit scales/mins, 256 4-bit nibbles)
-// once per weight row and accumulates across all ncol columns using identical per-column ops so
-// multi_q4_k_avx2 is bit-identical to dot_q4_k_avx2 for every column (tests/multi_col_kernel_test.cpp).
+// Unpacks each 144-byte block_q4_K superblock (d, dmin, 8x 6-bit scales/mins, 256 4-bit nibbles) once per weight row and accumulates across
+// all ncol columns. Every column runs llama.cpp's AVX2 Q4_K float code in its order (b13565 arch/x86/quants.c ggml_vec_dot_q4_K_q8_K: the same
+// 8 int32 lanes, one fmadd per block into an 8-lane accumulator, the mins into a 4-lane accumulator, the same horizontal sums), so each column
+// has the bits of that kernel and of patch 0118's AVX-512 forms (bit-identical to it). Checked by tests/multi_col_kernel_test.cpp.
 #include <cstdint>
 #include <cstring>
 #include <immintrin.h>
@@ -43,16 +44,16 @@ static inline void unpack_scales_mins(const uint8_t * sc, int32_t s[8], int32_t 
     }
 }
 
+// one block of one column: acc_f += d * (8 int32 lanes of scale x pair sums); acc_m += -dmin * (4 int32 lanes of min x bsum pairs), as llama.cpp
 __attribute__((target("avx2,fma,f16c")))
 static inline void acc_q4_k_unpacked(
         float dx, float dmin,
         const int32_t sc[8], const int32_t mn[8],
         const __m256i qlo[4], const __m256i qhi[4],
         const block_q8_K & y,
-        __m256 & acc_f, float & min_f) {
+        __m256 & acc_f, __m128 & acc_m) {
     const __m256i ones16 = _mm256_set1_epi16(1);
     __m256i acc_i = _mm256_setzero_si256();
-    int32_t sum_min = 0;
     for (int c = 0; c < 4; c++) {
         const __m256i y0 = _mm256_loadu_si256((const __m256i *) (y.qs + 64 * c));
         const __m256i y1 = _mm256_loadu_si256((const __m256i *) (y.qs + 64 * c + 32));
@@ -60,12 +61,25 @@ static inline void acc_q4_k_unpacked(
         const __m256i p1 = _mm256_madd_epi16(_mm256_maddubs_epi16(qhi[c], y1), ones16);
         acc_i = _mm256_add_epi32(acc_i, _mm256_mullo_epi32(p0, _mm256_set1_epi32(sc[2 * c])));
         acc_i = _mm256_add_epi32(acc_i, _mm256_mullo_epi32(p1, _mm256_set1_epi32(sc[2 * c + 1])));
-        sum_min += mn[2 * c]     * ((int32_t) y.bsums[4 * c]     + (int32_t) y.bsums[4 * c + 1]);
-        sum_min += mn[2 * c + 1] * ((int32_t) y.bsums[4 * c + 2] + (int32_t) y.bsums[4 * c + 3]);
     }
-    const float yd = y.d;
-    acc_f = _mm256_fmadd_ps(_mm256_set1_ps(dx * yd), _mm256_cvtepi32_ps(acc_i), acc_f);
-    min_f = __builtin_fmaf(-dmin * yd, (float) sum_min, min_f);
+    // lane k: mn[2k] * (bsums[4k] + bsums[4k+1]) + mn[2k+1] * (bsums[4k+2] + bsums[4k+3]) (exact integers, as llama.cpp's hadd + madd)
+    const __m128i prod = _mm_setr_epi32(
+        mn[0] * ((int32_t) y.bsums[0]  + y.bsums[1])  + mn[1] * ((int32_t) y.bsums[2]  + y.bsums[3]),
+        mn[2] * ((int32_t) y.bsums[4]  + y.bsums[5])  + mn[3] * ((int32_t) y.bsums[6]  + y.bsums[7]),
+        mn[4] * ((int32_t) y.bsums[8]  + y.bsums[9])  + mn[5] * ((int32_t) y.bsums[10] + y.bsums[11]),
+        mn[6] * ((int32_t) y.bsums[12] + y.bsums[13]) + mn[7] * ((int32_t) y.bsums[14] + y.bsums[15]));
+    const float d  = y.d * dx;       // llama.cpp: y[i].d * fp16(x[i].d)
+    const float dm = -y.d * dmin;    // llama.cpp: -y[i].d * fp16(x[i].dmin)
+    acc_m = _mm_fmadd_ps(_mm_set1_ps(dm), _mm_cvtepi32_ps(prod), acc_m);
+    acc_f = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(acc_i), acc_f);
+}
+
+// llama.cpp's end of the kernel: hsum_float_8(acc) + the 4-lane mins summed (a0 + a2) + (a1 + a3)
+__attribute__((target("avx2,fma,f16c")))
+static inline float q4_k_finish(__m256 acc_f, __m128 acc_m) {
+    acc_m = _mm_add_ps(acc_m, _mm_movehl_ps(acc_m, acc_m));
+    acc_m = _mm_add_ss(acc_m, _mm_movehdup_ps(acc_m));
+    return hsum_float_8(acc_f) + _mm_cvtss_f32(acc_m);
 }
 
 __attribute__((target("avx2,fma,f16c")))
@@ -75,7 +89,7 @@ static inline void dot_q4_k_avx2(int n, float * s, const void * vx, const void *
     const int nb = n / 256;
     const __m256i mask_lo = _mm256_set1_epi8(0x0F);
     __m256 acc_f = _mm256_setzero_ps();
-    float min_f = 0.0f;
+    __m128 acc_m = _mm_setzero_ps();
     for (int i = 0; i < nb; i++) {
         const float dx   = _cvtsh_ss(x[i].d);
         const float dmin = _cvtsh_ss(x[i].dmin);
@@ -87,9 +101,9 @@ static inline void dot_q4_k_avx2(int n, float * s, const void * vx, const void *
             qlo[c] = _mm256_and_si256(q, mask_lo);
             qhi[c] = _mm256_and_si256(_mm256_srli_epi16(q, 4), mask_lo);
         }
-        acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f, min_f);
+        acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f, acc_m);
     }
-    *s = hsum_float_8(acc_f) + min_f;
+    *s = q4_k_finish(acc_f, acc_m);
 }
 
 __attribute__((target("avx2,fma,f16c")))
@@ -98,10 +112,10 @@ static inline void multi_q4_k_avx2(int n, int ncol, float * const * s, const voi
     const int nb = n / 256;
     const __m256i mask_lo = _mm256_set1_epi8(0x0F);
     __m256 acc_f[8];
-    float  min_f[8];
+    __m128 acc_m[8];
     for (int k = 0; k < ncol; k++) {
         acc_f[k] = _mm256_setzero_ps();
-        min_f[k] = 0.0f;
+        acc_m[k] = _mm_setzero_ps();
     }
     for (int i = 0; i < nb; i++) {
         const float dx   = _cvtsh_ss(x[i].d);
@@ -116,11 +130,11 @@ static inline void multi_q4_k_avx2(int n, int ncol, float * const * s, const voi
         }
         for (int k = 0; k < ncol; k++) {
             const block_q8_K * y = (const block_q8_K *) vy[k];
-            acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f[k], min_f[k]);
+            acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f[k], acc_m[k]);
         }
     }
     for (int k = 0; k < ncol; k++) {
-        *s[k] = hsum_float_8(acc_f[k]) + min_f[k];
+        *s[k] = q4_k_finish(acc_f[k], acc_m[k]);
     }
 }
 

@@ -134,6 +134,8 @@ struct exec_pool_t {
     struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
     const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
     const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF);
+    std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
+    bool opt_said = false;             // the start lines of the two switches above, once, at the first pool job
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
@@ -165,8 +167,8 @@ struct exec_pool_t {
         wh.op = j->name;
 #endif
         const bool tm = pool && pool->times;
-        if (worker && j->skip_ecore && t_core_kind == 2) {
-            return;
+        if (worker && j->skip_ecore && !j->nosteal && t_core_kind == 2) {     // ENGINE-1965: with hot lists (nosteal) only a group's own threads may take
+            return;                                                         // them, so an all-E-core group must still run its own work (else a hang)
         }
         uint64_t busy = 0, fw = 0, nch_done = 0;
         static const int claim_n = njae_getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(njae_getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
@@ -360,6 +362,9 @@ struct exec_pool_t {
 #if defined(MC_X86_KERNELS)
                 if (pinned) {
                     t_core_kind = (int) fastk3::core_kind_now();     // ENGINE-1773: the type of this one core
+                    if (t_core_kind == 2) {
+                        n_ecore.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
 #endif
                 (void) pinned;
@@ -432,6 +437,21 @@ struct exec_pool_t {
             lj.dot = dot;
             work(&lj, nullptr, false);
             return;
+        }
+        if (!opt_said && (fast_barrier || hybrid_mode != mcccd::HYBRID_OFF)) {
+            opt_said = true;
+            if (fast_barrier) {
+                fprintf(stderr, "njae: NJAE_POOL_FAST_BARRIER=1: an executor op returns once its last chunk is written, without waiting for idle "
+                                "worker threads to leave it (unset or 0 turns it off)\n");
+            }
+            if (hybrid_mode != mcccd::HYBRID_OFF) {
+                const int ne = n_ecore.load(std::memory_order_relaxed);
+                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s; unset or 0 turns it off)\n",
+                        hybrid_mode == mcccd::HYBRID_P_ONLY ? "p-only" : "auto",
+                        hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
+                                                            : "single-token executor ops do not run on efficiency-core threads",
+                        ne, (int) th.size(), ne == 0 ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
+            }
         }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):
         // wait for it to leave before this job slot is rewritten, so no worker ever reads a job while it is being filled
