@@ -765,12 +765,13 @@ def check(ok, what):
     if not ok:
         fails.append(what)
 
-U32, I32, BOOL, STR, ARR = 4, 5, 7, 8, 9
+U32, I32, BOOL, STR, ARR, U64 = 4, 5, 7, 8, 9, 10
 def s(x):
     b = x.encode(); return struct.pack("<Q", len(b)) + b
 
 def val(t, v):
     if t == U32: return struct.pack("<I", v)
+    if t == U64: return struct.pack("<Q", v)
     if t == I32: return struct.pack("<i", v)
     if t == BOOL: return struct.pack("<B", 1 if v else 0)
     if t == STR: return s(v)
@@ -814,6 +815,23 @@ with tempfile.TemporaryDirectory() as tmp:
     # critic 7d636f2a med 5: the window cache follows the -ub the server runs and --swa-full
     check(gp.kv_bytes(g3, 131072, ub=2048) == 8 * 131072 * per_tok_layer + 40 * pad(1024 * 4 + 2048) * per_tok_layer, "gemma3 at -ub 2048: window layers keep pad256(4096 + 2048) cells")
     check(gp.kv_bytes(g3, 131072, swa_full=True) == 48 * 131072 * per_tok_layer, "gemma3 with --swa-full: every layer keeps the whole context")
+    # LAUNCHER-1982: a block count past llama.cpp's LLAMA_MAX_LAYERS (512) is not a model: kv_bytes and ckpt_bytes answer None at once instead of
+    # building per-layer lists that long. Each count runs in its own process with a 30 s cap, so a hang fails here instead of holding the machine.
+    import subprocess
+    for _n, _want in ((10 ** 18, None), (2 ** 63, None), (513, None), (512, "a size")):
+        _g = os.path.join(tmp, f"gemma3-{_n}.gguf"); make(_g, "gemma3", 48, 16, 8, 256, window=1024)
+        with open(_g, "r+b") as _f:        # the same header with this block count (u64 in place of the u32 48)
+            _b = _f.read(); _k = s("gemma3.block_count") + struct.pack("<I", U32) + struct.pack("<I", 48)
+            _f.seek(0); _f.write(_b.replace(_k, s("gemma3.block_count") + struct.pack("<I", U64) + struct.pack("<Q", _n)))
+        _code = ("import sys; sys.path.insert(0, sys.argv[1]); import gguf_plan as gp\n"
+                 "print(gp.kv_bytes(sys.argv[2], 131072), gp.ckpt_bytes(sys.argv[2]), gp.swa_layers('gemma3', lambda k, d=None: d, int(sys.argv[3])) is None)")
+        try:
+            _r = subprocess.run([sys.executable, "-c", _code, os.path.join(HERE, "planner"), _g, str(_n)], capture_output=True, text=True, timeout=30)
+            _out = _r.stdout.split()
+            _ok = len(_out) == 3 and ((_out == ["None", "None", "True"]) if _want is None else (_out[0] != "None" and _out[2] == "False"))
+            check(_ok, f"LAUNCHER-1982: block_count {_n}: kv_bytes, ckpt_bytes, swa_layers -> {_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None, None'})")
+        except subprocess.TimeoutExpired:
+            check(False, f"LAUNCHER-1982: block_count {_n} still runs past 30 s")
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
     # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is
