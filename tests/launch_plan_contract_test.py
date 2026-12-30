@@ -417,7 +417,7 @@ def probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
-    return 0
+    return 0 if len(res) == len(probe_cases()) > 0 else 1
 
 
 SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
@@ -463,6 +463,7 @@ GPU_CASES = {
     "amd_no_device_dir": ({}, {"card1": None, "card2": _amd(total=3 * GIB)}),
     "amd_missing_used": ({}, {"card0": {"vendor": "0x1002", "mem_info_vram_total": str(8 * GIB)}, "card1": _amd(total=2 * GIB)}),
     "amd_underscore_sign": ({}, {"card0": _amd(total="+8_589_934_592\n", used="1_0\n")}),
+    "amd_equal_totals": ({}, {"card0": _amd(total=8 * GIB, used=GIB), "card1": _amd(total=8 * GIB, used=2 * GIB), "card2": _amd(total=8 * GIB, used=0)}),
 }
 
 SMI_FAKE = """#!/bin/sh
@@ -546,7 +547,7 @@ def gpu_probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "planner/gguf_plan.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  gpu cases: {len(res)} fake nvidia-smi answers and /sys/class/drm trees through the planner's GPU memory probes; written to {base}")
-    return 0
+    return 0 if len(res) == len(GPU_CASES) > 0 and any(r["smi_rows"].get("ok") for r in res) else 1
 
 
 LISTING_EXTRA = {
@@ -706,7 +707,7 @@ def listing_probe_check(out_dir):
         json.dump(out, f, indent=0, ensure_ascii=True)
     print(f"  listing cases: {len(texts)} listings ({len(corpus['list_devices'])} from the C1d corpus), {len(out['igpu'])} names, {len(out['crash'])} exit codes,"
           f" {len(out['runs'])} runs of a fake llama-server through the launcher's device readers; written to {base}")
-    return 0
+    return 0 if texts and out["igpu"] and out["crash"] and any(r["first"].get("ok") for r in out["runs"]) else 1
 
 
 def _probe_result(call):

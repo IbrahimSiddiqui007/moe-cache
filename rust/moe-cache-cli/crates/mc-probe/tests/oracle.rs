@@ -17,7 +17,8 @@ fn res<T>(r: mc_gguf::Result<T>, ok: impl FnOnce(T) -> Value) -> Value {
 }
 
 fn int(i: i128) -> Value {
-    if i >= 0 { json!(i as u64) } else { json!(i as i64) }
+    // serde_json reads a Python int past the u64 / i64 range as a float: compare such values the same way
+    if let Ok(u) = u64::try_from(i) { json!(u) } else if let Ok(s) = i64::try_from(i) { json!(s) } else { json!(i as f64) }
 }
 
 #[test]
@@ -191,14 +192,14 @@ fn listing_matches_python() {
         let before = fs::read(&out_file).ok();
         let mut ld = ListDevices::default();
         let mut said = Vec::new();
-        cmp(format!("{name} first"), json!({ "ok": ld.list(&ls, 60.0, false, &mut said) }), &c["first"]);
+        cmp(format!("{name} first"), json!({ "ok": ld.list(&ls, 60.0, &mut said) }), &c["first"]);
         if fs::metadata(format!("{base}/runs/{name}")).is_ok() && fs::metadata(&ls).is_ok() {
             let mut b = before.clone().unwrap_or_default();
             b.extend_from_slice(b"changed\n");
             fs::write(&out_file, b).unwrap();
         }
-        cmp(format!("{name} cached"), json!({ "ok": ld.list(&ls, 60.0, false, &mut said) }), &c["cached"]);
-        cmp(format!("{name} fresh"), json!({ "ok": ld.list(&ls, 0.0, false, &mut said) }), &c["fresh"]);
+        cmp(format!("{name} cached"), json!({ "ok": ld.list(&ls, 60.0, &mut said) }), &c["cached"]);
+        cmp(format!("{name} fresh"), json!({ "ok": ld.list(&ls, 0.0, &mut said) }), &c["fresh"]);
         match &before {
             Some(b) => fs::write(&out_file, b).unwrap(),
             None => {

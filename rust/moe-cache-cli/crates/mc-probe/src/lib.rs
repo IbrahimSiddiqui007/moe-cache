@@ -13,13 +13,18 @@
 //! asks the kernel with the real uid. A `ram_gb` of 0 is the caller's to turn into None (Python's `if ram_gb:`).
 //! GPU memory (planner/gguf_plan.py): the same nvidia-smi queries and amdgpu sysfs files, parity-tested on a fake nvidia-smi and generated
 //! /sys/class/drm trees. Owed there: float() of Unicode digits or spaces; invalid UTF-8 in nvidia-smi's output is replaced by the Rust rules
-//! (the same as Python's for the usual cases); after the 5 s limit Rust returns at once where Python also waits for a grandchild holding the pipe.
+//! (the same as Python's for the usual cases); the time limit also covers the wait for the pipes to close (a grandchild holding them), as
+//! Python's communicate does on Windows; on POSIX Python stops waiting for them once the limit has passed and the child is killed.
 //! The device list (bin/mcinc_sysinfo.py, bin/mcinc_draftwrap.py): parity on the C1d corpus (contract/llama_texts) and a fake llama-server.
 //! Owed there: \d and the case-insensitive names fold ASCII only (Python takes Unicode digits, and folds letters such as U+017F and U+212A); a MiB
 //! figure past i128 saturates and one of 4300 digits or more raises ValueError in Python; \b and \w use Rust's alphanumeric class (it counts
 //! combining marks and circled letters that Python's isalnum does not); `resolve_program` tests the x bits and a regular file where Python's
 //! shutil.which asks os.access(X_OK) (noexec mounts, a file of another user, a FIFO), and uses the POSIX path rules on Windows too (the Windows port comes later);
 //! dedicated_for lowers with Rust's to_lowercase.
+//! Not shown by any test yet: the default path (the real "/" root, nvidia-smi and llama-server found on PATH by a bare name, a relative path made
+//! absolute); nvidia-smi's output decoded with the locale encoding as Python does (Rust reads UTF-8); the --help and --version texts of the corpus
+//! (stored, not compared). Not ported yet: mem_available_now, the CommitLimit probe, list_devices_env, hip_missing_hint, nvidia_reports and the Vulkan
+//! cache cap.
 //! Windows CPU and memory (bin/mcinc_sysinfo.py): the core-record parser and the masks are compared on every OS; the kernel32 readings on a
 //! Windows runner against Python's a moment earlier (totals and cores equal; the free figures move, so they are only checked to be present).
 
@@ -301,7 +306,7 @@ pub fn dense_core_mask(r: &Root) -> Option<(String, usize)> {
 /// float(s): Python's literal rules (surrounding whitespace, a sign, underscores only between digits, inf / infinity / nan in any case); None where
 /// Python raises ValueError.
 pub fn py_float(s: &str) -> Option<f64> {
-    let t = py_strip(s);
+    let t = s.trim_matches(|c: char| py_isspace(c) && !('\u{1c}'..='\u{1f}').contains(&c));      // float() keeps U+001C-U+001F (and then refuses them)
     let b = t.as_bytes();
     for (i, &c) in b.iter().enumerate() {
         if c == b'_' && !(i > 0 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
@@ -404,7 +409,7 @@ pub struct SmiRow {
 }
 
 pub const SMI_TTL_S: f64 = 2.0;
-static SMI: std::sync::Mutex<Option<(std::time::Instant, Vec<SmiRow>)>> = std::sync::Mutex::new(None);
+static SMI: std::sync::Mutex<Option<(std::ffi::OsString, std::time::Instant, Vec<SmiRow>)>> = std::sync::Mutex::new(None);      // one reading, of one program (Python: one global)
 
 /// smi_forget: the next smi_rows runs nvidia-smi again.
 pub fn smi_forget() {
@@ -426,14 +431,14 @@ fn smi_parse(rc: i64, out: &str) -> Option<Vec<SmiRow>> {
 
 /// smi_rows: one nvidia-smi query for memory total / free / used, name and driver, shared for SMI_TTL_S seconds; None when it is missing or does not answer.
 pub fn smi_rows(smi: &std::ffi::OsStr) -> Option<Vec<SmiRow>> {
-    if let Some((t0, rows)) = SMI.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if t0.elapsed().as_secs_f64() < SMI_TTL_S {
+    if let Some((prog, t0, rows)) = SMI.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if prog == smi && t0.elapsed().as_secs_f64() < SMI_TTL_S {
             return Some(rows.clone());
         }
     }
     let (rc, out) = run_text(smi, &["--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"])?;
     let rows = smi_parse(rc, &out)?;
-    *SMI.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), rows.clone()));
+    *SMI.lock().unwrap_or_else(|e| e.into_inner()) = Some((smi.to_os_string(), std::time::Instant::now(), rows.clone()));
     Some(rows)
 }
 
@@ -886,7 +891,8 @@ pub struct ListDevices {
 impl ListDevices {
     /// list_devices: the device-list text (stdout then stderr) of this llama-server, kept for `ttl` seconds; "" when it cannot run, or failed without
     /// listing its devices. A crash after a complete list keeps the list and says so once (the line is pushed to `say`).
-    pub fn list(&mut self, ls: &str, ttl: f64, zes_user_set: bool, say: &mut Vec<String>) -> String {
+    pub fn list(&mut self, ls: &str, ttl: f64, say: &mut Vec<String>) -> String {
+        let zes_user_set = std::env::var_os("ZES_ENABLE_SYSMAN").is_some();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         if ttl <= 0.0 {
             smi_forget();
