@@ -32,7 +32,7 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 
 ## Rules
 
-Patches that lost a paired run move to `archive/` at the top of the repo, with how to restore them (0090-vulkan-iq3xxs-mmv, archived 2026-12-21 by the owner's word; 0005-tokenize-cache and 0070-decode-reloc: `archive/llama.cpp/`).
+Patches that lost a paired run leave the tree and get a row in `docs/reference/archive-index.md` with the commit id that holds them (0090-vulkan-iq3xxs-mmv, archived 2026-12-21 by the owner's word; 0005-tokenize-cache and 0070-decode-reloc: `archive/llama.cpp/` at commit 71b6f292).
 
 1. Small numbered patches: `0001-short-name.patch`, `0002-...`, applied in name order. One idea per patch.
 2. Each patch has its own runtime switch (an environment variable or flag). A speed patch is on by default for users wherever its own check passes (the same-meaning check plus its own fit check; owner 2026-12-21); a patch that would change answers stays off until that check passes. Today 0097, 0108 and 0111 are on in the build and the launcher turns on the hand-over (0099 / 0101 / 0107) where its check holds; the rest are off by default.
@@ -50,13 +50,13 @@ Owner's decision, 2026-11-02. We do not rebuild for every llama.cpp release. Pat
 | New model architecture we want | full paired PC run |
 | Upstream speed gain that a paired run confirms | full paired PC run |
 
-Non-security moves wait at most a week, so one test cycle covers everything pending. Before a move, losing patches go to `archive/`, so only patches still in play are re-checked.
+Non-security moves wait at most a week, so one test cycle covers everything pending. Before a move, losing patches go to the archive index (`docs/reference/archive-index.md`), so only patches still in play are re-checked.
 
 Checklist for every move:
 
 | Step | What |
 |---|---|
-| 1 | Archive the patches that lost their test (no repeatable gain, or covered upstream) into `archive/llama.cpp/` with a restore note in `archive/README.md`; only live patches are re-checked against the new pin (first run at the next move) |
+| 1 | Archive the patches that lost their test (no repeatable gain, or covered upstream) out of the tree with a row in `docs/reference/archive-index.md`; only live patches are re-checked against the new pin (first run at the next move) |
 | 2 | AMD: do not pick a build from 10-13 to 10-16 (host-import regression, Linux confirmed; #29741, #30468). Pins b11669 and b11966 are outside that range |
 | 3 | Read the open Vulkan memory pull requests and note which ones touch the allocation or host-import path before choosing the build |
 | 4 | Pin tracking is by hand today; an automatic check of new releases is an open item on the roadmap |
@@ -115,7 +115,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Measured (laptop, RTX 4060 8 GB, Qwen3-14B Q4_K_M, FFN of layers 22-39 in RAM, `llama-bench -n 24`, 12 runs in A B B A order, per arm the median).** Quiet laptop: **+6.7 % and -2.6 %, below the +10 % bar, with a 25 % spread inside each arm: no gain shown.** With one core kept busy (controlled disturbance): +19 % (6 threads, share 0.35) and +39 % (the launcher's thread layout `-t 8 -C 0xff`, `auto` settles at 0.30-0.35); the run ranges of the two arms overlap in the second case (A 3.98-6.14, B 5.34-7.16), and a busy core slows the CPU half, which favours any offload, so this is the best case, not the typical one. GPU memory: +56 MiB. Not measured: the PC, AMD, Windows, any other model. Therefore off by default, and the deciding run is the PC (Vulkan, a dense model that spills, 64k context).
 
-**Reopen / archive:** at the next pin move, if the PC run (patch 0091 item in the test plan) shows no paired gain beyond the A-vs-A spread, move it to `archive/llama.cpp/`.
+**Reopen / archive:** at the next pin move, if the PC run (patch 0091 item in the test plan) shows no paired gain beyond the A-vs-A spread, archive it (a row in `docs/reference/archive-index.md`).
 
 ## 0092-vulkan-moe-loop-cont (fix 1, experimental, site unconfirmed)
 
@@ -125,7 +125,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Soundness:** `ggml_cont` copies, so the maths is the same; on CPU the values are identical, on a GPU the arithmetic may run in different kernels (un-fused) and was not compared. The switch is global: it also touches every other model with a router weight scale other than 0 or 1 (bit 1) and any model using SITU (bit 2), where it can only add nodes.
 
-**Measured:** applies after 0004-0091 on a clean export of the pin commit (`git apply`); `llama_patched.yml` builds it and its identity check (switch unset) must stay byte-identical. The switch **on** is not run anywhere (not on a GPU, not in CI). Off by default. **Reopen / archive:** if the PC A/B shows no change, or upstream fixes #32710, move it to `archive/llama.cpp/`.
+**Measured:** applies after 0004-0091 on a clean export of the pin commit (`git apply`); `llama_patched.yml` builds it and its identity check (switch unset) must stay byte-identical. The switch **on** is not run anywhere (not on a GPU, not in CI). Off by default. **Reopen / archive:** if the PC A/B shows no change, or upstream fixes #32710, archive it (a row in `docs/reference/archive-index.md`).
 
 ## 0093-vulkan-oom-catch (error path only, no switch)
 

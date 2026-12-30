@@ -200,7 +200,7 @@ def _main(argv=None):
     ap.add_argument("--ref", action="append", help="check only this ref (fnmatch allowed); repeatable")
     ap.add_argument("--ignore", action="append", default=[], help="extra regex of refs to skip")
     ap.add_argument("--no-claims", action="store_true", help="skip the ledger 'merged <sha>' check")
-    ap.add_argument("--records", action="append", default=[], help="extra text file whose lines count as archive records (e.g. archive/README.md)")
+    ap.add_argument("--records", action="append", default=[], help="extra text file whose lines count as archive records (e.g. docs/reference/archive-index.md)")
     ap.add_argument("--public", action="store_true", help="CI mode in the public repo: no ledgers; accept-file codes are not validated, claims not checked")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--verbose", action="store_true", help="also list SURVIVED commits")

@@ -1,9 +1,9 @@
-# Archive: built, tested, did not win
+# Archive index: built, tested, did not win
 
-Code that lost or gained nothing in a paired run leaves the program and stays here, so it can come back if the situation changes. Each file is a patch that holds the code and where it goes.
+Code that lost or gained nothing in a paired run leaves the program and is recorded here, so it can come back if the situation changes. Until commit 71b6f292 each item was a patch file under `archive/` at the top of the repo; the files left the working tree after that commit (CLEANUP-1882) and stay in git history. Every `archive/...` path below means that file at commit 71b6f292: `git show 71b6f292:archive/plugin/NAME.patch`. A new loser is a row here plus the commit id that still holds its code.
 
 ## Restore
-Plugin: `git apply archive/plugin/NAME.patch` from the top of the repo. llama.cpp: copy the file back to `patches/llama.cpp/`. Later changes to the same lines may need a small manual fix.
+Plugin: `git show 71b6f292:archive/plugin/NAME.patch | git apply` from the top of the repo. llama.cpp: `git show 71b6f292:archive/llama.cpp/FILE > patches/llama.cpp/FILE`. Later changes to the same lines may need a small manual fix.
 
 ## Branches kept as git tags
 

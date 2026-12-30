@@ -50,7 +50,7 @@ chk "a short or odd commit is refused" "[ $rc != 0 ] && echo '$out' | grep -q 'n
 # TOOLS-1300: the gate also runs tools/lost_work_check.py (as release.yml does), so an unaccepted in-flight branch fails BEFORE the tag.
 # Real script and real check in a throw-away git repo: origin/experimental plus one claude/* branch with a commit that is not in it.
 setup; for w in identity windows quick; do echo "1" > "$T/data/$w.yml.runs"; done; echo $A > "$T/data/1.sha"
-L="$T/lw"; mkdir -p "$L/tools" "$L/archive"; cp tools/release_gate.sh tools/lost_work_check.py "$L/tools/"; : > "$L/tools/lost_work_accepted.tsv"; : > "$L/archive/README.md"
+L="$T/lw"; mkdir -p "$L/tools" "$L/docs/reference"; cp tools/release_gate.sh tools/lost_work_check.py "$L/tools/"; : > "$L/tools/lost_work_accepted.tsv"; : > "$L/docs/reference/archive-index.md"
 ( cd "$L" && git init -q -b experimental . && git config user.email t@t && git config user.name t && git add -A && git commit -qm base \
   && git update-ref refs/remotes/origin/experimental HEAD && git checkout -q -b claude/inflight && echo "work that is not in the release line yet" > newwork.txt && git add newwork.txt && git commit -qm "in-flight work" ) >/dev/null 2>&1
 lw() { ( cd "$L" && FAKE_DATA="$T/data" PATH="$T/bin:$PATH" tools/release_gate.sh "$@" 2>&1 ); }
