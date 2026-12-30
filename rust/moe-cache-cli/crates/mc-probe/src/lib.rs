@@ -25,6 +25,11 @@
 //! absolute); nvidia-smi's output decoded with the locale encoding as Python does (Rust reads UTF-8); the --help and --version texts of the corpus
 //! (stored, not compared). Not ported yet: mem_available_now, the CommitLimit probe, list_devices_env, hip_missing_hint, nvidia_reports and the Vulkan
 //! cache cap.
+//! Windows GPU: the DXGI adapters, the registry's adapter memory and driver versions and the PDH adapter counters are compared on a Windows runner
+//! against Python's (budget and usage only present or not: they move, and usage is per process); the per-process PDH counters list other processes
+//! there, so only their reading is run. Owed: Python's \d (eng_<digits>) takes other scripts' digits, LUID parts past 128 bits saturate, a registry
+//! DriverDesc or DriverVersion that is a list or bytes (Python prints its str()) is skipped, the subkey test is ASCII digits (Python isdigit), and an
+//! empty adapter dict (falsy in Python's merge_gpu) has no Rust form.
 //! Windows CPU and memory (bin/mcinc_sysinfo.py): the core-record parser and the masks are compared on every OS; the kernel32 readings on a
 //! Windows runner against Python's a moment earlier (totals and cores equal; the free figures move, so they are only checked to be present).
 
@@ -1040,6 +1045,552 @@ pub fn win_cores() -> (Vec<(u8, Vec<u32>)>, usize) {
     let cores = parse_core_records(&buf[..n as usize], &mut groups);
     let g = groups.len();
     (if g > 1 { vec![] } else { cores }, g)
+}
+
+// ---- Windows GPU readings (bin/moe_cache_hw.py luid_key, parse_gpu_engine, parse_adapter_memory, pick_adapter, merge_gpu, dxgi_adapters, _WinCounters;
+// planner/win_counters.py as_text, pdh_read; bin/mcinc_sysinfo.py win_dedicated_vram, win_driver_version). The parsers are pure and tested on every OS; DXGI,
+// PDH and the registry are read only on Windows.
+
+/// An adapter LUID as (high, low), as Python's luid_key gives it (u128 here: Python's ints have no limit; a LUID is two 32-bit parts).
+pub type Luid = (u128, u128);
+
+/// Python's repr() of a float: the shortest digits that read back to the same number, in fixed notation from 1e-4 up to below 1e16, else as d.ddde+XX.
+pub fn py_float_repr(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    let e = format!("{:e}", x.abs());                         // Rust's shortest round-trip digits, as "d.ddde<exp>"
+    let (mant, exp) = e.split_once('e').unwrap();
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let exp: i32 = exp.parse().unwrap();
+    let decpt = exp + 1;                                     // the value is 0.<digits> times 10^decpt
+    let n = digits.len() as i32;
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    if decpt <= -4 || decpt > 16 {
+        let tail = if n > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        let es = if exp < 0 { '-' } else { '+' };
+        return format!("{sign}{}{tail}e{es}{:02}", &digits[..1], exp.abs());
+    }
+    if decpt <= 0 {
+        format!("{sign}0.{}{digits}", "0".repeat((-decpt) as usize))
+    } else if decpt >= n {
+        format!("{sign}{digits}{}.0", "0".repeat((decpt - n) as usize))
+    } else {
+        format!("{sign}{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
+    }
+}
+
+fn hex_run(s: &[u8], i: usize) -> usize {
+    s[i..].iter().take_while(|b| b.is_ascii_hexdigit()).count()
+}
+
+/// luid_key: the first "luid_0x<hex>_0x<hex>" in an instance name, as (high, low); None when there is none.
+pub fn luid_key(text: &str) -> Option<Luid> {
+    let s = text.as_bytes();
+    let mut from = 0;
+    while let Some(p) = text[from..].find("luid_0x") {
+        let i = from + p + 7;
+        let a = hex_run(s, i);
+        if a > 0 && s[i + a..].starts_with(b"_0x") {
+            let j = i + a + 3;
+            let b = hex_run(s, j);
+            if b > 0 {
+                let num = |t: &str| u128::from_str_radix(t, 16).unwrap_or(u128::MAX);            // past 128 bits Python's int keeps growing: owed
+                return Some((num(&text[i..i + a]), num(&text[j..j + b])));
+            }
+        }
+        from = from + p + 1;
+    }
+    None
+}
+
+fn py_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The first "eng_<digits>_engtype_<word chars>" in an instance name: (engine index, engine type).
+fn engine_of(name: &str) -> Option<(String, String)> {
+    let mut from = 0;
+    while let Some(p) = name[from..].find("eng_") {
+        let i = from + p + 4;
+        let rest = &name[i..];
+        let d: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();           // Python's \d also takes other scripts' digits: owed
+        if !d.is_empty() {
+            if let Some(after) = rest[d.len()..].strip_prefix("_engtype_") {
+                let w: String = after.chars().take_while(|c| py_word(*c)).collect();
+                if !w.is_empty() {
+                    return Some((d, w));
+                }
+            }
+        }
+        from = from + p + 1;
+    }
+    None
+}
+
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+
+fn add_in_order<K: PartialEq + Clone>(out: &mut Vec<(K, f64)>, k: &K, v: f64, f: impl Fn(Option<f64>, f64) -> f64) {
+    match out.iter_mut().find(|(x, _)| x == k) {
+        Some(e) => e.1 = f(Some(e.1), v),
+        None => out.push((k.clone(), f(None, v))),
+    }
+}
+
+/// parse_gpu_engine: [(LUID, percent)] in Python's dict order: per (adapter, engine, type) the processes' values added, per adapter the busiest engine, at most 100.
+pub fn parse_gpu_engine(items: &[(Option<String>, Option<f64>)]) -> Vec<(Luid, f64)> {
+    let mut per: Vec<((Luid, String, String), f64)> = Vec::new();
+    for (name, val) in items {
+        let name = name.as_deref().unwrap_or("");
+        let (Some(k), Some((e, t)), Some(v)) = (luid_key(name), engine_of(name), val) else { continue };
+        add_in_order(&mut per, &(k, e, t), *v, |old, v| old.unwrap_or(0.0) + v);
+    }
+    let mut out: Vec<(Luid, f64)> = Vec::new();
+    for ((k, _, _), v) in per {
+        add_in_order(&mut out, &k, v, |old, v| py_min(100.0, py_max(old.unwrap_or(0.0), v)));
+    }
+    out
+}
+
+/// parse_adapter_memory: [(LUID, bytes)] in Python's dict order, the instances of one adapter added.
+pub fn parse_adapter_memory(items: &[(Option<String>, Option<f64>)]) -> Vec<(Luid, f64)> {
+    let mut out = Vec::new();
+    for (name, val) in items {
+        if let (Some(k), Some(v)) = (luid_key(name.as_deref().unwrap_or("")), val) {
+            add_in_order(&mut out, &k, *v, |old, v| old.unwrap_or(0.0) + v);
+        }
+    }
+    out
+}
+
+/// One DXGI adapter as dxgi_adapters gives it (every field optional: Python's callers read them with .get).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Adapter {
+    pub name: Option<String>,
+    pub luid: Option<Luid>,
+    pub dedicated: Option<i128>,
+    pub shared: Option<i128>,
+    pub budget: Option<i128>,
+    pub usage: Option<i128>,
+    pub software: bool,
+}
+
+/// pick_adapter: the adapter with the most dedicated memory, then the most shared, the first of equals; software adapters only when there is nothing else.
+pub fn pick_adapter(adapters: &[Adapter]) -> Option<&Adapter> {
+    let real: Vec<&Adapter> = adapters.iter().filter(|a| !a.software).collect();
+    let pool: Vec<&Adapter> = if real.is_empty() { adapters.iter().collect() } else { real };
+    let key = |a: &Adapter| (a.dedicated.unwrap_or(0), a.shared.unwrap_or(0));
+    pool.into_iter().fold(None, |best: Option<&Adapter>, a| match best {
+        Some(b) if key(a) <= key(b) => Some(b),
+        _ => Some(a),
+    })
+}
+
+/// merge_gpu's answer: the gpu_stats figures of one adapter (temp, power, power_limit, pcie_gen and pcie_width are always None on Windows).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuStats {
+    pub name: Option<String>,
+    pub util: Option<f64>,
+    pub mem_used: Option<Num>,
+    pub mem_total: Option<i128>,
+    pub cards: i128,
+    pub mem_shared: Option<f64>,
+    pub mem_budget: Option<i128>,
+    pub mem_dedicated_total: Option<i128>,
+}
+
+/// merge_gpu: an adapter under 1 GiB of dedicated memory is integrated (its budget is the total, its shared use the use); DXGI's usage when PDH had nothing.
+pub fn merge_gpu(adapter: Option<&Adapter>, util: Option<f64>, dedicated_used: Option<f64>, shared_used: Option<f64>, usage: Option<i128>, n_adapters: i128) -> Option<GpuStats> {
+    let a = adapter?;
+    let ded = a.dedicated.unwrap_or(0);
+    let integrated = ded < 1 << 30;
+    let budget = a.budget.filter(|b| *b != 0);
+    let total = if integrated && budget.is_some() { budget } else if ded != 0 { Some(ded) } else { a.budget };
+    let mut used = if integrated && shared_used.is_some() { shared_used.map(Num::Float) } else { dedicated_used.map(Num::Float) };
+    if used.is_none() {
+        used = usage.map(Num::Int);
+    }
+    Some(GpuStats { name: a.name.clone(), util, mem_used: used, mem_total: total, cards: n_adapters, mem_shared: shared_used, mem_budget: a.budget, mem_dedicated_total: (ded != 0).then_some(ded) })
+}
+
+/// win_counters.as_text: "<object>(<instance>)<rest>|<value>" joined with ";" (each wildcard replaced by an instance; instances or values that are None skipped).
+pub fn as_text(results: &[(String, Vec<(Option<String>, Option<f64>)>)]) -> String {
+    let mut out = Vec::new();
+    for (path, items) in results {
+        let (head, tail) = match path.rfind(')') {
+            Some(i) => (&path[..i], &path[i + 1..]),
+            None => ("", path.as_str()),
+        };
+        let obj = head.split('(').next().unwrap_or("");
+        for (inst, v) in items {
+            if let (Some(i), Some(v)) = (inst, v) {
+                out.push(format!("{obj}({i}){tail}|{}", py_float_repr(*v)));
+            }
+        }
+    }
+    out.join(";")
+}
+
+pub const PROC_DEDICATED: &str = r"\GPU Process Memory(*)\Dedicated Usage";
+pub const PROC_SHARED: &str = r"\GPU Process Memory(*)\Shared Usage";
+pub const ADAPTER_DEDICATED: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+unsafe fn from_wide_ptr(p: *const u16) -> String {
+    let mut n = 0;
+    // SAFETY: p points to a NUL-terminated UTF-16 string, as the API gives it
+    while unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+#[cfg(windows)]
+fn from_wide(buf: &[u16]) -> String {
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..n])
+}
+
+#[cfg(windows)]
+mod winapi {
+    use std::ffi::c_void;
+    #[repr(C)]
+    pub struct Guid {
+        pub a: u32,
+        pub b: u16,
+        pub c: u16,
+        pub d: [u8; 8],
+    }
+    #[repr(C)]
+    pub struct AdapterDesc1 {
+        pub description: [u16; 128],
+        pub vendor_id: u32,
+        pub device_id: u32,
+        pub sub_sys_id: u32,
+        pub revision: u32,
+        pub dedicated_video_memory: usize,
+        pub dedicated_system_memory: usize,
+        pub shared_system_memory: usize,
+        pub luid_low: u32,
+        pub luid_high: i32,
+        pub flags: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct VideoMemoryInfo {
+        pub budget: u64,
+        pub current_usage: u64,
+        pub available_for_reservation: u64,
+        pub current_reservation: u64,
+    }
+    #[repr(C)]
+    pub struct PdhItem {
+        pub name: *const u16,
+        pub status: u32,
+        pub pad: u32,
+        pub value: f64,
+    }
+    #[link(name = "dxgi")]
+    unsafe extern "system" {
+        pub fn CreateDXGIFactory1(riid: *const Guid, factory: *mut *mut c_void) -> i32;
+    }
+    #[link(name = "pdh")]
+    unsafe extern "system" {
+        pub fn PdhOpenQueryW(source: *const u16, user: usize, query: *mut isize) -> u32;
+        pub fn PdhAddEnglishCounterW(query: isize, path: *const u16, user: usize, counter: *mut isize) -> u32;
+        pub fn PdhCollectQueryData(query: isize) -> u32;
+        pub fn PdhGetFormattedCounterArrayW(counter: isize, format: u32, size: *mut u32, count: *mut u32, items: *mut u8) -> u32;
+        pub fn PdhCloseQuery(query: isize) -> u32;
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        pub fn RegOpenKeyExW(key: isize, sub: *const u16, options: u32, sam: u32, out: *mut isize) -> i32;
+        pub fn RegQueryInfoKeyW(key: isize, class: *mut u16, class_len: *mut u32, reserved: *mut u32, sub_keys: *mut u32, max_sub: *mut u32, max_class: *mut u32,
+                                values: *mut u32, max_value_name: *mut u32, max_value: *mut u32, security: *mut u32, last_write: *mut u64) -> i32;
+        pub fn RegEnumKeyExW(key: isize, index: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, class: *mut u16, class_len: *mut u32, last_write: *mut u64) -> i32;
+        pub fn RegQueryValueExW(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, data_len: *mut u32) -> i32;
+        pub fn RegCloseKey(key: isize) -> i32;
+    }
+}
+
+#[cfg(windows)]
+fn guid(t: &str) -> winapi::Guid {
+    let h: String = t.chars().filter(|c| *c != '-').collect();
+    let x = |a: usize, b: usize| u64::from_str_radix(&h[a..b], 16).unwrap();
+    let mut d = [0u8; 8];
+    for (i, v) in d.iter_mut().enumerate() {
+        *v = x(16 + 2 * i, 18 + 2 * i) as u8;
+    }
+    winapi::Guid { a: x(0, 8) as u32, b: x(8, 12) as u16, c: x(12, 16) as u16, d }
+}
+
+/// A COM method: entry `index` of the object's vtable.
+#[cfg(windows)]
+unsafe fn com<F: Copy>(obj: *mut std::ffi::c_void, index: usize) -> F {
+    // SAFETY: obj is a live COM object; its first word points to its vtable, which has more than `index` entries for the interfaces used here
+    unsafe {
+        let vtbl = *(obj as *const *const usize);
+        std::mem::transmute_copy(&*vtbl.add(index))
+    }
+}
+
+/// dxgi_adapters: every DXGI adapter (at most 16) with its name, LUID, dedicated and shared memory, software flag, and the local budget and usage of
+/// IDXGIAdapter3::QueryVideoMemoryInfo (None when that interface is missing). Whatever was read before a failure is kept.
+#[cfg(windows)]
+pub fn dxgi_adapters() -> Vec<Adapter> {
+    use std::ffi::c_void;
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    type EnumAdapters1 = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+    type GetDesc1 = unsafe extern "system" fn(*mut c_void, *mut winapi::AdapterDesc1) -> i32;
+    type QueryInterface = unsafe extern "system" fn(*mut c_void, *const winapi::Guid, *mut *mut c_void) -> i32;
+    type QueryVideoMemoryInfo = unsafe extern "system" fn(*mut c_void, u32, u32, *mut winapi::VideoMemoryInfo) -> i32;
+    let mut out = Vec::new();
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the IID of IDXGIFactory1 and an out pointer, as CreateDXGIFactory1 asks; every object is released once below
+    unsafe {
+        if winapi::CreateDXGIFactory1(&guid("770aae78-f26f-4dba-a829-253c83d1b387"), &mut factory) != 0 || factory.is_null() {
+            return out;
+        }
+        for i in 0..16u32 {
+            let mut ad: *mut c_void = std::ptr::null_mut();
+            if com::<EnumAdapters1>(factory, 12)(factory, i, &mut ad) != 0 {
+                break;
+            }
+            let mut d: winapi::AdapterDesc1 = std::mem::zeroed();
+            if com::<GetDesc1>(ad, 10)(ad, &mut d) == 0 {
+                let mut row = Adapter {
+                    name: Some(from_wide(&d.description)),
+                    luid: Some((d.luid_high as u32 as u128, d.luid_low as u128)),
+                    dedicated: Some(d.dedicated_video_memory as i128),
+                    shared: Some(d.shared_system_memory as i128),
+                    budget: None,
+                    usage: None,
+                    software: d.flags & 2 != 0,
+                };
+                let mut ad3: *mut c_void = std::ptr::null_mut();
+                if com::<QueryInterface>(ad, 0)(ad, &guid("645967a4-1392-4310-a798-8053ce3e93fd"), &mut ad3) == 0 {
+                    let mut mi = winapi::VideoMemoryInfo::default();
+                    if com::<QueryVideoMemoryInfo>(ad3, 14)(ad3, 0, 0, &mut mi) == 0 {
+                        row.budget = Some(mi.budget as i128);
+                        row.usage = Some(mi.current_usage as i128);
+                    }
+                    com::<Release>(ad3, 2)(ad3);
+                }
+                out.push(row);
+            }
+            com::<Release>(ad, 2)(ad);
+        }
+        com::<Release>(factory, 2)(factory);
+    }
+    out
+}
+
+/// _WinCounters: one PDH query over named wildcard counter paths (English names whatever the UI language); a path the machine lacks is just missing.
+#[cfg(windows)]
+pub struct WinCounters {
+    query: isize,
+    counters: Vec<(String, isize)>,
+}
+
+#[cfg(windows)]
+impl WinCounters {
+    pub fn new(paths: &[(&str, &str)]) -> Option<WinCounters> {
+        let mut q = 0isize;
+        // SAFETY: an out pointer for the query handle
+        if unsafe { winapi::PdhOpenQueryW(std::ptr::null(), 0, &mut q) } != 0 {
+            return None;
+        }
+        let mut counters = Vec::new();
+        for (key, path) in paths {
+            let mut c = 0isize;
+            let w = wide(path);
+            // SAFETY: a live query, a NUL-terminated path and an out pointer
+            if unsafe { winapi::PdhAddEnglishCounterW(q, w.as_ptr(), 0, &mut c) } == 0 {
+                counters.push((key.to_string(), c));
+            }
+        }
+        let me = WinCounters { query: q, counters };
+        me.collect();
+        Some(me)
+    }
+
+    pub fn collect(&self) -> bool {
+        // SAFETY: a live query
+        unsafe { winapi::PdhCollectQueryData(self.query) == 0 }
+    }
+
+    /// [(instance, value)] of one counter: [] when it is missing or not readable yet; only values whose status is valid or new data.
+    pub fn read(&self, key: &str) -> Vec<(String, f64)> {
+        let Some(&(_, c)) = self.counters.iter().find(|(k, _)| k == key) else { return vec![] };
+        let (mut size, mut count) = (0u32, 0u32);
+        const PDH_FMT_DOUBLE: u32 = 0x200;
+        // SAFETY: a size query (null buffer)
+        let r = unsafe { winapi::PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
+        if r != 0x800007D2 || size == 0 {
+            return vec![];
+        }
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];          // 8-byte aligned, for the items' doubles
+        // SAFETY: the buffer holds `size` bytes, as asked for
+        if unsafe { winapi::PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, buf.as_mut_ptr() as *mut u8) } != 0 {
+            return vec![];
+        }
+        let items = buf.as_ptr() as *const winapi::PdhItem;
+        (0..count as usize)
+            .filter_map(|i| {
+                // SAFETY: PDH wrote `count` items at the start of the buffer, and their names inside it
+                let it = unsafe { &*items.add(i) };
+                (it.status <= 1 && !it.name.is_null()).then(|| (unsafe { from_wide_ptr(it.name) }, it.value))
+            })
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinCounters {
+    fn drop(&mut self) {
+        // SAFETY: the query is closed once
+        unsafe { winapi::PdhCloseQuery(self.query) };
+    }
+}
+
+/// win_counters.pdh_read: [(path, [(instance, value)])], one query and one collection; None when PDH could not be opened.
+#[cfg(windows)]
+pub fn pdh_read(paths: &[&str]) -> Option<Vec<(String, Vec<(String, f64)>)>> {
+    let keyed: Vec<(String, &str)> = paths.iter().enumerate().map(|(i, p)| (i.to_string(), *p)).collect();
+    let c = WinCounters::new(&keyed.iter().map(|(k, p)| (k.as_str(), *p)).collect::<Vec<_>>())?;
+    Some(keyed.iter().map(|(k, p)| (p.to_string(), c.read(k))).collect())
+}
+
+/// A registry value as winreg gives it.
+#[cfg(windows)]
+enum RegVal {
+    Str(String),
+    Int(u64),
+    Bytes(Vec<u8>),
+    Other,
+}
+
+#[cfg(windows)]
+fn reg_value(key: isize, name: &str) -> Option<RegVal> {
+    let w = wide(name);
+    let (mut kind, mut len) = (0u32, 0u32);
+    // SAFETY: a size query
+    if unsafe { winapi::RegQueryValueExW(key, w.as_ptr(), std::ptr::null_mut(), &mut kind, std::ptr::null_mut(), &mut len) } != 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize + 2];
+    // SAFETY: the buffer holds len bytes
+    if unsafe { winapi::RegQueryValueExW(key, w.as_ptr(), std::ptr::null_mut(), &mut kind, buf.as_mut_ptr(), &mut len) } != 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(match kind {
+        1 | 2 => RegVal::Str(from_wide(&buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())),
+        4 if buf.len() >= 4 => RegVal::Int(u32::from_le_bytes(buf[..4].try_into().unwrap()) as u64),
+        11 if buf.len() >= 8 => RegVal::Int(u64::from_le_bytes(buf[..8].try_into().unwrap())),
+        3 => RegVal::Bytes(buf),
+        _ => RegVal::Other,
+    })
+}
+
+/// The display adapters' registry keys (the numbered subkeys of the display class): f(key) for each, in index order; stops when f returns false.
+#[cfg(windows)]
+fn display_keys(mut f: impl FnMut(isize) -> bool) {
+    const HKLM: isize = 0x80000002u32 as i32 as isize;
+    const KEY_READ: u32 = 0x20019;
+    let base = wide(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let mut k = 0isize;
+    // SAFETY: plain registry calls with out pointers; every opened key is closed
+    unsafe {
+        if winapi::RegOpenKeyExW(HKLM, base.as_ptr(), 0, KEY_READ, &mut k) != 0 {
+            return;
+        }
+        let mut n = 0u32;
+        let z = std::ptr::null_mut();
+        if winapi::RegQueryInfoKeyW(k, z as _, z, z, &mut n, z, z, z, z, z, z, z as _) == 0 {
+            for i in 0..n {
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                if winapi::RegEnumKeyExW(k, i, name.as_mut_ptr(), &mut len, z, z as _, z, z as _) != 0 {
+                    break;                                  // Python's EnumKey raises: the whole read stops there
+                }
+                let sub = from_wide(&name[..len as usize]);
+                if sub.is_empty() || !sub.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let mut d = 0isize;
+                let w = wide(&sub);
+                if winapi::RegOpenKeyExW(k, w.as_ptr(), 0, KEY_READ, &mut d) == 0 {
+                    let go = f(d);
+                    winapi::RegCloseKey(d);
+                    if !go {
+                        break;
+                    }
+                }
+            }
+        }
+        winapi::RegCloseKey(k);
+    }
+}
+
+#[cfg(windows)]
+fn reg_text(v: RegVal) -> Option<String> {
+    match v {
+        RegVal::Str(s) => Some(s.trim_matches(|c| mc_gguf::py_isspace(c)).to_string()),
+        RegVal::Int(i) => Some(i.to_string()),
+        _ => None,
+    }
+}
+
+/// win_dedicated_vram: [(adapter name, dedicated VRAM bytes)] from the registry, in Python's dict order (a repeated name keeps its first place, last value).
+#[cfg(windows)]
+pub fn win_dedicated_vram() -> Vec<(String, i128)> {
+    let mut out: Vec<(String, i128)> = Vec::new();
+    display_keys(|d| {
+        let Some(name) = reg_value(d, "DriverDesc").and_then(reg_text) else { return true };
+        let mem = match reg_value(d, "HardwareInformation.qwMemorySize") {
+            Some(RegVal::Int(i)) => i as i128,
+            Some(RegVal::Bytes(b)) => b.iter().rev().fold(0i128, |acc, x| acc.saturating_mul(256).saturating_add(*x as i128)),
+            Some(_) => return false,                       // bytes(str) raises a TypeError in Python: the read ends with what it has
+            None => return true,
+        };
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some(e) => e.1 = mem,
+            None => out.push((name, mem)),
+        }
+        true
+    });
+    out
+}
+
+/// win_driver_version: the DriverVersion of the display adapter whose DriverDesc is `name`; "" when not found.
+#[cfg(windows)]
+pub fn win_driver_version(name: &str) -> String {
+    let mut found = String::new();
+    display_keys(|d| {
+        if reg_value(d, "DriverDesc").and_then(reg_text).as_deref() == Some(name) {
+            if let Some(v) = reg_value(d, "DriverVersion").and_then(reg_text) {
+                found = v;
+                return false;
+            }
+        }
+        true
+    });
+    found
 }
 
 pub fn root_path(p: &Path) -> Root {

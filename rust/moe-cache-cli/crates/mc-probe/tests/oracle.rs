@@ -301,3 +301,159 @@ fn win_live_match_python() {
     println!("live Windows readings: memory {tot:?}, commit {lim:?}, {} cores, {} differences from Python", cores.len(), bad.len());
     assert!(bad.is_empty(), "{} live Windows differences (each listed above)", bad.len());
 }
+
+fn in_f64(v: &Value) -> Option<f64> {
+    match v.as_str() {
+        Some("nan!") => Some(f64::NAN),
+        Some("inf!") => Some(f64::INFINITY),
+        Some("-inf!") => Some(f64::NEG_INFINITY),
+        _ => v.as_f64(),
+    }
+}
+
+fn in_items(v: &Value) -> Vec<(Option<String>, Option<f64>)> {
+    v.as_array().unwrap().iter().map(|i| (i[0].as_str().map(String::from), in_f64(&i[1]))).collect()
+}
+
+fn big(u: u128) -> Value {
+    if let Ok(x) = u64::try_from(u) { json!(x) } else { json!(u as f64) }
+}
+
+fn in_adapter(v: &Value) -> Adapter {
+    let n = |k: &str| v.get(k).and_then(|x| x.as_i64().map(i128::from).or_else(|| x.as_u64().map(i128::from)));
+    Adapter {
+        name: v.get("name").and_then(|x| x.as_str()).map(String::from),
+        luid: v.get("luid").and_then(|l| Some((l[0].as_u64()? as u128, l[1].as_u64()? as u128))),
+        dedicated: n("dedicated"),
+        shared: n("shared"),
+        budget: n("budget"),
+        usage: n("usage"),
+        software: v.get("software").and_then(|x| x.as_bool()).unwrap_or(false),
+    }
+}
+
+fn opt_f(x: Option<f64>) -> Value {
+    x.map_or(Value::Null, float)
+}
+
+fn opt_i(x: Option<i128>) -> Value {
+    x.map_or(Value::Null, int)
+}
+
+fn luid_rows(r: &[(Luid, f64)]) -> Value {
+    json!(r.iter().map(|((h, l), v)| json!([big(*h), big(*l), float(*v)])).collect::<Vec<_>>())
+}
+
+#[test]
+fn win_gpu_parsers_match_python() {
+    let Ok(dir) = std::env::var("MC_WIN") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not: run tests/launch_plan_contract_test.py --emit-win DIR (or --emit-gguf DIR) first");
+        eprintln!("win_gpu_parsers_match_python: skipped (no MC_WIN)");
+        return;
+    };
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/gpu.json", dir.trim_end_matches('/'))).expect("no win/gpu.json")).expect("not JSON");
+    let mut bad = Vec::new();
+    let mut n = 0;
+    let mut cmp = |what: String, got: Value, want: &Value| {
+        n += 1;
+        if &got != want {
+            bad.push(format!("{what}: rust {got} python {want}"));
+        }
+    };
+    for c in o["luid"].as_array().unwrap() {
+        let got = luid_key(c[0].as_str().unwrap()).map_or(Value::Null, |(h, l)| json!([big(h), big(l)]));
+        cmp(format!("luid_key {}", c[0]), json!({ "ok": got }), &c[1]);
+    }
+    for (i, c) in o["engine"].as_array().unwrap().iter().enumerate() {
+        cmp(format!("parse_gpu_engine #{i}"), json!({ "ok": luid_rows(&parse_gpu_engine(&in_items(&c[0]))) }), &c[1]);
+    }
+    for (i, c) in o["memory"].as_array().unwrap().iter().enumerate() {
+        cmp(format!("parse_adapter_memory #{i}"), json!({ "ok": luid_rows(&parse_adapter_memory(&in_items(&c[0]))) }), &c[1]);
+    }
+    for (i, c) in o["pick"].as_array().unwrap().iter().enumerate() {
+        let ads: Vec<Adapter> = c[0].as_array().unwrap().iter().map(in_adapter).collect();
+        let got = pick_adapter(&ads).map_or(Value::Null, |a| c[0][ads.iter().position(|x| std::ptr::eq(x, a)).unwrap()].clone());
+        cmp(format!("pick_adapter #{i}"), json!({ "ok": got }), &c[1]);
+    }
+    for (i, c) in o["merge"].as_array().unwrap().iter().enumerate() {
+        let a = (!c[0][0].is_null()).then(|| in_adapter(&c[0][0]));
+        let usage = c[0][4].as_i64().map(i128::from);
+        let got = merge_gpu(a.as_ref(), in_f64(&c[0][1]), in_f64(&c[0][2]), in_f64(&c[0][3]), usage, c[0][5].as_i64().unwrap() as i128).map_or(Value::Null, |g| {
+            json!({"name": g.name, "util": opt_f(g.util), "temp": null, "power": null, "power_limit": null, "mem_used": g.mem_used.map_or(Value::Null, num),
+                   "mem_total": opt_i(g.mem_total), "pcie_gen": null, "pcie_width": null, "cards": int(g.cards), "mem_shared": opt_f(g.mem_shared),
+                   "mem_budget": opt_i(g.mem_budget), "mem_dedicated_total": opt_i(g.mem_dedicated_total)})
+        });
+        cmp(format!("merge_gpu #{i}"), json!({ "ok": got }), &c[1]);
+    }
+    for (i, c) in o["as_text"].as_array().unwrap().iter().enumerate() {
+        let res: Vec<(String, Vec<(Option<String>, Option<f64>)>)> =
+            c[0].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), in_items(&r[1]))).collect();
+        cmp(format!("as_text #{i}"), json!({ "ok": as_text(&res) }), &c[1]);
+    }
+    for c in o["float_repr"].as_array().unwrap() {
+        let x = f64::from_bits(u64::from_str_radix(c[0].as_str().unwrap(), 16).unwrap());
+        cmp(format!("repr {}", c[0]), json!(py_float_repr(x)), &c[1]);
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{n} Windows GPU parser cases, {} differences from the launcher's", bad.len());
+    assert!(n > 250, "only {n} cases in win/gpu.json");
+    assert!(bad.is_empty(), "{} Windows GPU parser differences (each listed above)", bad.len());
+}
+
+/// The live DXGI adapters, the registry's adapter memory and driver versions and the PDH adapter counters, against Python's on the same runner a moment
+/// earlier. Budget and usage move (usage is per process), so only their presence is compared; the per-process counters list different processes.
+#[cfg(windows)]
+#[test]
+fn win_gpu_live_match_python() {
+    let Ok(dir) = std::env::var("MC_WIN") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not");
+        return;
+    };
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/live_gpu.json", dir.trim_end_matches('/'))).expect("no win/live_gpu.json")).expect("not JSON");
+    let mut bad = Vec::new();
+    let ads = dxgi_adapters();
+    let py = o["dxgi"].as_array().unwrap();
+    if ads.len() != py.len() {
+        bad.push(format!("DXGI adapters: rust {} python {}", ads.len(), py.len()));
+    }
+    for (a, p) in ads.iter().zip(py) {
+        let got = json!({"name": a.name, "luid": a.luid.map(|(h, l)| json!([big(h), big(l)])), "dedicated": opt_i(a.dedicated), "shared": opt_i(a.shared),
+                         "software": a.software, "budget": a.budget.is_some(), "usage": a.usage.is_some()});
+        let want = json!({"name": p["name"], "luid": p["luid"], "dedicated": p["dedicated"], "shared": p["shared"], "software": p["software"],
+                          "budget": !p["budget"].is_null(), "usage": !p["usage"].is_null()});
+        if got != want {
+            bad.push(format!("DXGI adapter: rust {got} python {want}"));
+        }
+    }
+    let ded: serde_json::Map<String, Value> = win_dedicated_vram().into_iter().map(|(k, v)| (k, int(v))).collect();
+    if Value::Object(ded.clone()) != o["dedicated"] {
+        bad.push(format!("registry adapter memory: rust {} python {}", Value::Object(ded), o["dedicated"]));
+    }
+    for (name, want) in o["driver"].as_object().unwrap() {
+        let got = win_driver_version(name);
+        if json!(got) != *want {
+            bad.push(format!("driver of {name:?}: rust {got:?} python {want}"));
+        }
+    }
+    let missing = "\\No Such Object(*)\\No Such Counter";
+    match (pdh_read(&[ADAPTER_DEDICATED, PROC_DEDICATED, missing]), o["pdh"].get("error")) {
+        (None, Some(_)) => {}
+        (Some(r), None) => {
+            for (path, items) in r {
+                let mut names: Vec<String> = items.into_iter().map(|(n, _)| n).collect();
+                names.sort();
+                if path != PROC_DEDICATED && json!(names) != o["pdh"][&path] {
+                    bad.push(format!("PDH {path}: rust {names:?} python {}", o["pdh"][&path]));
+                }
+            }
+        }
+        (r, e) => bad.push(format!("PDH: rust opened {} python error {e:?}", r.is_some())),
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("live Windows GPU readings: {} DXGI adapters, {} registry adapters, {} differences from Python", ads.len(), o["dedicated"].as_object().map_or(0, |m| m.len()), bad.len());
+    assert!(bad.is_empty(), "{} live Windows GPU differences (each listed above)", bad.len());
+}
