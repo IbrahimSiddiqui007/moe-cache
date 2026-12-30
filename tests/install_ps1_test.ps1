@@ -20,7 +20,8 @@ import hashlib, os, sys, zipfile
 d, ver, mode = sys.argv[1:4]
 os.makedirs(d, exist_ok=True)
 n = "moe-cache-v%s-windows-x64" % ver
-z = os.path.join(d, n + ".zip")
+fn = ("njae-v%s-windows-x64" % ver) if mode in ("njae", "both") else n      # LAUNCHER-1945: the zip's DOWNLOAD name; the folder inside stays n
+z = os.path.join(d, fn + ".zip")
 src = '# own_cache_base\nimport sys\nprint("moe-cache %s" if sys.argv[1:2] == ["--version"] else "args: " + " ".join(sys.argv[1:]))\n' % ver
 with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
     f.writestr(n + "/bin/moe_cache.py", src)
@@ -35,7 +36,8 @@ with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
     if mode == "aux":      # a reserved device name
         f.writestr(n + "/bin/aux.txt", "x")
 h = hashlib.sha256(open(z, "rb").read()).hexdigest()
-open(os.path.join(d, "SHA256SUMS-windows"), "w").write(("0" * 64 if mode == "bad" else h) + "  " + n + ".zip\n")
+names = [fn] + ([n] if mode == "both" else [])      # "both": SHA256SUMS-windows lists the old name too, the old FILE is absent
+open(os.path.join(d, "SHA256SUMS-windows"), "w").write("".join(("0" * 64 if mode == "bad" else h) + "  " + x + ".zip\n" for x in names))
 '@ | Set-Content -LiteralPath $maker -Encoding ASCII
 function New-Release([string]$name, [string]$ver, [string]$mode) {
     $d = Join-Path $T $name
@@ -101,6 +103,13 @@ try {
     Check ($r.Code -eq 0 -and $r.Out -match 'installing on the sha256 check alone' -and $r.Out -match 'NOT checked: who built' -and $r.Out -match 'sha256 matches' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'PACKAGING-1627: no gh, no flag: installs on the sha256 check, says the attestation was not checked'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
+    # LAUNCHER-1945 (v0.4.1): a release lists the kit as njae-v...-windows-x64.zip and moe-cache-v...-windows-x64.zip (same bytes); njae is taken when listed
+    foreach ($tm in 'njae', 'both') {
+        $r = Run-Installer (New-Release "twin$tm" '9.9.1' $tm) '9.9.1' @()
+        Check ($r.Code -eq 0 -and $r.Out -match 'sha256 matches' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) "twin names ($tm): the kit installs from the njae-named zip"
+        $r = Run-Installer (New-Release "twin$tm" '9.9.1' $tm) '9.9.1' @('-Uninstall')
+        Check ($r.Code -eq 0 -and -not (Test-Path $kit)) "...(twin $tm uninstalled again)"
+    }
     $r = Run-Installer (New-Release 'bad' '9.9.1' 'bad') '9.9.1' @()
     Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'sha256' -and -not (Test-Path $kit)) 'PACKAGING-1627: no gh does not mean no sha256: a wrong hash is refused'
     $r = Run-Installer (New-Release 'bad' '9.9.1' 'bad') '9.9.1' @('-YesUnverified')

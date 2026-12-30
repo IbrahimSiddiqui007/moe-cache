@@ -982,6 +982,9 @@ check(0 <= i_len < i_full and "catch [IO.PathTooLongException] { throw $deep }" 
 check("260 characters for a file and 248 for a folder" in src and "keeps every path under $maxPath" in src, "install.ps1: the too-deep text names the 260 / 248 limits and the guard's own figure")
 check(src.count("throw ($deep -replace 'too deep:'") == 2 and "Windows stops at 260. Use a shorter" not in src, "install.ps1: both length refusals give the same text (PowerShell 7 named in both)")
 
+# LAUNCHER-1945: the zip is downloaded under the njae name when SHA256SUMS-windows lists it, else the old name; the line check and the attestation use the same $name
+i_pick, i_get = code.find('$njaeName = "njae-v$Version-windows-x64"'), code.find('Get-File $BaseUrl "$name.zip"')
+check(0 <= i_pick < i_get and '$name = $njaeName' in code and 'Get-File $BaseUrl \'SHA256SUMS-windows\'' in code[:i_get], "install.ps1: the njae zip name is picked from SHA256SUMS-windows before the zip is downloaded")
 print(f"install.ps1 wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
 # ==== end: install_ps1_wiring_test ====
 # ==== case: install_sh_test ====
@@ -1309,6 +1312,43 @@ rc, out = run(rA, "9.9.1")
 check("--source-ref refs/tags/v9.9.1" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<NJAE_REF>")
 check("that server is trusted" in out, "F8: a mirror (NJAE_BASE_URL) is named as trusted")
 run(rA, "9.9.1", "--uninstall")
+# ---- LAUNCHER-1945 (v0.4.1): a release lists its package under two names, njae-v... and moe-cache-v... (same bytes); the folder inside stays moe-cache-v...
+def twin_release(ver, names):
+    """names: 'njae' (only the njae file), 'old' (only the old one), 'both' (SHA256SUMS lists both; the old FILE is absent, so only the njae download can work)."""
+    d = release(ver); old = f"moe-cache-v{ver}-ggml0.26-linux-x86_64"; new = f"njae-v{ver}-ggml0.26-linux-x86_64"
+    h = hashlib.sha256(open(os.path.join(d, old + ".tar.gz"), "rb").read()).hexdigest()
+    if names != "old":
+        os.rename(os.path.join(d, old + ".tar.gz"), os.path.join(d, new + ".tar.gz"))
+    lines = {"njae": [new], "old": [old], "both": [new, old]}[names]
+    open(os.path.join(d, "SHA256SUMS"), "w").write("".join(f"{h}  {n}.tar.gz\n" for n in lines) + "1" * 64 + "  other-file.tar.gz\n")
+    return d
+for names, ver in (("njae", "9.9.7"), ("both", "9.9.8"), ("old", "9.9.9")):
+    rel_t = twin_release(ver, names)
+    rc, out = run(rel_t, ver)
+    vdir = os.path.join(prefix, "versions")
+    check(rc == 0 and os.path.isdir(vdir) and os.listdir(vdir) == [f"moe-cache-v{ver}-ggml0.26-linux-x86_64"] and "sha256 matches SHA256SUMS" in out,
+          f"twin names ({names}): installs; the version folder keeps the moe-cache-v name")
+    run(rel_t, ver, "--uninstall")
+rel_t = twin_release("9.9.7", "njae")
+rc, out = run(rel_t, "9.9.7", "--dry-run")
+check(rc == 0, "twin names: --dry-run still works")
+# tools/release_twins.sh: the twins are byte-identical, listed in SHA256SUMS / SHA256SUMS-windows with the same hash, safe to run twice, and it fails on a missing hash line
+dist = os.path.join(T, "dist"); os.makedirs(dist)
+for fn_, data_ in (("moe-cache-v9.9.6-linux-x86_64.tar.gz", b"A"), ("moe-cache-v9.9.6-ggml0.26-linux-x86_64.tar.gz", b"B"), ("moe-cache-v9.9.6-windows-x64.zip", b"C")):
+    open(os.path.join(dist, fn_), "wb").write(data_)
+hx = lambda b: hashlib.sha256(b).hexdigest()
+open(os.path.join(dist, "SHA256SUMS"), "w").write(f"{hx(b'A')}  moe-cache-v9.9.6-linux-x86_64.tar.gz\n{hx(b'B')}  moe-cache-v9.9.6-ggml0.26-linux-x86_64.tar.gz\n")
+open(os.path.join(dist, "SHA256SUMS-windows"), "w").write(f"{hx(b'C')}  moe-cache-v9.9.6-windows-x64.zip\n")
+tw = os.path.join(HERE, "tools", "release_twins.sh")
+r1 = subprocess.run(["bash", tw, dist, "9.9.6"], capture_output=True, text=True)
+sums = open(os.path.join(dist, "SHA256SUMS")).read(); sumw = open(os.path.join(dist, "SHA256SUMS-windows")).read()
+check(r1.returncode == 0 and open(os.path.join(dist, "njae-v9.9.6-linux-x86_64.tar.gz"), "rb").read() == b"A" and open(os.path.join(dist, "njae-v9.9.6-windows-x64.zip"), "rb").read() == b"C"
+      and f"{hx(b'B')}  njae-v9.9.6-ggml0.26-linux-x86_64.tar.gz" in sums and f"{hx(b'C')}  njae-v9.9.6-windows-x64.zip" in sumw, "release_twins.sh: byte-identical twins, same hash lines in both SHA256SUMS files")
+r2 = subprocess.run(["bash", tw, dist, "9.9.6"], capture_output=True, text=True)
+check(r2.returncode == 0 and open(os.path.join(dist, "SHA256SUMS")).read() == sums and open(os.path.join(dist, "SHA256SUMS-windows")).read() == sumw, "release_twins.sh: a second run changes nothing")
+open(os.path.join(dist, "SHA256SUMS"), "w").write(f"{hx(b'A')}  moe-cache-v9.9.6-linux-x86_64.tar.gz\n")
+r3 = subprocess.run(["bash", tw, dist, "9.9.6"], capture_output=True, text=True)
+check(r3.returncode != 0 and "has no line for moe-cache-v9.9.6-ggml0.26-linux-x86_64.tar.gz" in r3.stdout, "release_twins.sh: a file with no hash line fails the release build")
 check(subprocess.run(["bash", "-n", os.path.join(HERE, "install.sh")]).returncode == 0, "install.sh parses")
 print("FAIL" if fails else "PASS", f"({len(fails)} failed)"); sys.exit(1 if fails else 0)
 # ==== end: install_sh_test ====

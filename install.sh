@@ -98,10 +98,15 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   trap cleanup EXIT
   say "1/3 download (nothing is installed until the hash matches)"
   dl "$REL_BASE/SHA256SUMS" "$TMP/SHA256SUMS" || { echo "could not download $REL_BASE/SHA256SUMS (offline? no release $MOE_CACHE_REF?)"; exit 1; }
-  WANT="$(awk -v n="$REL_NAME.tar.gz" '$2 == n || $2 == "*" n {print $1}' "$TMP/SHA256SUMS" | head -1)"
-  [ -n "$WANT" ] || { echo "SHA256SUMS has no line for $REL_NAME.tar.gz: refusing to install"; exit 1; }
-  dl "$REL_BASE/$REL_NAME.tar.gz" "$TMP/$REL_NAME.tar.gz" || { echo "could not download $REL_BASE/$REL_NAME.tar.gz"; exit 1; }
-  GOT="$(sha256sum "$TMP/$REL_NAME.tar.gz" | cut -d' ' -f1)"
+  # LAUNCHER-1945 (v0.4.1): a release lists the package under two names (njae-v... and moe-cache-v..., same bytes; the old name stays for old installers).
+  # The njae name is taken when SHA256SUMS has a line for it, else the old name. Only the DOWNLOAD name differs: the folder inside the tarball and every
+  # version folder stay REL_NAME (moe-cache-v...), so the "files only under $REL_NAME/" check and the roll-back globs are unchanged.
+  REL_FILE="$REL_NAME"; NJAE_FILE="njae-v$REL_VER-ggml0.26-linux-x86_64"
+  awk -v n="$NJAE_FILE.tar.gz" '$2 == n || $2 == "*" n {f=1} END{exit !f}' "$TMP/SHA256SUMS" && REL_FILE="$NJAE_FILE"
+  WANT="$(awk -v n="$REL_FILE.tar.gz" '$2 == n || $2 == "*" n {print $1}' "$TMP/SHA256SUMS" | head -1)"
+  [ -n "$WANT" ] || { echo "SHA256SUMS has no line for $REL_FILE.tar.gz: refusing to install"; exit 1; }
+  dl "$REL_BASE/$REL_FILE.tar.gz" "$TMP/$REL_FILE.tar.gz" || { echo "could not download $REL_BASE/$REL_FILE.tar.gz"; exit 1; }
+  GOT="$(sha256sum "$TMP/$REL_FILE.tar.gz" | cut -d' ' -f1)"
   [ "$GOT" = "$WANT" ] || { echo "REFUSED: the download's sha256 ($GOT) is not the one in SHA256SUMS ($WANT). Nothing was installed."; exit 1; }
   echo "sha256 matches SHA256SUMS ($WANT)   (SUMS come from the same release: this finds a damaged download, it does not prove who built it)"
   [ -z "${MOE_CACHE_BASE_URL:-}" ] || echo "note: the file and its SHA256SUMS both come from $MOE_CACHE_BASE_URL: that server is trusted"
@@ -113,7 +118,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     # not gated on `gh auth status`: it exits 1 when ANY saved account has a bad token, although the active one works (seen on the PC: a second, expired
     # account). The verify call itself decides; its exit code is all that counts, its text only names the reason.
     # --signer-workflow: only an attestation made by this repository's release workflow counts (packages.yml pins it the same way)
-    VOUT="$(gh attestation verify "$TMP/$REL_NAME.tar.gz" -R IbrahimSiddiqui007/moe-cache --signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml --source-ref "refs/tags/$MOE_CACHE_REF" 2>&1)" && ATT_OK=1 || {
+    VOUT="$(gh attestation verify "$TMP/$REL_FILE.tar.gz" -R IbrahimSiddiqui007/moe-cache --signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml --source-ref "refs/tags/$MOE_CACHE_REF" 2>&1)" && ATT_OK=1 || {
       # PACKAGING-1627 F3: a gh that RAN and said the file does not verify is checked FIRST (a failed check that is misread as "could not run" now installs). Real gh 2.107 string for a file without an attestation: "Error: HTTP 404: Not Found (https://api.github.com/repos/.../attestations/sha256:...)"
       if printf '%s' "$VOUT" | grep -qiE 'HTTP 404|no attestations? found|verification failed|failed to verify|does not match|did not match|no matching attestation'; then
         ATT_FAILED=1; ATT_WHY="gh attestation verify FAILED: $(printf '%s' "$VOUT" | tail -c 300)"
@@ -142,15 +147,15 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     else echo "njae: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
   fi
   say "2/3 unpack (into a temporary folder; the old version stays until the new one is complete)"
-  tar -tzf "$TMP/$REL_NAME.tar.gz" | awk -v n="$REL_NAME/" 'index($0, n) != 1 || $0 ~ /\.\.\//{bad=1} END{exit bad}' || { echo "REFUSED: the tarball has files outside $REL_NAME/"; exit 1; }
+  tar -tzf "$TMP/$REL_FILE.tar.gz" | awk -v n="$REL_NAME/" 'index($0, n) != 1 || $0 ~ /\.\.\//{bad=1} END{exit bad}' || { echo "REFUSED: the tarball has files outside $REL_NAME/"; exit 1; }
   # RELEASE-686: members are plain files and folders; a symlink is allowed only to a plain file name next to it (llama.cpp's libllama.so -> libllama.so.0), never to a path, never a hard link or a device
-  tar -tvzf "$TMP/$REL_NAME.tar.gz" | awk '{c=substr($0,1,1)} c=="-"||c=="d"{next} c=="l"{i=index($0," -> "); t=substr($0,i+4); if(i>0 && t !~ /\// && t != ".." && t != "."){next}} {bad=1} END{exit bad}' || { echo "REFUSED: the tarball has a member that is not a plain file, folder or a link to a file name beside it"; exit 1; }
+  tar -tvzf "$TMP/$REL_FILE.tar.gz" | awk '{c=substr($0,1,1)} c=="-"||c=="d"{next} c=="l"{i=index($0," -> "); t=substr($0,i+4); if(i>0 && t !~ /\// && t != ".." && t != "."){next}} {bad=1} END{exit bad}' || { echo "REFUSED: the tarball has a member that is not a plain file, folder or a link to a file name beside it"; exit 1; }
   HAD_COPY=0; ls "$REL_PREFIX"/versions/moe-cache-v* >/dev/null 2>&1 && HAD_COPY=1     # LAUNCHER-1222 item 5: a copy with no record is an existing install
   OLD="$(rec version || true)"
   if [ -f "$REL_PREFIX/versions/$REL_NAME/bin/moe_cache.py" ] && [ "$OLD" = "$REL_VER" ] && [ $FORCE = 0 ]; then echo "njae $REL_VER is already unpacked here: refreshing the command only"
   else
     rm -rf "$STAGE" "$BACKUP"; mkdir "$STAGE"
-    tar -xzf "$TMP/$REL_NAME.tar.gz" -C "$STAGE" --strip-components=1
+    tar -xzf "$TMP/$REL_FILE.tar.gz" -C "$STAGE" --strip-components=1
     failpoint unpack
     [ -f "$STAGE/bin/moe_cache.py" ] || { echo "REFUSED: the tarball has no bin/moe_cache.py"; exit 1; }
     [ -d "$REL_PREFIX/versions/$REL_NAME" ] && mv "$REL_PREFIX/versions/$REL_NAME" "$BACKUP"   # same version, damaged or not recorded: kept until the swap is done
