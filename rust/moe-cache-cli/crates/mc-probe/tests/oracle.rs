@@ -1,0 +1,66 @@
+//! The Rust probes against the launcher's Linux probes on every tree of tests/launch_plan_contract_test.py probe_cases: with MC_GGUF=DIR
+//! (the contract test's --emit-gguf DIR, which writes DIR/probe/), each function's result, or its exception class and message, must equal
+//! what Python wrote to DIR/probe/oracle.json.
+use mc_probe::*;
+use serde_json::{Value, json};
+use std::fs;
+
+fn float(x: f64) -> Value {
+    if x.is_nan() { json!({ "f": "nan" }) } else { json!({ "f": format!("{:016x}", x.to_bits()) }) }
+}
+
+fn res<T>(r: mc_gguf::Result<T>, ok: impl FnOnce(T) -> Value) -> Value {
+    match r {
+        Ok(v) => json!({ "ok": ok(v) }),
+        Err(e) => json!({ "err": e.class(), "msg": e.msg() }),
+    }
+}
+
+fn int(i: i128) -> Value {
+    if i >= 0 { json!(i as u64) } else { json!(i as i64) }
+}
+
+#[test]
+fn probes_match_python() {
+    let Ok(dir) = std::env::var("MC_GGUF") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
+        eprintln!("probes_match_python: skipped (no MC_GGUF)");
+        return;
+    };
+    let base = format!("{}/probe", dir.trim_end_matches('/'));
+    let oracle: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no probe/oracle.json")).expect("not JSON");
+    let cases = oracle["cases"].as_array().expect("no cases");
+    assert!(!cases.is_empty(), "probe/oracle.json lists no cases");
+    let mut bad = Vec::new();
+    for c in cases {
+        let name = c["case"].as_str().expect("case name");
+        let r = Root(format!("{base}/{name}").into());
+        let cpu = c["args"]["cpu_count"].as_u64().map(|n| n as usize);
+        let (cores, said) = physical_cores(&r, cpu);
+        let got = json!({
+            "mem_total": res(mem_total(&r), |v| v.map(int).unwrap_or(Value::Null)),
+            "mem_for_server_none": res(mem_for_server(&r, None), |v| v.map(float).unwrap_or(Value::Null)),
+            "mem_for_server_12": res(mem_for_server(&r, Some(12.0)), |v| v.map(float).unwrap_or(Value::Null)),
+            "mem_for_server_0.5": res(mem_for_server(&r, Some(0.5)), |v| v.map(float).unwrap_or(Value::Null)),
+            "cgroup_mem_limit": json!({ "ok": cgroup_mem_limit(&r).map(int) }),
+            "physical_cores": json!({ "ok": cores }),
+            "has_cpu_atom": json!({ "ok": has_cpu_atom(&r) }),
+            "has_cpu_core": json!({ "ok": has_cpu_core(&r) }),
+            "cpu_atom_count": json!({ "ok": cpu_atom_count(&r) }),
+            "perf_core_mask": json!({ "ok": perf_core_mask(&r) }),
+            "dense_core_mask": json!({ "ok": dense_core_mask(&r).map(|(m, n)| json!([m, n])) }),
+            // physical_cores is the only probe here that speaks: its one line, once (say_once), on stderr
+            "said": json!(said.into_iter().map(|m| json!([m, true])).collect::<Vec<_>>()),
+        });
+        for (k, v) in got.as_object().unwrap() {
+            if c[k] != *v {
+                bad.push(format!("{name} {k}: rust {v} python {}", c[k]));
+            }
+        }
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{} probe cases, {} differences from the launcher's Linux probes", cases.len(), bad.len());
+    assert!(bad.is_empty(), "{} probe differences (each listed above)", bad.len());
+}

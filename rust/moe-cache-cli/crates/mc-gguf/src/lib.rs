@@ -524,7 +524,7 @@ fn truthy(v: Option<&Meta>) -> bool {
 
 /// Python's int(s): surrounding whitespace, a sign, ASCII digits with single underscores between them, at most 4300 digits; None where Python raises.
 /// Values past i128 saturate (only compared, never printed).
-fn py_int_value(s: &str) -> Option<i128> {
+pub fn py_int_value(s: &str) -> Option<i128> {
     let t = s.trim();
     let (neg, t) = match t.strip_prefix('-') {
         Some(r) => (true, r),
@@ -886,7 +886,7 @@ fn jstr(s: &str, out: &mut String) {
 }
 
 /// Python's str.isspace (Unicode White_Space and the four separators \x1c..\x1f), for str.strip().
-fn py_isspace(c: char) -> bool {
+pub fn py_isspace(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
