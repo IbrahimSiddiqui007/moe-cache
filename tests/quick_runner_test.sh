@@ -104,4 +104,15 @@ sed -i 's/ s_test:e_test"/"/' "$T/tools/run_quick_tests.sh"
 outs="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh -j 1 2>&1)"
 check 'echo "$outs" | grep -q "tests/s_test.py cases \[.*\] differ from its PY_TESTS words"' "a suite case that no PY_TESTS word names fails the run"
 
+# critic-3 B1 (f68a198c): the parallel runner (-j N, the local default) named a case's TMPDIR after its word; a ':' in it split a PATH entry made from TMPDIR
+printf '%s\n' '#!/usr/bin/env python3' '__import__("suite_loader").run(__file__)' '# ==== case: p_test ====' 'import os, sys' 'open(sys.argv[0] + ".tmpdir", "a").write(os.environ.get("TMPDIR", "") + "\n")' '# ==== end: p_test ====' > "$T/tests/t_test.py"
+python3 - "$T/tools/run_quick_tests.sh" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r'^PY_TESTS="[^"]*"', 'PY_TESTS="a_test b_test c_test t_test:p_test"', s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PYEOF
+rm -f "$T/tests/t_test.py.tmpdir" "$T/tests/s_test.py"; outp="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh -j 2 2>&1)"; rcp=$?
+check '[ $rcp -eq 0 ] && [ -s "$T/tests/t_test.py.tmpdir" ] && ! grep -q ":" "$T/tests/t_test.py.tmpdir"' "-j 2 runs a suite word with no ':' in the case's TMPDIR (rc $rcp, TMPDIR $(head -c 80 "$T/tests/t_test.py.tmpdir" 2>/dev/null))"
+
 [ $fails = 0 ] && echo "quick_runner_test: PASS" || { echo "quick_runner_test: $fails FAILED"; exit 1; }
