@@ -119,7 +119,7 @@ check(len(files) > 20, f"{len(files)} source files read")
 problems = lint(files)
 for p in problems:
     print("    " + p)
-check(not problems, "no boolean MOE_CACHE_* switch in src/ bypasses src/mc_env.h")
+check(not problems, "no boolean NJAE_* switch in src/ bypasses src/mc_env.h")
 # every ALLOW entry is still used (a stale entry would hide a new boolean read of that name)
 alltext = "".join(open(f, encoding="utf-8", errors="replace").read() for f in files)
 for name in ALLOW:

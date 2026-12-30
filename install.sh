@@ -20,12 +20,13 @@
 #     --yes-unverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
+for _v in $(env | sed -n 's/^NJAE_\([A-Za-z0-9_]*\)=.*/\1/p'); do eval "export MOE_CACHE_$_v=\"\$NJAE_$_v\""; done   # RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
 # The llama.cpp commit moe-cache was built and tested against. Default: b13565 (223a76a1f, ggml 1.3.0, our API 4 tag; PATCH-1336).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build
 LLAMA_SHA="${LLAMA_SHA:-223a76a1f31bb95728a96ea5278a11c5f469a9c3}"
 case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*|74e7f4465*|223a76a1f*) export GGML_API=4;; esac
-MOE_CACHE_REF="${MOE_CACHE_REF:-v0.3.10.6}"            # tag of moe-cache used without a checkout (newest release; the release workflow checks it matches the tag)
+MOE_CACHE_REF="${MOE_CACHE_REF:-v0.4.0}"            # tag of moe-cache used without a checkout (newest release; the release workflow checks it matches the tag)
 GGUF_PY_VERSION=0.19.0                                # python 'gguf' package version the planner was tested with
 GGUF_PY_SHA256=70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd   # sha256 of gguf-$GGUF_PY_VERSION-py3-none-any.whl (RELEASE-008); pip is refused to install anything else
 REQUIRE_ATT=0; [ "${MOE_CACHE_REQUIRE_ATTESTATION:-}" = 1 ] && REQUIRE_ATT=1      # PACKAGING-1627: strict mode, the old behaviour: no gh attestation = no install
@@ -43,28 +44,28 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   REL_BASE="${MOE_CACHE_BASE_URL:-https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/$MOE_CACHE_REF}"   # MOE_CACHE_BASE_URL: tests, mirrors
   case "$REL_PREFIX" in /*) ;; *) REL_PREFIX="$PWD/$REL_PREFIX";; esac; case "$BINDIR" in /*) ;; *) BINDIR="$PWD/$BINDIR";; esac
   # RELEASE-686: the tag is a release tag (it names the tarball and goes into paths and urls), and a mirror is https, a local folder or this machine
-  [[ "$MOE_CACHE_REF" =~ ^v[0-9]+(\.[0-9]+)*([.-][A-Za-z0-9]+)*$ ]] || { echo "REFUSED: MOE_CACHE_REF '$MOE_CACHE_REF' does not look like a release tag (v0.3.8, v0.3.8-beta1)"; exit 1; }
-  case "$REL_BASE" in http://*@*) echo "REFUSED: the download address $REL_BASE has a user part (user@host)"; exit 1;; https://*|file://*|http://127.0.0.1[:/]*|http://localhost[:/]*|http://\[::1\][:/]*) ;; *) echo "REFUSED: the download address $REL_BASE is not https (MOE_CACHE_BASE_URL may be https, a file:// folder or this machine)"; exit 1;; esac
+  [[ "$MOE_CACHE_REF" =~ ^v[0-9]+(\.[0-9]+)*([.-][A-Za-z0-9]+)*$ ]] || { echo "REFUSED: NJAE_REF '$MOE_CACHE_REF' does not look like a release tag (v0.3.8, v0.3.8-beta1)"; exit 1; }
+  case "$REL_BASE" in http://*@*) echo "REFUSED: the download address $REL_BASE has a user part (user@host)"; exit 1;; https://*|file://*|http://127.0.0.1[:/]*|http://localhost[:/]*|http://\[::1\][:/]*) ;; *) echo "REFUSED: the download address $REL_BASE is not https (NJAE_BASE_URL may be https, a file:// folder or this machine)"; exit 1;; esac
   REL_VER="${MOE_CACHE_REF#v}"; REL_NAME="moe-cache-v$REL_VER-ggml0.26-linux-x86_64"
   REL_SHIM="$BINDIR/moe-cache"; REL_MARK="# moe-cache command written by install.sh"; REL_REC="$REL_PREFIX/.installed"
   rec() { [ -f "$REL_REC" ] && sed -n "s/^$1=//p" "$REL_REC" | tail -1; }
   if [ $UNINSTALL = 1 ]; then
-    [ -f "$REL_REC" ] || { echo "moe-cache: nothing to remove: $REL_REC does not exist (this installer added nothing under $REL_PREFIX)"; exit 0; }
+    [ -f "$REL_REC" ] || { echo "njae: nothing to remove: $REL_REC does not exist (this installer added nothing under $REL_PREFIX)"; exit 0; }
     if [ $DRY = 1 ]; then echo "install.sh: would remove the moe-cache-v* folders in $REL_PREFIX/versions, $REL_PREFIX/current, $REL_REC and $REL_SHIM (if it is ours)"; exit 0; fi
     REC_CMD="$(rec command || true)"; KEPT_CACHE="${XDG_CACHE_HOME:-~/.cache}/moe-cache"; [ "$(rec own_cache || true)" = 1 ] && KEPT_CACHE="$REL_PREFIX/cache/moe-cache"
     for d in "$REL_PREFIX"/versions/moe-cache-v*-ggml0.26-linux-x86_64*; do [ -d "$d" ] && rm -rf "$d"; done     # only the folders this installer makes (the prefix may be shared)
     rmdir "$REL_PREFIX/versions" 2>/dev/null || true
     rm -f "$REL_PREFIX/current" "$REL_REC"
-    for c in "$REL_SHIM" "$REC_CMD"; do      # the command given now, and the one the install recorded (it may have used another --bin-dir)
+    for c in "$REL_SHIM" "$(dirname "$REL_SHIM")/njae" "$REC_CMD"; do      # the command given now, and the one the install recorded (it may have used another --bin-dir)
       if [ -n "$c" ] && [ -f "$c" ] && grep -qF "$REL_MARK" "$c"; then rm -f "$c"; echo "removed $c"; fi
     done
     rmdir "$REL_PREFIX" 2>/dev/null || true
-    echo "removed what the moe-cache installer added. Kept: your models and $KEPT_CACHE (settings, learned profiles); delete them by hand if you want."
+    echo "removed what the njae installer added. Kept: your models and $KEPT_CACHE (settings, learned profiles); delete them by hand if you want."
     exit 0
   fi
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || { echo "the release install is for Linux x86-64 (this is $(uname -s) $(uname -m)); build from source: sh install.sh --build"; exit 1; }
   [ "$(id -u)" != 0 ] || { echo "run as a normal user, not root"; exit 1; }
-  echo "moe-cache $REL_VER: release install into $REL_PREFIX (command: $REL_SHIM)"
+  echo "njae $REL_VER: release install into $REL_PREFIX (command: $REL_SHIM)"
   if [ $DRY = 1 ]; then echo "install.sh: would download $REL_BASE/$REL_NAME.tar.gz and SHA256SUMS, check the hash, unpack under $REL_PREFIX/versions and add $REL_SHIM"; exit 0; fi
   command -v python3 >/dev/null && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' \
     || { echo "Python 3.8 or newer is needed (python3 not found or too old). Ubuntu / Debian: sudo apt install python3; Fedora: sudo dnf install python3; Arch: sudo pacman -S python. Then run this again."; exit 1; }
@@ -136,9 +137,9 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   else
     echo "checked:     sha256 of the download against SHA256SUMS of the same release (finds a damaged download)"
     echo "NOT checked: who built the file (build attestation): $ATT_WHY"
-    if [ $REQUIRE_ATT = 1 ]; then echo "REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache"; exit 1
-    elif [ $UNVERIFIED_OK = 1 ]; then echo "WARNING: continuing without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given."
-    else echo "moe-cache: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
+    if [ $REQUIRE_ATT = 1 ]; then echo "REFUSED: --require-attestation / NJAE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache"; exit 1
+    elif [ $UNVERIFIED_OK = 1 ]; then echo "WARNING: continuing without the build attestation because --yes-unverified / NJAE_ALLOW_UNVERIFIED=1 was given."
+    else echo "njae: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
   fi
   say "2/3 unpack (into a temporary folder; the old version stays until the new one is complete)"
   tar -tzf "$TMP/$REL_NAME.tar.gz" | awk -v n="$REL_NAME/" 'index($0, n) != 1 || $0 ~ /\.\.\//{bad=1} END{exit bad}' || { echo "REFUSED: the tarball has files outside $REL_NAME/"; exit 1; }
@@ -146,7 +147,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   tar -tvzf "$TMP/$REL_NAME.tar.gz" | awk '{c=substr($0,1,1)} c=="-"||c=="d"{next} c=="l"{i=index($0," -> "); t=substr($0,i+4); if(i>0 && t !~ /\// && t != ".." && t != "."){next}} {bad=1} END{exit bad}' || { echo "REFUSED: the tarball has a member that is not a plain file, folder or a link to a file name beside it"; exit 1; }
   HAD_COPY=0; ls "$REL_PREFIX"/versions/moe-cache-v* >/dev/null 2>&1 && HAD_COPY=1     # LAUNCHER-1222 item 5: a copy with no record is an existing install
   OLD="$(rec version || true)"
-  if [ -f "$REL_PREFIX/versions/$REL_NAME/bin/moe_cache.py" ] && [ "$OLD" = "$REL_VER" ] && [ $FORCE = 0 ]; then echo "moe-cache $REL_VER is already unpacked here: refreshing the command only"
+  if [ -f "$REL_PREFIX/versions/$REL_NAME/bin/moe_cache.py" ] && [ "$OLD" = "$REL_VER" ] && [ $FORCE = 0 ]; then echo "njae $REL_VER is already unpacked here: refreshing the command only"
   else
     rm -rf "$STAGE" "$BACKUP"; mkdir "$STAGE"
     tar -xzf "$TMP/$REL_NAME.tar.gz" -C "$STAGE" --strip-components=1
@@ -156,11 +157,11 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     mv "$STAGE" "$REL_PREFIX/versions/$REL_NAME"; SWAPPED=1
     failpoint swap
   fi
-  say "3/3 the moe-cache command"
+  say "3/3 the njae command"
   # single-quoted path: bash's %q writes $'..' for non-ASCII names, which /bin/sh (dash) cannot read (AUD-055)
   QENTRY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache_entry.py" | sed "s/'/'\\\\''/g")'"
   QPY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache.py" | sed "s/'/'\\\\''/g")'"
-  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${MOE_CACHE_PYTHON:-python3}" %s "$@"; fi\nexec "${MOE_CACHE_PYTHON:-python3}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
+  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"; fi\nexec "${NJAE_PYTHON:-${MOE_CACHE_PYTHON:-python3}}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
   chmod +x "$NEWSHIM"
   ln -sfn "versions/$REL_NAME" "$NEWLINK"
   # LAUNCHER-1222 item 5: an install under its own --prefix keeps its own launcher cache (<prefix>/cache/moe-cache; bin/moe_cache.py reads own_cache=1 from this record).
@@ -180,6 +181,11 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   failpoint record
   mv -f "$NEWREC" "$REL_REC"
   COMMITTED=1
+  # RELEASE-1853: the command is `njae`; `moe-cache` (written above) keeps working. The njae command is one more small shim with the same marker (uninstall removes both); a foreign file called njae is left alone.
+  NJAE_SHIM="$(dirname "$REL_SHIM")/njae"
+  if [ ! -e "$NJAE_SHIM" ] || grep -qF "$REL_MARK" "$NJAE_SHIM" 2>/dev/null; then
+    printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "'$(printf %s "$REL_SHIM" | sed "s/'/'\\\\''/g")'" > "$NJAE_SHIM" && chmod +x "$NJAE_SHIM"
+  fi
   rm -rf "$BACKUP"
   for d in "$REL_PREFIX"/versions/moe-cache-v*-ggml0.26-linux-x86_64; do [ -d "$d" ] && [ "$d" != "$REL_PREFIX/versions/$REL_NAME" ] && { [ "${MOE_CACHE_KEEP_PREVIOUS:-}" = 1 ] && [ "$d" = "$REL_PREFIX/$PREV_LINK" ] || rm -rf "$d"; }; done     # older versions this installer unpacked, deleted last; MOE_CACHE_KEEP_PREVIOUS=1 (set by `moe_cache.py update --apply`) keeps the one that was current, for a roll back
   echo "installed: $("$REL_SHIM" --version 2>&1 | head -1)${OLD:+ (was $OLD)}"
@@ -187,7 +193,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   echo "  command: $REL_SHIM"
   if [ "$OWNC" = 1 ]; then echo "  cache:   $REL_PREFIX/cache/moe-cache   (this install keeps its own settings, key and chats)"; else echo "  cache:   ${XDG_CACHE_HOME:-~/.cache}/moe-cache   (settings, key and chats)"; fi
   if [ "$OWNC" = 1 ] && [ -z "${OLD:-}" ] && { [ -f "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/api.key" ] || [ -f "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/ui.json" ]; }; then echo "  note:    settings, key and chats you made with another kit are in ${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache; this install starts with its own empty cache. Copy what you want from there."; fi
-  echo "  undo:    sh install.sh --uninstall   (removes exactly the two things above; your models stay)"
+  echo "  undo:    sh install.sh --uninstall   (removes exactly what is listed above, including the njae command; your models stay)"
   if ! ldconfig -p 2>/dev/null | grep -q libvulkan.so.1; then
     echo "note: the bundled llama.cpp uses Vulkan and no libvulkan.so.1 was found."
     if [ $APT = 1 ] && command -v apt-get >/dev/null && [ -t 0 ]; then
@@ -196,7 +202,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     else echo "  Ubuntu / Debian: sudo apt install libvulkan1 mesa-vulkan-drivers (CPU-only still works without it)"; fi
   fi
   case ":$PATH:" in *":$BINDIR:"*) ;; *) echo "note: $BINDIR is not on your PATH; add it (bash: echo 'export PATH=\"$BINDIR:\$PATH\"' >> ~/.bashrc) or run $REL_SHIM"; esac
-  echo; echo "Next: moe-cache launch     (a guided start: checks this PC, suggests a model, starts the server)"
+  echo; echo "Next: njae launch     (a guided start: checks this PC, suggests a model, starts the server)"
   exit 0
 fi
 PREFIX="${PREFIX:-$HOME/moe-cache-setup}"
@@ -252,7 +258,7 @@ cmake --build "$L/build" --target llama-server llama-bench llama-perplexity -j "
 BIN="$L/build/bin"; [ -x "$BIN/llama-server" ] || { echo "llama-server was not built"; exit 1; }
 fi
 
-say "4/5 moe-cache plugin"
+say "4/5 njae plugin"
 if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/build.sh" ] && [ -d "$SELF_DIR/src" ]; then M="$SELF_DIR"; else
   M="$PREFIX/moe-cache"
   if [ -d "$M/.git" ]; then git -C "$M" fetch -q --tags origin && git -C "$M" checkout -q "$MOE_CACHE_REF"
@@ -278,13 +284,13 @@ fi
 {
   echo "# source this file:  . $(printf '%q' "$PREFIX/env.sh")"
   printf 'export LLAMA_SERVER=%q\n' "$BIN/llama-server"
-  printf 'export MOE_CACHE_PYTHON=%q\n' "$PY"
+  printf 'export NJAE_PYTHON=%q\n' "$PY"
   printf 'export PATH=%q:"$PATH"\n' "$M/bin"
 } > "$PREFIX/env.sh"
 {
   echo "# fish:  source $PREFIX/env.fish"
   printf 'set -gx LLAMA_SERVER %q\n' "$BIN/llama-server"
-  printf 'set -gx MOE_CACHE_PYTHON %q\n' "$PY"
+  printf 'set -gx NJAE_PYTHON %q\n' "$PY"
   printf 'set -gx PATH %q $PATH\n' "$M/bin"
 } > "$PREFIX/env.fish"
 if [ $VULKAN = 1 ]; then

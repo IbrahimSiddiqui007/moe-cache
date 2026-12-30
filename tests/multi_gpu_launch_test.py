@@ -55,8 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ln = plan_line(on)
     check(flag(ln, "--device") == "CUDA0,CUDA1" and flag(ln, "-ts") is not None, f"two cards: --device CUDA0,CUDA1 -ts {flag(ln, '-ts')}")
     check("PROTOTYPE" in on["stdout"], "the launcher says it is a prototype")
-    check("MOE_CACHE_GPU_DEV2=auto" in on["stdout"], "N3: the plugin gets MOE_CACHE_GPU_DEV2=auto when the plan uses two cards")
-    check("MOE_CACHE_GPU_DEV2" not in off["stdout"] and "MOE_CACHE_GPU_DEV2" not in one_on["stdout"], "N3: not set without --multi-gpu, nor with one card")
+    check("MOE_CACHE_GPU_DEV2=auto" in on["stdout"], "N3: the plugin gets NJAE_GPU_DEV2=auto when the plan uses two cards")
+    check("MOE_CACHE_GPU_DEV2" not in off["stdout"] and "MOE_CACHE_GPU_DEV2" not in one_on["stdout"] and "NJAE_GPU_DEV2" not in off["stdout"] and "NJAE_GPU_DEV2" not in one_on["stdout"], "N3: not set without --multi-gpu, nor with one card")
     check(int(flag(ln, "--n-cpu-moe")) < int(flag(plan_line(off), "--n-cpu-moe")), "the second card keeps more expert layers on the GPU than the one-card plan")
     ts = [int(x) for x in flag(ln, "-ts").split(",")]
     check(sum(ts) == 41, f"-ts counts add up to layers + 1 (40 + 1): {ts}")
@@ -109,9 +109,9 @@ import moe_cache as mc
 mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 lines = []
 mc.gpu_summary(WIN_TWO, lambda k, m: lines.append((k, m)))
-check(len(lines) == 1 and "9070 XT" in lines[0][1] and "left out: Vulkan0" in lines[0][1], f"moe-cache-check names the cards used and the iGPU left out: {lines}")
+check(len(lines) == 1 and "9070 XT" in lines[0][1] and "left out: Vulkan0" in lines[0][1], f"njae-check names the cards used and the iGPU left out: {lines}")
 lines.clear(); mc.gpu_summary(lp.LINUX_LIST, lambda k, m: lines.append((k, m)))
-check(lines == [], "moe-cache-check: one device lists nothing extra")
+check(lines == [], "njae-check: one device lists nothing extra")
 
 print("FAILED: " + "; ".join(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

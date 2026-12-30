@@ -20,16 +20,16 @@ def loading_line(model, kind=None, fsclass=None):
     try:
         gb = sum(os.path.getsize(f) for f in model_parts(model)) / 1e9
     except OSError:
-        return "moe-cache: loading the model (size unknown); a first load of a big model can take minutes, the server prints when it is ready"
+        return "njae: loading the model (size unknown); a first load of a big model can take minutes, the server prints when it is ready"
     if fsclass == "share":
-        return f"moe-cache: loading {gb:.1f} GB from a network share or another file system that is not a local drive; the time depends on the network and its server (no estimate), the server prints when it is ready"
+        return f"njae: loading {gb:.1f} GB from a network share or another file system that is not a local drive; the time depends on the network and its server (no estimate), the server prints when it is ready"
     if kind == "HDD":
         lo, hi = max(1, round(gb / HDD_LOAD_GBS[1])), max(2, round(gb / HDD_LOAD_GBS[0]))
-        return (f"moe-cache: loading {gb:.1f} GB from what the system reports as a hard disk, about {lo}-{hi} s on a cold start (assumed {HDD_LOAD_GBS[0]}-{HDD_LOAD_GBS[1]} GB/s, not measured; "
+        return (f"njae: loading {gb:.1f} GB from what the system reports as a hard disk, about {lo}-{hi} s on a cold start (assumed {HDD_LOAD_GBS[0]}-{HDD_LOAD_GBS[1]} GB/s, not measured; "
                 f"less when the file is already cached); the server prints when it is ready")
     lo, hi = max(1, round(gb / 3.0)), max(2, round(gb / 0.5))
     unk = "" if kind == "SSD" or fsclass == "memory" else "; the type of this drive is not known, the range assumes an SSD"
-    return (f"moe-cache: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (assumed 0.5-3 GB/s, not measured: fast NVMe to SATA SSD{unk}; "
+    return (f"njae: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (assumed 0.5-3 GB/s, not measured: fast NVMe to SATA SSD{unk}; "
             f"less when the file is already cached); the server prints when it is ready")
 
 
@@ -149,7 +149,7 @@ def cached_disk_kind(path):
 
 
 def plugin_off_line(line):
-    """True for the plugin's lines that say it is not caching (setup failed, MOE_CACHE_DISABLE, wrong backend API); its other "refused" lines
+    """True for the plugin's lines that say it is not caching (setup failed, NJAE_DISABLE, wrong backend API); its other "refused" lines
     (a working-set minimum or memory Windows did not grant) are warnings of a plugin that keeps running."""
     return b"plugin disabled" in line or b"not loaded, the model loads the normal way" in line
 
@@ -394,14 +394,14 @@ def cache_reach_line(cram, parts, ctx, extra=(), keep_idle=False):
     if chat >= int(ctx):
         return None
     if one < 1000:
-        return (f"moe-cache: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
+        return (f"njae: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
                 f"{conv_state_mib_ckpt(parts, 1000, min(max_ckpt, CKPT_PER_PROMPT)):.0f} MiB): conversations are not kept. -- --cache-ram MiB changes it")
     k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
     both = f"{k(one)} for one long chat prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
     ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
     later = ("(llama-server skips them; with patch 0111 one stays in the KV cache while its slot is idle and the cells are not needed, else it is processed "
              "again when it comes back)") if keep_idle else "(llama-server skips them, and they are processed again when they come back)"
-    return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
+    return (f"njae: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
             f"{later}. -- --cache-ram MiB changes it")
 
 
@@ -670,7 +670,7 @@ def list_devices_crash_note(ls, rc, text):
     if not crashed or not re.search(r"^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB", text, re.M):
         return None
     code = f"signal {-rc}" if -64 < rc < 0 else f"exit code 0x{u:08X}" if u >= 0x80000000 else f"exit code {rc}"
-    return (f"moe-cache: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used for the plan's device choice (the Linux GPU-memory fallback is stricter and ignores a list from a probe that did not exit with 0); the crash is after it, in the "
+    return (f"njae: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used for the plan's device choice (the Linux GPU-memory fallback is stricter and ignores a list from a probe that did not exit with 0); the crash is after it, in the "
             f"graphics driver or llama.cpp's shutdown (known with the NVIDIA Vulkan driver), not in this start. A crash report from your system for that probe is this one")
 
 def parse_core_records(buf, groups=None):
@@ -754,9 +754,9 @@ def physical_cores():
             pass
     n = max(1, (os.cpu_count() or 2) // 2)
     if WINDOWS and getattr(win_cores, "groups", 1) > 1:       # read fine, but not usable: say that, not "could not be read" (LAUNCHER-1158 critic)
-        say_once("physical_cores", f"moe-cache: {WIN_GROUPS_NOTE}; the thread count assumes {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs), -t N in the server arguments sets it")
+        say_once("physical_cores", f"njae: {WIN_GROUPS_NOTE}; the thread count assumes {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs), -t N in the server arguments sets it")
         return n
-    say_once("physical_cores", f"moe-cache: the CPU's core count could not be read: assuming {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs; hyper-threading is the common case), so the thread count may be off (-t N in the server arguments sets it)")
+    say_once("physical_cores", f"njae: the CPU's core count could not be read: assuming {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs; hyper-threading is the common case), so the thread count may be off (-t N in the server arguments sets it)")
     return n
 
 
@@ -790,7 +790,7 @@ def mem_total():
 
 
 def ram_gib(ram_gb):
-    """--ram is GB (1e9 bytes, as the Windows job limit and mem_for_server use it); the plugin's MOE_CACHE_RAM_GIB and the planner's --ram-gib are GiB.
+    """--ram is GB (1e9 bytes, as the Windows job limit and mem_for_server use it); the plugin's NJAE_RAM_GIB and the planner's --ram-gib are GiB.
     PC 2026-10-27: passing --ram 20 unchanged planned 21.5 GB under a 20 GB job limit, the commit failed (error 1455) and the server died."""
     return f"{float(ram_gb) * 1e9 / 2**30:.3f}"
 
@@ -805,7 +805,7 @@ def c_atoi(v):
 
 
 def plugin_flag_value(v, default):
-    """src/mc_env.h flag_value as the plugin reads a MOE_CACHE_* boolean (TRAPS-D): blank = default; off / false / no = off; on / true / yes = on; a whole number is on when above 0;
+    """src/mc_env.h flag_value as the plugin reads a NJAE_* boolean (TRAPS-D): blank = default; off / false / no = off; on / true / yes = on; a whole number is on when above 0;
     anything else = on."""
     s = (v or "").strip(C_SPACE).lower()
     if not s:
@@ -821,22 +821,22 @@ def plugin_flag_value(v, default):
 
 
 def view_switch_on(v):
-    """MOE_CACHE_WIN_VIEW / MOE_CACHE_LINUX_VIEW as the plugin reads them (src/mc_env.h view_value): on unless the value says off (0 / off / false / no, any case)."""
+    """NJAE_WIN_VIEW / NJAE_LINUX_VIEW as the plugin reads them (src/mc_env.h view_value): on unless the value says off (0 / off / false / no, any case)."""
     return plugin_flag_value(v, True)
 
 
 def pack_wanted(v):
-    """MOE_CACHE_PACK as the plugin reads it (src/mc_env.h pack_value): unset, blank or off (0 / off / false / no, a number <= 0) = no pack."""
+    """NJAE_PACK as the plugin reads it (src/mc_env.h pack_value): unset, blank or off (0 / off / false / no, a number <= 0) = no pack."""
     return bool((v or "").strip(C_SPACE)) and plugin_flag_value(v, True)
 
 
 def prompt_offload_wanted(v):
-    """MOE_CACHE_PROMPT_OFFLOAD as the plugin reads it (src/mc_prompt_offload.h threshold, mcenv::is_off_word): unset, blank, 0 / off / false / no (any case) = off."""
+    """NJAE_PROMPT_OFFLOAD as the plugin reads it (src/mc_prompt_offload.h threshold, mcenv::is_off_word): unset, blank, 0 / off / false / no (any case) = off."""
     return (v or "").strip(C_SPACE).lower() not in ("", "0", "off", "false", "no")
 
 
 def env_ram_gib(env=None):
-    """The user's MOE_CACHE_RAM_GIB when the plugin can read it (a number of GiB, 0 to 1048576; src/mc_common.inl parse_gib), else None with one warning:
+    """The user's NJAE_RAM_GIB when the plugin can read it (a number of GiB, 0 to 1048576; src/mc_common.inl parse_gib), else None with one warning:
     a typo must not switch the launcher's RAM sizing off while the plugin ignores the value too (TOOLS-1419)."""
     v = (os.environ if env is None else env).get("MOE_CACHE_RAM_GIB")
     if v is None or v == "":
@@ -845,12 +845,12 @@ def env_ram_gib(env=None):
         leading_number(v, 1048576)
         return v
     except ValueError:
-        say_once("ram_gib_typo", f"moe-cache: MOE_CACHE_RAM_GIB={v!r} is not a number of GiB: ignored (as the plugin ignores it)")
+        say_once("ram_gib_typo", f"njae: NJAE_RAM_GIB={v!r} is not a number of GiB: ignored (as the plugin ignores it)")
         return None
 
 
 def leading_number(v, hi=1e9):
-    """LAUNCHER-005 (A3-22, redone 2026-11-16): the number a MOE_CACHE_MAX_RAM_GB text means, the way the plugin's mcargs::parse_number reads it: ALL of the text
+    """LAUNCHER-005 (A3-22, redone 2026-11-16): the number a NJAE_MAX_RAM_GB text means, the way the plugin's mcargs::parse_number reads it: ALL of the text
     (white space around it allowed), a finite decimal, 0..1e9. "20GB", hex, inf, nan, "1_0" are typos here and there (the default cap is used). Raises ValueError."""
     t = str(v).strip(" \t\n\v\f\r")
     if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", t) or not 0 <= float(t) <= hi:
@@ -875,7 +875,7 @@ def write_text_atomic(path, text):
 
 def mem_cap():
     """Hard cap on the whole server's memory, bytes (owner 2026-10-29): physical RAM minus max(4 GiB, 12.5 %) = 28 GiB on a 32 GiB machine, so
-    Windows does not run out of memory and Linux does not OOM; MOE_CACHE_MAX_RAM_GB (decimal GB; --max-ram sets it) overrides, 0 = no cap.
+    Windows does not run out of memory and Linux does not OOM; NJAE_MAX_RAM_GB (decimal GB; --max-ram sets it) overrides, 0 = no cap.
     The plugin applies the same rule (src/mc_common.inl ram_cap). None when off or unknown."""
     v = getattr(_TL, "max_ram", None)
     if v is None:
@@ -889,7 +889,7 @@ def mem_cap():
             pass
         if not getattr(mem_cap, "warned", False):    # a typo kept the default cap, as the plugin does (audit 2026-10-29 L6: it dropped the cap)
             mem_cap.warned = True
-            say(f"moe-cache: MOE_CACHE_MAX_RAM_GB={v!r} is not a number of GB: the default cap is used", err=True)
+            say(f"njae: NJAE_MAX_RAM_GB={v!r} is not a number of GB: the default cap is used", err=True)
     total = mem_total()
     if not total:
         return None

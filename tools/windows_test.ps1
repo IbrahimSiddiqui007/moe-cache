@@ -36,7 +36,7 @@ $modelBytes = (Get-Item $Model).Length
 if ($capBytes -gt 0 -and $modelBytes -gt $capBytes -and -not $AllowBigModel) {
   throw ("the model file is {0:N1} GB but the memory cap is {1:N1} GB (RAM {2:N1} GB minus max(4 GiB, 12.5 %)). A model bigger than the cap can freeze this PC: use a smaller model for this identity test, or pass -AllowBigModel (or -MemLimitGB N) if you accept that" -f ($modelBytes / 1e9), ($capBytes / 1e9), ($ramBytes / 1e9))
 }
-if ($jobBytes -gt 0) { Write-Host ("memory cap for llama-server: {0:N1} GB (job object; RAM {1:N1} GB, model {2:N1} GB)" -f ($capBytes / 1e9), ($ramBytes / 1e9), ($modelBytes / 1e9)) } else { Write-Host "memory cap: no job limit (-MemLimitGB -1, MOE_CACHE_MAX_RAM_GB=0, or a GPU build of llama.cpp without an explicit cap)" }
+if ($jobBytes -gt 0) { Write-Host ("memory cap for llama-server: {0:N1} GB (job object; RAM {1:N1} GB, model {2:N1} GB)" -f ($capBytes / 1e9), ($ramBytes / 1e9), ($modelBytes / 1e9)) } else { Write-Host "memory cap: no job limit (-MemLimitGB -1, NJAE_MAX_RAM_GB=0, or a GPU build of llama.cpp without an explicit cap)" }
 if ($jobBytes -gt 0) {
   # a Windows job object with JOB_OBJECT_LIMIT_JOB_MEMORY around each llama-server (the Python launcher does the same through ctypes, bin/moe_cache.py)
   if (-not ("MoeJob" -as [type])) {
@@ -120,8 +120,8 @@ function Run-One([string]$label, [bool]$plugin) {
     if ($job -ne [IntPtr]::Zero) { [MoeJob]::Close($job) }
   }
   Start-Sleep -Seconds 3      # the finally above stopped the server; give Windows a moment to release the port and the log files
-  $active = (Select-String -Path $log -Pattern "moe-cache:" -SimpleMatch | Select-Object -First 6 | ForEach-Object { $_.Line }) -join "`n"
-  $cache = [bool](Select-String -Path $log -Pattern "moe-cache: cache mode" -SimpleMatch -Quiet)
+  $active = (Select-String -Path $log -Pattern "njae:" -SimpleMatch | Select-Object -First 6 | ForEach-Object { $_.Line }) -join "`n"
+  $cache = [bool](Select-String -Path $log -Pattern "njae: cache mode" -SimpleMatch -Quiet)
   $disabled = [bool](Select-String -Path $log -Pattern "plugin disabled" -SimpleMatch -Quiet)
   $stats = (Select-String -Path $log -Pattern "moe-cache-stats {" -SimpleMatch | Select-Object -Last 1 | ForEach-Object {
     $l = $_.Line; $f = @{}
@@ -144,19 +144,19 @@ if (-not $b.active -and $ExpectRefused) {
   # Windows resolves a DLL's imports when it is loaded: a DLL built for other ggml headers may not load at all. llama.cpp then says so and runs the normal way,
   # which is a refusal with a printed reason too. No line at all is not.
   $lf = Select-String -Path (Join-Path $out "plugin.err.txt") -Pattern "failed to load" -SimpleMatch | Select-Object -First 1 | ForEach-Object { $_.Line }
-  if (-not $lf) { Write-Host "FAIL: -ExpectRefused, but there is neither a 'moe-cache:' line nor a 'failed to load' line: the DLL was skipped without a printed reason"; exit 2 }
+  if (-not $lf) { Write-Host "FAIL: -ExpectRefused, but there is neither a 'njae:' line nor a 'failed to load' line: the DLL was skipped without a printed reason"; exit 2 }
   Write-Host "llama.cpp did not load the DLL and said so ($lf); comparing the answers with stock"
 } elseif (-not $b.active) {
   $lf = Select-String -Path (Join-Path $out "plugin.err.txt") -Pattern "failed to load" -SimpleMatch | Select-Object -First 1 | ForEach-Object { $_.Line }
   if ($lf) { Write-Host "FAIL: llama.cpp could not load the DLL ($lf). An empty reason on Windows usually means a missing dependency DLL; check with: dumpbin /dependents (or objdump -p) on the DLL" }
-  else { Write-Host "FAIL: no 'moe-cache:' line in the plugin run, the DLL was not loaded (wrong ggml API? see $out\plugin.err.txt)" }
+  else { Write-Host "FAIL: no 'njae:' line in the plugin run, the DLL was not loaded (wrong ggml API? see $out\plugin.err.txt)" }
   exit 2
 }
 if ($ExpectRefused -and -not $b.active) {
 } elseif ($ExpectRefused) {
   if (-not $b.disabled -or $b.cache) { Write-Host "FAIL: -ExpectRefused, but the plugin did not refuse (no 'plugin disabled' line, or the cache was on)"; exit 2 }
   Write-Host "the plugin refused, as expected; comparing the answers with stock"
-} elseif ($b.disabled -or -not $b.cache) { Write-Host "FAIL: the plugin loaded but the cache was not on (no 'moe-cache: cache mode' line, or 'plugin disabled'): this run proves nothing"; exit 2 }
+} elseif ($b.disabled -or -not $b.cache) { Write-Host "FAIL: the plugin loaded but the cache was not on (no 'njae: cache mode' line, or 'plugin disabled'): this run proves nothing"; exit 2 }
 if ($b.stats) { Write-Host "cache: $($b.stats)" }
 if (-not ($a.texts | Where-Object { $_.Length -gt 0 })) { Write-Host "FAIL: every stock answer is empty, so the comparison exercised no decoding"; exit 2 }
 $same = 0; for ($i = 0; $i -lt $prompts.Count; $i++) { if ($a.texts[$i] -ceq $b.texts[$i]) { $same++ } }

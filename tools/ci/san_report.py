@@ -5,7 +5,7 @@ usage: san_report.py LOG [--rc N] [--need-active]
 A sanitizer report fails only when one of its stack frames is plugin code (reports only inside llama.cpp are printed, not ours to fix).
 --rc N: the program's exit code; a death by signal (N >= 128, e.g. 134 = abort, glibc heap check) or a glibc heap message fails too,
         whoever wrote it (ENGINE-1712: 'corrupted size vs. prev_size' at llama-bench exit). TSan's own exit code 66 alone is not a failure.
---need-active: the log must show the plugin active ('moe-cache: cache mode' or 'moe-cache: pass-through mode', and not 'plugin disabled').
+--need-active: the log must show the plugin active ('njae: cache mode' or 'njae: pass-through mode', and not 'plugin disabled').
 """
 import re
 import sys
@@ -31,7 +31,7 @@ def verdict(txt, rc=None, need_active=False):
     if rc is not None and rc >= 128:
         out.append(f"FAIL: the program died by signal (exit code {rc})")
         ok = False
-    if need_active and ("plugin disabled" in txt or not re.search(r"moe-cache: (cache mode|pass-through mode)", txt)):
+    if need_active and ("plugin disabled" in txt or not re.search(r"(?:moe-cache|njae): (cache mode|pass-through mode)", txt)):
         out.append("FAIL: the plugin was not active in this run")
         ok = False
     return ok, out

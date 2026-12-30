@@ -94,18 +94,18 @@ int main() {
     CHECK(wrap != nullptr && strstr(wrap, "start-main wrap") != nullptr);
     CHECK(wrap != nullptr && strstr(wrap, "start-main wrap (libmoe-cache-exit.so)") != nullptr);      // round 3: the wrapper is a library of its own
     CHECK(wrap != nullptr && strstr(wrap, "the llama.cpp log drain") != nullptr);
-    CHECK(wrap != nullptr && strstr(wrap, "MOE_CACHE_FAST_EXIT=0") != nullptr);
+    CHECK(wrap != nullptr && strstr(wrap, "NJAE_FAST_EXIT=0") != nullptr);
     CHECK(wrap != nullptr && wrap[strlen(wrap) - 1] == '\n');
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "start-main wrap") != nullptr);
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "start-main wrap (libmoe-cache-exit.so)") != nullptr);
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "no llama.cpp log drain (symbols not found)") != nullptr);
     CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "the llama.cpp log drain") == nullptr);          // the drain is not claimed
-    CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "MOE_CACHE_FAST_EXIT=0") != nullptr);
+    CHECK(wrap_nodrain != nullptr && strstr(wrap_nodrain, "NJAE_FAST_EXIT=0") != nullptr);
     CHECK(wrap_nodrain != nullptr && wrap_nodrain[strlen(wrap_nodrain) - 1] == '\n');
     CHECK(fallback != nullptr && strstr(fallback, "on_exit fallback") != nullptr);
     CHECK(fallback != nullptr && strstr(fallback, "libmoe-cache-exit.so is not preloaded") != nullptr);
     CHECK(fallback != nullptr && strstr(fallback, "which can still be too late") != nullptr);
-    CHECK(fallback != nullptr && strstr(fallback, "MOE_CACHE_FAST_EXIT=0") != nullptr);
+    CHECK(fallback != nullptr && strstr(fallback, "NJAE_FAST_EXIT=0") != nullptr);
     CHECK(fallback != nullptr && fallback[strlen(fallback) - 1] == '\n');
     CHECK(fallback_nodrain == fallback);         // the fallback does not drain: the flag changes nothing
     // the wrapped main leaves only when this process made the plugin state (LD_PRELOAD is inherited by child processes) and the fast exit is wanted

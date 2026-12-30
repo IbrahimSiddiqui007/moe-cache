@@ -40,7 +40,7 @@ inline std::string warning_line(const std::vector<std::string> & sw) {
     if (sw.empty()) {
         return "";
     }
-    std::string o = "moe-cache: WARNING: test switches set:";
+    std::string o = "njae: WARNING: test switches set:";
     for (const std::string & x : sw) {
         o += " " + x;
     }

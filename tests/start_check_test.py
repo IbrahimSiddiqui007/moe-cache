@@ -78,7 +78,7 @@ check(nr and nr[nr.index("-ub") + 1] == "2048" and nr[nr.index("-b") + 1] == "20
 check(pr.retry_cmd(cl, True, True) is None and pr.retry_cmd(cl, False, False) is None, "retry_cmd: your own -ub, or no long-prompt mode: no restart")
 check(pr.retry_cmd([srv, "-ub", "2048"], False, True) is None and pr.retry_cmd([srv, "-m", m], False, True) is None, "retry_cmd: nothing to lower at -ub 2048 or with no -ub")
 check(pr.applies(cl, {}) and not pr.applies(cl, {}, disabled=True) and not pr.applies(cl, {"MOE_CACHE_PROBE": "0"}) and not pr.applies(cl + ["--embedding"], {}) and not pr.applies(cl + ["--reranking"], {}),
-      "applies: --no-probe, MOE_CACHE_PROBE=0, embedding and reranking servers are left alone")
+      "applies: --no-probe, NJAE_PROBE=0, embedding and reranking servers are left alone")
 
 # --- run(): cache hit adds no request, a bad answer is stored, a failed request is no verdict ---
 calls = []
@@ -183,7 +183,7 @@ check(rc == 3 and "the plugin's long-prompt block lines in that start: long-prom
       f"block lines: the failed -ub 4096 start's block line is said before the restart (rc {rc})")
 check("printed no long-prompt block line in that start" in out.split("start check FAILED")[-1], "block lines: the refusal after the -ub 2048 start (no block line there) says the plugin printed none")
 del os.environ["FAKE_BLOCKLINE"]
-check(mc.block_path_note(["moe-cache: a", "moe-cache: b"]) == "moe-cache: the plugin's long-prompt block lines in that start: a | b", "block_path_note: lines joined, prefix dropped")
+check(mc.block_path_note(["njae: a", "njae: b"]) == "njae: the plugin's long-prompt block lines in that start: a | b", "block_path_note: lines joined, prefix dropped")
 check("printed no long-prompt block line" in mc.block_path_note(None) and "printed no long-prompt block line" in mc.block_path_note([]), "block_path_note: none")
 check("plugin printed no long-prompt block line in that start" in mc.probe_refusal({}, "an empty answer", retried=False) and "Try: --exact" in mc.probe_refusal({}, "x", retried=False),
       "probe_refusal: without block lines it still names the fix to try")
@@ -342,7 +342,7 @@ with contextlib.redirect_stderr(_buf):
     mc.say_exit(1, {"ready": True, "last": "", "user_stop": True}, 1)
     mc.say_exit(1, {"ready": True, "last": "", "user_stop": False}, 1)
 check(_buf.getvalue().count("exited after it was ready with code 1") == 1, "LAUNCHER-1623: exit code 1 after a stop we asked for prints nothing; without a stop it still does")
-check(pr.request(2048, True)["prompt"] != pr.PROBE_PROMPT and len(pr.request(2048, True)["prompt"]) > 4 * len(pr.PROBE_PROMPT), "(3) the optional long probe (MOE_CACHE_START_CHECK_LONG=1) is longer than one chunk at -ub 2048 too")
+check(pr.request(2048, True)["prompt"] != pr.PROBE_PROMPT and len(pr.request(2048, True)["prompt"]) > 4 * len(pr.PROBE_PROMPT), "(3) the optional long probe (NJAE_START_CHECK_LONG=1) is longer than one chunk at -ub 2048 too")
 check(mc.long_probe_fits(["-c", "8192"], 4096) and not mc.long_probe_fits(["-c", "4096"], 4096) and not mc.long_probe_fits(["-c", "16384", "-np", "4"], 4096)
       and mc.long_probe_fits(["-c", "32768", "-np", "4"], 4096) and mc.long_probe_fits(["-c", "16384", "-np", "4", "-kvu"], 4096) and not mc.long_probe_fits(["-np", "2"], 4096),
       "L4: the long probe needs one slot's context (-c / -np, not with -kvu) of at least -ub + 600")

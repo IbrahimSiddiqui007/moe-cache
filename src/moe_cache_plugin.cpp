@@ -144,7 +144,7 @@ static FILE * fopen_private(const char * path) {
 // no CI row and no tested claim any more (owner 2026-11-26): the plugin still builds for it, an API 2 llama-server gets the "not tested" note.
 #ifndef MOE_CACHE_TESTED_GGML
 #if defined(MC_API_TAG) && MC_API_TAG == 4
-#define MOE_CACHE_TESTED_GGML "1.0.0@f5e6915c2,1.1.1@74e7f4465"     // GGML_API=4 build: release b12651; CI identity + Windows tests, and a PC decode A/B against the previous kit (2026-11-23, inside the 5 % gate)
+#define MOE_CACHE_TESTED_GGML "1.0.0@f5e6915c2,1.1.1@74e7f4465,1.3.0@223a76a1f"     // GGML_API=4 build: release b12651; CI identity + Windows tests, and a PC decode A/B against the previous kit (2026-11-23, inside the 5 % gate)
 #elif GGML_BACKEND_API_VERSION >= 3
 #define MOE_CACHE_TESTED_GGML "0.29.0@998200491"
 #else

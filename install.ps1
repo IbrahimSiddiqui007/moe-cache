@@ -38,6 +38,20 @@ param(
     [switch]$RequireAttestation
 )
 
+# Windows PowerShell 5.1 started from PowerShell 7 (the installed updater of v0.3.x does it: `moe-cache update --apply` run in a pwsh 7 terminal) inherits pwsh 7's PSModulePath, finds
+# pwsh 7's Core copies of its own modules first and then fails with "Get-FileHash is not recognized" (seen on CI, RELEASE-1853). Remove only pwsh 7's entries (\PowerShell\7...\, \PowerShell\Modules);
+# a 5.1 window that holds none (also `irm | iex` run in the user's own window) is not touched, so nothing leaks into it.
+if ($PSVersionTable.PSVersion.Major -lt 6 -and $env:PSModulePath) {
+    $mods = @($env:PSModulePath -split ';' | Where-Object { $_ })
+    $keep = @($mods | Where-Object { $_ -notmatch '(?i)\\PowerShell\\(?:7[^\\]*\\|Modules)' })
+    if ($keep.Count -ne $mods.Count) {
+        if ($keep -notcontains (Join-Path $PSHOME 'Modules')) { $keep += (Join-Path $PSHOME 'Modules') }
+        $env:PSModulePath = $keep -join ';'
+        Import-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
+    }
+}
+# RELEASE-1853: NJAE_X is the name users set; MOE_CACHE_X is the same setting (NJAE wins)
+Get-ChildItem Env: | Where-Object { $_.Name -like 'NJAE_*' } | ForEach-Object { Set-Item -Path ('Env:MOE_CACHE_' + $_.Name.Substring(5)) -Value $_.Value }
 $Repo = 'IbrahimSiddiqui007/moe-cache'
 $Marker = 'rem moe-cache command written by install.ps1'
 
@@ -108,7 +122,7 @@ function Install-KitPython([string]$kitDir, [string]$root) {
         [void](New-Item -ItemType Directory -Force -Path $pyRoot)
         Copy-Item -LiteralPath (Join-Path $kitDir 'python') -Destination $part -Recurse -ErrorAction Stop
         $pth = @("python$tag.zip", '.', '..\..\kit\bin', '..\..\kit\planner') -join "`r`n"
-        [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# moe-cache install: no site-packages, no PYTHONPATH; the kit's bin\ and planner\ relative to this file`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
+        [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# njae install: no site-packages, no PYTHONPATH; the kit's bin\ and planner\ relative to this file`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
         $out = & (Join-Path $part 'python.exe') -c "import sys, gguf_plan, moe_cache_preset; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
         if ($LASTEXITCODE -ne 0 -or ($out | Select-Object -First 1) -ne $v) { Remove-Tree $part -Quiet; throw "REFUSED: the kit's Python $v did not run from $part (got '$out'). If your antivirus removed python.exe, allow it and run this again. The previous install is untouched." }
         [IO.Directory]::Move($part, $dst)
@@ -188,12 +202,13 @@ function Install-MoeCache {
     if (Test-Path -LiteralPath $rec) { try { $old = Get-Content -LiteralPath $rec -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $old = $null } }
 
     if ($Uninstall) {
-        if (-not $old) { Say "moe-cache: nothing to remove: $rec does not exist (this installer added nothing under $Root)"; return 0 }
+        if (-not $old) { Say "njae: nothing to remove: $rec does not exist (this installer added nothing under $Root)"; return 0 }
         if ($DryRun) { Say "install.ps1: would remove $kit, $shim, the PATH entry $bin$(if ($old.added_path) { '' } else { ' (not added by us: stays)' }) and $rec"; return 0 }
         if (Test-Path -LiteralPath $kit) { Remove-Tree $kit; Say "removed $kit" }
         $pyU = Join-Path $Root 'python'; if (Test-Path -LiteralPath $pyU) { Remove-Tree $pyU; Say "removed $pyU (the kit's own Python)" }
         $kitPrevU = Join-Path $Root 'kit.prev'; if (Test-Path -LiteralPath $kitPrevU) { Remove-Tree $kitPrevU; Say "removed $kitPrevU" }
         if ((Test-Path -LiteralPath $shim) -and ((Get-Content -LiteralPath $shim -Raw) -like "*$Marker*")) { Remove-Item -LiteralPath $shim -Force; Say "removed $shim" }
+        $njaeU = Join-Path $bin 'njae.cmd'; if ((Test-Path -LiteralPath $njaeU) -and ((Get-Content -LiteralPath $njaeU -Raw) -like "*$Marker*")) { Remove-Item -LiteralPath $njaeU -Force; Say "removed $njaeU" }
         if ($old.added_path -and -not $NoPath) {
             $list = Split-PathList (Get-UserPathRaw)
             $keep = @($list | Where-Object { -not (Same-Dir $_ $old.bin) })
@@ -202,8 +217,8 @@ function Install-MoeCache {
         }
         Remove-Item -LiteralPath $rec -Force
         foreach ($d in $bin, $Root) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d -Force } }
-        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { 'the moe-cache folder under your user cache' }
-        Say "moe-cache was removed. Kept: your models and your settings ($keptCache), and any other file you put in these folders."
+        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { 'the njae folder under your user cache' }
+        Say "njae was removed. Kept: your models and your settings ($keptCache), and any other file you put in these folders."
         return 0
     }
 
@@ -225,11 +240,11 @@ function Install-MoeCache {
     $name = "moe-cache-v$Version-windows-x64"
     if (-not $BaseUrl) { $BaseUrl = "https://github.com/$Repo/releases/download/v$Version" }
     # RELEASE-686: a plain-http mirror is refused (only this machine may use http), as install.sh and `update --apply` do
-    if ($BaseUrl -match '^(?i)http://' -and $BaseUrl -notmatch '^(?i)http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)') { throw "REFUSED: the download address $BaseUrl is not https (-BaseUrl / MOE_CACHE_BASE_URL may be https, a folder or this machine)" }
+    if ($BaseUrl -match '^(?i)http://' -and $BaseUrl -notmatch '^(?i)http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)') { throw "REFUSED: the download address $BaseUrl is not https (-BaseUrl / NJAE_BASE_URL may be https, a folder or this machine)" }
     # PACKAGING-832 item 9: a UNC path (\\host\share or //host/share) makes Windows send the user's NTLM sign-in to that host; only a local folder (drive letter) or an address is allowed
-    if ($BaseUrl -match '^(\\\\|//)' -or $BaseUrl -match '^(?i)(file:|ftp:)') { throw "REFUSED: the download address $BaseUrl is a network share or not http(s) (-BaseUrl / MOE_CACHE_BASE_URL may be https or a folder on this PC)" }
+    if ($BaseUrl -match '^(\\\\|//)' -or $BaseUrl -match '^(?i)(file:|ftp:)') { throw "REFUSED: the download address $BaseUrl is a network share or not http(s) (-BaseUrl / NJAE_BASE_URL may be https or a folder on this PC)" }
     if ($BaseUrl -match '^(?i)https?://[^/]*@') { throw "REFUSED: the download address $BaseUrl has a user part (user@host)" }
-    Say "moe-cache $Version for Windows: installing into $Root ($(if ($py) { "Python $($py.Version) found; the kit's own Python is used when the release brings one" } else { "no Python found: the kit's own Python is used when the release brings one" }))"
+    Say "njae $Version for Windows: installing into $Root ($(if ($py) { "Python $($py.Version) found; the kit's own Python is used when the release brings one" } else { "no Python found: the kit's own Python is used when the release brings one" }))"
     if ($DryRun) { Say "install.ps1: would download $BaseUrl/$name.zip and SHA256SUMS-windows, check the hash, unpack to $kit, write $shim$(if (-not $NoPath) { " and add $bin to your user PATH" })"; return 0 }
 
     # preflight: what can refuse runs before anything is downloaded or touched
@@ -239,12 +254,12 @@ function Install-MoeCache {
     function Fail-At($step) { if ($failAt -eq $step) { throw "test failure injected at $step" } }
     $kitOld = Join-Path $Root 'kit.old'; $stage = Join-Path $Root 'kit.part'
     $same = $old -and $old.version -eq $Version -and (Test-Path -LiteralPath (Join-Path $kit 'bin\moe_cache.py')) -and (Test-Path -LiteralPath (Join-Path $kit '.moe-cache-complete')) -and -not $Force      # the marker is written last into the staged kit: a kit without it is not trusted
-    $swapped = $false; $shimTouched = $false; $oldShimText = $null; $recWritten = $false; $pathApplied = $false; $oldRecText = $null
+    $njaeWritten = $false; $oldNjaeText = $null; $swapped = $false; $shimTouched = $false; $oldShimText = $null; $recWritten = $false; $pathApplied = $false; $oldRecText = $null
     if (Test-Path -LiteralPath $shim) { $oldShimText = [IO.File]::ReadAllText($shim) }
     if (Test-Path -LiteralPath $rec) { $oldRecText = [IO.File]::ReadAllText($rec) }
     try {
     if ($same) {
-        Say "moe-cache $Version is already installed here: repairing the command and the PATH entry only (-Force reinstalls)"
+        Say "njae $Version is already installed here: repairing the command and the PATH entry only (-Force reinstalls)"
     } else {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('moe-cache-install-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         [void](New-Item -ItemType Directory -Force -Path $tmp)
@@ -292,9 +307,9 @@ function Install-MoeCache {
             else {
                 Say 'checked:     sha256 of the download against SHA256SUMS-windows of the same release (finds a damaged download)'
                 Say "NOT checked: who built the file (build attestation): $attWhy"
-                if ($RequireAttestation -or $env:MOE_CACHE_REQUIRE_ATTESTATION -eq '1') { throw 'REFUSED: -RequireAttestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache' }
-                elseif ($YesUnverified -or $env:MOE_CACHE_ALLOW_UNVERIFIED -eq '1' -or $env:MOE_CACHE_SKIP_ATTESTATION -eq '1') { Say 'WARNING: continuing without the build attestation because -YesUnverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.' }
-                else { Say 'moe-cache: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; -RequireAttestation makes the installer insist on it.' }
+                if ($RequireAttestation -or $env:MOE_CACHE_REQUIRE_ATTESTATION -eq '1') { throw 'REFUSED: -RequireAttestation / NJAE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache' }
+                elseif ($YesUnverified -or $env:MOE_CACHE_ALLOW_UNVERIFIED -eq '1' -or $env:MOE_CACHE_SKIP_ATTESTATION -eq '1') { Say 'WARNING: continuing without the build attestation because -YesUnverified / NJAE_ALLOW_UNVERIFIED=1 was given.' }
+                else { Say 'njae: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; -RequireAttestation makes the installer insist on it.' }
             }
             Say '2/3 unpack (into a temporary folder; the old kit stays until the new one is complete)'
             if (Test-Path -LiteralPath $stage) { Remove-Tree $stage }
@@ -316,29 +331,30 @@ function Install-MoeCache {
                 try { [IO.Directory]::Move($stage, $kit) } catch { if ((Test-Path -LiteralPath $kitOld) -and -not (Test-Path -LiteralPath $kit)) { [IO.Directory]::Move($kitOld, $kit) }; throw }
                 $swapped = $true
             } catch {
-                throw "could not replace $kit ($($_.Exception.Message)). Close a running moe-cache server or llama-server and run this again. The previous install is untouched."
+                throw "could not replace $kit ($($_.Exception.Message)). Close a running njae server or llama-server and run this again. The previous install is untouched."
             }
             Fail-At 'swap'
         } finally { Remove-Tree $tmp -Quiet; if (Test-Path -LiteralPath $stage) { Remove-Tree $stage -Quiet } }
     }
 
     $kitPy = Install-KitPython $kit $Root
-    if ($kitPy) { $py = $kitPy; Say "Python: the kit's own Python $($py.Version) in $(Split-Path -Parent $py.Exe) (set MOE_CACHE_PYTHON to use yours)" }
+    if ($kitPy) { $py = $kitPy; Say "Python: the kit's own Python $($py.Version) in $(Split-Path -Parent $py.Exe) (set NJAE_PYTHON to use yours)" }
     elseif ($py) { Say "Python: your Python $($py.Version) ($($py.Exe))" }
-    else { Say-NoPython; throw 'REFUSED: no Python to run moe-cache with.' }
-    Say '3/3 the moe-cache command'
+    else { Say-NoPython; throw 'REFUSED: no Python to run njae with.' }
+    Say '3/3 the njae command'
     [void](New-Item -ItemType Directory -Force -Path $bin)
     $cmd = @(
         '@echo off',
         ($Marker + ' (remove: install.ps1 -Uninstall)'),
         'setlocal',
         'set "KIT=%~dp0..\kit"',
+        'if defined NJAE_PYTHON set "MOE_CACHE_PYTHON=%NJAE_PYTHON%"',
         'set "PY=%MOE_CACHE_PYTHON%"',
         'rem a path with a space (C:\Program Files\...) runs only quoted; quotes the user typed into the value are taken off first',
         'if defined PY set "PY=%PY:"=%"',
         'if defined PY set "PY="%PY%""',
         'if defined PY goto run',
-        'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through MOE_CACHE_PYTHON',
+        'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through NJAE_PYTHON (or the old MOE_CACHE_PYTHON)',
         'set "PYV="',
         'if exist "%KIT%\python\VERSION" set /p PYV=<"%KIT%\python\VERSION"',
         'if defined PYV if exist "%~dp0..\python\%PYV%\.moe-cache-complete" if exist "%~dp0..\python\%PYV%\python.exe" set "PY="%~dp0..\python\%PYV%\python.exe""',
@@ -365,6 +381,9 @@ function Install-MoeCache {
     ) -join "`r`n"
     $shimTouched = $true
     [IO.File]::WriteAllText($shim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding))
+    # RELEASE-1853: the command is njae.cmd; moe-cache.cmd (above) keeps working. Same marker, so -Uninstall removes both; a foreign njae.cmd is left alone.
+    $njaeShim = Join-Path $bin 'njae.cmd'
+    if (-not (Test-Path -LiteralPath $njaeShim) -or ((Get-Content -LiteralPath $njaeShim -Raw) -like "*$Marker*")) { if (Test-Path -LiteralPath $njaeShim) { $oldNjaeText = [IO.File]::ReadAllText($njaeShim) }; $njaeWritten = $true; [IO.File]::WriteAllText($njaeShim, $cmd + "`r`n", (New-Object Text.ASCIIEncoding)) }
     Fail-At 'shim'
 
     $added = $false
@@ -396,6 +415,7 @@ function Install-MoeCache {
         try {
             if ($pathApplied) { Set-UserPathRaw ((Split-PathList (Get-UserPathRaw) | Where-Object { -not (Same-Dir $_ $bin) }) -join ';') }
             if ($recWritten) { if ($null -ne $oldRecText) { [IO.File]::WriteAllText($rec, $oldRecText, (New-Object Text.UTF8Encoding($false))) } else { Remove-Item -LiteralPath $rec -Force -ErrorAction SilentlyContinue } }
+            if ($njaeWritten) { if ($null -ne $oldNjaeText) { [IO.File]::WriteAllText($njaeShim, $oldNjaeText, (New-Object Text.ASCIIEncoding)) } else { Remove-Item -LiteralPath $njaeShim -Force -ErrorAction SilentlyContinue } }
             if ($shimTouched) { if ($null -ne $oldShimText) { [IO.File]::WriteAllText($shim, $oldShimText, (New-Object Text.ASCIIEncoding)) } else { Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue } }
             if ($swapped) {
                 if (Test-Path -LiteralPath $kit) { Remove-Tree $kit }
@@ -434,11 +454,11 @@ function Install-MoeCache {
     Say '  undo:    powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall      (removes exactly the above; your models stay)'
     Say ('           or, without the file:  & ([scriptblock]::Create((irm https://github.com/' + $Repo + '/releases/latest/download/install.ps1))) -Uninstall')
     Say ''
-    Say 'Next:  moe-cache launch     (a guided start: checks this PC, suggests a model, starts the server)'
+    Say 'Next:  njae launch     (a guided start: checks this PC, suggests a model, starts the server)'
     Say '       (a terminal that was already open needs to be closed and opened again to find the command)'
     return 0
 }
 
 $rc = 1
-try { $rc = Install-MoeCache } catch { Write-Host ("moe-cache install: " + $_.Exception.Message) -ForegroundColor Red; $rc = 1 }
+try { $rc = Install-MoeCache } catch { Write-Host ("njae install: " + $_.Exception.Message) -ForegroundColor Red; $rc = 1 }
 if ($PSCommandPath) { exit $rc }      # run as a file: the exit code. Under `| iex` we must not close the user's terminal.

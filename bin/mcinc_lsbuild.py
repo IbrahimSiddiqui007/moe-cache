@@ -68,7 +68,7 @@ def llama_search_dirs():
 
 # llama.cpp commits (first 9 digits) that CI ran this plugin against: the tested "yes" rows of .github/workflows/identity.yml; the @commit entries of
 # MOE_CACHE_TESTED_GGML in src/moe_cache_plugin.cpp are a subset. tests/tested_commits_test.py fails when they disagree.
-TESTED_COMMITS = ("998200491", "f5e6915c2", "74e7f4465")
+TESTED_COMMITS = ("998200491", "f5e6915c2", "74e7f4465", "223a76a1f")
 
 
 def tested_commit(ver):
@@ -96,7 +96,7 @@ LS_VERSION_CACHE_MAX = 32       # entries kept in <cache>/ls_version_v1.json (on
 def ls_version_text(ls):
     """`llama-server --version` (stdout + stderr), kept on disk per file (LAUNCHER-1752: the spawn took 236 ms of a ~1 s dry run on the laptop, 12-25).
     The key is (absolute path, size, mtime_ns): a rebuilt or replaced binary is asked again. Only a run that exited 0 with text is kept.
-    MOE_CACHE_LS_VERSION_CACHE=0 asks llama-server every time. A cache file that cannot be read or written is ignored (the answer is the same, only slower)."""
+    NJAE_LS_VERSION_CACHE=0 asks llama-server every time. A cache file that cannot be read or written is ignored (the answer is the same, only slower)."""
     key = None
     if os.environ.get("MOE_CACHE_LS_VERSION_CACHE", "1").strip() != "0":
         try:
@@ -142,7 +142,7 @@ def ls_version_text(ls):
 
 def ls_build(ls, use_env=True):
     """llama-server's build number, None when unknown. Sources, in order (LAUNCHER-1646 + critic b0985538: an unusable or short number no longer means 'oldest'):
-    MOE_CACHE_LS_BUILD=N (you name it; use_env=False for the ranking of several servers, which it would flatten); the commit in `--version` when it is a pin CI built
+    NJAE_LS_BUILD=N (you name it; use_env=False for the ranking of several servers, which it would flatten); the commit in `--version` when it is a pin CI built
     (KNOWN_LLAMA_COMMITS: it wins over a number that disagrees, a shallow clone counts only the commits it has); the `--version` number ('version: 1.1.0-dev (build 11669,
     commit ...)' or the old 'version: 4567 (abc)') when it is at least LS_BUILD_MIN; the kit's note next to it (PATCHES-moe-cache.txt, 'llama.cpp b13565 + ...').
     Disagreements between them are kept, with the source, for the start line (ls_build_note)."""
@@ -160,7 +160,7 @@ def ls_build(ls, use_env=True):
             picks.append((int(env), "MOE_CACHE_LS_BUILD"))
         elif env not in _LS_BUILD_WARNED:
             _LS_BUILD_WARNED.add(env)
-            say(f"moe-cache: MOE_CACHE_LS_BUILD={env}: not understood (a llama.cpp build number of {LS_BUILD_MIN} or more, digits only, for example 12969): ignored", err=True)
+            say(f"njae: NJAE_LS_BUILD={env}: not understood (a llama.cpp build number of {LS_BUILD_MIN} or more, digits only, for example 12969): ignored", err=True)
     pin = next((v for k, v in KNOWN_LLAMA_COMMITS.items() if commit and (commit.startswith(k) or k.startswith(commit))), None)
     if pin is not None and pin != reported:
         picks.append((pin, f"its commit {commit[:9]} = b{pin}, a llama.cpp pin CI builds"))
@@ -186,14 +186,14 @@ def ls_build_note(ls):
     ' (build number from its commit 74e7f4465 = b12969, a llama.cpp pin CI builds; --version reports build 38)'; for an unknown build, the reason."""
     src, reported, commit, conflicts = (_LS_BUILD_SRC.get(ls) or (None, None, None, []))
     rep = f"build {reported}" if reported is not None else "no build number"
-    hint = "MOE_CACHE_LS_BUILD=N names the build"
+    hint = "NJAE_LS_BUILD=N names the build"
     if src == "--version" and not conflicts:
         return ""
     if src == "--version, untrusted":
         return (f" (from --version, build {reported}, commit {commit[:9] if commit else 'not given'}: under b{LS_BUILD_TRUST_MIN}, the oldest pin we know, with a commit we do not know; "
                 f"a shallow clone or a source tarball counts only the commits it has; {hint})")
     if src:
-        return f" (build number from {src}; " + "; ".join(conflicts or [f"--version reports {rep}"]) + ")"
+        return f" (build number from {njae_env.canonical_name(src)}; " + "; ".join(conflicts or [f"--version reports {rep}"]) + ")"
     if ls in _LS_BUILD_SRC:
         return (f" (--version reports {rep}" + (f", commit {commit[:9]}" if commit else "") + ": not a usable build count (a shallow clone or a source tarball"
                 f" counts only the commits it has) and not a pin CI builds; {hint})")
@@ -205,7 +205,7 @@ KIT_LINE_MAX = 1000      # the kit line's cut (was 200: the line was 172 charact
 
 def llama_patch_line(ls):
     """The one-line note the kit's patched llama.cpp carries next to llama-server (PATCHES-moe-cache.txt, written by tools/bundle_llama_patched.sh), e.g.
-    'llama.cpp b13565 + moe-cache patches 0004,0020,0030,0040,0091,0092,0093,0097 built in, switches all off'. None for an official or any other build (no such file)."""
+    'llama.cpp b13565 + njae patches 0004,0020,0030,0040,0091,0092,0093,0097 built in, switches all off'. None for an official or any other build (no such file)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().strip()
@@ -216,7 +216,7 @@ def llama_patch_line(ls):
 
 def llama_patch_codes(ls):
     """LAUNCHER-1592 (Codex f77b6761 H2): the patch numbers of a kit build, parsed STRICTLY from the whole first line of PATCHES-moe-cache.txt, exactly as tools/bundle_llama_patched.sh writes it:
-    "llama.cpp bNNNNN + moe-cache patches 0004,0020,... built in, switches all off" (or, since 12-23, "... switches off except 0108,0111 (on by default)"). Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
+    "llama.cpp bNNNNN + njae patches 0004,0020,... built in, switches all off" (or, since 12-23, "... switches off except 0108,0111 (on by default)"). Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
     other-build compute margin. The bundler writes the list from the patch files of the checkout the kit is built from, the same directory tools/apply_llama_patches.sh applies in the same CI run
     Lines 2 and 3 (tools/bundle_llama_patched.sh, checked there against the CI build's own PATCHES-applied.txt): "patch content <16 hex>" = a digest of every patch but 0108, and "patch 0108 content <16 hex>";
     they become the tokens h<hex> and n<hex> beside the numbers (planner/load_record.py: a zero margin needs equal h tokens and the REVIEWED 0108 digest). Residual trust: the digests are of patch files, not of the binary."""
@@ -227,7 +227,7 @@ def llama_patch_codes(ls):
             line3 = f.readline().rstrip("\r\n")
     except Exception:
         return None
-    m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches (?:all off|off except (?:\d{4},)*\d{4} \(on by default\))", line)
+    m = re.fullmatch(r"llama\.cpp b\d+ \+ (?:moe-cache|njae) patches ((?:\d{4},)*\d{4}) built in, switches (?:all off|off except (?:\d{4},)*\d{4} \(on by default\))", line)
     if not m:
         return None
     codes = m.group(1).split(",")
@@ -373,7 +373,7 @@ def ls_found_line(ls):
     default_llama_server()
     if _LS.get("path") != ls or _LS.get("source") in (None, "LLAMA_SERVER"):
         return None
-    return (f"moe-cache: llama-server: {which(ls) if ls != 'llama-server' else ls} (found by {_LS['source']}"
+    return (f"njae: llama-server: {which(ls) if ls != 'llama-server' else ls} (found by {_LS['source']}"
             + (f", build b{_LS['build']}" if _LS.get("build") else "") + (f", ggml API {_LS['api']}" if _LS.get("api") else "")
             + (f"; also found, not used: {', '.join(_LS['others'])}" if _LS.get("others") else "") + (f"; {_LS['note']}" if _LS.get("note") else "") + ")")
 
@@ -409,9 +409,9 @@ def model_compat_stage(a, ls, model, argv=()):
                 return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c, use_env=False) or 0, os.path.getmtime(c))
             better = max(compat, key=rank) if len(compat) > 1 else compat[0]
             a.llama_server = better
-            say(f"moe-cache: {ls_path} does not support this model's {what}; using {better} instead (--llama-server forces a specific binary)")
+            say(f"njae: {ls_path} does not support this model's {what}; using {better} instead (--llama-server forces a specific binary)")
             return better
-    say(f"moe-cache: WARNING: {ls_path} does not appear to support this model's {what} and may fail to load it; update llama.cpp or pass --llama-server PATH to a newer build", err=True)
+    say(f"njae: WARNING: {ls_path} does not appear to support this model's {what} and may fail to load it; update llama.cpp or pass --llama-server PATH to a newer build", err=True)
     return ls
 
 
@@ -534,7 +534,7 @@ def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=N
     That library wraps __libc_start_main, so the process leaves right after main returns (the plugin's teardown, then the llama.cpp log drain, then _exit)
     instead of going through the library destructors, where the NVIDIA driver can abort llama-server at exit. It is preloaded in BOTH load modes: in path
     mode (GGML_BACKEND_PATH) ggml dlopen()s the plugin with RTLD_LOCAL, so a wrapper inside the plugin is never called.
-      - Windows: (load, None). --exact, MOE_CACHE_FAST_EXIT=0 (or no / false) or no NVIDIA driver: no exit library; in preload mode your own
+      - Windows: (load, None). --exact, NJAE_FAST_EXIT=0 (or no / false) or no NVIDIA driver: no exit library; in preload mode your own
         LD_PRELOAD is still kept after the plugin (critic de6b9feb N1: the same command line keeps it on every machine);
       - the library is not a file next to the plugin: (load, a line saying so) - the plugin keeps its weaker on_exit form, which can still abort at exit;
       - else the LD_PRELOAD pair of `load` is replaced (or added): the entry `load` already carries (preload mode: the plugin), then your own LD_PRELOAD
@@ -552,7 +552,7 @@ def exit_preload(load, lib, *, exact=False, environ=None, nvidia=None, windows=N
         d = os.path.dirname(lib)
         ex = os.path.join(d, "libmoe-cache-exit.so")
         if not os.path.isfile(ex):
-            ex, line = None, (f"moe-cache: libmoe-cache-exit.so not found next to the plugin ({d}): the NVIDIA exit-abort guard uses its weaker on_exit form, "
+            ex, line = None, (f"njae: libmoe-cache-exit.so not found next to the plugin ({d}): the NVIDIA exit-abort guard uses its weaker on_exit form, "
                               "which can still abort at exit")
     has_pre = any(k == "LD_PRELOAD" for k, _ in load)
     if ex is None and not has_pre:
@@ -672,7 +672,7 @@ _BLOCK_CAP_CACHE = {}
 
 
 def lib_has_block_cap(lib):
-    """LAUNCHER-1303 (c): True when this plugin library reads MOE_CACHE_GPU_BLOCK_CAP_MIB (the name is a plain string inside the binary); False when it is missing,
+    """LAUNCHER-1303 (c): True when this plugin library reads NJAE_GPU_BLOCK_CAP_MIB (the name is a plain string inside the binary); False when it is missing,
     unreadable or older. Read once per file."""
     key = (lib, _file_id(lib))
     if key not in _BLOCK_CAP_CACHE:

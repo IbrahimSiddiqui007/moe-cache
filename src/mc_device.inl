@@ -10,7 +10,7 @@ const char * dev_name(ggml_backend_dev_t) {
 }
 
 const char * dev_desc(ggml_backend_dev_t) {
-    return "moe-cache expert residency backend";
+    return "njae expert residency backend";
 }
 
 void dev_memory(ggml_backend_dev_t, size_t * free, size_t * total) {
@@ -46,7 +46,7 @@ ggml_backend_t dev_init(ggml_backend_dev_t dev, const char *) {
 
 ggml_backend_buffer_type_t dev_buft(ggml_backend_dev_t) {
     if (mcenv::env_on("MOE_CACHE_TRACE")) {
-        fprintf(stderr, "moe-cache: get_buffer_type\n");
+        fprintf(stderr, "njae: get_buffer_type\n");
     }
     return get_buft();
 }
@@ -123,7 +123,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
         return true;
     }
     if (mcenv::env_on("MOE_CACHE_TRACE")) {
-        fprintf(stderr, "moe-cache: supports_op %s src0=%s buf=%p\n", ggml_op_name(op->op), op->src[0] ? op->src[0]->name : "-", op->src[0] ? (void *) op->src[0]->buffer : nullptr);
+        fprintf(stderr, "njae: supports_op %s src0=%s buf=%p\n", ggml_op_name(op->op), op->src[0] ? op->src[0]->name : "-", op->src[0] ? (void *) op->src[0]->buffer : nullptr);
     }
     if (op->op == g_op_glu) {
         return !po_gives_back(op);
@@ -156,10 +156,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
         if (!armed_now) {
             // another thread armed it first: nothing to print
         } else if (po_layout_ok()) {
-            fprintf(stderr, "moe-cache: prompt offload on: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n", po_threshold());
+            fprintf(stderr, "njae: prompt offload on: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n", po_threshold());
         } else {
-            fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_PROMPT_OFFLOAD asked for but %s: long prompts use the plugin's own GPU block, for which a placement "
-                            "planned for the hybrid (as for stock) may have no room; run without MOE_CACHE_PROMPT_OFFLOAD\n", mcpo::state_word(po_threshold(), false));
+            fprintf(stderr, "njae: WARNING: NJAE_PROMPT_OFFLOAD asked for but %s: long prompts use the plugin's own GPU block, for which a placement "
+                            "planned for the hybrid (as for stock) may have no room; run without NJAE_PROMPT_OFFLOAD\n", mcpo::state_word(po_threshold(), false));
         }
     }
     if (po_gives_back(op)) {
@@ -280,7 +280,7 @@ extern "C" MOE_CACHE_EXPORT ggml_backend_reg_t ggml_backend_init(void) {
         const std::string m = ggml_struct_layout_mismatch();
         if (!m.empty()) {
             g_layout_bad = true;
-            fprintf(stderr, "moe-cache: %s: plugin not loaded, the model loads the normal way. Use the plugin build that matches your llama.cpp (docs/guides/build-from-source.md)\n", m.c_str());
+            fprintf(stderr, "njae: %s: plugin not loaded, the model loads the normal way. Use the plugin build that matches your llama.cpp (docs/guides/build-from-source.md)\n", m.c_str());
         }
         return true;
     }();
@@ -315,7 +315,7 @@ static bool moe_cache_bare_is_self(const char * entry, const char * lib) {
 __attribute__((constructor)) static void moe_cache_autoload() {
     if (mcenv::env_on("MOE_CACHE_PRELOAD") && !mcenv::env_on("MOE_CACHE_DISABLE")) {
         Dl_info self;       // PLUGIN-1455: the loader has read LD_PRELOAD; children (llama.cpp's crash handler starts gdb) must not preload the plugin too
-        const char * pre = getenv("LD_PRELOAD");
+        const char * pre = njae_getenv("LD_PRELOAD");
         if (pre && dladdr((void *) &moe_cache_autoload, &self) && self.dli_fname) {
             bool removed = false;
             const std::string rest = mcpreload::without_entry(pre, self.dli_fname, &removed, moe_cache_bare_is_self);
@@ -326,12 +326,12 @@ __attribute__((constructor)) static void moe_cache_autoload() {
                     setenv("LD_PRELOAD", rest.c_str(), 1);
                 }
                 // R22: said once, because it changes what child processes get (llama-server's router mode starts its model servers without the plugin)
-                fprintf(stderr, "moe-cache: removed this plugin from LD_PRELOAD after loading, so programs the server starts (gdb for a crash backtrace, router-mode model servers) do not load it\n");
+                fprintf(stderr, "njae: removed this plugin from LD_PRELOAD after loading, so programs the server starts (gdb for a crash backtrace, router-mode model servers) do not load it\n");
             }
         }
         const int api = moe_cache_api_of_ggml(ggml_version());
         if (api > 0 && api != GGML_BACKEND_API_VERSION) {   // registering would hand the server a struct of the wrong layout
-            fprintf(stderr, "moe-cache: this plugin was built for ggml backend API %d but the server uses ggml %s (API %d): not loaded, the model loads the normal way. "
+            fprintf(stderr, "njae: this plugin was built for ggml backend API %d but the server uses ggml %s (API %d): not loaded, the model loads the normal way. "
                             "Use the plugin build that matches your llama.cpp (docs/guides/build-from-source.md)\n", GGML_BACKEND_API_VERSION, ggml_version(), api);
             return;
         }

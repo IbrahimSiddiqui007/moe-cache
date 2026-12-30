@@ -3,7 +3,7 @@ def connect_remove (a ):
     """connect AGENT --remove: disconnect the agent by taking out ONLY what connect wrote (everything else the user has in the file stays; unlike
     --undo the whole .bak is not copied back). No server needed. Every file that changed is kept first as <file>.removed."""
     if a .agent =="hermes":
-        raise SystemExit ("moe-cache: Hermes: copy config.yaml.bak (kept beside Hermes' config.yaml by connect) back over config.yaml; `hermes config path` shows where it is")
+        raise SystemExit ("njae: Hermes: copy config.yaml.bak (kept beside Hermes' config.yaml by connect) back over config.yaml; `hermes config path` shows where it is")
     paths =agent_config_paths (a .agent ,a .config )
     n =0 
 
@@ -17,7 +17,7 @@ def connect_remove (a ):
     def saved (real ,data ,extra =""):
         dst =keep_copy (real )
         write_private (real ,json_text (data ),file_eol (real ))
-        _mc.say (f"moe-cache: {a .agent }: removed moe-cache from {real }; the file as it was is kept as {dst }"+extra )
+        _mc.say (f"njae: {a .agent }: removed njae from {real }; the file as it was is kept as {dst }"+extra )
         return 1 
 
     for cfg in paths :
@@ -41,7 +41,7 @@ def connect_remove (a ):
                         ln =ln [len ("#moe-cache-off# "):]
                     out .append (ln )
             if skipping :
-                raise SystemExit (f"{real } has a moe-cache block without its end line: nothing removed; fix or remove it")
+                raise SystemExit (f"{real } has a njae block without its end line: nothing removed; fix or remove it")
             if out !=raw .replace ("\r\n","\n").splitlines ():
                 body ="\n".join (out ).strip ("\n")# the blank lines connect put around its blocks go with them
                 try :
@@ -53,14 +53,14 @@ def connect_remove (a ):
                     raise SystemExit (f"{real }: removing the blocks would leave invalid TOML ({e }): nothing changed; remove the '# >>> moe-cache' blocks by hand")
                 dst =keep_copy (real )
                 write_private (real ,body +"\n"if body else "",file_eol (real ))
-                _mc.say (f"moe-cache: codex: removed moe-cache from {real }; the file as it was is kept as {dst }")
+                _mc.say (f"njae: codex: removed njae from {real }; the file as it was is kept as {dst }")
                 n +=1 
         elif a .agent =="aider":
             if cfg ==paths [0 ]:
                 if open (real ,encoding ="utf-8",errors ="replace").readline ().rstrip ("\r\n")==AIDER_MARK :
                     dst =free_name (real +".removed")
                     os .replace (real ,dst )
-                    _mc.say (f"moe-cache: aider: removed moe-cache from {real }; the file as it was is kept as {dst }")
+                    _mc.say (f"njae: aider: removed njae from {real }; the file as it was is kept as {dst }")
                     n +=1 
                 continue 
             data =load_json_object (real ,"aider","Aider model metadata")
@@ -74,7 +74,7 @@ def connect_remove (a ):
                 else :
                     dst =free_name (real +".removed")
                     os .replace (real ,dst )
-                    _mc.say (f"moe-cache: aider: removed moe-cache from {real }; the file as it was is kept as {dst }")
+                    _mc.say (f"njae: aider: removed njae from {real }; the file as it was is kept as {dst }")
                     n +=1 
             continue 
         else :
@@ -166,18 +166,18 @@ def connect_remove (a ):
             if changed and data =={}and a .agent =="claude":
                 dst =keep_copy (real )
                 os .unlink (real )
-                _mc.say (f"moe-cache: claude: removed moe-cache from {real }; the file as it was is kept as {dst } (now empty: the file is deleted)")
+                _mc.say (f"njae: claude: removed njae from {real }; the file as it was is kept as {dst } (now empty: the file is deleted)")
                 n +=1 
             elif changed :
                 n +=saved (real ,data )
     if not n :
-        _mc.say (f"moe-cache: {a .agent }: nothing to remove: no moe-cache entry in {', '.join (paths )}",err =True )
+        _mc.say (f"njae: {a .agent }: nothing to remove: no njae entry in {', '.join (paths )}",err =True )
         return 1 
     return 0 
 
 
 def connect (argv ):
-    ap =argparse .ArgumentParser (prog ="moe_cache.py connect",description ="point a coding agent at a running moe-cache server (started with --agent). "
+    ap =argparse .ArgumentParser (prog ="njae connect",description ="point a coding agent at a running njae server (started with --agent). "
     "Prints the config; --write applies it (Hermes through 'hermes config set'; OpenCode, Codex CLI, Pi, OpenClaw and Qwen Code by merging their config file, old file kept as .bak; "
     "aider = its own two files, run it with --config; "
     "claude = Claude Code through llama-server's Anthropic-compatible /v1/messages: prints the ANTHROPIC_* lines, --write merges them into this folder's .claude/settings.local.json)")
@@ -186,7 +186,7 @@ def connect (argv ):
     ap .add_argument ("--api-key",default =None ,help ="the server's API key (default: LLAMA_API_KEY for a server on this machine, else the stored key when the server asks for one)")
     ap .add_argument ("--write",action ="store_true")
     ap .add_argument ("--undo",action ="store_true",help ="put the agent's config back as it was before the first connect (the .bak copy; the file as it is now is kept as .undone); no server needed")
-    ap .add_argument ("--remove",action ="store_true",help ="disconnect the agent: take out only the moe-cache entries connect wrote (and put the user's own default model back where it was recorded); "
+    ap .add_argument ("--remove",action ="store_true",help ="disconnect the agent: take out only the njae entries connect wrote (and put the user's own default model back where it was recorded); "
     "everything else in the config stays, the file as it was is kept as .removed; no server needed")
     ap .add_argument ("--config",help ="file to merge into (opencode: ~/.config/opencode/opencode.json; claude: ./.claude/settings.local.json of this folder; codex: ~/.codex/config.toml; pi: ~/.pi/agent/models.json; openclaw: ~/.openclaw/openclaw.json; qwen: ~/.qwen/settings.json; aider: ~/.aider.moe-cache.conf.yml)")
     ap .add_argument ("--check",action ="store_true",help ="prove the agent's setup works end to end (config, /v1/models, a streamed chat, a tool-call round trip, the window); "
@@ -210,7 +210,7 @@ def connect (argv ):
     try :
         rc =connect_apply (a )
     except OSError as e :# a read-only folder, a file the agent holds open (Windows), a directory where a file should be, no permission
-        raise SystemExit (f"moe-cache: cannot {'write'if a .write else 'read'} {e .filename2 or e .filename or 'the agent config'}: {e .strerror or e } - {a .agent } was not connected")
+        raise SystemExit (f"njae: cannot {'write'if a .write else 'read'} {e .filename2 or e .filename or 'the agent config'}: {e .strerror or e } - {a .agent } was not connected")
     return connect_check (a )if a .check and not rc else rc 
 
 
@@ -233,24 +233,24 @@ def connect_apply (a ):
         st =_mc.http (a .url .rstrip ("/")+"/v1/models",api_key =a .api_key ,timeout =3 )[0 ]
         if st in (401 ,403 ):# the server is there but refuses our key (e.g. HOME points at a folder without the stored key)
             raise SystemExit (f"the server at {a .url } answers {st }: it wants its API key. Give it with --api-key KEY (or LLAMA_API_KEY), "
-            "or run connect as the user who started the server: the stored key is `moe_cache.py key`")
+            "or run connect as the user who started the server: the stored key is `njae key`")
         from moe_cache_pick import picked 
         p =picked ()
-        raise SystemExit (f"no llama-server answers at {a .url } (start one with: moe-cache-server MODEL.gguf --agent"
-        +(f"; or `moe_cache.py server --agent` / `on-demand` for your picked model, {os .path .basename (p [0 ])}"if p else 
-        "; `moe_cache.py pick` recommends a model for this machine")+")")
+        raise SystemExit (f"no llama-server answers at {a .url } (start one with: njae-server MODEL.gguf --agent"
+        +(f"; or `njae server --agent` / `on-demand` for your picked model, {os .path .basename (p [0 ])}"if p else 
+        "; `njae pick` recommends a model for this machine")+")")
     ctx =ctx or 65536 
     thinks =_mc.server_thinks (a .url ,a .api_key )# LAUNCHER-1464 (trap 15): "reasoning" in the configs follows the model's template
     a .thinks =bool (thinks )
     if thinks is None :# critic finding 5: said, not silent
-        _mc.say ("moe-cache: could not read the server's chat template (/props): the agent configs say \"reasoning\": false; set it to true there if the model thinks")
+        _mc.say ("njae: could not read the server's chat template (/props): the agent configs say \"reasoning\": false; set it to true there if the model thinks")
     _mc.say (agent_limits_line (ctx ))
     base =a .url .rstrip ("/")+"/v1"
     if a .agent in ("codex","pi","openclaw","aider","qwen"):
         return connect_extra (a ,name ,ctx ,base ,[name ]+[n for n in _mc.server_models (a .url ,a .api_key )if n !=name ])# on-demand with several models: all of them
     if a .agent =="hermes":
         if ctx <64000 :
-            _mc.say (f"moe-cache: warning: the server's context is {ctx }; Hermes Agent refuses less than 64000 (restart with --agent or --ctx 65536)",err =True )
+            _mc.say (f"njae: warning: the server's context is {ctx }; Hermes Agent refuses less than 64000 (restart with --agent or --ctx 65536)",err =True )
             # AGENTS-036: the key goes into Hermes' .env (0600) and config.yaml names it as ${MOE_CACHE_API_KEY}; `hermes config set` would put the key
             # itself on its command line, readable by other users of the machine in the process list
         sets =[("model.provider","custom"),("model.base_url",base ),("model.default",name ),("model.context_length",str (ctx )),
@@ -258,7 +258,7 @@ def connect_apply (a ):
         if not a .write :
             _mc.say (agent_snippets (None ,name ,ctx ,a .api_key ,base =base ,only ="hermes",hide_key =True ))
             _mc.say ("apply with: "+" && ".join (f"hermes config set {k } {v }"for k ,v in sets )
-            +"   (or: moe_cache.py connect hermes --write)")
+            +"   (or: njae connect hermes --write)")
             if a .api_key :
                 _mc.say (f"and put the key in Hermes' .env as {HERMES_KEY_ENV }={KEY_HINT } (--write does this, mode 0600)")
             return 0 
@@ -295,19 +295,19 @@ def connect_apply (a ):
         env =claude_env (a .url ,name ,a .api_key )
         if not a .write :
             _mc.say (claude_snippets (env ,ctx ,hide_key =bool (a .api_key )))
-            _mc.say ("apply to this folder only with: moe_cache.py connect claude --write  (merges into ./.claude/settings.local.json; nothing is written without --write)")
+            _mc.say ("apply to this folder only with: njae connect claude --write  (merges into ./.claude/settings.local.json; nothing is written without --write)")
             return 0 
         cfg =a .config or os .path .join (os .getcwd (),".claude","settings.local.json")
         bak =write_claude_settings (cfg ,env )
         _mc.say (f"Claude Code in {os .path .dirname (os .path .dirname (cfg ))or '.'} now uses {name } at {a .url } (context {ctx }); config {os .path .realpath (cfg )}"
         +(f" (old file kept as {bak }, outside the project)"if bak else "")+"; run: claude")
         if not a .config and gitignore_settings_local (os .getcwd ()):
-            _mc.say ("moe-cache: added .claude/settings.local.json to .gitignore (the file holds the API key)")
+            _mc.say ("njae: added .claude/settings.local.json to .gitignore (the file holds the API key)")
         hint =None if a .config else project_folder_hint (os .getcwd ())
         if hint :
-            _mc.say ("moe-cache: warning: "+hint ,err =True )
+            _mc.say ("njae: warning: "+hint ,err =True )
         if ctx <64000 :
-            _mc.say (f"moe-cache: warning: the server's context is {ctx }; Claude Code sends a long system prompt (restart with --agent or --ctx 65536)",err =True )
+            _mc.say (f"njae: warning: the server's context is {ctx }; Claude Code sends a long system prompt (restart with --agent or --ctx 65536)",err =True )
         return 0 
     cfg =a .config or os .path .join (os .environ .get ("XDG_CONFIG_HOME")or os .path .join (os .path .expanduser ("~"),".config"),"opencode","opencode.json")
     warn =[]
@@ -319,7 +319,7 @@ def connect_apply (a ):
     "models":{n :{"name":n ,"tool_call":True ,"limit":{"context":ctx ,"output":min (32768 ,max (4096 ,ctx //4 ))}}for n in names }}
     if not a .write :
         _mc.say (agent_snippets (None ,name ,ctx ,a .api_key ,base =base ,only ="opencode",hide_key =True ))
-        _mc.say (f"apply with: moe_cache.py connect opencode --write  (merges into {cfg })")
+        _mc.say (f"apply with: njae connect opencode --write  (merges into {cfg })")
         return 0 
     data ={"$schema":"https://opencode.ai/config.json"}
     eol ="\n"
@@ -328,16 +328,16 @@ def connect_apply (a ):
         try :
             data =json .load (open (cfg ,encoding ="utf-8-sig"))
         except ValueError :
-            raise SystemExit (f"{cfg } is not plain JSON (comments?): add the block printed by 'moe_cache.py connect opencode' by hand")
+            raise SystemExit (f"{cfg } is not plain JSON (comments?): add the block printed by 'njae connect opencode' by hand")
         if not isinstance (data ,dict )or not isinstance (data .get ("provider",{}),dict ):
-            raise SystemExit (f"{cfg } is not an OpenCode config object (a JSON object with a 'provider' object): add the block printed by 'moe_cache.py connect opencode' by hand")
+            raise SystemExit (f"{cfg } is not an OpenCode config object (a JSON object with a 'provider' object): add the block printed by 'njae connect opencode' by hand")
         keep_first_backup (cfg )# the first backup is the user's own setup: a second connect, with or without our provider in the file, never replaces it
     data .setdefault ("provider",{})["moe-cache"]=entry 
     data ["model"]=f"moe-cache/{name }"
     write_private (cfg ,json_text (data ),eol )# the file holds the API key: private to this user, through a temporary file, a symlinked config stays a link
     _mc.say (f"OpenCode now uses moe-cache/{name } at {base } (context {ctx }); config {os .path .realpath (cfg )}"+(" (old file: .bak)"if os .path .isfile (bak_path (cfg ))else ""))
     for w in warn :
-        _mc.say ("moe-cache: warning: "+w ,err =True )
+        _mc.say ("njae: warning: "+w ,err =True )
     return 0 
 
 
@@ -352,7 +352,7 @@ def agent_snippets (port ,model ,ctx ,api_key ,host ="",base =None ,only =None ,
         api_key ="<your API key: python3 bin/moe_cache.py key>"
     key =api_key or "none"
     out =min (32768 ,max (4096 ,ctx //4 ))# room left for the answer
-    head =["moe-cache: agent mode ready. OpenAI-compatible endpoint:",
+    head =["njae: agent mode ready. OpenAI-compatible endpoint:",
     f"  base URL {base }   model {model }   context {ctx }   API key {'(set)'if api_key else 'none'}"]
     hermes =[
     "  Hermes Agent, ~/.hermes/config.yaml:",
@@ -373,4 +373,4 @@ def agent_snippets (port ,model ,ctx ,api_key ,host ="",base =None ,only =None ,
         return "\n".join (hermes )
     if only =="opencode":
         return "\n".join (opencode )
-    return "\n".join (head +hermes +opencode +["  or let the launcher write them: moe_cache.py connect hermes|opencode --write"+(f" --url http://127.0.0.1:{port }"if port and port !=8080 else "")])
+    return "\n".join (head +hermes +opencode +["  or let the launcher write them: njae connect hermes|opencode --write"+(f" --url http://127.0.0.1:{port }"if port and port !=8080 else "")])

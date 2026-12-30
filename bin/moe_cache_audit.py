@@ -1,4 +1,4 @@
-"""moe-cache audit (GUI-043): re-score an answer in exact mode, position by position (teacher forcing). Python 3.8+, standard library only.
+"""njae audit (GUI-043): re-score an answer in exact mode, position by position (teacher forcing). Python 3.8+, standard library only.
 
 An answer written with an approximate mode (q8_0 KV cache, MTP drafting, --fast, --fast=fewer, ...) is a sequence of tokens. The audit feeds the prompt and the answer
 so far to a llama-server that runs in EXACT mode and asks for the next token with its top probabilities (/completion with the answer's own token ids, n_predict 1,

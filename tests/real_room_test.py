@@ -82,7 +82,7 @@ def alive():
     n[0] += 1
     return n[0] < 40
 rr.watch_room(7, "GPU W", os.path.join(TMP, "w"), said.append, alive, lambda: True, sampler=lambda pid: next(reads, ""), sleep=lambda s: None, on_reading=lambda ded, sha: got.append((ded, sha)))
-check(len(said) == 1 and said[0].startswith("moe-cache: warning:") and "paging" in said[0] and "1800 MiB" in said[0], f"watcher: one warning when paging starts, none for the clean first reading ({len(said)})")
+check(len(said) == 1 and said[0].startswith("njae: warning:") and "paging" in said[0] and "1800 MiB" in said[0], f"watcher: one warning when paging starts, none for the clean first reading ({len(said)})")
 check(rr.room_ceiling(os.path.join(TMP, "w"), "GPU W") == 13200 and got[0] == (13100.0, 90.0), "watcher: ceiling = dedicated of the first paging reading; on_reading gets the first reading")
 said2, ev, n2 = [], [], [0]
 def alive3():
@@ -136,7 +136,7 @@ _e = _io.StringIO()
 del rr._OLD_NOTE_SAID[:]
 with _cl.redirect_stderr(_e):
     g1 = rr.measure_load(d4, mdl, 4096, "f16", "f16", "GPU X"); g2 = rr.measure_load(d4, mdl, 4096, "f16", "f16", "GPU X")
-check(g1 is None and g2 is None and _e.getvalue().count("older moe-cache (version 1) is not used") == 1,
+check(g1 is None and g2 is None and _e.getvalue().count("older njae (version 1) is not used") == 1,
       f"N4: a version-1 measurement is not used and the note is printed once ({_e.getvalue()!r})")
 cd = os.path.join(TMP, "meas")
 key = rr.measure_save(cd, cmd, "Vulkan0 GPU", b, 13100, 80, now=5000)
@@ -242,10 +242,10 @@ mc.CACHE_DIR = _cdd
 
 # --- critic F4: the off switch ---
 os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
-check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "F4: MOE_CACHE_LEARN_ROOM=0: a stored measurement is not used")
+check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "F4: NJAE_LEARN_ROOM=0: a stored measurement is not used")
 mc.CACHE_DIR = os.path.join(TMP, "f4_cache"); rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 12000, 2000)
 a4, s4 = stage(SM())
-check(abs(a4.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4), "F4: MOE_CACHE_LEARN_ROOM=0: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
+check(abs(a4.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4), "F4: NJAE_LEARN_ROOM=0: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
 
 # --- default off (owner 2026-11-25): without MOE_CACHE_REAL_ROOM=1 nothing learned or measured is used; the plan's room is the pre-load room ---
@@ -278,7 +278,7 @@ with contextlib.redirect_stdout(buf):
     mc.room_cmd([])
 out = buf.getvalue()
 after = out.split("forgot 2 file(s)")[-1]     # LAUNCHER-1725: on Windows the DXGI lines follow the learned part, so the check reads that part, not the last line
-check("11.72 GiB" in out and "forgot 2 file(s)" in out and "nothing learned yet" in after and "11.72 GiB" not in after, "F4: `moe_cache.py room` shows, `--reset` forgets, then there is nothing")
+check("11.72 GiB" in out and "forgot 2 file(s)" in out and "nothing learned yet" in after and "11.72 GiB" not in after, "F4: `njae room` shows, `--reset` forgets, then there is nothing")
 
 # --- LAUNCHER-1154: labels and the "other programs moved" invalidation ---
 check(rr.const_label("ROOM_KEEP_S", "NEAR_ROOM_MIB") == "our-PC constants: ROOM_KEEP_S 30 d, NEAR_ROOM_MIB 1024 MiB" and set(rr.OUR_PC_CONSTANTS) >= {"GPU_PAGED_MIB", "NEAR_ROOM_MIB", "ROOM_KEEP_S", "OTHERS_MOVED_MIB"}, "1154: const_label names each figure as our-PC constant")
@@ -308,7 +308,7 @@ check(rr.room_ceiling(mc.CACHE_DIR, DEV) is None and "others_mib" not in json.lo
 # the paging warning and `room` text carry the labels
 rr.room_learn(mc.CACHE_DIR, DEV, 12000, 2000, others_mib=2400)
 lt2 = rr.learned_text(mc.CACHE_DIR)
-check(any("our-PC constants: ROOM_KEEP_S 30 d, OTHERS_MOVED_MIB 1024 MiB" in x for x in lt2), "1154: `moe_cache.py room` labels the constants it names")
+check(any("our-PC constants: ROOM_KEEP_S 30 d, OTHERS_MOVED_MIB 1024 MiB" in x for x in lt2), "1154: `njae room` labels the constants it names")
 said_w, nw = [], [0]
 def alive_w():
     nw[0] += 1
@@ -401,4 +401,10 @@ tf = sv(11000) + ";" + game + ";" + line(55, "dedicated", 300).replace("luid_0x0
 check(gp.pid_dedicated_mib(tf) == {777: 11000.0, 100: 2400.0, 55: 300.0} and gp.pid_dedicated_mib(tf, luid=(0, 1)) == {777: 11000.0, 100: 2400.0}
       and gp.pid_dedicated_mib("") == {} and gp.pid_dedicated_mib(line(777, "shared", 40)) == {},
       "f: pid_dedicated_mib: pid -> MiB, the luid filter like others_dedicated_mib, shared use and no counters count nothing")
+# critic-2 N1 on 1e8ddfa7 (LAUNCHER-1937): with the pinned figure now compute + output only (154 MiB on the PC's dense 80k screen), the learned room sees that plan's
+# real residual: the clean runs (shared 308-367 MiB, 154-213 beyond) stay under GPU_PAGED_MIB and are not paging; the 09:22 start (shared 2718) is paging
+d9 = tempfile.mkdtemp(prefix="moe-realroom-1937-")
+check(all(rr.room_learn(d9, "GPU A", 14811, sh, now=3000, room_mib=14221, pinned_mib=154.28) is False for sh in (308.0, 335.0, 367.0)) and rr.room_ceiling(d9, "GPU A", now=3001) is None,
+      "LAUNCHER-1937: the clean dense screen (residual 154-213 MiB beyond compute + output) is not paging and learns no ceiling")
+check(rr.room_learn(d9, "GPU A", 14100, 2718.0, now=3000, room_mib=14221, pinned_mib=154.28) is True, "LAUNCHER-1937: the 09:22 shared figure (2564 beyond compute + output) is paging")
 sys.exit(1 if fails else 0)

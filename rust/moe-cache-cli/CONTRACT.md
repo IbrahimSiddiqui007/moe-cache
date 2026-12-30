@@ -11,7 +11,7 @@ Parts marked **frozen** are checked today. Parts marked **defined** say what wil
 `tests/launch_plan_test.py` has 67 option sets (CASES) × 2 fake machines (MACHINES: a Linux laptop with an 8 GB NVIDIA card, a Windows PC with a 16 GB
 AMD card) = 134 runs per GGUF header. Two headers: the synthetic 18 GB MoE (`tests/launch_plan_golden_synth.json`) and the Qwen3.6-35B-A3B-UD-IQ3_XXS
 header twin (`tests/twin35b.py`, `tests/launch_plan_golden.json`). So the contract covers **268 runs**: 250 give a plan, 18 are refusals (no plan,
-rc 1, one `SystemExit:` line). These are the runs at experimental 874184649f18, which the Rust port is built against; the count is re-frozen only
+rc 1, one `SystemExit:` line). These are the runs at the v0.4.0 tag (32b7e018), which the Rust port is built against; the count is re-frozen only
 on purpose, with a line in the change log below. `--emit DIR` writes the counts to `DIR/_manifest.json`, and the Rust test reads them there. Every run's `--dry-run` record is checked equal to its golden file record, and its plan's `dry_run_lines` equal to
 its `--dry-run` lines, on every run of the test (not only with `--emit`).
 
@@ -114,4 +114,5 @@ branch (version 2 and a line below).
 | Version | Date | Change |
 |---|---|---|
 | 1 (re-based) | 2026-12-29 | the Rust port's target: the 268 runs at experimental 874184649f18 (4 option sets added on the Python side since 91042e91; plan shape and the rules above unchanged). Counts in `_manifest.json`; the GGUF reader fixtures and their oracle (`--emit-gguf`, `tests/gguf_build.py`) added for the reader port |
+| 1 (re-frozen) | 2026-12-30 | the same 268 runs at the v0.4.0 tag (32b7e018), merged in: printed text and environment names in messages changed (the new name prefix), plan shape, run count and the rules above unchanged |
 | 1 | 2026-12-25 | frozen from the 252 runs at experimental 91042e91; review fixes (env names, interleaved stream, dry-run tied to goldens, masks test, bool rule, oracle version); second review fixes: C4 per fresh process, dry-run checks on every run, facts +2, env names only and a drift note, all synthetic cases in the mask test, samples checked current, exact int/float compare in Rust |

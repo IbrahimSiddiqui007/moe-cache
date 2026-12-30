@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PLUGIN-1869: the plugin's own GPU block graphs take their buffer type from block_buft() (src/mc_backend.inl): the VRAM-only one a patched llama.cpp
-offers by name (ggml_backend_vk_device_local_buffer_type), else the GPU's default one; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns the lookup off. Source check of src/.
+offers by name (ggml_backend_vk_device_local_buffer_type), else the GPU's default one; NJAE_GPU_DEVICE_LOCAL=0 turns the lookup off. Source check of src/.
    python3 tests/block_buft_wiring_test.py"""
 import os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,23 +43,61 @@ body = be[i:be.index("\n}\n", i)] if i >= 0 else ""
 names = re.findall(r'ggml_backend_reg_get_proc_address\([^,]+,\s*"([^"]+)"\s*\)', body)
 check(names == ["ggml_backend_vk_device_local_buffer_type"], f"block_buft_for_dev looks up exactly that one name: {names}")
 check(bool(re.search(r"if \(!S\(\)\.gpu_device_local[^)]*\)\s*\{\s*return nullptr;", body)), "block_buft_for_dev returns nullptr when S().gpu_device_local is false")
+# (c2) PLUGIN-1869 fit check (rule 6, PC 12-29): after the fit check said no, block_buft_for_dev gives nothing (unless forced); the check runs once at the first
+# block on the first card with the driver's own free figure and other programs' use, and a not-yet-used allocator is made again with the default type
+check(bool(re.search(r"if \(!offered_only && !S\(\)\.gpu_dl_forced && \(fit == 0 \|\| \(fit < 0 && !dl_others_known\(\)\)\)\)\s*\{\s*return nullptr;", code(body))),
+      "block_buft_for_dev returns nullptr after a failed fit check, and before it on Windows with others not known (not forced; critic-2 F5)")
+bc = code(be)
+j = bc.find("gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)")
+fit = bc[j:bc.find("size_t n_chunk = 1;", j)] if j >= 0 else ""
+check(j >= 0, "the fit check runs at a block on the first card, once (gpu_dl_fit < 0), not when forced, only where a VRAM-only type is offered")
+check("mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20" in fit, "it uses the driver's raw free figure, the card size and NJAE_GPU_OTHERS_MIB")
+check("const bool oth_known = dl_others_known();" in fit and "need > held ? need - held : 0, oth_known)" in fit and "mcdl::others_known(S().gpu_others_set, true)" in bc,
+      "on Windows with NJAE_GPU_OTHERS_MIB unset the check fails safe (main 12-29)")
+check("s.gpu_dl_fit = f.ok ? 1 : 0;" in fit, "its result is kept for the process")
+check(bool(re.search(r"if \(!f\.ok && c->galloc && held == 0\)\s*\{\s*ggml_gallocr_free\(c->galloc\);\s*c->galloc = ggml_gallocr_new\(block_buft\(c->gpu\)\);", fit)),
+      "a failed check makes an unused allocator again with the default type")
+check('"njae: GPU block buffer type: %s:' in fit, "one line says which type and why")
+check("other programs' GPU use is not known, so the check fails safe whatever the room" in fit and 'f.left >= f.margin ? "at least" : "under"' in fit,
+      "with others not known the line names that as the reason and states the room against the margin truly, not 'would not fit' (conf_fn 12-29: 5643 MiB left)")
+check(bool(re.search(r': !oth_known \? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run\."\s*: "On a nearly full card', fit)),
+      "the others-not-known branch ends with its own sentence; only the others-known failure keeps the nearly-full sentence")
+check('gpu_tot == 0 ? "the GPU\'s default buffer type (the card\'s size is not known)"' in fit and "others not known, so counted as 0 in the room above" in fit,
+      "an unknown card size is named as such, and the room says others were counted as 0 when not known")
+i_raw, i_sh = bc.find("const size_t gpu_free_raw = gpu_free;"), bc.find("gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);")
+check(0 <= i_raw < i_sh, "gpu_free_raw is taken before the shared-memory and cap limits")
+st = rd("mc_state.inl")
+check('gpu_dl_forced = gpu_device_local && mcenv::is_set(njae_getenv("MOE_CACHE_GPU_DEVICE_LOCAL"));' in st, "NJAE_GPU_DEVICE_LOCAL=1 (set on) forces VRAM-only")
+check('njae_getenv("MOE_CACHE_GPU_OTHERS_MIB")' in st, "NJAE_GPU_OTHERS_MIB is read")
+# main 12-29 (3): a failed allocation from the VRAM-only type sends the next blocks to the default type, says so, and the allocator is replaced from block_buft() after that
+ga = bc[bc.find("static bool galloc_alloc_graph("):]
+ga = ga[:ga.find("\n}\n")]
+i_fit, i_rep = ga.find("dl_alloc_failed(c);"), ga.find("mcalloc::replace_after_failed_alloc(c->galloc, block_buft(c->gpu)")
+check(0 <= i_fit < i_rep, "galloc_alloc_graph: the failed-allocation fallback comes before the allocator is replaced from block_buft()")
+df = bc[bc.find("static void dl_alloc_failed("):]
+df = df[:df.find("\n}\n")]
+check("mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl)" in df and "S().gpu_dl_fit = fit_new;" in df, "dl_alloc_failed applies fit_after_failed_alloc")
+check('"njae: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): ' in df, "the fallback says what happened (critic-2 F3)")
+check("if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_others_set)" in code(rd("mc_exec.inl")) and " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe" in rd("mc_exec.inl"),
+      "the start line says when other programs' GPU use is not known")
 # (d) the off switch is read through the plugin's one switch parser
 check(bool(re.search(r'mcenv::env_flag\("MOE_CACHE_GPU_DEVICE_LOCAL",\s*true\)', rd("mc_state.inl"))), "MOE_CACHE_GPU_DEVICE_LOCAL is read with mcenv::env_flag(..., true)")
 # (e) the start line says which buffer type the blocks got
 ex = rd("mc_exec.inl")
-for word in (" gpu_block_buffer=device_local(VRAM only, not host-visible: Windows cannot move it to shared memory; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off)",
-             " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)",
+for word in (" gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; NJAE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)",
+             " gpu_block_buffer=device_local(NJAE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)",
+             " gpu_block_buffer=default(NJAE_GPU_DEVICE_LOCAL=0)",
              " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)"):
     check(word in ex, f"start line word: {word.strip()[:70]}")
 # (f) llama.cpp's own buffer check in be_cpy_tensor_async is untouched
 check(bool(re.search(r"ggml_backend_buffer_get_type\(src->buffer\)\s*!=\s*ggml_backend_get_default_buffer_type\(backend_src\)", rd("mc_compute.inl"))),
       "be_cpy_tensor_async still compares with ggml_backend_get_default_buffer_type(backend_src)")
 # (g) PLUGIN-1869: the placement line the spill watch reads (agreed with codexfix-1 12-28; planner/vram_watch.py parses exactly this text)
-fmt = '"moe-cache: GPU block buffer: %.1f MiB in %s memory (%s)\\n"'
+fmt = '"njae: GPU block buffer: %.1f MiB in %s memory (%s)\\n"'
 check(fmt in be, "placement line format is exactly the agreed text")
-WATCH_RE = re.compile(r"moe-cache: GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory \(([^)]*)\)")
+WATCH_RE = re.compile(r"(?:moe-cache|njae): GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory \(([^)]*)\)")
 for w in ("device_local", "host_visible", "host", "unknown"):
-    line = "moe-cache: GPU block buffer: 1186.0 MiB in %s memory (Vulkan0_DeviceLocal)" % w
+    line = "njae: GPU block buffer: 1186.0 MiB in %s memory (Vulkan0_DeviceLocal)" % w
     check(bool(WATCH_RE.fullmatch(line)) and WATCH_RE.fullmatch(line).group(2) == w, f"the watch's regex reads the word {w}")
     check(f'"{w}"' in be, f"block_placement_word can return {w}")
 pw = be[be.find("static const char * block_placement_word("):]

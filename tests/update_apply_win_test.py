@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""moe_cache.py update --apply on Windows (bin/moe_cache_update.py + the real install.ps1): a fake release folder (zip + SHA256SUMS-windows + install.ps1),
+"""njae update --apply on Windows (bin/moe_cache_update.py + the real install.ps1): a fake release folder (zip + SHA256SUMS-windows + install.ps1),
 an install into a temporary -Root with -NoPath (the user's PATH is not touched), then update --apply. Checks: the new kit runs, the previous kit stays as
 kit.prev, a version that fails the check after the swap is rolled back (kit.failed is kept, nothing is deleted by the test's own steps). Windows only.
    python tests\\update_apply_win_test.py [WORKDIR]      (WORKDIR default: a temp folder, left in place)"""

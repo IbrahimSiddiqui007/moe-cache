@@ -6,22 +6,22 @@ One file from two quantisations of one model (the layers that stay in memory fro
 
 ## The catalogue
 
-One file, [`models.json`](../../models.json), holds every model moe-cache recommends: files with sizes and sha256, Hugging Face repo and revision, licence, uses, the fit thresholds and the measured numbers (each with machine, date and source). `pick`, `launch`, `models`, this table (`tools/gen_models_md.py`) and `tools/check_model_links.py` all read it. **fits** = it runs on your PC and we measured a machine like it; **tight** = it runs but is outside what we measured (smaller PC, longer context, untested use or drive); **no** = will not run (too little memory or VRAM, a hard disk, llama.cpp too old, wrong use). The fit rule is `fit()` in `bin/moe_cache_pick.py`, built from the launcher's memory cap (RAM minus max(4 GiB, 12.5 %)) and the planner's KV size.
+One file, [`models.json`](../../models.json), holds every model njae recommends: files with sizes and sha256, Hugging Face repo and revision, licence, uses, the fit thresholds and the measured numbers (each with machine, date and source). `pick`, `launch`, `models`, this table (`tools/gen_models_md.py`) and `tools/check_model_links.py` all read it. **fits** = it runs on your PC and we measured a machine like it; **tight** = it runs but is outside what we measured (smaller PC, longer context, untested use or drive); **no** = will not run (too little memory or VRAM, a hard disk, llama.cpp too old, wrong use). The fit rule is `fit()` in `bin/moe_cache_pick.py`, built from the launcher's memory cap (RAM minus max(4 GiB, 12.5 %)) and the planner's KV size.
 
 <!-- models:begin (generated from models.json by tools/gen_models_md.py: edit the JSON, then run the tool; CI checks it) -->
 
 | Id | Model | Quant | Size (files) | Good for | Needs | Measured | MTP head | License |
 |---|---|---|---|---|---|---|---|---|
 | `bolt` | Nemotron 3.5 Bolt 74B-A9B (NVIDIA 2-bit QAT) | NVIDIA 2-bit QAT (24GB file) | 22.0 GB (1) | agents, chat, documents | must fit in the server's RAM (stock llama.cpp); llama.cpp b11966+ | speed figures follow in a later release | unknown | openmdw-1.1 |
-| `flash-next-q2_0` | Qwen3.8-Flash-Next Q2_0 (GSQ-RCO) | Q2_0 | 66.4 GB (2) | chat, agents, documents | stock if it fits, else moe-cache, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | none | apache-2.0 |
-| `flash-next-iq3_xxs` | Qwen3.8-Flash-Next IQ3_XXS (GSQ-RCO) | IQ3_XXS | 75.8 GB (2) | chat, agents | stock if it fits, else moe-cache, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | none | apache-2.0 |
-| `qwen3.6-35b` | Qwen3.6-35B-A3B Q4_K_M | Q4_K_M (unsloth UD) | 22.1 GB (1) | agents, chat, documents | stock if it fits, else moe-cache | speed figures follow in a later release | separate-file | apache-2.0 |
-| `qwen4-35b` | Qwen4-35B-A3B Q4_K_M | Q4_K_M (unsloth UD) | 35.2 GB (2) | agents, chat, documents | stock if it fits, else moe-cache, llama.cpp b12969+ | speed figures follow in a later release | in-file | apache-2.0 |
-| `qwen4-35b-iq3_xxs` | Qwen4-35B-A3B IQ3_XXS | IQ3_XXS (unsloth UD) | 28.7 GB (2) | agents, chat, documents | stock if it fits, else moe-cache, llama.cpp b12969+ | speed figures follow in a later release | in-file | apache-2.0 |
-| `qwen3.5-122b` | Qwen3.5-122B-A10B UD-IQ2_XXS | UD-IQ2_XXS (unsloth) | 36.6 GB (1) | chat | stock if it fits, else moe-cache, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | unknown | apache-2.0 |
+| `flash-next-q2_0` | Qwen3.8-Flash-Next Q2_0 (GSQ-RCO) | Q2_0 | 66.4 GB (2) | chat, agents, documents | stock if it fits, else njae, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | none | apache-2.0 |
+| `flash-next-iq3_xxs` | Qwen3.8-Flash-Next IQ3_XXS (GSQ-RCO) | IQ3_XXS | 75.8 GB (2) | chat, agents | stock if it fits, else njae, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | none | apache-2.0 |
+| `qwen3.6-35b` | Qwen3.6-35B-A3B Q4_K_M | Q4_K_M (unsloth UD) | 22.1 GB (1) | agents, chat, documents | stock if it fits, else njae | speed figures follow in a later release | separate-file | apache-2.0 |
+| `qwen4-35b` | Qwen4-35B-A3B Q4_K_M | Q4_K_M (unsloth UD) | 35.2 GB (2) | agents, chat, documents | stock if it fits, else njae, llama.cpp b12969+ | speed figures follow in a later release | in-file | apache-2.0 |
+| `qwen4-35b-iq3_xxs` | Qwen4-35B-A3B IQ3_XXS | IQ3_XXS (unsloth UD) | 28.7 GB (2) | agents, chat, documents | stock if it fits, else njae, llama.cpp b12969+ | speed figures follow in a later release | in-file | apache-2.0 |
+| `qwen3.5-122b` | Qwen3.5-122B-A10B UD-IQ2_XXS | UD-IQ2_XXS (unsloth) | 36.6 GB (1) | chat | stock if it fits, else njae, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | unknown | apache-2.0 |
 | `glm-5.3` | GLM-5.3-Flash UD-IQ2_XXS | UD-IQ2_XXS (unsloth) | 101.8 GB (4) | chat | must fit in the server's RAM (stock llama.cpp) | speed figures follow in a later release | in-file | mit |
-| `gpt-oss-120b` | gpt-oss-120b MXFP4 (OpenAI, ggml-org) | MXFP4 | 63.4 GB (1) | chat | stock if it fits, else moe-cache, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | unknown | apache-2.0 |
-| `deepseek-v41-flash` | DeepSeek-V4.1-Flash-1017 IQ1_M + Engram (GSQ-RCO) | IQ1_M + Engram IQ4_NL | 231.3 GB (6) | chat (not agents, documents) | stock if it fits, else moe-cache, server memory 24 GB+, GPU 12 GiB+, SSD, 240 GB free disk, llama.cpp b11870+ | speed figures follow in a later release | unknown | mit |
+| `gpt-oss-120b` | gpt-oss-120b MXFP4 (OpenAI, ggml-org) | MXFP4 | 63.4 GB (1) | chat | stock if it fits, else njae, server memory 24 GB+, GPU 6 GiB+, SSD | speed figures follow in a later release | unknown | apache-2.0 |
+| `deepseek-v41-flash` | DeepSeek-V4.1-Flash-1017 IQ1_M + Engram (GSQ-RCO) | IQ1_M + Engram IQ4_NL | 231.3 GB (6) | chat (not agents, documents) | stock if it fits, else njae, server memory 24 GB+, GPU 12 GiB+, SSD, 240 GB free disk, llama.cpp b11870+ | speed figures follow in a later release | unknown | mit |
 
 Machines the numbers come from: **pc** = Windows PC: Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB DDR5, Windows 11, llama.cpp Vulkan; **laptop-24** = Linux laptop: RTX 4060 8 GB, 31 GB RAM limited to 24 GB; **laptop-12** = Linux laptop: RTX 4060 8 GB, memory limited to 12 GB. Every number, with its date and RESULTS section or claim, is in `models.json`.
 
@@ -40,7 +40,7 @@ Machines the numbers come from: **pc** = Windows PC: Ryzen 9 7950X, RX 9070 XT 1
 
 ## Agents: Nemotron Bolt or Flash-Next Q2_0, and thinking on or off
 
-Both run on the 32 GB RAM + 16 GB GPU test PC. Bolt (22 GB) fits in RAM and runs through stock llama.cpp; Flash-Next Q2_0 (66 GB) is bigger than the RAM and runs through moe-cache.
+Both run on the 32 GB RAM + 16 GB GPU test PC. Bolt (22 GB) fits in RAM and runs through stock llama.cpp; Flash-Next Q2_0 (66 GB) is bigger than the RAM and runs through njae.
 
 | Question | What we measured | How far to trust it |
 |---|---|---|
@@ -54,7 +54,7 @@ Both run on the 32 GB RAM + 16 GB GPU test PC. Bolt (22 GB) fits in RAM and runs
 ## Flash-Next files and the rules by machine
 
 
-**Which Flash-Next file?** Default again since v0.3.8 (decided 2026-11-07, reason: most people use it, and the quality loss of Q2_0 is small but the name puts people off): **IQ3_XXS** (3-bit, reads best, most tasks right; top-1 agreement with IQ3_S 76.5 % against 73.3 % for Q2_0, measured 2026-11-05, record pending). **Q2_0** is the smaller option (9 GB smaller; speed figures follow in a later release). The default was IQ3_XXS from 0.3.2 to 0.3.6 and Q2_0 in v0.3.7. Older rows below: measured with moe-cache on a 16 GB GPU + 32 GB RAM PC (RESULTS 59, 60, 63; Qwen3.8-Flash-Next GSQ-RCO files; tasks = our
+**Which Flash-Next file?** Default again since v0.3.8 (decided 2026-11-07, reason: most people use it, and the quality loss of Q2_0 is small but the name puts people off): **IQ3_XXS** (3-bit, reads best, most tasks right; top-1 agreement with IQ3_S 76.5 % against 73.3 % for Q2_0, measured 2026-11-05, record pending). **Q2_0** is the smaller option (9 GB smaller; speed figures follow in a later release). The default was IQ3_XXS from 0.3.2 to 0.3.6 and Q2_0 in v0.3.7. Older rows below: measured with njae on a 16 GB GPU + 32 GB RAM PC (RESULTS 59, 60, 63; Qwen3.8-Flash-Next GSQ-RCO files; tasks = our
 202 exact-answer tasks; **no quality difference between any two files is proven**, all paired sign tests p > 0.05):
 
 | File | Size | Decode tok/s | Prompt tok/s (3k / 34k tokens) | Tasks /202 | Use it |
@@ -68,7 +68,7 @@ Both run on the 32 GB RAM + 16 GB GPU test PC. Bolt (22 GB) fits in RAM and runs
 **Which model for my machine?** Run `python3 bin/moe_cache.py pick` (Windows: `python bin\moe_cache.py pick`) or open the control page's Settings > **Which model?**.
 It reads your RAM (and the hard cap the server keeps: RAM minus max(4 GiB, 12.5 %)), dedicated VRAM, free disk, SSD or HDD, CPU (AVX2 / AVX-512) and your
 llama-server's build, asks what it is for (agents / coding at 64k-256k, plain chat, long documents), and recommends one model, file, context and options.
-It never downloads by itself: it prints the command with size and source, and `--apply` (or the page's *Use it*) makes `moe-cache-server`,
+It never downloads by itself: it prints the command with size and source, and `--apply` (or the page's *Use it*) makes `njae-server`,
 `on-demand` and the page start that model by default, so `connect hermes|opencode|claude` points the agent at it. `--gpu-margin GiB` (default 0.5) is taken off the VRAM in its memory estimate, as the launcher does; if the GPU also draws your screen, start with `--gpu-margin 2`. Models Ollama has already downloaded (its manifests in `~/.ollama/models`, `%USERPROFILE%\\.ollama\\models` or `$OLLAMA_MODELS`) count as local: llama-server reads the blobs directly. If the disk is too small for the model that suits your machine, the picker says which model that is and how much disk is missing, offers no download, and prefers a model that is already here. Where we have no number for your class of
 machine it says "untested on this class of machine". The rules, from the measurements (the PC is 32 GB RAM + 16 GB GPU):
 
@@ -78,7 +78,7 @@ machine it says "untested on this class of machine". The rules, from the measure
 | 32 GB + 8 GB GPU | Bolt at 64k (untested with 8 GB) | Flash-Next Q2_0 (untested; the IQ2_XS file of the same size ran on 24 GB + 8 GB) | Bolt at 64k (untested) |
 | 64 GB + 16 GB GPU | Bolt | Flash-Next IQ3_XXS (untested here) | Bolt |
 | 128 GB+ | Bolt | GLM-5.3-Flash (fits; untested) | Bolt |
-| 16 GB + 6 GB GPU, or no GPU | Qwen3.6-35B-A3B (runs with moe-cache at 12 GB RAM + 8 GB GPU and without a GPU; agents on such a machine untested at 64k) | Qwen3.6-35B-A3B | Qwen3.6-35B-A3B |
+| 16 GB + 6 GB GPU, or no GPU | Qwen3.6-35B-A3B (runs with njae at 12 GB RAM + 8 GB GPU and without a GPU; agents on such a machine untested at 64k) | Qwen3.6-35B-A3B | Qwen3.6-35B-A3B |
 Bolt needs llama.cpp **b11966 or newer** (the picker checks `llama-server --version` and says so); models bigger than RAM are not suggested when they sit
 on a hard disk, and a model is skipped when the disk has less free space than its size. Bolt's general knowledge beyond our 202 tasks is not checked.
 

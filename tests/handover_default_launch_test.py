@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CACHE-1421 hand-over as a launcher default (owner box E-169 12-20; plan v2 (kept outside this repository), R21 review F1-F14).
 The REAL launch path (lp.run_case = launch_plan with its real stage chain, the real device probe code and the real room / fit stages); only the machine probes are fake: the Windows PC of launch_plan_test with
-an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
+an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears NJAE_* from the environment).
 Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
 import hashlib, io, json, types, os, re, sys, tempfile, contextlib
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -99,7 +99,7 @@ o, c, r = go(Q, ["--ctx", "65536"], asked=False, flag="--plan-json")
 h = rows_of(r).get("handover") or {}
 check(h.get("value") == "on" and h.get("class") == "placement", f"plan-json: handover row 'on' by default, class placement: {h}")
 o, c, r = go(Q, ["--ctx", "65536"], asked=False, off=True)
-check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, "MOE_CACHE_HANDOVER=0: off, the picked card stays --device Vulkan1")
+check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, "NJAE_HANDOVER=0: off, the picked card stays --device Vulkan1")
 o, c, r = go(Q, ["--ctx", "65536", "--exact"], asked=False)
 check(not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
 
@@ -107,7 +107,7 @@ check(not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
 o, c, r = go(Q, ["--ctx", "65536"])
 check("--device Vulkan0" in c and "--device Vulkan1" not in c, f"hand-over on at 64k: llama.cpp sees only the 9070, so it is --device Vulkan0 ({c[-120:]})")
 check(has_env(o, "GGML_SCHED_HANDOVER", "1") and has_env(o, "GGML_SCHED_HANDOVER_MAX_NODES", "400") and has_env(o, "GGML_VK_VISIBLE_DEVICES", "1"), "the server env has GGML_SCHED_HANDOVER=1, the cap 400 and GGML_VK_VISIBLE_DEVICES=1 (the raw index of the 9070)")
-check("hand-over ON (MOE_CACHE_HANDOVER=1)" in o and "this launcher path built, not measured" in o and mc.HANDOVER_MEASURED in o and "GGML_SCHED_HANDOVER_MAX_NODES=400" in o, "the start line says on, the cap, what was measured, and 'this launcher path built, not measured'")
+check("hand-over ON (NJAE_HANDOVER=1)" in o and "this launcher path built, not measured" in o and mc.HANDOVER_MEASURED in o and "GGML_SCHED_HANDOVER_MAX_NODES=400" in o, "the start line says on, the cap, what was measured, and 'this launcher path built, not measured'")
 o, c, r = go(Q, ["--ctx", "65536"], flag="--plan-json")
 rw = rows_of(r)
 check((rw.get("handover") or {}).get("value") == "on" and (rw.get("handover_cap") or {}).get("value") == "400" and (rw.get("handover_cap") or {}).get("source") == "constant", f"plan-json rows: handover on, handover_cap 400 constant: {rw.get('handover_cap')}")
@@ -146,7 +146,7 @@ check("hand-over off: your own" in o and "hand-over ON" not in o, "your own GGML
 o, c, r = go(Q, ["--ctx", "65536", "--exact"])
 check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
 o, c, r = go(Q, ["--ctx", "65536"], off=True)
-check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "MOE_CACHE_HANDOVER=0: off")
+check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "NJAE_HANDOVER=0: off")
 os.environ["GGML_SCHED_HANDOVER_MAX_NODES"] = "250"
 try:
     o, c, r = go(Q, ["--ctx", "65536"])
@@ -180,13 +180,13 @@ finally:
     mc.vk_visible_pin = _real_pin
 check(nv_force == 0 and amd_force >= 1, f"ENGINE-1673 (critic H2): no device-order probe (vk_visible_pin force=True) for NVIDIA on Vulkan by default ({nv_force} calls); the AMD + iGPU PC still probes ({amd_force})")
 o4, c4, r4 = go(Q, ["--ctx", "65536"], machine="linux_vk", asked=False)
-check("hand-over ON" not in o4 and not has_env(o4, "GGML_SCHED_HANDOVER", "1") and "GGML_SCHED_HANDOVER=1" not in o4 and "hand-over off: the picked GPU is an NVIDIA card on Vulkan" in o4 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o4,
+check("hand-over ON" not in o4 and not has_env(o4, "GGML_SCHED_HANDOVER", "1") and "GGML_SCHED_HANDOVER=1" not in o4 and "hand-over off: the picked GPU is an NVIDIA card on Vulkan" in o4 and "NJAE_HANDOVER=1 turns it on anyway" in o4,
       f"ENGINE-1673: one NVIDIA card on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o4.splitlines() if 'hand-over' in l][:2]})")
 o5, c5, r5 = go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True, asked=False)
 check("hand-over ON" not in o5 and "GGML_VK_VISIBLE_DEVICES=1" not in o5 and not has_env(o5, "GGML_VK_VISIBLE_DEVICES", "1") and "an NVIDIA card on Vulkan" in o5,
       f"ENGINE-1673: iGPU + NVIDIA on Vulkan, default: off, no card pin ({[l for l in o5.splitlines() if 'hand-over' in l][:2]})")
 o6, c6, r6 = go(Q, ["--ctx", "65536"], machine="linux_vk", asked=False, off=True)
-check("hand-over ON" not in o6 and "an NVIDIA card on Vulkan" not in o6, "ENGINE-1673: NVIDIA with MOE_CACHE_HANDOVER=0: off, the guard line is not printed (the user's 0 is the reason)")
+check("hand-over ON" not in o6 and "an NVIDIA card on Vulkan" not in o6, "ENGINE-1673: NVIDIA with NJAE_HANDOVER=0: off, the guard line is not printed (the user's 0 is the reason)")
 check(mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan0", "AMD Radeon RX 9070 XT (RADV GFX1201)"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU"))) and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("CUDA0", "NVIDIA GeForce RTX 4060"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=None)) is None,
       "ENGINE-1673: the guard names NVIDIA on Vulkan only (AMD on Vulkan and a CUDA device are not it; no GPU is not it)")
 check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"]["listing"])), "DEFAULTS-1613: Linux with one Vulkan card: on like Windows (not measured there, said)")
@@ -214,10 +214,10 @@ check(mc.handover_kv_why(["-ub", "2048"]) == mc.HANDOVER_KV_WHY and mc.handover_
 del os.environ["LLAMA_ARG_CACHE_TYPE_V"]
 lp.MACHINES["win_rdna3"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23000 MiB free)\n")
 o7, c7, r7 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=False)
-check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "HTTP 500 after about 41k tokens" in o7 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o7,
+check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "HTTP 500 after about 41k tokens" in o7 and "NJAE_HANDOVER=1 turns it on anyway" in o7,
       f"ENGINE-1705: one RX 7900 XTX on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o7.splitlines() if 'hand-over' in l][:2]})")
 o8, c8, r8 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=True)
-check("hand-over ON" in o8 and has_env(o8, "GGML_SCHED_HANDOVER", "1"), "ENGINE-1705: RX 7900 XTX with MOE_CACHE_HANDOVER=1: on (the user's 1 wins)")
+check("hand-over ON" in o8 and has_env(o8, "GGML_SCHED_HANDOVER", "1"), "ENGINE-1705: RX 7900 XTX with NJAE_HANDOVER=1: on (the user's 1 wins)")
 o9, c9, r9 = go(Q, ["--ctx", "65536"], ["-ctk", "q8_0", "-ctv", "q8_0"], machine="win_ho_one", asked=False)
 check("hand-over ON" not in o9 and not has_env(o9, "GGML_SCHED_HANDOVER", "1") and "the KV cache is quantized" in o9,
       f"ENGINE-1705: RX 9070 XT with a q8_0 KV cache: off, said ({[l for l in o9.splitlines() if 'hand-over' in l][:2]})")

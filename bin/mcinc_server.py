@@ -25,7 +25,7 @@ def settle_first_start(plan, replan):
     try:
         p2 = replan()
     except Exception as e:                       # never costs the launch: the first plan runs
-        say(f"moe-cache: auto-tune: the re-plan from the measured buffers failed ({type(e).__name__}: {e}); the first plan runs", err=True)
+        say(f"njae: auto-tune: the re-plan from the measured buffers failed ({type(e).__name__}: {e}); the first plan runs", err=True)
         return keep()
     i2 = getattr(p2, "autotune", None)
     if (p2 is None or p2.commit_refusal or not isinstance(i2, dict) or i2.get("state") != "cached" or i2.get("key") != info.get("key")
@@ -52,7 +52,7 @@ def settle_first_start(plan, replan):
     c1, c2 = mib(plan), mib(p2)
     if stricter and not (c1 is not None and c2 is not None and c2 > c1):
         return keep()
-    say("moe-cache: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
+    say("njae: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
         + ", ".join(diff))
     line = settle_line(getattr(plan, "engine", None), n1, n2)
     if line:
@@ -67,7 +67,7 @@ def plan_file_stage(a, plan):
     try:
         rec = pf.build(plan)
     except Exception as e:                       # never stops a launch
-        say(f"moe-cache: plan file not written ({type(e).__name__}: {e})", err=True)
+        say(f"njae: plan file not written ({type(e).__name__}: {e})", err=True)
         return
     real = not (a.dry_run or a.plan_json)
     path = a.plan_file or (pf.default_path(CACHE_DIR, plan.port) if real else None)
@@ -77,7 +77,7 @@ def plan_file_stage(a, plan):
         rec["launcher_pid"] = os.getpid()            # LAUNCHER-1765: a file whose launcher died without its atexit (SIGKILL, TerminateProcess) is swept at the next start
         pf.sweep_dead(os.path.dirname(path), skip=path)
     if path and pf.write(path, rec) and not a.plan_json:
-        say(f"moe-cache: plan file: {path}")
+        say(f"njae: plan file: {path}")
         if real and not a.plan_file:
             import atexit
             atexit.register(pf.remove, path, rec)     # a plan file describes a running server: gone when this launcher ends
@@ -100,12 +100,12 @@ def approx_canary(plan):
         return None
     if a.fast not in {"safe": (None, "kv"), "careful": ("1",), "aggressive": ("2",)}[a.approx]:
         info["canary"] = "skipped: your own --fast replaced the tier's expert mode, so the tier's gate does not describe this run"
-        say("moe-cache: --approx: canary skipped (your own --fast replaced the tier's expert mode): nothing was checked")
+        say("njae: --approx: canary skipped (your own --fast replaced the tier's expert mode): nothing was checked")
         return None
     perp = shutil.which("llama-perplexity", path=os.path.dirname(os.path.abspath(plan.ls)) + os.pathsep + os.environ.get("PATH", "")) or shutil.which("llama-perplexity.exe", path=os.path.dirname(os.path.abspath(plan.ls)))
     if not perp or not os.path.isfile(ax.CANARY_TEXT):
         info["canary"] = "skipped: no llama-perplexity next to llama-server"
-        say("moe-cache: --approx: canary skipped (llama-perplexity not found next to llama-server): the tier runs as asked, nothing was checked")
+        say("njae: --approx: canary skipped (llama-perplexity not found next to llama-server): the tier runs as asked, nothing was checked")
         return None
     stampdir = os.path.join(CACHE_DIR, "approx")
     lib = getattr(plan, "lib", None) or ""
@@ -119,7 +119,7 @@ def approx_canary(plan):
             rec = ax.stamp_read(stampdir, key)
             if rec and "kld" in rec:
                 return rec["kld"], rec["top1"]
-            say(f"moe-cache: --approx {tier}: startup canary (about 256 tokens against the exact setting; the first start of this model and kit only; "
+            say(f"njae: --approx {tier}: startup canary (about 256 tokens against the exact setting; the first start of this model and kit only; "
                 "a minute or two on a GPU; each llama-perplexity run is stopped after 1 h; --no-approx-canary skips it)")
             got = raw(tier)
             if got:
@@ -127,9 +127,9 @@ def approx_canary(plan):
             return got
         final, hist, note = ax.canary_decide(a.approx, measure)
     for t, kld, top1, ok in hist:
-        say(f"moe-cache: --approx {t}: canary mean KL {kld:.4f}, same top token {top1:.1f} % -> " + ("within its gate" if ok else f"PAST its gate (limit {ax.GATE_LEVELS[ax.TIERS[t]['gate']][0]}): stepping down"))
+        say(f"njae: --approx {t}: canary mean KL {kld:.4f}, same top token {top1:.1f} % -> " + ("within its gate" if ok else f"PAST its gate (limit {ax.GATE_LEVELS[ax.TIERS[t]['gate']][0]}): stepping down"))
     if note:
-        say("moe-cache: --approx: " + note, err=final != a.approx)
+        say("njae: --approx: " + note, err=final != a.approx)
     info["canary"] = ("passed" if final == a.approx and not note else note or f"stepped down to {final}")
     info["canary_history"] = [{"tier": t, "kld": k, "top1": p, "ok": ok} for t, k, p, ok in hist]
     return final if hist or note else None
@@ -204,9 +204,9 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
     rest = [x for n, x in enumerate(extra) if n not in drop]
     if opt_out:      # your choice: no projector from the launcher and none of your own --mmproj tokens beside it (the opt-out flag and the URL stay)
         if launcher_value:
-            say(f"moe-cache: --mmproj {launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
+            say(f"njae: --mmproj {launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
         for sp in spells:
-            say(f"moe-cache: {sp} dropped: {opt_out} after -- is your choice")
+            say(f"njae: {sp} dropped: {opt_out} after -- is your choice")
         return rest, None, None
     chosen = vals[-1] if vals else launcher_value
     if not chosen:
@@ -222,9 +222,9 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
             return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
         f, where = hit
     if where and (chosen in dashed or where == "the model's folder"):
-        say(f"moe-cache: --mmproj takes the file {f} ({'its name starts with - and it is a file in ' + where if chosen in dashed else 'found in ' + where})")
+        say(f"njae: --mmproj takes the file {f} ({'its name starts with - and it is a file in ' + where if chosen in dashed else 'found in ' + where})")
     for sp in spells[:-1] + ([f"--mmproj {launcher_value}"] if vals and launcher_value else []):      # only after every error check
-        say(f"moe-cache: {sp} ignored: a later --mmproj wins ({f})")
+        say(f"njae: {sp} ignored: a later --mmproj wins ({f})")
     return rest, f, None
 
 
@@ -244,7 +244,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
         size = (size or 0) + mmb
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
             stock = fits_ram_stable(model, size, avail, a.ram, cap=getattr(a, "mem_cap_now", None))
-        say(f"moe-cache: --mmproj (PROTOTYPE): vision projector {os.path.basename(mm)} ({mmb / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
+        say(f"njae: --mmproj (PROTOTYPE): vision projector {os.path.basename(mm)} ({mmb / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
             "for its compute buffer, taken off the GPU memory the planner may use; never run with a real vision model by the author")
     # LAUNCHER-732: every launch asks the header, a dense model gets the dense route. engine-review-2 (2026-11-23): the type is read once here (model_type), printed as one
     # plan line with its source, and kept on `a` for the later stages (inkling_loop_stage, dense_ffn_override)
@@ -259,7 +259,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
         size = (size or 0) + side[2]
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
             stock = fits_ram_stable(model, size, avail, a.ram, cap=getattr(a, "mem_cap_now", None))
-        say(f"moe-cache: MTP head file {os.path.basename(side[0])} ({side[2] / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
+        say(f"njae: MTP head file {os.path.basename(side[0])} ({side[2] / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
             "for compute (an estimate), taken off the GPU memory the planner may use; not measured")
     return mm, mmb, dense, stock, size
 
@@ -377,7 +377,7 @@ def win_llama_processes():
 
 
 def share_ram_skip():
-    """Pids the user (or the control page, for the server a restart will stop first: critic N4) asks the check to leave out: MOE_CACHE_SHARE_RAM_SKIP="pid,pid"."""
+    """Pids the user (or the control page, for the server a restart will stop first: critic N4) asks the check to leave out: NJAE_SHARE_RAM_SKIP="pid,pid"."""
     return {int(x) for x in re.findall(r"\d+", os.environ.get("MOE_CACHE_SHARE_RAM_SKIP", ""))}
 
 
@@ -446,7 +446,7 @@ def win_ps_llama_processes():
 
 def other_llama_servers():
     """[(pid, bytes of the process's own RAM)] of the llama-server processes that are not this launcher's own (the servers it started, OWN_SERVER_PIDS, and its
-    descendants: its own child on a re-plan or a retry is not "another" server) nor its parent, nor the pids in MOE_CACHE_SHARE_RAM_SKIP. The same answer on Linux
+    descendants: its own child on a re-plan or a retry is not "another" server) nor its parent, nor the pids in NJAE_SHARE_RAM_SKIP. The same answer on Linux
     (/proc: RssAnon + RssShmem) and Windows (the process API: private bytes; PowerShell, then tasklist, when that fails). Read only: nothing is sent to these
     processes (MULTIMODEL-003: never kill or touch them)."""
     out, me = [], os.getpid()
@@ -571,7 +571,7 @@ def other_servers_vram(pids):
 
 
 def mem_cap_off():
-    """True when the user switched the memory cap off (--max-ram 0 / MOE_CACHE_MAX_RAM_GB=0), as mem_cap() reads it; False when it is on or only unknown."""
+    """True when the user switched the memory cap off (--max-ram 0 / NJAE_MAX_RAM_GB=0), as mem_cap() reads it; False when it is on or only unknown."""
     v = getattr(_TL, "max_ram", None)
     if v is None:
         v = os.environ.get("MOE_CACHE_MAX_RAM_GB")
@@ -589,7 +589,7 @@ def share_ram_plan(others, vram, cap, mine, ram_given, cap_off=True):
     to share: free RAM already counts the others, so the budget is not cut (critic F3 12-23: it was taken off twice). A --ram of yours is kept."""
     held = sum(b for _, b in others)
     each = ", ".join(f"pid {p}: RAM {b / 1e9:.1f} GB, VRAM " + (f"{vram[p] / 1e9:.1f} GB" if p in vram else "not readable") for p, b in others)
-    msg = f"moe-cache: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of their own RAM (not counting mapped model files), left untouched"
+    msg = f"njae: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of their own RAM (not counting mapped model files), left untouched"
     if ram_given:
         left = f" (the cap leaves {max(cap - held, 0) / 1e9:.1f} GB for this one)" if cap else ""
         return None, msg + f"; --ram {ram_given} GB as given{left}. --no-share-ram stops this check", False
@@ -613,7 +613,7 @@ def share_ram_start(a, machine):
     others = machine.other_llama_servers()
     if not others:
         if getattr(a, "share_ram", False):
-            say("moe-cache: --share-ram (PROTOTYPE): no other llama-server is running")
+            say("njae: --share-ram (PROTOTYPE): no other llama-server is running")
         return
     try:
         vram = machine.other_servers_vram([p for p, _ in others])
@@ -628,7 +628,7 @@ def share_ram_start(a, machine):
 def multi_gpu_start(a, extra, machine, ls, listing, vram_user, win):
     """--multi-gpu, first half (PROTOTYPE): read the cards and, when the planner will be asked for one card's number anyway, make that the card the launcher
     names (MG4: the planner took line 0 of nvidia-smi, the launcher's pick_gpu the card with most free memory). Returns the facts for multi_gpu_apply."""
-    say("moe-cache: --multi-gpu is a PROTOTYPE: planned from the device list, not speed-tested on a machine with two discrete GPUs (docs/reference/platforms.md)")
+    say("njae: --multi-gpu is a PROTOTYPE: planned from the device list, not speed-tested on a machine with two discrete GPUs (docs/reference/platforms.md)")
     planner_path()
     import multigpu
     listing = listing if listing is not None else machine.list_devices(ls)
@@ -636,7 +636,7 @@ def multi_gpu_start(a, extra, machine, ls, listing, vram_user, win):
     mg = {"cards": cards, "listing": listing, "vram_user": vram_user, "ls": ls}
     left = multigpu.skipped_igpus(listing, cards)
     if cards:
-        say("moe-cache: GPUs: " + "; ".join(f"{c['dev']} {c['name']} ({c['free_mib'] / 1024:.1f} GiB free)" for c in cards) + (f"; left out: {', '.join(left)}" if left else ""))
+        say("njae: GPUs: " + "; ".join(f"{c['dev']} {c['name']} ({c['free_mib'] / 1024:.1f} GiB free)" for c in cards) + (f"; left out: {', '.join(left)}" if left else ""))
     if len(cards) >= 2 and not vram_user and not multigpu.user_split_flags(extra):
         c = cards[0]
         a.vram = f"{c['free_mib'] / 1024:.2f}"            # until the split is known, plan with the card the plugin's GPU work will use (the largest, listed first)
@@ -668,7 +668,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
         why = "nothing to place"
     if why:
         if len(cards) >= 2 or a.multi_gpu:
-            say(f"moe-cache: --multi-gpu: not applied ({why}): the one-card plan stands")
+            say(f"njae: --multi-gpu: not applied ({why}): the one-card plan stands")
         return ncmoe, extra
     free = [c["free_mib"] * 2**20 for c in cards]
     kv = kv_plan_type(extra, kv_q8)          # your own -ctk / -ctv sized as given (q4_0, a K / V pair), as the one-card plan does
@@ -688,9 +688,9 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
         a.vram = f"{cards[0]['free_mib'] / 1024:.2f}"
     a.mg_ub_over = bool((res.get("plan") or {}).get("ub_over"))      # the split's own estimate: that -ub does not fit even the largest card (used when llama-fit-params gives no projection)
     if "skip" in res:
-        say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
+        say(f"njae: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
         return ncmoe, extra
-    say("moe-cache: --multi-gpu (PROTOTYPE, estimate not measured): " + res["line"])
+    say("njae: --multi-gpu (PROTOTYPE, estimate not measured): " + res["line"])
     import gguf_plan
     fp = gguf_plan.find_fit_params(mg.get("ls"))
     if fp:       # MG2 (PROTOTYPE): llama.cpp's own projection for the same flags, per card, next to our plan; it only reports, the plan stands
@@ -698,10 +698,10 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
         chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv)
         if chk:
             a.mg_ub_over = False         # llama.cpp's own projection per card judges the split (and says a card that is over): no second, one-card estimate (Codex 3a3f83f4 note 1)
-            say("moe-cache: --multi-gpu: llama-fit-params projects " + "; ".join(f"{d} {need / 1024:.1f} of {free / 1024:.1f} GiB free" for d, need, free in chk["rows"]) +
+            say("njae: --multi-gpu: llama-fit-params projects " + "; ".join(f"{d} {need / 1024:.1f} of {free / 1024:.1f} GiB free" for d, need, free in chk["rows"]) +
                 (f"; {', '.join(chk['over'])} would not leave 256 MiB for the plugin's block: use a smaller --ub or context" if chk["over"] else ""), err=bool(chk["over"]))
         else:
-            say("moe-cache: --multi-gpu: llama-fit-params gave no figures for this plan; the plan stands")
+            say("njae: --multi-gpu: llama-fit-params gave no figures for this plan; the plan stands")
     return str(res["n_cpu_moe"]), extra + res["args"]
 
 
@@ -714,12 +714,12 @@ def ram_flag_notes(ram_gb, avail, cgroup_limit=None, cap=None):
     want = float(ram_gb) * 1e9
     out = []
     if cgroup_limit and want > cgroup_limit:
-        out.append(f"moe-cache: warning: --ram {ram_gb} GB is above this process's cgroup memory limit of {cgroup_limit / 1e9:.1f} GB: past it the system slows the server "
+        out.append(f"njae: warning: --ram {ram_gb} GB is above this process's cgroup memory limit of {cgroup_limit / 1e9:.1f} GB: past it the system slows the server "
                    "or stops it; give a smaller --ram or raise the limit (a warning only: the plan is not changed)")
     use = min(want, cap) if cap else want
     if avail and use > avail:
         what = f"--ram {ram_gb} GB is" if use == want else f"--ram {ram_gb} GB, and even the memory cap of {use / 1e9:.1f} GB it is cut to, is"
-        out.append(f"moe-cache: warning: {what} more than the {avail / 1e9:.1f} GB of RAM available now: the machine can run out of memory, swap or stop programs; "
+        out.append(f"njae: warning: {what} more than the {avail / 1e9:.1f} GB of RAM available now: the machine can run out of memory, swap or stop programs; "
                    "close programs or give a smaller --ram (a warning only: the plan is not changed)")
     return out
 
@@ -829,18 +829,18 @@ def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
     class of card: Windows, a Vulkan device whose name says AMD / Radeon, and 15.5 to 16.5 GiB of total VRAM. Anywhere else the older sizing stays (errs high: 2.2-4.7x the PC's
-    records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured.
+    records) and the reason is said. NJAE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured.
     Model scope (critic a1662324 N3): the only caller is the looped-model branch of tune_launch (a GGUF with loop.start / loop.end: today Inkling 2); the fit's records are Inkling 2 Mini only,
     two quants, so for another looped model it is an extrapolation (the 15 % margin and the printed line say so)."""
     want = os.environ.get("MOE_CACHE_LOOP_COMPACT_FIT", "").strip().lower()
     if want in ("0", "false", "no", "off"):
-        return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 2.2-4.7x the loads recorded on our PC)"
+        return False, "the older formula (NJAE_LOOP_COMPACT_FIT=0; errs high, 2.2-4.7x the loads recorded on our PC)"
     if want in ("1", "true", "yes", "on"):
-        return True, "our PC's fit of its recorded loads (MOE_CACHE_LOOP_COMPACT_FIT=1: used outside the GPU class it was measured on, Windows + AMD Vulkan with 15.5-16.5 GiB of VRAM)"
+        return True, "our PC's fit of its recorded loads (NJAE_LOOP_COMPACT_FIT=1: used outside the GPU class it was measured on, Windows + AMD Vulkan with 15.5-16.5 GiB of VRAM)"
     windows = WINDOWS if windows is None else windows
     if not gpu and windows:             # Windows but no device answered: the older sizing, and the line says so (R22)
         return False, ("the older formula (errs high, 2.2-4.7x the loads recorded on our PC): no GPU listing, so it is not known whether this is the card our PC's fit was measured on "
-                       "(one RX 9070 XT, 16 GB, Windows, AMD Vulkan). MOE_CACHE_LOOP_COMPACT_FIT=1 uses the fit anyway (not measured here)")
+                       "(one RX 9070 XT, 16 GB, Windows, AMD Vulkan). NJAE_LOOP_COMPACT_FIT=1 uses the fit anyway (not measured here)")
     problems = []
     if not windows:                     # Linux: tune_launch has no device list (gpu is None there), and the answer does not depend on one
         problems.append("not Windows")
@@ -854,12 +854,12 @@ def loop_compact_fit_why(gpu, windows=None):
             problems.append("GPU memory " + (f"{total_gib:.1f} GiB" if total_gib is not None else "not known") + " is outside 15.5-16.5 GiB")
     if problems:
         return False, ("the older formula (errs high, 2.2-4.7x the loads recorded on our PC): our PC's fit was measured on one RX 9070 XT (16 GB, Windows, AMD Vulkan) only and this is "
-                       + "; ".join(problems) + ". MOE_CACHE_LOOP_COMPACT_FIT=1 uses the fit here anyway (not measured here)")
+                       + "; ".join(problems) + ". NJAE_LOOP_COMPACT_FIT=1 uses the fit here anyway (not measured here)")
     return True, None
 
 
 def loop_ub_step_on():
-    """The graded -ub 256 step of the 128k looped-model switch: on unless MOE_CACHE_LOOP_UB_STEP=0/false/no/off."""
+    """The graded -ub 256 step of the 128k looped-model switch: on unless NJAE_LOOP_UB_STEP=0/false/no/off."""
     return os.environ.get("MOE_CACHE_LOOP_UB_STEP", "").strip().lower() not in ("0", "false", "no", "off")
 
 

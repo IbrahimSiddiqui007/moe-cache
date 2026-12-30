@@ -24,7 +24,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         rule = dense_spill_rule_applies(a, ctx, machine, extra)           # LAUNCHER-1486: size the plan that runs (-np 1 -ub 256 under the 128k Windows rule)
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=skip, rule=rule, swa_full=swa_full_in(extra), n_seq=np_in(extra))
         if triple and triple[0].get("mtp_skipped_gib", 0) > 0.05:
-            say(f"moe-cache: MTP is off, so llama-server does not load the model's MTP layer: its {triple[0]['mtp_skipped_gib']:.2f} GiB is not counted against the GPU")
+            say(f"njae: MTP is off, so llama-server does not load the model's MTP layer: its {triple[0]['mtp_skipped_gib']:.2f} GiB is not counted against the GPU")
         pair = triple[:2] if triple else None
         if triple is None:
             note = dense_kv_unknown_note(a.model, ctx)
@@ -34,7 +34,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             kv_fit_only = os.environ.get("MOE_CACHE_DENSE_KV_FIT_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
             kv_saved = pair[0]["kv_gib"] - pair[1]["kv_gib"]
             if kv_fit_only and not pair[1]["fits"] and not getattr(a, "kv_4bit", False) and kv_saved < 1.5:
-                say(f"moe-cache: context {ctx // 1024}k: keeping f16 KV cache (MOE_CACHE_DENSE_KV_FIT_ONLY=1: q8_0 saves only {kv_saved:.2f} GiB and still spills {pair[1]['over_gib']:.1f} GiB, so quantised KV would only slow prompt reading)")
+                say(f"njae: context {ctx // 1024}k: keeping f16 KV cache (NJAE_DENSE_KV_FIT_ONLY=1: q8_0 saves only {kv_saved:.2f} GiB and still spills {pair[1]['over_gib']:.1f} GiB, so quantised KV would only slow prompt reading)")
             else:
                 a.fast, a.dense_kv = "kv", True
                 a.dense_kv_spills = not pair[1]["fits"]          # LAUNCHER-1646: q8_0 that still spills is not "the context only fits that way"
@@ -47,13 +47,13 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                     q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
                     n_ram, g_ram = learned_ffn_ram(a, a.model, extra=extra)
                     if not (k8v4_on and mixed["fits"]) and not q4_on and n_ram and over8 <= g_ram:
-                        say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; the GPU estimate is {over8:.1f} GiB over without the learned placement below, whose FFN weights of the last {n_ram} layers "
+                        say(f"njae: context {ctx // 1024}k: q8_0 KV cache; the GPU estimate is {over8:.1f} GiB over without the learned placement below, whose FFN weights of the last {n_ram} layers "
                             f"in RAM (about {g_ram:.1f} GiB) cover it ({gpu_fit_words(pair[1], 'q8_0')}); approximate: answers differ from the f16 cache's; --exact keeps f16.")
                         a.dense_kv_types = None
                     elif not (k8v4_on and mixed["fits"]) and not q4_on:
                         if n_ram:
                             over8 = over8 - g_ram          # rule 8: the learned FFN-in-RAM layers come off the GPU estimate in what this line says
-                        say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
+                        say(f"njae: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                             f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                             f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
                         a.dense_kv_types = None
@@ -65,12 +65,12 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                         quality = "approximate (--kv-4bit): " + KV_4BIT_COST + (f"; K q8_0 / V q4_0 would still spill by {mixed['over_gib']:.1f} GiB" if not mixed["fits"] else "")
                     if a.dense_kv_types:
                         saves = pair[1]["kv_gib"] - got["kv_gib"]
-                        say(f"moe-cache: context {ctx // 1024}k: KV {step}: q8_0 / q8_0 would spill by {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}); this step saves {saves:.1f} GiB of KV cache and " + (
+                        say(f"njae: context {ctx // 1024}k: KV {step}: q8_0 / q8_0 would spill by {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}); this step saves {saves:.1f} GiB of KV cache and " + (
                             f"does not spill ({gpu_fit_words(got, step)}). " if got["fits"] else
                             f"is still {got['over_gib']:.1f} GiB over ({gpu_fit_words(got, step)}), so part of the model runs from system RAM. ") +
                             quality + "; --exact keeps f16, your own -ctk/-ctv after -- win")
                 elif pair[1]["fits"]:
-                    say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
+                    say(f"njae: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
                         "(half the GPU memory for the same context); approximate: answers differ from the f16 cache's and plain llama.cpp's "
                         "(the strict quality gate failed on Qwen3.8-Flash-Next); --exact keeps f16 and lets llama.cpp move work to the CPU")
     a.lp_kv = False
@@ -100,9 +100,9 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         _ram_ok, _ram_line = lp35_ram_ok(a, machine, ctx)
         if _ram_ok:
             a.long_prompt = a.lp_shape35 = True
-            say("moe-cache: " + _ram_line)
+            say("njae: " + _ram_line)
         else:
-            say(f"moe-cache: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_line}; -ub 2048 stays (--ub 4096 asks for it)")
+            say(f"njae: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_line}; -ub 2048 stays (--ub 4096 asks for it)")
     # LAUNCHER-1477 M2 (Opus critic #3): the general long-prompt default (a model bigger than the memory it may use) also gave -ub 4096 to this model at --ram 16 / 18: the same RAM check
     # applies there (the figures are this model's, measured on our test PC); --long-prompt asks for it anyway.
     if (a.long_prompt and not a.lp_user and not a.lp_shape35 and not a.exact and not a.stock and gguf_plan_qwen35b(a.model)):
@@ -112,15 +112,15 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         if not _ram_ok:
             a.long_prompt = False
             if _lp_applies:
-                say(f"moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at {ctx // 1024}k: {_ram_line}; -ub 2048 stays (--long-prompt asks for it)")
+                say(f"njae: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at {ctx // 1024}k: {_ram_line}; -ub 2048 stays (--long-prompt asks for it)")
         elif _lp_applies and not ((a.fast or getattr(a, "approx_kv", False)) and not own_kv):          # L1 (critic #5): with --fast / --approx the q8_0 rule below drops the mode: one decision, one line, not "enough" then "not added"
-            say("moe-cache: " + _ram_line)
+            say("njae: " + _ram_line)
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.
     # The mode is ON by default only for a model bigger than the memory it may use (Flash-Next 64k, item 361: prompt +50.7 %, decode +5.3 %, forecast, one A B B A, with q8_0 KV).
     if (not a.long_prompt and ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
             and (stock or getattr(a, "partial_offload", False) or getattr(a, "forced_plugin_fits", False))):
-        say("moe-cache: long-prompt mode: off by default for a model that fits in RAM (35B at 64k on our test PC: -ub 4096 + q8_0 KV read prompts slower, one A B B A, forecast; "
+        say("njae: long-prompt mode: off by default for a model that fits in RAM (35B at 64k on our test PC: -ub 4096 + q8_0 KV read prompts slower, one A B B A, forecast; "
             "it stays on for a model bigger than RAM; with the f16 KV cache it is measured only for Qwen3.6-35B-A3B on a Vulkan GPU, 64k to 128k, where it is the default); --long-prompt asks for it")
     # LAUNCHER-985: a token mode given by the user (--fast, --fast=2, --fast=fewer, --fast=kv, --approx) only adds its own settings (plugin environment, the q8_0 KV cache it implies) on top of the
     # normal plan: the long-prompt mode (-ub 4096) still applies. lp_with_fast marks that --fast was there first, so its KV cache is never undone and the mode is not switched off.
@@ -130,7 +130,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     a.lp_q8_35 = bool(not a.lp_user and (a.fast or getattr(a, "approx_kv", False)) and not own_kv and getattr(a, "long_prompt", False) and gguf_plan_qwen35b(a.model))
     if a.lp_q8_35:
         a.long_prompt = False
-        say("moe-cache: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (our test PC, a 35B that fits in RAM, 64k, one A B B A, forecast)"
+        say("njae: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (our test PC, a 35B that fits in RAM, 64k, one A B B A, forecast)"
             + ("" if getattr(a, "partial_offload", False) or getattr(a, "model_fits_ram", False) else "; this model does not fit the memory this server may use, which is outside what was measured, so the figure is the closest one, not a measurement of this setup")
             + "; -ub 2048 stays")
     if (getattr(a, "long_prompt", False) and (a.lp_explicit or ctx < 131072 or a.lp_with_fast or a.lp_shape35) and (not a.fast or a.lp_with_fast) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)):
@@ -171,7 +171,7 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
         # DEFAULTS-1613 (R22, laptop 12-21: Flash-Next Q2_0 at 64k with --mtp and its 2.7 GB head file: llama-server failed to load the draft after a 4.5 min load, nothing said before): your --mtp
         # is kept, but the start says it is not expected to fit
         side = mtp_sidecar_planned(True, model, extra, getattr(a, "exact", False))
-        say(f"moe-cache: warning: with your --mtp the plan is {-int(tuned['hard_room_mib'])} MiB short of the GPU memory even with every expert on the CPU"
+        say(f"njae: warning: with your --mtp the plan is {-int(tuned['hard_room_mib'])} MiB short of the GPU memory even with every expert on the CPU"
             + (f" (the separate head file {os.path.basename(side[0])} is {side[2] / 2**30:.1f} GiB of it)" if side else "")
             + ": llama-server is likely to fail loading the draft; --no-mtp, a smaller --ctx or a GPU with more memory fits it", err=True)
         return tuned, desk_kw, ub_asked, mtp_list
@@ -207,7 +207,7 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
         if rule is not None:
             say(mtp_rule_line(rule))
         else:
-            say("moe-cache: MTP: not decided by the per-machine rule: " + (fc["parts"] if not t_off or tuned.get("gpu_cache_mib") or t_off.get("gpu_cache_mib")
+            say("njae: MTP: not decided by the per-machine rule: " + (fc["parts"] if not t_off or tuned.get("gpu_cache_mib") or t_off.get("gpu_cache_mib")
                 else "the model's expert layer count is not known") + "; the forecast from our PC's constants is used")
             say(mtp_forecast_line(fc, ctx, False))
         if fc["on"] or not t_off:
@@ -215,7 +215,7 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
         a.mtp_fit_off = (rule["why"] if rule is not None else
                          f"the per-machine forecast says a conversation takes {(1 / fc['ratio'] - 1) * 100:.0f} % more time with it ({fc['parts']})")
         extra[:] = kept
-        rule is None and say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on)", err=True)
+        rule is None and say(f"njae: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on)", err=True)
         return t_off, desk_off, ub_off, MtpArgs()
     draft = next((r.get("value") for r in (tuned.get("inputs") or []) if r.get("setting") == "mtp_draft_mib"), None)
     a.mtp_fit_off = (f"the plan does not fit the GPU with the MTP draft ({-int(hr)} MiB short with every expert on the CPU"
@@ -223,7 +223,7 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
     extra[:] = kept
     a.lp_retune = True
     t2, desk2, ub2 = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
-    say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on and plans with less room)", err=True)
+    say(f"njae: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on and plans with less room)", err=True)
     return (t2 or tuned), (desk2 if t2 else desk_kw), (ub2 if t2 else ub_asked), MtpArgs()
 
 
@@ -251,7 +251,7 @@ def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes
         return kv_q8, (t1 or tuned), (desk1 if t1 else desk_kw), (ub1 if t1 else ub_asked)
     # f16 does not fit at all and q8_0 does fit: q8_0 (a MoE model; the dense ladder has its own rule, D2)
     a.kv_nofit = {"f16_short_mib": -int(hr), "q8_short_mib": 0}
-    say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU at all ({-int(hr)} MiB short with every expert on the CPU, at the free GPU memory the plan used): q8_0 KV cache, which fits"
+    say(f"njae: context {ctx // 1024}k: the f16 KV cache does not fit the GPU at all ({-int(hr)} MiB short with every expert on the CPU, at the free GPU memory the plan used): q8_0 KV cache, which fits"
         + " (approximate: answers can differ; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next; --exact keeps f16)")
     return True, t2, desk2, ub2
 
@@ -277,35 +277,35 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
             block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
         else:
             block = (f"the plugin's long-prompt GPU block (prompt batches of {gmin}+ tokens on the GPU, where the plugin runs) still runs at -ub {uba}" if gmin else
-                     "the plugin's long-prompt GPU block is off by MOE_CACHE_GPU_MIN_TOKENS=0")
-        say(f"moe-cache: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
+                     "the plugin's long-prompt GPU block is off by NJAE_GPU_MIN_TOKENS=0")
+        say(f"njae: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
             f"{block}; leave out --ub to get the mode" + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked
     if not getattr(a, "lp_kv", False):
-        loud and say("moe-cache: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
+        loud and say("njae: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
         return kv_q8, tuned, desk_kw, ub_asked
     kvn = "q8_0" if kv_q8 else "f16"                          # the KV type the plan really has (no-fit step or --fast may have made it q8_0)
     if tuned and tuned.get("ub") == 4096 and getattr(a, "lp_shape35", False):
-        say(f"moe-cache: -ub 4096 (default for Qwen3.6-35B-A3B on a Vulkan GPU at {ctx // 1024}k, {kvn} KV cache" + ("" if not kv_q8 else " (NOT what was measured: the PC test used f16; q8_0 + -ub 4096 read prompts 42 % slower on another run, --ub 2048 to undo)") + f"; PC 2026-12-19, forecast n=2 per arm: prompt +12 to +21 %, decode -1 to -2 %, whole conversation about 8 % shorter; "
+        say(f"njae: -ub 4096 (default for Qwen3.6-35B-A3B on a Vulkan GPU at {ctx // 1024}k, {kvn} KV cache" + ("" if not kv_q8 else " (NOT what was measured: the PC test used f16; q8_0 + -ub 4096 read prompts 42 % slower on another run, --ub 2048 to undo)") + f"; PC 2026-12-19, forecast n=2 per arm: prompt +12 to +21 %, decode -1 to -2 %, whole conversation about 8 % shorter; "
             "answers can differ slightly from -ub 2048's; quality not measured; --no-long-prompt or --exact gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if tuned and tuned.get("ub") == 4096:
-        say("moe-cache: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
+        say("njae: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
             + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch was measured with q8_0 on an older release (v0.3.8, llama.cpp b12064), not on this build and not with the f16 KV cache: answers may be slower there; ")
             + "answers can differ slightly from plain llama.cpp's, since a bigger batch changes the rounding; "
             + "--no-long-prompt gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if getattr(a, "approx_kv", False) or getattr(a, "lp_with_fast", False):         # --approx safe / --fast asked for the 8-bit KV cache itself: it stays, the micro-batch is the usual one
         a.lp_kv = False
-        loud and say("moe-cache: --long-prompt: -ub 4096 does not fit the memory plan of this card; your --fast / --approx keeps its 8-bit KV cache with the usual micro-batch")
+        loud and say("njae: --long-prompt: -ub 4096 does not fit the memory plan of this card; your --fast / --approx keeps its 8-bit KV cache with the usual micro-batch")
         return kv_q8, tuned, desk_kw, ub_asked
     # -ub 4096 does not fit this card's memory plan: the tuner already planned the usual micro-batch with the same f16 KV cache; undo the mode's own flags
     a.lp_kv = False
     if getattr(a, "lp_shape35", False):
-        say(f"moe-cache: -ub 4096 (the default for Qwen3.6-35B-A3B at {ctx // 1024}k) does not fit the memory plan of this card: the plan keeps -ub {(tuned or {}).get('ub') or 2048}")
+        say(f"njae: -ub 4096 (the default for Qwen3.6-35B-A3B at {ctx // 1024}k) does not fit the memory plan of this card: the plan keeps -ub {(tuned or {}).get('ub') or 2048}")
     if ctx < 131072:
         a.min_tokens_64 = False                              # the 64-token threshold came with the mode (at 128k+ it comes with the context rule in kv_stage)
-    loud and say("moe-cache: --long-prompt: -ub 4096 does not fit the memory plan of this card (or the plan is not a GPU plan), so nothing changes: the normal micro-batch and the " + kvn + " KV cache stay")
+    loud and say("njae: --long-prompt: -ub 4096 does not fit the memory plan of this card (or the plan is not a GPU plan), so nothing changes: the normal micro-batch and the " + kvn + " KV cache stay")
     return kv_q8, tuned, desk_kw, ub_asked
 
 
@@ -314,29 +314,29 @@ def fast_env_stage(a, env, stock, model, machine):
     if a.fast == "kv" and getattr(a, "dense_kv", False):
         pass                                                    # the dense KV choice said it in kv_stage
     elif a.fast == "kv":
-        say("moe-cache: --fast=kv: q8_0 KV cache only (every expert is computed; KL about 0.005-0.012 against stock, output no longer identical; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
+        say("njae: --fast=kv: q8_0 KV cache only (every expert is computed; KL about 0.005-0.012 against stock, output no longer identical; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
     elif a.fast and getattr(a, "exec_guard", False):
-        say("moe-cache: --fast: no expert is skipped for this model: skipping runs in the plugin's CPU executor, which is off here (its experts carry per-expert "
+        say("njae: --fast: no expert is skipped for this model: skipping runs in the plugin's CPU executor, which is off here (its experts carry per-expert "
             "scales); the output stays as without --fast")
     elif a.fast:
         env.append(("MOE_CACHE_ROUTE", "skip"))
         if a.fast == "2":
             env.append(("MOE_CACHE_ROUTE_DROP", "4"))
-            say("moe-cache: --fast=2: up to 4 low-ranked experts per token that are not in RAM are skipped (for memory much smaller than the model; "
+            say("njae: --fast=2: up to 4 low-ranked experts per token that are not in RAM are skipped (for memory much smaller than the model; "
                 "changes some tokens)")
         elif a.fast == "fewer":
             env.append(("MOE_CACHE_FEWER", "2"))
-            say("moe-cache: --fast=fewer: --fast, and on the CPU-held layers the 2 lowest-ranked experts of every token are never computed (top-10 -> 8 on Flash-Next); "
+            say("njae: --fast=fewer: --fast, and on the CPU-held layers the 2 lowest-ranked experts of every token are never computed (top-10 -> 8 on Flash-Next); "
                 "output no longer identical to stock, quality limits in docs/reference/quality-gate.md (level fewer)")
         else:
-            say("moe-cache: --fast: low-ranked experts that are not in RAM are skipped (output no longer identical to stock; faster only in a laptop test with memory far below the model, no win on the PC)")
+            say("njae: --fast: low-ranked experts that are not in RAM are skipped (output no longer identical to stock; faster only in a laptop test with memory far below the model, no win on the PC)")
     elif not stock:
         # suggest --fast only where it pays: the model is much bigger than the memory it may use
         try:
             size = sum(os.path.getsize(p) for p in model_parts(model))
             lim = float(a.ram) * 1e9 if a.ram else machine.mem_total()
             if lim and size > 2 * lim:
-                say(f"moe-cache: the model is {size / lim:.1f}x the memory it may use: --fast skips rarely needed experts (changes some tokens; faster only in a laptop test with memory far below the model, no win on the PC; off by default)")
+                say(f"njae: the model is {size / lim:.1f}x the memory it may use: --fast skips rarely needed experts (changes some tokens; faster only in a laptop test with memory far below the model, no win on the PC; off by default)")
         except Exception:
             pass
 
@@ -360,21 +360,21 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
         ne = min(machine.cpu_atom_count(), 4)
         if ne > 0:
             env.append(("MOE_CACHE_EXEC_ECORES", str(ne)))
-            say(f"moe-cache: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
+            say(f"njae: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
     pinargs = []
     hm = hybrid_masks(machine.win_cores()) if win else None
     if machine.win_core_groups() > 1 and not a.no_pin:
-        say("moe-cache: " + WIN_GROUPS_NOTE)
+        say("njae: " + WIN_GROUPS_NOTE)
     if hm and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         pmask, ecpus = hm
         if not a.no_pin:
             pinargs = ["-C", hex(pmask), "--cpu-strict", "1"]
             env.append(("MOE_CACHE_CPU_MASK", hex(pmask)))
-            say(f"moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C {hex(pmask)}); --no-pin to disable")
+            say(f"njae: hybrid CPU: pinning llama-server threads to the performance cores (-C {hex(pmask)}); --no-pin to disable")
         ne = min(len(ecpus), 4)
         if ne and not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES"):
             env += [("MOE_CACHE_EXEC_ECORES", str(ne)), ("MOE_CACHE_ECORE_MASK", hex(sum(1 << c for c in ecpus)))]
-            say(f"moe-cache: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
+            say(f"njae: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
     if not a.no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         mask = machine.perf_core_mask()
         # Dense thread rule (laptop, Qwen3-14B with the FFN in RAM: +30-70 % decode): 8 decode threads on 4 P-cores with two cores left for the GPU driver. It only pays when part of the model
@@ -387,11 +387,11 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
             pinargs = ["-C", dm[0], "--cpu-strict", "1", "-t", str(dm[1])]
             if mask and not any(x in ("-tb", "--threads-batch", "-Cb", "--cpu-mask-batch") for x in extra):
                 pinargs += ["-Cb", mask, "--cpu-strict-batch", "1", "-tb", str(bin(int(mask, 16)).count("1"))]       # prompt batches: one thread per performance core (8k chat, 14B: prompt 107 -> 143 tok/s, decode 9.6 -> 10.1; 12 batch threads no better)
-            say(f"moe-cache: hybrid CPU, dense model: {dm[1]} decode threads on both hardware threads of all performance cores but two (-C {dm[0]}), the GPU driver keeps the other two; "
+            say(f"njae: hybrid CPU, dense model: {dm[1]} decode threads on both hardware threads of all performance cores but two (-C {dm[0]}), the GPU driver keeps the other two; "
                 "one thread per hardware thread helps decode when part of the model runs on the CPU (laptop test); prompt batches keep one thread per performance core; --no-pin to disable")
         elif mask:
             pinargs = ["-C", mask, "--cpu-strict", "1"]
-            say(f"moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C {mask}); --no-pin to disable")
+            say(f"njae: hybrid CPU: pinning llama-server threads to the performance cores (-C {mask}); --no-pin to disable")
     return pinargs
 
 
@@ -460,10 +460,10 @@ def user_batch_stage(extra, a=None, ctx=None):
     line = None
     if bp["add_b"]:
         extra += ["-b", str(ub)]
-        line = (f"moe-cache: your -ub {ub} is above llama.cpp's default batch size ({LLAMA_DEFAULT_BATCH}), which caps the micro-batch: -b {ub} added so llama.cpp "
+        line = (f"njae: your -ub {ub} is above llama.cpp's default batch size ({LLAMA_DEFAULT_BATCH}), which caps the micro-batch: -b {ub} added so llama.cpp "
                 f"can run -ub {ub}" + (f" (it also caps the batch at the context size: it runs -ub {bp['eff']})" if bp["eff"] < ub else "") + "; give your own -b to change it")
     elif bp["cap"]:
-        line = (f"moe-cache: WARNING: your -ub {ub} is capped by {bp['cap']}" + (f" ({bp['user_b']})" if bp["cap"] != "the context size" else f" ({ctx})")
+        line = (f"njae: WARNING: your -ub {ub} is capped by {bp['cap']}" + (f" ({bp['user_b']})" if bp["cap"] != "the context size" else f" ({ctx})")
                 + f": llama.cpp runs -ub {bp['eff']}, and the plan is sized for -ub {bp['eff']}" + (f"; set -b {ub} to run -ub {ub}" if bp["cap"] != "the context size" else ""))
     if line:
         say(line)
@@ -478,19 +478,19 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     user_batch_stage(extra, a, ctx)
     if ub and ub != "auto":
         if not ub.isdigit():
-            say("moe-cache: --ub must be auto or a number")
+            say("njae: --ub must be auto or a number")
         else:
             user_b, b_src = user_batch_of(extra)
             # LAUNCHER-1480 (Codex d061ace4 M): your own batch size (-b after --, LLAMA_ARG_BATCH) is never replaced by the launcher's
             extra += ["-ub", ub] + ([] if user_b else ["-b", str(max(int(ub), 2048))])
             eff = ran_ub(int(ub), user_b or max(int(ub), 2048), ctx)
-            say(f"moe-cache: micro-batch -ub {ub} (prompt processing; --ub N to change)" + (f"; llama.cpp runs -ub {eff} (capped by your {b_src} {user_b}" if user_b and eff == user_b and eff < int(ub)
+            say(f"njae: micro-batch -ub {ub} (prompt processing; --ub N to change)" + (f"; llama.cpp runs -ub {eff} (capped by your {b_src} {user_b}" if user_b and eff == user_b and eff < int(ub)
                 else f"; llama.cpp runs -ub {eff} (capped by the context size" if eff < int(ub) else "") + (")" if eff < int(ub) else ""))
     # without a GPU cache, take the static expert layers from the same decision as the micro-batch (the planner alone assumes a small compute
     # buffer and fills the card, so the long-prompt GPU block found no room next to -ub 2048: Flash-Next prefill 18 instead of 50+ tok/s)
     no_vram = bool(tuned) and any("no GPU memory information" in w for w in tuned.get("why", []))   # e.g. an integrated GPU: all experts stay on the CPU (tune says 999)
     if gcache == "off" and ncmoe_user is None and tuned is None and ncmoe != "999":
-        say("moe-cache: the GPU plan could not be made (model header or GPU memory unreadable): all experts stay on the CPU")
+        say("njae: the GPU plan could not be made (model header or GPU memory unreadable): all experts stay on the CPU")
         ncmoe = "999"
     if gcache == "off" and ncmoe_user is None and tuned:
         # the one placement function (planner map fix 1): its answer always wins; the old shortcut kept planner/plan.py's 0 ("every expert fits") without checking
@@ -503,14 +503,14 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
                 h = fast_kv_hint(model, ctx, free=plan_free_bytes(plan_vram_bytes(a, machine), getattr(a, "room_gib", None) if a.vram else None, (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0)[0], ub=int(ub) if (ub or "").isdigit() else None, fit_params=plan_fit_params(ls),
                                  **({"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else ({"reserve_gb": desk_kw} if desk_kw else {})))
                 if h:
-                    say("moe-cache: " + h)
+                    say("njae: " + h)
             except Exception:
                 pass
     # MTP's draft context needs GPU memory next to the layers; with more expert layers on the GPU than planned, llama.cpp over-commits the card
     # (it logs "failed to fit params to free device memory") and on Windows the spill then starves host memory: GGML_ASSERT(ctx->mem_buffer != NULL)
     # while creating the draft context (GLM on the PC, 41 and 43 CPU layers with MTP; the planned 45 loads, RESULTS 62). Same warning on Linux.
     if (ncmoe_user or "").isdigit() and not getattr(a, "floor_offset", None) and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
-        say(f"moe-cache: WARNING: --n-cpu-moe {ncmoe_user} puts more expert layers on the GPU than planned ({tuned['n_cpu_moe']}) while MTP is on: "
+        say(f"njae: WARNING: --n-cpu-moe {ncmoe_user} puts more expert layers on the GPU than planned ({tuned['n_cpu_moe']}) while MTP is on: "
             "MTP's draft context needs GPU memory too, and llama-server may abort at load (seen on GLM: GGML_ASSERT(ctx->mem_buffer != NULL)). "
             f"Use --n-cpu-moe {tuned['n_cpu_moe']} or more, or --no-mtp", err=True)
     return ub, ncmoe, no_vram
@@ -541,7 +541,7 @@ def ls_build_cached(ls):
         note = ls_build_note(ls) if ls in _LS_BUILD_SRC else ""
         if note:            # critic b0985538 L4: said once for the server this start uses, so every rule that reads the number (looped -ub, LOOP_FIT, hybrid CUDA) has its source
             b = _LS_BUILD[ls]
-            _LS_BUILD_TEXT[ls] = f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}"
+            _LS_BUILD_TEXT[ls] = f"njae: llama-server build {'b' + str(b) if b else 'unknown'}{note}"
             if not getattr(_TL, "plan_root", None):
                 say(_LS_BUILD_TEXT[ls])                  # asked outside a plan: said once, as before
     root = getattr(_TL, "plan_root", None)
@@ -614,11 +614,11 @@ def model_type(model):
              f"recurrent/conv state: yes ({rec})" if rec else "recurrent/conv state: no",
              (f"MTP head: {mtp_n} block(s)" if mtp_n else "MTP head: none")]
     return {"dense": dense, "n_layers": n_l, "loop": lm, "recurrent_key": rec, "mtp_blocks": lay.get("mtp_blocks", 0), "mtp_head_blocks": mtp_n,
-            "line": f"moe-cache: model type: arch {arch}, " + ", ".join(parts) + " (source: the GGUF header: tensor layout and " + (f"{arch}.loop.*" if lm else "metadata") + " keys)"}
+            "line": f"njae: model type: arch {arch}, " + ", ".join(parts) + " (source: the GGUF header: tensor layout and " + (f"{arch}.loop.*" if lm else "metadata") + " keys)"}
 
 
 def loop_compute_mib(ctx, ub, n_head, staged_bytes):
-    """Our estimate (errs high) of the GPU compute buffer of a looped model at this context and micro-batch, without llama.cpp's compact bias (PR 32740 is not in b12669 and older; on b12931+ MOE_CACHE_LOOP_UB=compact plans with gguf_plan.loop_compact_mib instead):
+    """Our estimate (errs high) of the GPU compute buffer of a looped model at this context and micro-batch, without llama.cpp's compact bias (PR 32740 is not in b12669 and older; on b12931+ NJAE_LOOP_UB=compact plans with gguf_plan.loop_compact_mib instead):
     the relative-position bias is a dense n_kv x n_tokens x n_head F32 tensor and two of them are alive at once (2 x 32768 x 512 x 24 x 4 B = 3 GiB vs 2.8 GiB measured at
     32k -ub 512, INKLING-1243, laptop), plus the normal-model buffer at -ub 512 from our table, plus what op-offload stages (staged_bytes)."""
     from gguf_plan import loop_base_mib
@@ -630,13 +630,13 @@ LOOP_COMPACT_DEFAULT_ON = True    # DEFAULTS-1613 (owner 2026-12-21: every built
 
 
 def loop_compact_switch():
-    """-> (on, asked): MOE_CACHE_LOOP_UB=compact asks for it; unset = LOOP_COMPACT_DEFAULT_ON; any other value (dense) = off."""
+    """-> (on, asked): NJAE_LOOP_UB=compact asks for it; unset = LOOP_COMPACT_DEFAULT_ON; any other value (dense) = off."""
     v = os.environ.get("MOE_CACHE_LOOP_UB", "").strip().lower()
     return (v == "compact" or (not v and LOOP_COMPACT_DEFAULT_ON)), v == "compact"
 
 
 def loop_compact_ub(a, ls, extra=None, lm=None):
-    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On with MOE_CACHE_LOOP_UB=compact or, since DEFAULTS-1613, by default (MOE_CACHE_LOOP_UB=dense = off), flash attention not off, a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
+    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On with NJAE_LOOP_UB=compact or, since DEFAULTS-1613, by default (NJAE_LOOP_UB=dense = off), flash attention not off, a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
     read at run time) and a Vulkan device listing (`--list-devices`). R19 scope: only Vulkan was measured (laptop kill test); CUDA also has the indexed bias in that build
     but was never run with it, so a CUDA-only listing keeps the dense-bias rule (critic 945089f8 finding 3). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
     if getattr(a, "_loop_compact", None) is not None:
@@ -648,7 +648,7 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
         if not build or build < LOOP_COMPACT_BIAS_BUILD:
             r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
             if not build and not asked and getattr(a, "vulkan_listing", False) and lm and lm[0] in LOOP_KNOWN_ARCHS:     # LAUNCHER-1646: never a silent fallback
-                say("moe-cache: looped model: the compact-bias micro-batch needs llama.cpp b" + str(LOOP_COMPACT_BIAS_BUILD) + "+, and this llama-server's build is unknown"
+                say("njae: looped model: the compact-bias micro-batch needs llama.cpp b" + str(LOOP_COMPACT_BIAS_BUILD) + "+, and this llama-server's build is unknown"
                     + ls_build_note(ls) + f"; the older dense-bias rule (-ub {LOOP_RULE_UB}, slower prompts) stays")
         elif not getattr(a, "vulkan_listing", False):
             r = (False, "the device list shows no Vulkan device; the compact bias was measured only on Vulkan (CUDA: not measured): the dense-bias rule stays")
@@ -660,7 +660,7 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
                             or (str(getattr(a, "ub", "auto")).isdigit() and int(a.ub) > LOOP_COMPACT_MAX_UB)):       # loop_ub_over: your -ub after -- (extra here may hold the launcher's own -ub)
             r = (False, None)          # their own rules (MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_COMPACT_SIZING=0), or your -ub above the largest measured (no compact figure there)
         else:
-            r = (True, ("MOE_CACHE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, MOE_CACHE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
+            r = (True, ("NJAE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, NJAE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
                        + f" and llama-server b{build}{ls_build_note(ls)} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
                        f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
         if not asked and not r[0]:
@@ -671,7 +671,7 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
 
 def loop_autotune_locks(a):
     """The dims the auto-tuner leaves alone for a looped model (printed in its 'left alone' line). loop-speed-1 critic: -ub and placement of the compact-bias default and
-    MOE_CACHE_LOOP_FIT come from the bias estimate (the probe's short prompt never sees the bias); with the -ub 256 step that keeps -ub at 256, where the plan was checked.
+    NJAE_LOOP_FIT come from the bias estimate (the probe's short prompt never sees the bias); with the -ub 256 step that keeps -ub at 256, where the plan was checked.
     INKLING-1250 (critic d14a8412 M4): the plugin path's compact sizing plans the compute buffer at -ub 128 only, so a -ub 256 probe (r3b's 'ub256' candidate) would need
     about twice that buffer, which the plan did not keep: -ub is locked there too."""
     out = {}
@@ -679,12 +679,12 @@ def loop_autotune_locks(a):
         out["ub"] = "set by the looped-model rule (relative-position bias)" + (f"; the -ub {a.loop_ub_step} step" if getattr(a, "loop_ub_step", None) else "")
         out["ncmoe"] = "set by the looped-model rule (placement)"
     elif getattr(a, "loop_rule_compact", False):
-        out["ub"] = f"set by the looped-model rule: the plan sized the compact-bias compute buffer at -ub {LOOP_RULE_UB} only (MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)"
+        out["ub"] = f"set by the looped-model rule: the plan sized the compact-bias compute buffer at -ub {LOOP_RULE_UB} only (NJAE_LOOP_COMPACT_SIZING=0 for the old sizing)"
     return out
 
 
 def loop_compact_sizing_on():
-    """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); MOE_CACHE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
+    """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); NJAE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
     return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
 
 
@@ -697,9 +697,9 @@ def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
     if not (build and build >= LOOP_COMPACT_BIAS_BUILD):
         return False, None
     mine = str(getattr(a, "ub", "auto"))
-    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
-                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
-                      (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
+    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "NJAE_LOOP_FIT=1"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "NJAE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (not loop_compact_sizing_on(), "NJAE_LOOP_COMPACT_SIZING=0"),
                       ((not over_ok) and (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB)), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
         if cond:
             return False, why
@@ -708,8 +708,8 @@ def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
 
 def loop_rule_compact(a, extra, ls, lm):
     """INKLING-1250 (12-11, review F9): the old looped-model rule (-ub LOOP_RULE_UB, the plugin engine) on a llama-server that builds the compact relative-position bias: a
-    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_UB
-    or MOE_CACHE_LOOP_COMPACT_SIZING=0 (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
+    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, NJAE_LOOP_FIT, NJAE_LOOP_UB
+    or NJAE_LOOP_COMPACT_SIZING=0 (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
     return loop_rule_compact_why(a, extra, ls, lm)[0]
 
 
@@ -725,8 +725,8 @@ def flash_attn_off(extra):
 def loop_default_on(a, extra, model, ls, stock):
     """INKLING-1250 (2026-12-05): the default for a looped model of a known architecture on the stock engine, a Vulkan llama-server of build >= LOOP_COMPACT_BIAS_BUILD with flash
     attention on: llama.cpp builds the compact relative-position bias there, so the plan is made for it (-ub LOOP_DEFAULT_UB), op-offload is on with room for its copies, and the
-    auto-tuner leaves -ub and the placement alone. R19: only the measured scope. Off: --exact, --cpu-only, MOE_CACHE_LOOP_UB (dense = the old rule, compact = the earlier
-    opt-in), MOE_CACHE_LOOP_FIT, your own -ub above LOOP_COMPACT_MAX_UB (the plan reserves no room for op-offload's copies there), any other backend, engine, architecture or build."""
+    auto-tuner leaves -ub and the placement alone. R19: only the measured scope. Off: --exact, --cpu-only, NJAE_LOOP_UB (dense = the old rule, compact = the earlier
+    opt-in), NJAE_LOOP_FIT, your own -ub above LOOP_COMPACT_MAX_UB (the plan reserves no room for op-offload's copies there), any other backend, engine, architecture or build."""
     if getattr(a, "exact", False) or getattr(a, "cpu_only", False) or not stock or loop_fit_on() or os.environ.get("MOE_CACHE_LOOP_UB", "").strip() or flash_attn_off(extra):
         return False
     mine = str(getattr(a, "ub", "auto"))
@@ -797,11 +797,11 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     in RAM went to the plugin's executor (plugin_for_partial_offload), where the compact-bias default (loop_default_on) never applies: -ub 256, 13 CPU layers, no op-offload,
     386.5 / 31.62 tok/s. Plain llama-server with the default: -ub 512, op-offload, 10 CPU layers, 763.9 / 36.20 (prompt +97.7 %, decode +14.5 %). So a looped model whose
     default applies on the stock engine stays on the stock engine. Only reached when the model fits in RAM (the caller's stock decision); --always-plugin, --exact,
-    MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
+    NJAE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
     if not getattr(a, "loop_armed", False):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
     if getattr(a, "long_prompt", False) or prompt_offload_wanted(os.environ.get("MOE_CACHE_PROMPT_OFFLOAD")):
-        a.loop_switch_why = "your --long-prompt / MOE_CACHE_PROMPT_OFFLOAD asks for the plugin's prompt paths"
+        a.loop_switch_why = "your --long-prompt / NJAE_PROMPT_OFFLOAD asks for the plugin's prompt paths"
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
     if str(getattr(a, "gpu_cache", "") or "") not in ("", "auto") or getattr(a, "n_cpu_moe", None) or any(x in own or x.startswith(tuple(o + "=" for o in own)) for x in extra):
@@ -823,7 +823,7 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
     if not loop_default_on(a, extra, model, ls, True):
         a.loop_switch_why = ("the compact-bias default does not apply (needs a Vulkan llama-server of b" + str(LOOP_COMPACT_BIAS_BUILD) + "+ with flash attention on, a known looped "
-                             "architecture, and no --exact, --cpu-only, MOE_CACHE_LOOP_UB, MOE_CACHE_LOOP_FIT or -ub of yours above " + str(LOOP_COMPACT_MAX_UB) + ")")
+                             "architecture, and no --exact, --cpu-only, NJAE_LOOP_UB, NJAE_LOOP_FIT or -ub of yours above " + str(LOOP_COMPACT_MAX_UB) + ")")
         return False
     a.loop_switched = True                     # the line is printed by _loop_switch_plan after the plan, with the real -ub, only when the switch is kept
     return True
@@ -843,7 +843,7 @@ def loop_stage_bytes(model):
 
 
 def loop_fit_on():
-    """MOE_CACHE_LOOP_FIT=1/true/yes/on: the opt-in looped-model fit (op-offload by build, -ub sized to the budget, decisions at nothing-on-the-CPU and dense placements)."""
+    """NJAE_LOOP_FIT=1/true/yes/on: the opt-in looped-model fit (op-offload by build, -ub sized to the budget, decisions at nothing-on-the-CPU and dense placements)."""
     return os.environ.get("MOE_CACHE_LOOP_FIT", "").strip().lower() in ("1", "true", "yes", "on")
 
 

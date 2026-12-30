@@ -1,0 +1,3 @@
+#!/bin/sh
+# njae-learn: the new name of moe-cache-learn (RELEASE-1853); the old name keeps working. Options: njae-learn --help
+exec "$(dirname "$0")/moe-cache-learn" "$@"

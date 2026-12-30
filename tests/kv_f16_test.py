@@ -2,7 +2,7 @@
 """LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 by default at every context; q8_0 only when f16 cannot fit the GPU at all (row kv-fit of TOKEN_MODES).
 Fake machines, a synthetic MoE header and a synthetic dense header (as tests/long_prompt_test.py and tests/dense_kv_fit_test.py); no model, no GPU.
    python3 tests/kv_f16_test.py
-Pins (R21 review findings): F1 the dense ladder has its own row (kv8 lost does not turn it off); F3 MOE_CACHE_GPU_MIN_TOKENS=64 stays exactly where the old defaults set it;
+Pins (R21 review findings): F1 the dense ladder has its own row (kv8 lost does not turn it off); F3 NJAE_GPU_MIN_TOKENS=64 stays exactly where the old defaults set it;
 F4/F5 the MoE fallback comes from the plan's own numbers (tune() hard_room_mib), the plan runs f16 first and tunes again with q8_0 only on a no-fit; F6/D3 the Windows
 commit guard takes q8_0 last; F8 the same inputs always give the same KV type; the plan table says why."""
 import os, re, struct, sys, tempfile

@@ -1,9 +1,9 @@
-"""moe_cache.py update --apply: install the newer moe-cache release with the release's own installer (RELEASE-616).
+"""njae update --apply: install the newer njae release with the release's own installer (RELEASE-616).
 
 It does not unpack anything itself. It downloads the release's install.sh (Linux) or install.ps1 (Windows), checks that file's build attestation
 with `gh` when gh is usable, and runs it for the same folders the running copy was installed into. The installer then does the rest: it checks the
 tarball / zip against the release's SHA256SUMS and its build attestation, unpacks beside the old version, swaps by rename and rolls back on any
-failure. On Linux the previous version stays in versions/ (MOE_CACHE_KEEP_PREVIOUS=1) and `current` can be pointed back at it; on Windows the previous
+failure. On Linux the previous version stays in versions/ (NJAE_KEEP_PREVIOUS=1) and `current` can be pointed back at it; on Windows the previous
 kit stays as kit.prev. After the swap it runs the new command's --version and imports the launcher modules from the new folder (no model); a failure
 puts the previous version back.
 A copy that was not put there by the installer (a git checkout, an unpacked tarball or kit) is not touched: the command says so and stops.
@@ -107,7 +107,7 @@ def new_bin_dir(layout):
 
 def new_python(layout):
     """The Python that runs the NEW kit: on Windows the kit's own Python as install.ps1 copied it (<root>\\python\\<VERSION>\\, marked complete;
-    PACKAGING-1753), else the one running this update (an older kit without python\\, Linux, or MOE_CACHE_PYTHON set: the command runs that one first)."""
+    PACKAGING-1753), else the one running this update (an older kit without python\\, Linux, or NJAE_PYTHON set: the command runs that one first)."""
     own = os.environ.get("MOE_CACHE_PYTHON", "").strip().strip('"')
     if own:
         return own
@@ -123,14 +123,14 @@ def new_python(layout):
 
 
 def verify_new(layout, tag, command, run=subprocess.run):
-    """After the swap, without a model: the moe-cache command prints the new version, and the launcher modules import from the new folder alone
+    """After the swap, without a model: the njae command prints the new version, and the launcher modules import from the new folder alone
     (the same check tools/make_windows_kit.sh makes on the kit). Returns '' when fine, else what is wrong."""
-    want = "moe-cache " + tag.lstrip("v")
+    want = "njae " + tag.lstrip("v")      # line 1 of --version is still `moe-cache X.Y.Z` (installed updaters compare it); `njae X.Y.Z` is accepted too
     try:
         r = run([command, "--version"], capture_output=True, text=True, timeout=60, shell=False)
         got = (r.stdout or "").strip().splitlines()[:1]
         # RELEASE-1381: line 1 is 'moe-cache X.Y.Z'; 0.3.8 - 0.3.9.2 put the commit on that line, as ' (commit abc123456)'
-        if r.returncode or not got or not re.fullmatch(re.escape(want) + r"( \(commit [0-9a-f]{7,40}(-dirty)?\))?", got[0]):
+        if r.returncode or not got or not re.fullmatch(r"(?:moe-cache|njae) " + re.escape(want.split(" ", 1)[1]) + r"( \(commit [0-9a-f]{7,40}(-dirty)?\))?", got[0]):
             return f"`{command} --version` printed {got or r.stderr.strip()[-120:]}, expected '{want}'"
         r = run([new_python(layout), "-I", "-c", f"import sys; sys.path.insert(0, sys.argv[1]); import {KIT_MODULES}", new_bin_dir(layout)],
                 capture_output=True, text=True, timeout=120)
@@ -143,7 +143,7 @@ def verify_new(layout, tag, command, run=subprocess.run):
 
 def roll_back(layout):
     """Make the version that was installed before current again. Linux: `current` points back (atomic rename of a new link), but only when that
-    folder exists: a link to a missing folder would leave no moe-cache at all. Windows: kit and kit.prev trade places (the failed kit is kept as
+    folder exists: a link to a missing folder would leave no njae at all. Windows: kit and kit.prev trade places (the failed kit is kept as
     kit.failed, nothing is deleted; when the second rename fails the first one is undone). Returns '' or what went wrong; nothing is changed then."""
     try:
         if layout["kind"] == "linux":
@@ -233,39 +233,39 @@ def script_sums(base, name, data, opener=None):
 
 
 def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, unverified=False, require_attestation=False, fetch_json=http_json, base_url=None, env=None, windows=WINDOWS, tty=None):
-    """Returns a process exit code. version = the running moe-cache version; here = its folder (the repository root of the copy)."""
+    """Returns a process exit code. version = the running njae version; here = its folder (the repository root of the copy)."""
     env = os.environ if env is None else env
     layout = installed_layout(here, windows, env)
     if not layout:
-        say("moe-cache: this copy was not put here by the moe-cache installer (a git checkout, or an unpacked tarball / kit), so `update --apply` leaves it alone.")
+        say("njae: this copy was not put here by the njae installer (a git checkout, or an unpacked tarball / kit), so `update --apply` leaves it alone.")
         say("  Install the release the normal way (README, 'Quickest: one line'), or update this copy by hand. Nothing was changed.")
         return 1
     explicit_tag = tag is not None
     tag = tag or newest_stable_tag(fetch_json)
     if not tag:
-        say("moe-cache: could not read the newest release from GitHub (offline? rate limit?). Nothing was changed.")
+        say("njae: could not read the newest release from GitHub (offline? rate limit?). Nothing was changed.")
         return 1
     if not re.fullmatch(r"v\d+(\.\d+)*([.-][A-Za-z0-9]+)?", tag):
-        say(f"moe-cache: '{tag}' does not look like a release tag. Nothing was changed.")
+        say(f"njae: '{tag}' does not look like a release tag. Nothing was changed.")
         return 1
     if tag == "v" + version:
-        say(f"moe-cache {version} is already the newest release. Nothing to do.")
+        say(f"njae {version} is already the newest release. Nothing to do.")
         return 0
     mine, theirs = version_key(version), version_key(tag)
     if explicit_tag and theirs and not mine and not allow_downgrade:      # RELEASE-686: the running version is not a release number, so "older" cannot be told: fail closed
-        say(f"moe-cache: REFUSED: the running version '{version}' is not a release number, so it cannot be told whether {tag} is older (a downgrade). Nothing was changed. If you mean it, add --allow-downgrade.")
+        say(f"njae: REFUSED: the running version '{version}' is not a release number, so it cannot be told whether {tag} is older (a downgrade). Nothing was changed. If you mean it, add --allow-downgrade.")
         return 1
     if mine and theirs and theirs < mine and not allow_downgrade:
-        say(f"moe-cache: REFUSED: {tag} is older than the running {version}, so this would be a downgrade. Nothing was changed. If you mean it, add --allow-downgrade.")
+        say(f"njae: REFUSED: {tag} is older than the running {version}, so this would be a downgrade. Nothing was changed. If you mean it, add --allow-downgrade.")
         return 1
     default_base = base_url is None and not env.get("MOE_CACHE_BASE_URL")
     base = base_url or env.get("MOE_CACHE_BASE_URL") or f"https://github.com/{REPO}/releases/download/{tag}"
     _u = urllib.parse.urlsplit(base)
     if _u.scheme.lower() == "http" and (_u.username is not None or (_u.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1")):          # RELEASE-686: a mirror over plain http can be changed on the way; https, a local folder (file://) or this machine only
-        say(f"moe-cache: REFUSED: MOE_CACHE_BASE_URL {base} is not https (https, a file:// folder, or http only on this machine without a user@ part are accepted). Nothing was changed.")
+        say(f"njae: REFUSED: NJAE_BASE_URL {base} is not https (https, a file:// folder, or http only on this machine without a user@ part are accepted). Nothing was changed.")
         return 1
     name = "install.ps1" if layout["kind"] == "windows" else "install.sh"
-    say(f"moe-cache {version} -> {tag}: download {base}/{name}, run it for {layout.get('prefix') or layout.get('root')}")
+    say(f"njae {version} -> {tag}: download {base}/{name}, run it for {layout.get('prefix') or layout.get('root')}")
     say("  the installer checks the package against the release's SHA256SUMS and its build attestation (when gh can), unpacks beside the old version and rolls back on a failure"
         + ("; the version now installed stays in versions/ for a roll back" if layout["kind"] == "linux" else "; the kit now installed stays as kit.prev for a roll back"))
     if dry:
@@ -273,7 +273,7 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
         return 0
     if not yes:
         if not (sys.stdin.isatty() if tty is None else tty):
-            say("moe-cache: no terminal to ask on: add --yes to go ahead. Nothing was changed.")
+            say("njae: no terminal to ask on: add --yes to go ahead. Nothing was changed.")
             return 1
         if input("go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             say("nothing was changed")
@@ -286,16 +286,16 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
                 data = r.read(MAX_SCRIPT + 1)
                 want = r.headers.get("Content-Length")
             if len(data) > MAX_SCRIPT:
-                say(f"moe-cache: {name} is larger than {MAX_SCRIPT} bytes: not an installer script. Nothing was changed.")
+                say(f"njae: {name} is larger than {MAX_SCRIPT} bytes: not an installer script. Nothing was changed.")
                 return 1
             if want is not None and want.isdigit() and int(want) != len(data):       # a cut-off download is refused, not run
-                say(f"moe-cache: {name} downloaded incompletely ({len(data)} of {want} bytes). Nothing was changed.")
+                say(f"njae: {name} downloaded incompletely ({len(data)} of {want} bytes). Nothing was changed.")
                 return 1
         except Exception as e:
-            say(f"moe-cache: could not download {base}/{name}: {e}. Nothing was changed.")
+            say(f"njae: could not download {base}/{name}: {e}. Nothing was changed.")
             return 1
         if len(data) < 200 or data[:20].lstrip().lower().startswith((b"<!doctype", b"<html")):
-            say(f"moe-cache: {name} did not download as a script. Nothing was changed.")
+            say(f"njae: {name} did not download as a script. Nothing was changed.")
             return 1
         with open(script, "wb") as f:
             f.write(data)
@@ -304,7 +304,7 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
         strict = require_attestation or env.get("MOE_CACHE_REQUIRE_ATTESTATION") == "1"      # PACKAGING-1627: only the strict mode refuses a check that could not run
         if state == "failed":
             say(f"  NOT checked: who built {name} (build attestation): {note}")
-            say("moe-cache: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an update; a failed one always does and nothing overrides it.")
+            say("njae: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an update; a failed one always does and nothing overrides it.")
             return 1
         if state == "verified":
             say("  checked: " + note + "; the installer checks the package's build attestation and sha256 the same way")
@@ -312,7 +312,7 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
             sstate, snote = script_sums(base, name, data)
             if sstate == "mismatch":
                 say(f"  NOT checked: who built {name} (build attestation): {note}")
-                say(f"moe-cache: REFUSED: {snote}. Nothing was run or changed.")
+                say(f"njae: REFUSED: {snote}. Nothing was run or changed.")
                 return 1
             who = "" if default_base else f" (from {base}: that server is trusted)"
             if sstate == "ok":
@@ -321,14 +321,14 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
                 say(f"  NOT checked: {name} itself: {snote}. It is run as downloaded (HTTPS to {'the server it came from' if not default_base else 'github.com'}){who}")
             say(f"  NOT checked: who built {name} (build attestation): {note}")
             if strict:
-                say("moe-cache: REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked, so nothing was run or changed."
+                say("njae: REFUSED: --require-attestation / NJAE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked, so nothing was run or changed."
                     " Log in with gh and try again. Check by hand: gh attestation verify FILE -R " + REPO)
                 return 1
             if allow:
-                say("  WARNING: going on without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.")
+                say("  WARNING: going on without the build attestation because --yes-unverified / NJAE_ALLOW_UNVERIFIED=1 was given.")
             else:
                 say("  going on: the installer will check the package against the release's SHA256SUMS (finds a damaged download); the build is NOT checked, so a release changed by someone with access to it would not be caught."
-                    " Install gh and run gh auth login to check the build as well; --require-attestation (or MOE_CACHE_REQUIRE_ATTESTATION=1) insists on it: add it to unattended `update --apply --yes` runs")
+                    " Install gh and run gh auth login to check the build as well; --require-attestation (or NJAE_REQUIRE_ATTESTATION=1) insists on it: add it to unattended `update --apply --yes` runs")
         ibase = None if default_base else base
         if ibase and ibase.startswith("file://") and layout["kind"] == "windows":      # install.ps1 takes a folder, not a file:// address
             ibase = urllib.request.url2pathname(ibase[len("file://"):]).lstrip("\\") if re.match(r"file:///[A-Za-z]:", ibase) else urllib.request.url2pathname(ibase[len("file://"):])
@@ -339,7 +339,7 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
             run_env["MOE_CACHE_REQUIRE_ATTESTATION"] = "1"   # the installer then insists on the package's attestation too
         rc = subprocess.call(argv, env=run_env)
         if rc:
-            say(f"moe-cache: the installer stopped (exit {rc}); it puts the previous install back, so you still have {version}.")
+            say(f"njae: the installer stopped (exit {rc}); it puts the previous install back, so you still have {version}.")
             return rc
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -352,7 +352,7 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
     bad = verify_new(layout, tag, command)
     if bad:
         err = roll_back(layout)
-        say(f"moe-cache: the new version failed its check ({bad}); " + (f"going back to {version} failed too: {err}" if err else f"went back to {version}."))
+        say(f"njae: the new version failed its check ({bad}); " + (f"going back to {version} failed too: {err}" if err else f"went back to {version}."))
         return 1
     if layout["kind"] == "linux":
         say(f"updated to {tag}; its command and modules checked (no model needed). Back to {version}: ln -sfn versions/{layout['previous']} {layout['prefix']}/current")

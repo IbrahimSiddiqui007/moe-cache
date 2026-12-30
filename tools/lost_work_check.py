@@ -193,7 +193,7 @@ def main(argv=None):
 def _main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     here = Path(__file__).resolve()
-    ap.add_argument("--repo", default=str(here.parents[3] / "moe-cache"), help="git repo (default: sibling moe-cache)")
+    ap.add_argument("--repo", default=str(here.parents[3] / "moe-cache"), help="git repo (default: sibling njae)")
     ap.add_argument("--base", default="origin/experimental", help="release line (default origin/experimental)")
     ap.add_argument("--ledger-dir", default=str(here.parents[2]), help="folder with the three ledgers")
     ap.add_argument("--accept", default=str(here.with_name("lost_work_accepted.tsv")), help="accept file (see docstring)")

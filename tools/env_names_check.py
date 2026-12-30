@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List every MOE_CACHE_ name the code reads (src/, bin/, planner/) and whether the docs mention it (README.md, docs/*.md).
+"""List every NJAE_ name the code reads (src/, bin/, planner/) and whether the docs mention it (README.md, docs/*.md).
 
   tools/env_names_check.py            table: name, files that use it, documented yes/no; then a count
   tools/env_names_check.py --missing  only the undocumented names, one per line (with the first file using it)
@@ -10,7 +10,7 @@ A name counts as read when it appears in code; names that end in "_" (prefixes b
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NAME = re.compile(r"MOE_CACHE_[A-Z0-9_]*[A-Z0-9]")
+NAME = re.compile(r"(?:MOE_CACHE|NJAE)_[A-Z0-9_]*[A-Z0-9]")      # RELEASE-1853: both spellings are one setting; the table uses the NJAE_ one
 CODE_DIRS = ("src", "bin", "planner")
 
 
@@ -27,6 +27,9 @@ def scan(paths, exts):
             except OSError:
                 continue
             for n in NAME.findall(text):
+                n = "NJAE_" + n.split("_", 1 if n.startswith("NJAE") else 2)[-1]
+                if n == "NJAE_X":      # the placeholder in bin/njae_env.py
+                    continue
                 found.setdefault(n, set()).add(os.path.relpath(f, ROOT))
     return found
 

@@ -60,7 +60,7 @@ check("if (pack_env && !scale_unknown) {" in seg, "gpu_segment: a scale of a sha
 check(re.search(r"ne\[psc->second\.dim\] = \(int64_t\) per_alloc;", seg) is not None, "gpu_segment: the scale clone has one entry per packed expert slot")
 check("mcscale::gather((const float *) t->data, psc->second.n_as, per_e, pack_used.data(), lo, hi, per_alloc, sv.data())" in seg,
       "gpu_segment: each part uploads its experts' scales in pack_used order (mcscale::gather)")
-check("psc == pack_scales.end()) {" in seg and "share_up && ch > 0" in seg, "gpu_segment: a packed scale is never shared between split parts (MOE_CACHE_GPU_SHARE_UP)")
+check("psc == pack_scales.end()) {" in seg and "share_up && ch > 0" in seg, "gpu_segment: a packed scale is never shared between split parts (NJAE_GPU_SHARE_UP)")
 check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key marks a packed scale")
 # critic 6bd4b4e1 F1: no silent ignore: the start line says refused, --fast / --hybrid say they do nothing there, the bank leaves scaled layers out
 st = src("mc_state.inl")
@@ -71,7 +71,7 @@ check('input_scaled_layers.insert(' in st, "the tensor table read records the la
 check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
       "the table read counts any scale tensor by name, a scalar too (B3)")
 check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")
-check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
+check("--fast (NJAE_ROUTE / NJAE_FEWER) does nothing" in ex and "--hybrid (NJAE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
 check("!s.input_scaled_layers.count(tp->layer)" in hy, "the bank gives layers with input scales no room (weight-scaled layers get room: 2.1)")
 _io = src("mc_state_io.inl")
 check("weight-scaled expert ops run by the executor: %llu" in _io and "s.exec_scaled_ops++" in ex, "the executor counts and prints its weight-scaled ops (tests/exec_scaled_floor.sh reads the line)")

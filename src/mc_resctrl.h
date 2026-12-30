@@ -237,8 +237,8 @@ struct cat_t {
         }
         on = true;
         char buf[480];
-        snprintf(buf, sizeof buf, "on (MOE_CACHE_L3_CAT=1, opt-in, not measured): executor threads %d of %d L3 ways, the other threads of this process "
-                                  "%d (the calling thread too: it also runs llama.cpp's own work), in %zu L3 domain%s%s; other processes keep every way; MOE_CACHE_L3_CAT_FRAC changes the share",
+        snprintf(buf, sizeof buf, "on (NJAE_L3_CAT=1, opt-in, not measured): executor threads %d of %d L3 ways, the other threads of this process "
+                                  "%d (the calling thread too: it also runs llama.cpp's own work), in %zu L3 domain%s%s; other processes keep every way; NJAE_L3_CAT_FRAC changes the share",
                  split.exec_bits, nbits, split.rest_bits, dom.size(), dom.size() == 1 ? "" : "s", failed ? " (some threads could not be moved)" : "");
         return buf;
 #else

@@ -40,7 +40,7 @@ check(wide("<td>12 tok/s</td><!-- 5 tok/s --> +3.5 % 2x") == ["12 tok/s", "+3.5 
 check(wide("24 GB VRAM") == [], "no plain size 24 GB VRAM")
 check(wide("8 GB RAM and a 12.5 GB file") == [], "no plain sizes in RAM or file text")
 check(wide("64k context") == [], "no context length 64k")
-check(wide("moe-cache v0.3.9") == [], "no version v0.3.9")
+check(wide("njae v0.3.9") == [], "no version v0.3.9")
 check(wide("the mask 0x1f") == [], "no hex 0x1f")
 check(wide("port 8080") == [], "no port 8080")
 check(wide("it took 5 minutes") == [], "no bare duration without a comparison word")

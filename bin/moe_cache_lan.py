@@ -95,9 +95,9 @@ def check_bind(host, addrs, allow_public=False):
 
 def risk_lines(url, key_file=None):
     """What the launcher prints when it opens a network address, in plain words (the key itself is never printed)."""
-    out = [f"moe-cache: LAN: listening on {url}"]
+    out = [f"njae: LAN: listening on {url}"]
     if key_file:
-        out.append(f"moe-cache: LAN: the API key is stored in {key_file} (`python3 bin/moe_cache.py key` prints it); every request needs it")
-    out.append("moe-cache: LAN: this is plain http: anyone who can watch your network can read the key and your chats. Use it on a network you trust "
+        out.append(f"njae: LAN: the API key is stored in {key_file} (`python3 bin/moe_cache.py key` prints it); every request needs it")
+    out.append("njae: LAN: this is plain http: anyone who can watch your network can read the key and your chats. Use it on a network you trust "
                "(or over a VPN); do not forward this port on your router (docs/guides/lan-access.md)")
     return out

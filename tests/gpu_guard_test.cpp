@@ -32,7 +32,7 @@ int main() {
     CHECK(threw && failures == 2);                                                                                 // =0: unchanged, the throw escapes
 
     calls = 0; failures = 0; injected = false;
-    CHECK(!mcguard::guarded(2, injected, ok_block, failed) && calls == 0 && failures == 1 && why == "injected by MOE_CACHE_GPU_CATCH=2");   // first block: injected
+    CHECK(!mcguard::guarded(2, injected, ok_block, failed) && calls == 0 && failures == 1 && why == "injected by NJAE_GPU_CATCH=2");   // first block: injected
     CHECK(mcguard::guarded(2, injected, ok_block, failed) && calls == 1 && failures == 1);                          // only once
     // PLUGIN-1404: bounded back-off after a throw (64, 128, 256, 512 graphs), off for good with the 5th throw
     CHECK(mcguard::throw_backoff_graphs(1) == 64 && mcguard::throw_backoff_graphs(2) == 128 && mcguard::throw_backoff_graphs(4) == 512);

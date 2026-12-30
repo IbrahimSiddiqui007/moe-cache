@@ -167,7 +167,7 @@ jobs:
             tar -C "$d" -xzf "$t" --wildcards '*/build/libmoe-cache-exit.so' || true      # a kit without it must FAIL below, not stop the step here
             ex=$(ls "$d"/*/build/libmoe-cache-exit.so 2>/dev/null || true)
             [ -n "$ex" ] || { echo "FAIL: $t has no build/libmoe-cache-exit.so (ENGINE-1863 round 3)"; exit 1; }
-            syms=$(objdump -T --defined-only "$ex")
+            syms=$(objdump -T "$ex" | grep -v '\*UND\*')      # defined dynamic symbols (--defined-only is an nm option; objdump refuses it)
             case "$syms" in *__libc_start_main*) ;; *) echo "FAIL: $t's libmoe-cache-exit.so does not export __libc_start_main"; exit 1;; esac
             n=$(printf '%s\n' "$syms" | grep -c ' DF .text' || true)
             [ "$n" = 1 ] || { echo "FAIL: $t's libmoe-cache-exit.so has $n defined exported functions in .text, expected only __libc_start_main"; exit 1; }

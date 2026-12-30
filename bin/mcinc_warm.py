@@ -13,22 +13,22 @@ def run_launch_plan(plan):
         say(plan.command_line())
         if plan.commit_refusal:
             # LAUNCHER-1409: the plan is printed (it describes the launch), but a real start would refuse: say so and exit non-zero (chainkit's plan check reports it as a problem)
-            say("moe-cache: --dry-run: a real start would REFUSE this plan (the reason is printed above); exit code 1", err=True)
+            say("njae: --dry-run: a real start would REFUSE this plan (the reason is printed above); exit code 1", err=True)
             return 1
         return 0
     # audit 2026-10-29 L2: checked before any helper thread starts, as learn and check do: with another server on the port the restore thread
     # sent it our project state (with the stored key) and the plugin check called it ours (a missing llama-server is refused further up)
     if port_busy(port):
-        raise SystemExit(f"moe-cache: port {port} is already in use (another llama-server, or on-demand: moe_cache.py on-demand --status); "
+        raise SystemExit(f"njae: port {port} is already in use (another llama-server, or on-demand: njae on-demand --status); "
                          f"stop it or pick another with --port")
     say(loading_line(model, cached_disk_kind(model), drive_fs_class(model, remote=_win_remote(model))[0]))      # Windows: the kind is asked once per drive (PowerShell, about a second), then kept 30 days      # CACHE-181: the first load of a big model is silent for minutes
     preload_lazy()                # the HTTP openers (SSL context, CA certificates) and lazy modules, built here: never first inside the threads below (track 3 crash fix)
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
-        say(f"moe-cache: {pl}")
+        say(f"njae: {pl}")
     if a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and not project_id_ok(slotdir, a.project):
-        say(f"moe-cache: not restoring the saved state of project {a.project}: it has no record of the model, context and cache types it was made with, "
-            "or they differ from this server's (a state is only valid for the same model file); save it again with `moe_cache.py project save`", err=True)
+        say(f"njae: not restoring the saved state of project {a.project}: it has no record of the model, context and cache types it was made with, "
+            "or they differ from this server's (a state is only valid for the same model file); save it again with `njae project save`", err=True)
     elif a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")):
         def restore():
             for _ in range(900):
@@ -36,9 +36,9 @@ def run_launch_plan(plan):
                     start_check_wait()          # ENGINE-1617 N1
                     st, body = http(f"http://127.0.0.1:{port}/slots/0?action=restore", {"filename": a.project + ".bin"}, api_key, timeout=600)
                     if st == 200:
-                        say(f"moe-cache: restored the saved prompt state of project {a.project}", err=True)
+                        say(f"njae: restored the saved prompt state of project {a.project}", err=True)
                     else:
-                        say(f"moe-cache: could not restore project {a.project} (HTTP {st}): {body[:200]}", err=True)
+                        say(f"njae: could not restore project {a.project} (HTTP {st}): {body[:200]}", err=True)
                     return
                 time.sleep(1)
         threading.Thread(target=restore, daemon=True).start()
@@ -73,7 +73,7 @@ def run_launch_plan(plan):
         what_cache = cache_oom_decision(cmd, launcher_cache, a.exact, plan.engine)
         kv_r = kv_plan_type(extra, kv_q8)        # your own -ctk / -ctv sized as given, as the first plan does (DeepSeek 3a8fce84 follow-up, R22)
         if what_cache == "refuse":
-            say("moe-cache: llama-server ran out of GPU memory while loading with a GPU expert cache that you asked for (--moe-cache-mib after --, --gpu-cache with --exact, or the plugin engine): "
+            say("njae: llama-server ran out of GPU memory while loading with a GPU expert cache that you asked for (--moe-cache-mib after --, --gpu-cache with --exact, or the plugin engine): "
                 "no second try (it would keep the cache). Use a smaller cache, --gpu-cache off, or free some GPU memory", err=True)
             return None
         if what_cache == "fallback":
@@ -100,7 +100,7 @@ def run_launch_plan(plan):
                     return rid[0].save_cache_fail(CACHE_DIR, rid[1], rid[2], rid[3], int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), "stock", mib, free_mib)
                 return cache_fallback_retry(cmd, tf, plan.tuned, tune_free, record_fail)
             except Exception as e:
-                say(f"moe-cache: llama-server could not load with the GPU expert cache; the retry without it could not be planned ({e})", err=True)
+                say(f"njae: llama-server could not load with the GPU expert cache; the retry without it could not be planned ({e})", err=True)
             return None
         if ncmoe_user is None and ("--n-cpu-moe" not in cmd or is_dense_model(model)):       # LAUNCHER-850: a dense model (with --no-auto-fit its command keeps --n-cpu-moe, LAUNCHER-1324)
             raw = []
@@ -111,12 +111,12 @@ def run_launch_plan(plan):
             new, what = dense_oom_replan(cmd, model, ctx, kvq, free, margin, user_ot, free_source=(None if getattr(a, "vram_user", a.vram) else retry_free_source(machine)))
             REAL_ROOM.pop("dense_k", None)          # critic fb1ebf75 N1: this re-planned start runs another count (or -ub) than the plan said, so the dense record learns nothing from it
             if not new:
-                say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
+                say(f"njae: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None
-            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
+            say("njae: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
-            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin"
+            say("njae: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin"
                 + (f" (the {ncmoe_user} CPU expert layers are the floor's measured offset for this model shape; --no-floor turns it off)" if getattr(a, "floor_offset", None) else ""), err=True)
             return None
         try:
@@ -144,11 +144,11 @@ def run_launch_plan(plan):
                 new[new.index("-ub") + 1] = new_ub
                 if "-b" in new:
                     new[new.index("-b") + 1] = str(max(int(new_ub), 2048))
-            say(f"moe-cache: llama-server ran out of GPU memory while loading (now {tf[1] / 2**30:.1f} GiB free, another program took some after the plan): "
+            say(f"njae: llama-server ran out of GPU memory while loading (now {tf[1] / 2**30:.1f} GiB free, another program took some after the plan): "
                 f"trying again once with {new_n} layers of experts on the CPU (was {old_n})" + (f" and -ub {new_ub}" if new_ub else ""))
             return new
         except Exception as e:
-            say(f"moe-cache: llama-server ran out of GPU memory while loading; could not plan again ({e})", err=True)
+            say(f"njae: llama-server ran out of GPU memory while loading; could not plan again ({e})", err=True)
             return None
     def oom_retry():
         """_oom_replan(), and DEFAULTS-1613: when the launcher put MTP on (the default), the one restart also runs without it, said: the draft context is GPU memory the plan
@@ -159,7 +159,7 @@ def run_launch_plan(plan):
         if new and mt and getattr(a, "mtp", None) is not True:
             n2 = mtp_strip(new, mt)
             if n2 != [str(x) for x in new]:
-                say("moe-cache: MTP off for this restart (its draft context takes GPU memory; the next start plans MTP again with this failed load counted); --no-mtp keeps it off", err=True)
+                say("njae: MTP off for this restart (its draft context takes GPU memory; the next start plans MTP again with this failed load counted); --no-mtp keeps it off", err=True)
                 return n2
         return new
     def kv_retry():
@@ -174,7 +174,7 @@ def run_launch_plan(plan):
         if a.project and slotdir:
             write_server_id(slotdir, model, ctx, new)      # the retry runs with the f16 KV cache: server.id must say so
         # LAUNCHER-1222 (3): the 'fatal error' line just above comes from llama.cpp and reads like a crash of the whole start; say first that it is handled
-        say(f"moe-cache: the 'fatal error' line above came from llama.cpp at load; most likely it refused the {was} KV cache for this model (a known llama.cpp limit, seen on Granite 1B "
+        say(f"njae: the 'fatal error' line above came from llama.cpp at load; most likely it refused the {was} KV cache for this model (a known llama.cpp limit, seen on Granite 1B "
             "with q8_0 at any context): starting again once with the f16 KV cache, nothing else changes; if that start fails too, the cause was something else (--exact starts with f16)", err=True)
         return new
     def tune_retry(rc, seen):
@@ -192,7 +192,7 @@ def run_launch_plan(plan):
             at.mark_bad(CACHE_DIR, t["key_parts"], f"llama-server stopped before it was ready (exit {rc}) with {t.get('picked')}")
         except OSError:
             pass
-        say(f"moe-cache: auto-tune: llama-server did not come up with the picked plan {t.get('picked')} (exit {rc}): the pick is marked bad and the plan as it is starts once; "
+        say(f"njae: auto-tune: llama-server did not come up with the picked plan {t.get('picked')} (exit {rc}): the pick is marked bad and the plan as it is starts once; "
             "--retune measures again", err=True)
         cmd, env = new
         return new[0], child_environ(env + key_env)
@@ -208,7 +208,7 @@ def run_launch_plan(plan):
             START_CHECK_DONE.clear()           # N1: set again by probe_check when it has finished
             pkw = {"probe": pcfg["probe"], "probe_retry": pcfg["retry"]}
     except Exception as e:            # never block a start by the check's own setup
-        say(f"moe-cache: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
+        say(f"njae: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
@@ -238,7 +238,7 @@ def start_check_known_bad(a, plan):
 
 def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     """ENGINE-1617: what run_child needs for the start check: {"probe": {...}, "retry": fn, "cmd": new cmd or None}, or None when the check does not apply (--no-probe,
-    MOE_CACHE_PROBE=0, an embedding or reranking server, a plan that only describes). The cache key covers the model file, server and plugin build and every
+    NJAE_PROBE=0, an embedding or reranking server, a plan that only describes). The cache key covers the model file, server and plugin build and every
     setting that can change the numbers. A key already marked bad at -ub 4096 (an earlier start found garbage there) starts at -ub 2048 at once and says so."""
     import moe_cache_probe as pr
     if a.dry_run or a.plan_json or not pr.applies(cmd, env, disabled=bool(getattr(a, "no_probe", False))):
@@ -284,7 +284,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
                     new, env2, how = r[0], r[1], "planned again for -ub 2048: the smaller compute buffer frees GPU memory, so the GPU split is decided again"
             except Exception:
                 pass
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 ({how})", err=True)
+        say(f"njae: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 ({how})", err=True)
         key2 = pr.cache_key(model, new, env2)
         def run_again():
             kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048, long_chunk=long_probe)
@@ -305,7 +305,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
                               "off for this file; this start keeps -ub 2048, the next one uses the planned -ub (a note, not a refusal)"), cached
             return False, why2, cached
         probe["run_again"] = run_again
-        probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
+        probe["say_ok"] = "njae: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
         return new, env2
     def mtp_retry(prev, why):
         """DEFAULTS-1613: (the command without the launcher's MTP, its check) for one more start, or None. Judged like the -ub restart: right without MTP = MTP is broken
@@ -318,7 +318,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         ub3 = arg_after(new, "-ub", "--ubatch-size")
         ub3 = int(ub3) if str(ub3 or "").isdigit() else 0
         key_prev, key3 = pr.cache_key(model, prev, env), pr.cache_key(model, new, env)
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} with MTP on (the launcher's default): starting again once without MTP "
+        say(f"njae: start check: llama-server answered a plain 8-token request with {why} with MTP on (the launcher's default): starting again once without MTP "
             "(the rest of the plan is kept; --no-mtp turns it off yourself)", err=True)
         def run3():
             kind, why3, cached, text = pr.run_full(post, pdir, key3, ub3, long_chunk=long_probe and long_probe_fits(new, ub3 or ub_n))
@@ -338,7 +338,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
             return False, why3, cached
         return new, run3
     probe["mtp_retry"] = mtp_retry
-    probe["say_ok_mtp"] = ("moe-cache: start check passed without MTP; MTP stays off for these settings until the model file, server build or plugin changes "
+    probe["say_ok_mtp"] = ("njae: start check passed without MTP; MTP stays off for these settings until the model file, server build or plugin changes "
                            "(--mtp turns it on anyway)")
     return {"probe": probe, "retry": retry}
 
@@ -404,7 +404,7 @@ SLOT_DIR_OURS = [None]      # the slot folder the launcher chose itself (no --sl
 
 
 def slot_save_days():
-    """LAUNCHER-1429 #13: days after which a slot save of another model is deleted at start. MOE_CACHE_SLOT_SAVE_DAYS=N changes it; 0, off or no turns pruning off."""
+    """LAUNCHER-1429 #13: days after which a slot save of another model is deleted at start. NJAE_SLOT_SAVE_DAYS=N changes it; 0, off or no turns pruning off."""
     v = os.environ.get("MOE_CACHE_SLOT_SAVE_DAYS", "").strip().lower()
     if v in ("0", "off", "no", "false"):
         return 0
@@ -436,7 +436,7 @@ def prune_old_slot_saves(slotdir, keep_tag, days=None, now=None, emit=None):
         f = os.path.join(root, name)
         try:
             if os.path.islink(f) or not os.path.isfile(f) or os.path.dirname(os.path.realpath(f)) != root:
-                emit(f"moe-cache: slot saves: {name} is a link or not a plain file in {root}: left alone")
+                emit(f"njae: slot saves: {name} is a link or not a plain file in {root}: left alone")
                 continue
             age = now - os.path.getmtime(f)
             if age <= days * 86400:
@@ -446,9 +446,9 @@ def prune_old_slot_saves(slotdir, keep_tag, days=None, now=None, emit=None):
         except OSError:
             continue
         n += 1; freed += size
-        emit(f"moe-cache: slot saves: deleted {name} ({size / 2**20:.0f} MiB, {age / 86400:.0f} days old; another model or other context / KV settings, older than {days:g} days)")
+        emit(f"njae: slot saves: deleted {name} ({size / 2**20:.0f} MiB, {age / 86400:.0f} days old; another model or other context / KV settings, older than {days:g} days)")
     if n:
-        emit(f"moe-cache: slot saves: deleted {n} file(s), {freed / 2**20:.0f} MiB in total (--exact or MOE_CACHE_SLOT_SAVE_DAYS=0 turns this off)")
+        emit(f"njae: slot saves: deleted {n} file(s), {freed / 2**20:.0f} MiB in total (--exact or NJAE_SLOT_SAVE_DAYS=0 turns this off)")
     return n, freed
 
 
@@ -484,8 +484,8 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
         if n:
             saved_tokens[to] = n     # the file on disk holds n tokens: the slot's next save is judged against it (N27)
             bytes_per_token = os.path.getsize(f) / n
-        say(f"moe-cache: warm session: restored a saved agent conversation ({n} tokens) into slot {to} in {time.time() - t0:.1f} s" if st == 200
-            else f"moe-cache: warm session: could not restore {os.path.basename(f)} (HTTP {st}): {body[:160]}", err=True)
+        say(f"njae: warm session: restored a saved agent conversation ({n} tokens) into slot {to} in {time.time() - t0:.1f} s" if st == 200
+            else f"njae: warm session: could not restore {os.path.basename(f)} (HTTP {st}): {body[:160]}", err=True)
     saved, seen, tries = {}, {}, {}
     while True:
         time.sleep(poll)
@@ -519,17 +519,17 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
             if tries[(sid, key)] >= 3:
                 saved[sid] = key       # three failures for the same state: stop trying until the conversation changes
             if st != 200:
-                say(f"moe-cache: warm session: save failed (HTTP {st}): {body[:160]}", err=True)
+                say(f"njae: warm session: save failed (HTTP {st}): {body[:160]}", err=True)
                 continue
             try:
                 os.replace(os.path.join(slotdir, tmp), os.path.join(slotdir, fname))
                 saved[sid] = key       # only a save that really landed counts (a failed one is tried again at the next idle moment)
                 saved_tokens[sid] = x["n_prompt_tokens"]
                 bytes_per_token = os.path.getsize(os.path.join(slotdir, fname)) / x["n_prompt_tokens"]
-                say(f"moe-cache: warm session: saved slot {sid} ({x.get('n_prompt_tokens')} tokens, "
+                say(f"njae: warm session: saved slot {sid} ({x.get('n_prompt_tokens')} tokens, "
                     f"{os.path.getsize(os.path.join(slotdir, fname)) / 1e6:.0f} MB) in {time.time() - t0:.1f} s", err=True)
             except OSError as e:
-                say(f"moe-cache: warm session: save failed ({e})", err=True)
+                say(f"njae: warm session: save failed ({e})", err=True)
 
 
 def server_info(url, api_key=None):
@@ -574,7 +574,7 @@ def server_models(url, api_key=None):
 
 
 def default_agent_url():
-    """The agents' URL: the on-demand endpoint's port when one is set up (moe_cache.py on-demand), else the launcher's default 8080."""
+    """The agents' URL: the on-demand endpoint's port when one is set up (njae on-demand), else the launcher's default 8080."""
     try:
         c = json.load(open(os.path.join(CACHE_DIR, "on-demand.json"), encoding="utf-8"))
         port = c.get("port", 8080) if isinstance(c.get("model"), str) and c.get("model") else 8080       # a file without a model is no choice: the listener does not run on it

@@ -68,4 +68,4 @@ jobs:
         if: always()
         run: |
           ls lavapipe_block.* 2>/dev/null && cat lavapipe_block.txt || echo "no result file"
-          for f in /tmp/*.ub*.log; do echo "== $f"; grep -E "moe-cache: (VRAM|long-prompt block|WARNING|the GPU)|ggml_vulkan|Vulkan" "$f" | head -12; done 2>/dev/null || true
+          for f in /tmp/*.ub*.log; do echo "== $f"; grep -E "njae: (VRAM|long-prompt block|WARNING|the GPU)|ggml_vulkan|Vulkan" "$f" | head -12; done 2>/dev/null || true

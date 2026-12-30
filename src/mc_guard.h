@@ -49,7 +49,7 @@ bool guarded(int mode, bool & injected, Run && run, Failed && failed) {
     try {
         if (mode >= 2 && !injected) {
             injected = true;
-            throw std::runtime_error("injected by MOE_CACHE_GPU_CATCH=2");
+            throw std::runtime_error("injected by NJAE_GPU_CATCH=2");
         }
         return run();
     } catch (const std::exception & e) {

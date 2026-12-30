@@ -299,7 +299,7 @@
             }
             if (!commit_fail_warned) {
                 commit_fail_warned = true;
-                fprintf(stderr, "moe-cache: warning: Windows refused memory for an expert (error %lu%s): the cache gives experts back and shrinks; "
+                fprintf(stderr, "njae: warning: Windows refused memory for an expert (error %lu%s): the cache gives experts back and shrinks; "
                         "a larger page file avoids this\n", plat::commit_error(), plat::commit_error() == 1455 ? ": RAM + page file are full" : "");
             }
             evict(v, false);      // the commit is needed now: never deferred
@@ -356,7 +356,7 @@
                 if (row.size() < cnt.size()) {
                     row.resize(cnt.size(), 0.0);
                 }
-                static const double prompt_w = mcprofweight::prompt_weight_from_env(getenv("MOE_CACHE_PROFILE_PROMPT_WEIGHT"));
+                static const double prompt_w = mcprofweight::prompt_weight_from_env(njae_getenv("MOE_CACHE_PROFILE_PROMPT_WEIGHT"));
                 const double scale = mcprofweight::batch_scale(cur_ntok, prompt_w);     // PLUGIN-1405: a long prompt must not swamp the decode picks
                 if (scale > 0.0) {
                     for (size_t e = 0; e < cnt.size(); e++) {
@@ -463,8 +463,8 @@
                     // budget holds); where that is not possible (background reads, repacked or unaligned experts, Windows), load it over the budget
                     if (!small_warned) {
                         small_warned = true;
-                        fprintf(stderr, "moe-cache: warning: the cache (%.2f GiB) is smaller than the experts of one op; experts that do not fit are %s. "
-                                        "Raise MOE_CACHE_SIZE_GIB (or use auto) for full speed\n", budget / 1073741824.0,
+                        fprintf(stderr, "njae: warning: the cache (%.2f GiB) is smaller than the experts of one op; experts that do not fit are %s. "
+                                        "Raise NJAE_SIZE_GIB (or use auto) for full speed\n", budget / 1073741824.0,
                                 !async && ti.direct ? "mapped from the model file (the stock way)" : "loaded over the cache size for that step");
                     }
                     if (!async && (n.mapped || map_from_file(ti, e, lk))) {

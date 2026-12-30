@@ -31,7 +31,7 @@ check(rr.dense_k(s, DEV, CFG, now=T0) is None, "nothing learned: no count")
 check(rr.dense_learn(s, DEV, CFG, 0, 0, 146.2, now=T0) is False, "a clean start with no spill known teaches nothing")
 check(rr.dense_learn(s, DEV, CFG, 0, 2600, 146.2, now=T0), "item 090's spill at our default is recorded")
 k = rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 60)
-check(k and k[0] == 19 and "held about 2600 MiB" in k[1] and "MOE_CACHE_REAL_ROOM=0" in k[1], f"next: 19 layers, one line that says why and how to turn it off ({k})")
+check(k and k[0] == 19 and "held about 2600 MiB" in k[1] and "NJAE_REAL_ROOM=0" in k[1], f"next: 19 layers, one line that says why and how to turn it off ({k})")
 check(rr.dense_learn(s, DEV, CFG, 19, 300, 146.2, now=T0 + 120), "19 layers still spilled 300 MiB: the bad record moves up")
 k = rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 180)
 check(k and k[0] == 19 + 4, f"then 19 + ceil((300 + 146.2) / 146.2) = 23 ({k and k[0]})")
@@ -57,7 +57,7 @@ check(rr.dense_k(s, DEV, other, now=T0) is None, "another context does not reuse
 rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0)
 check(rr.dense_k(s, DEV, CFG, now=T0) is None and rr.dense_k(s, DEV, other, n_layers=65, now=T0)[0] == 19, "a new config replaces the entry")
 os.environ["MOE_CACHE_REAL_ROOM"] = "0"
-check(rr.dense_k(s, DEV, other, now=T0) is None and rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0) is False, "MOE_CACHE_REAL_ROOM=0: nothing read or written")
+check(rr.dense_k(s, DEV, other, now=T0) is None and rr.dense_learn(s, DEV, other, 0, 2600, 146.2, now=T0) is False, "NJAE_REAL_ROOM=0: nothing read or written")
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"
 
 print("the -ot the launcher builds from the count (MTP block left out)")
@@ -73,7 +73,7 @@ try:
     a.no_ffn_ram = False
     check(mc.dense_ffn_override(a, "m.gguf", 65536, True, None, None, ["-ot", "x=CPU"]) is None, "your own -ot after -- stands")
     print("critic a56dc14c F1: the record learns the count that really runs")
-    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19, dense_ffn_line="moe-cache: dense model: the FFN weights of the last 19 layers go to RAM ...")
+    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19, dense_ffn_line="njae: dense model: the FFN weights of the last 19 layers go to RAM ...")
     said.clear()
     room = {"dense_learn": True}
     check(mc.dense_k_ran(a, ot, [], room) == 19 and room["dense_k"] == 19 and said == [a.dense_ffn_line], "our learned -ot: 19, and its start line is said here")
@@ -110,6 +110,24 @@ try:
         check(unruled(0.3, base + ["-ot", ot]) == "", "the learned -ot covers the 0.3 GiB: no spill line")
         txt = unruled(4.0, base + ["-ot", ot])
         check(f"{4.0 - 19 * 150 / 1024:.1f} GiB over" in txt, f"the learned -ot covers part: the line says what is left ({txt[:120]})")
+        mc.PLAN_OVER_MIB[0] = None
+        txt = unruled(2.4, base)                      # LAUNCHER-1932: the 09:22 bluescreen plan (2.4 GiB over)
+        check("WARNING: this plan is 2.4 GiB over the GPU room" in txt and "bugcheck 0x133" in txt and "driver hang" not in txt and abs(mc.PLAN_OVER_MIB[0] - 2.4 * 1024) < 1,
+              f"LAUNCHER-1932: over 2.0 GiB: the loud line, and the over figure kept for the spill watch ({txt[-200:]})")
+        check("WARNING" not in unruled(2.0, base), "LAUNCHER-1932: at the 2.0 GiB bar: no loud line")
+        check("WARNING" not in unruled(2.04, base), "critic-2 F3: 2.04 prints as 2.0: no loud line")
+        import re as _re
+        CK = r"dense model at \d+k, \d+ slots: the plan needs [\d.]+ GiB \(.*?\) against a GPU room of [\d.]+ GiB, ([\d.]+) GiB over"      # chainkit plan.py's regex
+        said.clear(); mc.dense_spill_unruled_line(au, base + ["-np", "2"], 65536, "ls", mach, ["-np", "2"])
+        own = " ".join(said)
+        check(_re.search(CK, own) and "with your own -np" in own and "+959 MiB" not in own,
+              f"critic-2 F4: your own -np: the plain over line in chainkit's form, not the measured paragraph ({own[:140]})")
+        said.clear(); mc.dense_spill_unruled_line(au, base, 32768, "ls", mach, [])
+        low = " ".join(said)
+        check(_re.search(CK, low) and "under 64k" in low, f"critic-2 F4: under 64k: the plain over line ({low[:120]})")
+        check(_re.search(CK, unruled(2.4, base)).group(1) == "2.4", "the measured 64k line still matches chainkit's regex")
+        unruled(0.3, base + ["-ot", ot])
+        check(mc.PLAN_OVER_MIB[0] is None, "critic-2 F2: a start that says no spill line leaves no over figure from an earlier plan")
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
 finally:

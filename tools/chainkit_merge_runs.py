@@ -2,7 +2,7 @@
 """Merge single-run benchmark records (record_schema 1, one per run, as chainkit writes them: <item>_<n>_<arm>/record.json) into ONE record with
 named arms, so `bench-record ingest` and `bench-record claim add` can book a claim on them (TOOLS-1547).
 
-    python3 tools/chainkit_merge_runs.py --run PATH:ARM [--run PATH:ARM ...] --order ABBA --out merged.json [--note TEXT ...]
+    python3 tools/chainkit_merge_runs.py --run PATH:ARM [--run PATH:ARM ...] --order ABBA --out merged.json [--replay-tolerance-pct 1] [--note TEXT ...]
 
 Each --run is one record.json and the arm name it gets (e.g. v0.3.9.2, v0.3.10). The numbers of every run are copied unchanged; only `arm`
 and `index` are set. Refused (they would not be one comparison):
@@ -29,6 +29,7 @@ SAME = (("model", "file"), ("model", "quant"), ("model", "size_gb"),
 PLAN_FIELDS = ("ubatch", "n_cpu_moe", "gpu_expert_layers", "command_line", "environment", "fact_sources")     # the kit's own plan: may differ between arms
 WHEN_RECORDED = (("model", "sha256_full"), ("model", "source_url"))       # every recorded value must equal the first recorded one
 BY_ARM = ("protocol.sampler", "protocol.prompt_tokens")     # may differ between arms only when declared (--allow-diff), never within an arm
+MAX_REPLAY_TOL_PCT = 2.0     # the most --replay-tolerance-pct accepts
 ORDERS = ("ABBA", "single", "not recorded")         # the schema's protocol.order values
 NR = "not recorded"
 _NAME = r"(?:[^\\/\"'<>\r\n]|(?<=\w)'(?=\w))+"     # the WHOLE folder segment up to the next separator or quote (spaces, hyphens, O'Neil included)
@@ -44,6 +45,13 @@ def scrub(v):
     if isinstance(v, dict):
         return {scrub(k): scrub(x) for k, x in v.items()}
     return v
+
+
+def _within_replay_tol(rec, a, b, tol_pct):
+    """True when two prompt token counts differ by at most tol_pct percent of the larger one and the record is a replay (a conversation script)."""
+    if not tol_pct or not str((rec.get("protocol") or {}).get("prompt_set", "")).startswith("conversation script"):
+        return False
+    return isinstance(a, int) and isinstance(b, int) and abs(a - b) <= tol_pct / 100.0 * max(a, b)
 
 
 def _get(rec, dotted):
@@ -64,14 +72,18 @@ def check_order(order, seq):
             raise ValueError(f"--order ABBA but the runs ran {' '.join(seq)} (ABBA = A B B A, repeated, two arms)")
 
 
-def merge(items, order, notes=(), allow_diff=()):
+def merge(items, order, notes=(), allow_diff=(), replay_tol_pct=0.0):
     """items: [(record dict, arm name, source label)] in run order -> the merged record. Raises ValueError on a mix that is not one comparison.
-    allow_diff: fields of BY_ARM that may differ between arms (declared by the caller; each must be the same within an arm)."""
+    allow_diff: fields of BY_ARM that may differ between arms (declared by the caller; each must be the same within an arm).
+    replay_tol_pct: on a replay (protocol.prompt_set starts with "conversation script") the model's own answers feed the next turn, so the prompt token
+    count may differ a little inside one arm; up to this many percent of the larger count is allowed (default 0 = none), and it is printed in the notes."""
     if len(items) < 2:
         raise ValueError("give at least two runs")
     bad = [f for f in allow_diff if f not in BY_ARM]
     if bad:
         raise ValueError(f"--allow-diff {', '.join(bad)}: only {', '.join(BY_ARM)} may differ between arms")
+    if not 0 <= replay_tol_pct <= MAX_REPLAY_TOL_PCT:
+        raise ValueError(f"--replay-tolerance-pct {replay_tol_pct:g}: between 0 and {MAX_REPLAY_TOL_PCT:g} (it is an allowance for the model's own answers feeding the next turn, not for different conversations)")
     check_order(order, [arm for _, arm, _ in items])
     seen = {}
     for rec, arm, src in items:          # each source once: a record given twice would count as two runs
@@ -124,13 +136,19 @@ def merge(items, order, notes=(), allow_diff=()):
         for k in sorted(set(st) | set(base.get("settings") or {})):      # across arms only the kit's plan may differ
             if k not in PLAN_FIELDS and st.get(k) != (base.get("settings") or {}).get(k):
                 raise ValueError(f"{src}: settings.{k} is {st.get(k)!r}, the first run has {(base.get('settings') or {}).get(k)!r} (only {', '.join(PLAN_FIELDS)} may differ)")
-    by_arm = {}
+    by_arm, tol_seen = {}, {}
     for f in BY_ARM:
         vals = {}
         for rec, arm, src in items:
             v = _get(rec, f)
             if vals.setdefault(arm, v) != v:
-                raise ValueError(f"{src}: {f} is {v!r}, an earlier {arm} run has {vals[arm]!r} (must be the same within an arm)")
+                spread = tol_seen.get(arm, [vals[arm], vals[arm]])      # the running min and max of the arm, not only its first run
+                if f == "protocol.prompt_tokens" and all(type(n) is int for n in (v, *spread)) \
+                        and _within_replay_tol(rec, min(spread[0], v), max(spread[1], v), replay_tol_pct):
+                    tol_seen[arm] = [min(spread[0], v), max(spread[1], v)]
+                    continue
+                raise ValueError(f"{src}: {f} is {v!r}, an earlier {arm} run has {vals[arm]!r} (must be the same within an arm"
+                                 + (f"; --replay-tolerance-pct {replay_tol_pct:g} allows {replay_tol_pct:g} % on a replay record" if f == "protocol.prompt_tokens" else "") + ")")
         if len(set(map(repr, vals.values()))) > 1:
             if f not in allow_diff:
                 raise ValueError(f"{f} differs between arms ({'; '.join(f'{k}: {v!r}' for k, v in vals.items())}): declare it with --allow-diff {f} if that is part of the comparison")
@@ -148,7 +166,7 @@ def merge(items, order, notes=(), allow_diff=()):
             arms.append(arm)
         texts.setdefault(arm, []).append(r.get("text_sha256", "not recorded"))
         s, sw = rec["settings"], rec["software"]
-        per_run.append(f"run {i} ({arm}): {src}; moe-cache {sw.get('moe_cache_version')} {sw.get('moe_cache_commit')}, llama.cpp b{sw.get('llama_build')}, "
+        per_run.append(f"run {i} ({arm}): {src}; njae {sw.get('moe_cache_version')} {sw.get('moe_cache_commit')}, llama.cpp b{sw.get('llama_build')}, "
                        f"-ub {s.get('ubatch')} in its record (the server log says which -ub ran), file_cache {(rec.get('conditions') or {}).get('file_cache', NR)} in its record, created {rec.get('created_utc')}; server command: {s.get('command_line')}")
     counts = {a: sum(1 for r in runs if r["arm"] == a) for a in arms}
     out["runs"] = runs
@@ -157,6 +175,10 @@ def merge(items, order, notes=(), allow_diff=()):
     out["protocol"]["order"] = order
     out["protocol"]["runs_per_arm"] = min(counts.values())
     diff_notes = []
+    for arm, (lo, hi) in tol_seen.items():       # inside one arm: each run keeps its own count, the merged protocol cannot say one
+        out["protocol"]["prompt_tokens"] = NR
+        diff_notes.append(f"protocol.prompt_tokens differs inside arm {arm}: {lo} to {hi} ({(hi - lo) / hi * 100:.2f} % of the larger), within the declared replay tolerance "
+                          f"of {replay_tol_pct:g} %: on a replay the model's own answers feed the next turn; each run keeps its own count")
     for f, vals in by_arm.items():
         b = f.split(".")[1]
         each = "; ".join(f"{k}: {v}" for k, v in vals.items())
@@ -177,6 +199,8 @@ def main(argv=None):
                     "Checked: the arm labels follow it, the records' created_utc times rise in that order (minute resolution) and no record is given twice. "
                     "Not checkable from the records: that the runs were back to back, or that heat and background work were the same for both arms")
     ap.add_argument("--allow-diff", action="append", default=[], choices=BY_ARM, help="a protocol field that differs between the arms on purpose (said per arm)")
+    ap.add_argument("--replay-tolerance-pct", type=float, default=0.0, help="on a replay record (conversation script) let the prompt token count differ inside one arm by up to this "
+                    "percent of the larger count (the model's own answers feed the next turn); default 0 = none; printed in the merged notes")
     ap.add_argument("--note", action="append", default=[])
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -188,7 +212,7 @@ def main(argv=None):
         label = "/".join(scrub(os.path.abspath(path).replace("\\", "/")).split("/")[-3:])    # user folder names replaced first, then item folder, run folder, file
         items.append((json.load(open(path, encoding="utf-8-sig")), arm, label))
     try:
-        rec = merge(items, a.order, a.note, a.allow_diff)
+        rec = merge(items, a.order, a.note, a.allow_diff, a.replay_tolerance_pct)
     except ValueError as e:
         print(f"chainkit_merge_runs: {e}", file=sys.stderr)
         return 1
@@ -200,6 +224,9 @@ def main(argv=None):
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
     print(f"{a.out}: {len(rec['runs'])} runs, arms {', '.join(rec['protocol']['arms'])}")
+    for n in rec["notes"]:
+        if "replay tolerance" in n:
+            print("chainkit_merge_runs: " + n)
     return 0
 
 

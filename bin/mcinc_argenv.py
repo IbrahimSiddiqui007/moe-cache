@@ -1,6 +1,6 @@
 # mcinc_argenv: part of bin/moe_cache.py (prompt cache to multi-GPU stages, env lines, command assembly, autotune probes; CLEANUP-1697 P6), run into its globals
 def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None, ckpt=None, stock=False):
-    """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
+    """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, NJAE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
     min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
@@ -17,28 +17,28 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                 floored = False
                 fit = prompt_cache_fit_info(state_parts, ctx, extra, lim) if pcm == "fit" else None
                 if pcm == "fit" and fit is None:
-                    say("moe-cache: MOE_CACHE_PROMPT_CACHE_MIB=fit: the model's state size is unknown here, so the usual rule stays")
+                    say("njae: NJAE_PROMPT_CACHE_MIB=fit: the model's state size is unknown here, so the usual rule stays")
                 if fit is not None:
                     pcm = str(fit["alloc"])       # PREFILL-093: the usual size is not touched unless this opt-in is set
-                    est = (f"MOE_CACHE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with {fit['ckpt']} checkpoints "
+                    est = (f"NJAE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with {fit['ckpt']} checkpoints "
                            f"({CKPT_PER_PROMPT} per chat prompt plus one per {fit['step']} tokens, at most {fit['ckpt_max']}) needs about {fit['need']} MiB, an estimate, not measured on the PC")
                     if fit["limit"]:
-                        say(f"moe-cache: prompt cache {fit['alloc']} MiB, less than the {fit['need']} MiB it needs ({est}; limited by {fit['limit']}): "
+                        say(f"njae: prompt cache {fit['alloc']} MiB, less than the {fit['need']} MiB it needs ({est}; limited by {fit['limit']}): "
                             "a replaced conversation longer than the cache holds is read again (the line below says about how long)")
                     else:
-                        say(f"moe-cache: prompt cache {fit['alloc']} MiB ({est}): a replaced conversation of the full context should come back without being read again, "
+                        say(f"njae: prompt cache {fit['alloc']} MiB ({est}): a replaced conversation of the full context should come back without being read again, "
                             "unless the cache is cut below (Windows commit)")
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
                 elif cache_floor_mib(cram, min_state) != int(cram):
                     floored = True      # LAUNCHER-1473: the rule's size cannot hold even a small conversation
-                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation with its {CKPT_PER_PROMPT} checkpoints already needs about {int(min_state)} MiB "
+                    say(f"njae: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation with its {CKPT_PER_PROMPT} checkpoints already needs about {int(min_state)} MiB "
                         "(KV cache + recurrent state), and llama-server silently skips a saved state bigger than its cache; -- --cache-ram MiB sets it")
                     cram = "0"
                 extra += ["--cache-ram", cram]
                 cram_auto = True
                 if not re.fullmatch(r"[0-9]+", pcm) and not floored:
-                    say(f"moe-cache: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
+                    say(f"njae: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
         except Exception:
             pass
     if win:     # XA-3: llama-server's own buffers and Vulkan's GPU memory need Windows commit (RAM + page file), not only free RAM
@@ -46,21 +46,21 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
             warn_heavy_background()
         ctot, cfree = machine.win_commit()
         if ctot and cfree is not None:
-            say(f"moe-cache: Windows memory: RAM {(machine.win_memory()[1] or 0) / 1e9:.1f} GB free; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)")
+            say(f"njae: Windows memory: RAM {(machine.win_memory()[1] or 0) / 1e9:.1f} GB free; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)")
             if cram_auto and re.fullmatch(r"[0-9]+", str(cram)) and not commit_check_on(a, machine):
                 fit, short = commit_plan(cfree, a.vram, int(cram), min_state_mib=min_state)
                 if fit < int(cram):
                     extra[len(extra) - 1 - extra[::-1].index("--cache-ram") + 1] = str(fit)
                     room = commit_plan(cfree, a.vram, int(cram))[0]
                     if fit == 0 and room > 0:
-                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
+                        say(f"njae: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
                             f"conversation already needs about {int(min_state)} MiB, so a cache that small would keep nothing (llama-server skips a saved state "
                             "bigger than its cache)", err=True)
                     else:
-                        say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
+                        say(f"njae: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
                     cram = str(fit)
                 if short:
-                    say(f"moe-cache: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
+                    say(f"njae: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
                         "memory and stop. Close big programs, or set the page file to system-managed (or larger) in Windows' Advanced system settings", err=True)
     say(prompt_cache_note(cram, extra, a.agent))
     if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra, keep_idle=idle_keep_on(a, ls))):
@@ -68,7 +68,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
     # critic d76e9601 N1 (main 12-23): the checkpoint reserve is for agent mode only (its 8 checkpoints per conversation); outside agent mode it would size the expert
     # cache about 2 GiB smaller from the first turn for llama-server's default 32 checkpoints, a default change that is the owner's (NEEDS_OWNER line by main)
     ck_env = os.environ.get("MOE_CACHE_CKPT_RESERVE", "").strip().lower()
-    ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "MOE_CACHE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
+    ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "NJAE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
     deep = getattr(a, "deep_ckpt", None)          # SERVER-1743: deep checkpoints are kept in every mode, so their RAM is kept free in every mode
     ck = ckpt[0] if (ckpt and (a.agent or deep) and not ck_off) else 0
     # critic 2eac1dfd C4: the plan file shows the reserve (setting ckpt_reserve_mib), on or off and why
@@ -77,11 +77,11 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                           else (0, "constant", "not agent mode: llama-server's checkpoints are not reserved") if ckpt
                           else (0, "constant", "no checkpoint size for this model (no window layers or recurrent state in its header)"))
     if ckpt and a.agent and ck_off and not stock:          # LAUNCHER-1650 (rule 6): the reserve's own off flag
-        say(f"moe-cache: context checkpoints: no host RAM kept free for them ({ck_off}): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
+        say(f"njae: context checkpoints: no host RAM kept free for them ({ck_off}): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
             f"of about {ckpt[2]:.0f} MiB each ({ckpt[0] / 1024:.2f} GiB) can then shrink the expert cache as they grow")
     if ck and not stock:
         a.ckpt_reserve = ckpt
-        say(f"moe-cache: context checkpoints: up to {ckpt[1]} per conversation, about {ckpt[2]:.0f} MiB each at this context (the model's "
+        say(f"njae: context checkpoints: up to {ckpt[1]} per conversation, about {ckpt[2]:.0f} MiB each at this context (the model's "
             f"window layers and recurrent state, from its header): {ck / 1024:.2f} GiB of host RAM kept free for them before the expert cache is sized "
             f"(they grow inside the same memory limit). -- --ctx-checkpoints N changes how many")
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
@@ -95,11 +95,11 @@ def stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=False):
     """ENGINE-029, stage "stock llama-server": a model that fits (or --stock) runs without the plugin: one line says so, every plugin setting leaves the environment, and a short-batch GPU offload threshold (T5, RESULTS 68) is added. Returns (environment, method)."""
     if stock:
         if a.stock:
-            say("moe-cache: --stock: running stock llama-server without the plugin, as asked (to compare; a model bigger than RAM is read through the file cache)")
+            say("njae: --stock: running stock llama-server without the plugin, as asked (to compare; a model bigger than RAM is read through the file cache)")
         elif getattr(a, "api_stock", None):
             say(a.api_stock, err=True)
         else:
-            say(f"moe-cache: the model ({size / 1e9:.1f} GB) fits in the memory it may use ({avail / 1e9:.1f} GB): running stock llama-server without the plugin, "
+            say(f"njae: the model ({size / 1e9:.1f} GB) fits in the memory it may use ({avail / 1e9:.1f} GB): running stock llama-server without the plugin, "
                 "which is usually the better choice when everything fits. --always-plugin to use the plugin anyway.")
         env = [(k, v) for k, v in env if not (k.startswith("MOE_CACHE") or k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "LD_LIBRARY_PATH"))]
         method = "none (stock)"
@@ -111,7 +111,7 @@ def stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=False):
 
 
 def prompt_offload_stage(a, env, stock, gcache="off"):
-    """PROMPT-1362 (PROTOTYPE, opt-in, not measured as a default): MOE_CACHE_PROMPT_OFFLOAD=1 in your environment, on the path where a model that fits in RAM runs through the
+    """PROMPT-1362 (PROTOTYPE, opt-in, not measured as a default): NJAE_PROMPT_OFFLOAD=1 in your environment, on the path where a model that fits in RAM runs through the
     plugin (partial offload), makes the hybrid: long batches go to llama.cpp's own op offload (as stock llama-server runs them), decode-sized ones stay with the plugin's executor.
     The placement is then planned as for stock (no room for the plugin's long-prompt block, a.plan_plugin False) and stock's short-batch threshold GGML_OP_OFFLOAD_MIN_BATCH is set.
     Not with --exact (R19: everything off), --stock, --hybrid, --fast or a GPU expert cache. Sets a.prompt_offload; appends to env."""
@@ -124,14 +124,14 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     if why:
         env[:] = [(k, v) for k, v in env if k != "MOE_CACHE_PROMPT_OFFLOAD"]
         env.append(("MOE_CACHE_PROMPT_OFFLOAD", "0"))
-        say(f"moe-cache: MOE_CACHE_PROMPT_OFFLOAD ignored: {why}")
+        say(f"njae: NJAE_PROMPT_OFFLOAD ignored: {why}")
         return env
     a.prompt_offload = True
     env[:] = [(k, v) for k, v in env if k != "MOE_CACHE_PROMPT_OFFLOAD"]
     env.append(("MOE_CACHE_PROMPT_OFFLOAD", want))
     if not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH"):
         env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(STOCK_OFFLOAD_MIN_BATCH)))
-    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE; read prompts slower than the default in our one Windows test): long prompts run through llama.cpp's own GPU offload, decode through the "
+    say(f"njae: hybrid (NJAE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE; read prompts slower than the default in our one Windows test): long prompts run through llama.cpp's own GPU offload, decode through the "
         f"plugin's executor; layers planned as for stock llama-server, GGML_OP_OFFLOAD_MIN_BATCH="
         f"{os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') or STOCK_OFFLOAD_MIN_BATCH} ({'yours' if os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') else 'the stock setting'})")
     return env
@@ -142,26 +142,26 @@ CACHE_POLICY_CLASSES = "8"      # CACHE-1874 P2 base check (replay): 8 classes >
 
 def cache_policy_stage(a, env, stock):
     """CACHE-1874 (opt-in, not a default until its paired PC A/B passes, rule 6): --cache-policy classlru makes the plugin's RAM expert cache keep experts
-    that are used often as well as recently (MOE_CACHE_POLICY=classlru, MOE_CACHE_CLASSES=8: a decayed use count, half-life 128 tokens, in 8 classes; the
+    that are used often as well as recently (NJAE_POLICY=classlru, NJAE_CLASSES=8: a decayed use count, half-life 128 tokens, in 8 classes; the
     victim is the oldest of each class by age / 2^class). Residency only: which expert stays in RAM, never what is computed. --cache-policy lru (the
-    default) leaves the plain least-recently-used rule. Your own MOE_CACHE_POLICY / MOE_CACHE_CLASSES win. Not with --stock (no plugin) or --exact
+    default) leaves the plain least-recently-used rule. Your own NJAE_POLICY / NJAE_CLASSES win. Not with --stock (no plugin) or --exact
     (everything off, R19). Prints one line when asked for. Appends to env; returns the policy the plugin runs."""
     want = getattr(a, "cache_policy", None)
     if want in (None, "lru"):
         return "lru"
     if stock or a.exact:
-        say(f"moe-cache: --cache-policy {want} ignored: {'--stock or a model that runs stock (no plugin RAM cache)' if stock else '--exact'}")
+        say(f"njae: --cache-policy {want} ignored: {'--stock or a model that runs stock (no plugin RAM cache)' if stock else '--exact'}")
         return "lru"
     if os.environ.get("MOE_CACHE_POLICY"):
         mine = os.environ["MOE_CACHE_POLICY"]
-        say(f"moe-cache: --cache-policy {want}: your MOE_CACHE_POLICY={mine} kept" if mine == want else
-            f"moe-cache: --cache-policy {want} ignored: your MOE_CACHE_POLICY={mine} wins")
+        say(f"njae: --cache-policy {want}: your NJAE_POLICY={mine} kept" if mine == want else
+            f"njae: --cache-policy {want} ignored: your NJAE_POLICY={mine} wins")
         return os.environ["MOE_CACHE_POLICY"]
     classes = os.environ.get("MOE_CACHE_CLASSES") or CACHE_POLICY_CLASSES
     env[:] = [(k, v) for k, v in env if k not in ("MOE_CACHE_POLICY", "MOE_CACHE_CLASSES")]
     env.append(("MOE_CACHE_POLICY", "classlru"))
     env.append(("MOE_CACHE_CLASSES", classes))
-    say(f"moe-cache: RAM expert cache: classlru, {classes} classes ({'your MOE_CACHE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'}; "
+    say(f"njae: RAM expert cache: classlru, {classes} classes ({'your NJAE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'}; "
         "opt-in, residency only (which expert stays in RAM, not what is computed; the bit-identity check is pending); the hit-rate gain is a replay forecast, "
         "decode not measured; --cache-policy lru is the default)")
     return "classlru"
@@ -173,7 +173,7 @@ def leave_room_stage(a, env, extra, pinargs, machine):
         env.append(("MOE_CACHE_LEAVE_ROOM", "1"))      # run_child_once starts llama-server at a lower priority
         if not pinargs and not any(x in ("-t", "--threads") or x.startswith("--threads=") for x in extra):
             extra = extra + ["-t", str(max(1, machine.physical_cores() - LEAVE_ROOM_FREE_CORES))]    # hybrid CPUs keep their performance-core pinning
-            say(f"moe-cache: --leave-room: {LEAVE_ROOM_FREE_CORES} CPU cores left free (-t {extra[-1]})")
+            say(f"njae: --leave-room: {LEAVE_ROOM_FREE_CORES} CPU cores left free (-t {extra[-1]})")
     return extra
 
 
@@ -188,7 +188,7 @@ def multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncm
         if extra is not extra_before and not stock and not os.environ.get("MOE_CACHE_GPU_DEV2"):
             # N3/MG5 (PROTOTYPE): the plugin's long-prompt block may also use the second card of the --device list when it does not fit on the first
             env.append(("MOE_CACHE_GPU_DEV2", "auto"))
-            say("moe-cache: --multi-gpu: the plugin's long-prompt GPU block may use the second card too (MOE_CACHE_GPU_DEV2=auto, PROTOTYPE)")
+            say("njae: --multi-gpu: the plugin's long-prompt GPU block may use the second card too (NJAE_GPU_DEV2=auto, PROTOTYPE)")
     return ncmoe, extra
 
 
@@ -216,10 +216,10 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
     layers to the RAM (-ot), instead of llama.cpp's layer split, whose CPU layers also compute attention over their KV (14B at 32k: 0.9 tok/s split vs 3.4-4.0 this way).
     Returns the -ot text or None (then --fit places the layers). --no-ffn-ram turns it off; your own -ot / -ngl after -- stand."""
     if getattr(a, "no_ffn_ram", False):
-        say("moe-cache: dense model: FFN weights stay where llama.cpp's --fit puts them (--no-ffn-ram)")
+        say("njae: dense model: FFN weights stay where llama.cpp's --fit puts them (--no-ffn-ram)")
         return None
     if any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
-        say("moe-cache: dense model: your own -ot after -- stands; no FFN-in-RAM placement of ours")
+        say("njae: dense model: your own -ot after -- stands; no FFN-in-RAM placement of ours")
         return None
     k = getattr(a, "dense_ffn_k", None)
     if k:          # LAUNCHER-1839 part 3 r2: a learned count (an earlier start of this plan shape spilled into shared GPU memory); the start line said it (bin/mcinc_loads.py)
@@ -232,7 +232,7 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
             if off:
                 return "blk\\.(" + "|".join(str(b) for b in off) + ")\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
         except Exception as e:
-            say(f"moe-cache: dense model: the learned FFN-in-RAM count could not be applied ({type(e).__name__}: {e}); the usual placement below", err=True)
+            say(f"njae: dense model: the learned FFN-in-RAM count could not be applied ({type(e).__name__}: {e}); the usual placement below", err=True)
         a.dense_ffn_k = None          # not applied: the usual placement below decides, and its own count is what the record learns (critic a56dc14c F1)
     why = []
     try:
@@ -243,7 +243,7 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
             free_before = free
             free = max(free - (mm_bytes + MMPROJ_VRAM_HEADROOM), 0.0)           # a vision projector's weights and compute buffer sit in VRAM too (same as the tuner)
             if free == 0.0:      # LAUNCHER-1514: the projector took it all: say that, not "the GPU reports 0 free" (the card has memory)
-                say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: the free GPU memory ({free_before / 2**20:.0f} MiB) is all taken by the vision projector and its headroom ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**20:.0f} MiB)")
+                say(f"njae: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: the free GPU memory ({free_before / 2**20:.0f} MiB) is all taken by the vision projector and its headroom ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**20:.0f} MiB)")
                 return None
         kv_q8 = kv_plan_type(extra, kv_q8)       # your own cache type after -- counts; q4_0 is sized as q4_0 (LAUNCHER-1063)
         margin = a.gpu_margin if a.gpu_margin is not None else 0.25
@@ -252,7 +252,7 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         hkw = {"head_cpu": True if head_cpu_asked(a) else "auto"} if head_cpu_on(a) else {}          # LAUNCHER-1067 / 1889: passed only when on (older stubs keep their signature)
         r = dense_ffn_split(model, ctx, free, kv_q8=kv_q8, margin_gib=margin, free_source=(None if a.vram else (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)), why=why, **hkw)
     except Exception as e:
-        say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
+        say(f"njae: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
     placed = bool(r) and r.get("n_off") is not None          # critic a42560d4 F1: an FFN plan that cannot place the model (n_off None) hands over to --fit, which decides the head there,
     head = head_cpu_part(a, r) if placed else None           # at the KV type kv_stage picked and with dense_gpu_fit's own figures (this planner's margins differ)
@@ -266,11 +266,11 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         _why = "; ".join(why) or "the plan did not apply"
         if "reports 0 MiB free" in (getattr(a, "gpu_why", None) or ""):
             _why = _why.replace("the free GPU memory is unknown (no GPU found, or --vram not given)", "the card reports 0 MiB free right now (see the GPU memory line above)")      # LAUNCHER-1514: 0 free is said as 0 free, not as 'no GPU found'
-        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + _why)
+        say("njae: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + _why)
         return None
     if r["n_off"] is None:
-        say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
-            + ("" if kv_q8 or kv_user_set(extra) else " (a q8_0 KV cache halves it, approximate: moe-cache-server ... -- -ctk q8_0 -ctv q8_0)"))      # your own KV types: no other suggested (kv_user_set)
+        say(f"njae: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
+            + ("" if kv_q8 or kv_user_set(extra) else " (a q8_0 KV cache halves it, approximate: njae-server ... -- -ctk q8_0 -ctv q8_0)"))      # your own KV types: no other suggested (kv_user_set)
         return None
     if not r["n_off"]:
         return None
@@ -280,12 +280,12 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         off = sorted(loop_first_order(lm[1], lm[2], lm[3])[:r["n_off"]])
         layers = "|".join(str(i) for i in off)
         dense_ram_side_warn(a, machine, ctx, r.get("off_gib", r["n_off"] * r["ffn_gib"]) + head_gib)
-        say(f"moe-cache: dense looped model: the FFN weights of layers {','.join(str(i) for i in off)} go to RAM, once-used layers first; the loop layers {lm[2]}-{lm[3] - 1} "
+        say(f"njae: dense looped model: the FFN weights of layers {','.join(str(i) for i in off)} go to RAM, once-used layers first; the loop layers {lm[2]}-{lm[3] - 1} "
             f"(run {lm[4]}x per token) stay on the GPU as long as they fit (source: {lm[0]}.loop.* in the GGUF header)")
         return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU" + ("," + head if head else "")
     layers = "|".join(str(i) for i in range(r["first_layer"], r["n_layers"]))
     dense_ram_side_warn(a, machine, ctx, r.get("off_gib", r["n_off"] * r["ffn_gib"]) + head_gib)        # LAUNCHER-1889 (rule 8): the FFN-in-RAM plan had no RAM check
-    say(f"moe-cache: dense model: attention, the KV cache and the other weights stay on the GPU; the FFN weights of layers {r['first_layer']}-{r['n_layers'] - 1} ({r['n_off']} of {r['n_layers']}, "
+    say(f"njae: dense model: attention, the KV cache and the other weights stay on the GPU; the FFN weights of layers {r['first_layer']}-{r['n_layers'] - 1} ({r['n_off']} of {r['n_layers']}, "
         f"{r.get('off_gib', r['n_off'] * r['ffn_gib']):.1f} GiB) stay in RAM (-ot; the model plus a {ctx}-token KV cache needs {r['need_gib']:.1f} GiB, the GPU has {r['free_gib']:.1f}). "
         "A plain layer split would run the attention of the RAM layers on the CPU: far slower in long chats. --no-ffn-ram turns this off")
     return f"blk\\.({layers})\\.ffn_(up|down|gate|gate_up)\\.weight=CPU" + ("," + head if head else "")
@@ -376,12 +376,12 @@ def cpu_gpu_split_stage(a, env, cmd, ls, dense=True):
             raise SystemExit("--cpu-gpu-split takes auto or a number from 0.05 to 0.6 (the GPU's share of the rows)")
     cpu_only = arg_after(cmd, "--device", "-dev") == "none" or arg_after(cmd, "-ngl", "--n-gpu-layers") == "0"
     if not dense or cpu_only:
-        say("moe-cache: --cpu-gpu-split: only a dense model on a GPU uses it (the FFN-in-RAM plan, or the layers --fit leaves in RAM); not applied here")
+        say("njae: --cpu-gpu-split: only a dense model on a GPU uses it (the FFN-in-RAM plan, or the layers --fit leaves in RAM); not applied here")
         return cmd
     line = llama_patch_line(ls) or ""
     m = re.search(r"patches ([0-9,]+)", line)
     if not m or "0091" not in m.group(1).split(","):
-        say("moe-cache: --cpu-gpu-split: this llama-server does not carry patch 0091 (the kit's patched llama.cpp does); not applied")
+        say("njae: --cpu-gpu-split: this llama-server does not carry patch 0091 (the kit's patched llama.cpp does); not applied")
         return cmd
     cmd = list(cmd)
     if "--load-mode" in cmd:
@@ -391,7 +391,7 @@ def cpu_gpu_split_stage(a, env, cmd, ls, dense=True):
     if "--no-repack" not in cmd:
         cmd.append("--no-repack")
     env.append(("GGML_CPU_GPU_SPLIT", want))
-    say(f"moe-cache: --cpu-gpu-split {want}: the GPU computes part of the rows of the FFN weights that stay in RAM (patch 0091); "
+    say(f"njae: --cpu-gpu-split {want}: the GPU computes part of the rows of the FFN weights that stay in RAM (patch 0091); "
         "the model loads without mmap and without repacking, and about 0.15 GiB of GPU memory is kept for it")
     return cmd
 
@@ -461,7 +461,7 @@ def llama_arg_env_lines(cmd, environ=None):
         neg = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") else None
         pos = neg if neg in LLAMA_ARG_NEG_ENV else name
         if pos == "LLAMA_ARG_SPEC_TYPE" and pos in passed:      # critic 86226883 L2: --spec-type and LLAMA_ARG_SPEC_TYPE go through the same append handler: both are used
-            out.append(f"moe-cache: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
+            out.append(f"njae: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
                        + ": llama-server adds the two lists together, so both are used (MTP is on if either has draft-mtp)")
         elif name == "LLAMA_ARG_OVERRIDE_TENSOR" and _ENV_OT_FOLDED:
             pass      # LAUNCHER-1692: said when it was folded into -ot
@@ -469,13 +469,13 @@ def llama_arg_env_lines(cmd, environ=None):
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
             flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
-                       + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
+            out.append(f"njae: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
+                       + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (njae-server MODEL -- {flag})")
         elif name in KV_ENV_DRAFT and environ[name] and arg_after(cmd, *KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)]) is not None:
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
+            out.append(f"njae: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
                        "your setting is NOT used")
         elif name in KV_ENV_DRAFT and not environ[name]:
-            out.append(f"moe-cache: {name} is set but empty: ignored")
+            out.append(f"njae: {name} is set but empty: ignored")
         elif name in KV_ENV_DRAFT:            # exact per path (Codex aa551d2b note 6, 3a3f83f4 note 3)
             md = arg_after(cmd, "-md", "--model-draft", "--spec-draft-model") or next((x for x in cmd if x.startswith(("-md=", "--model-draft=", "--spec-draft-model="))), None)
             mtp = mtp_in_args(cmd, environ)
@@ -483,13 +483,13 @@ def llama_arg_env_lines(cmd, environ=None):
                    else "the memory plan sizes the draft model's KV cache (-md) with it" if md
                    else "the MTP draft estimate sizes the draft KV cache as f16, not as this type" if mtp
                    else "no draft in this command, so it has no effect")
-            out.append(f"moe-cache: {name}={environ[name]} is set: the draft's KV type; llama-server uses it; {how}")
+            out.append(f"njae: {name}={environ[name]} is set: the draft's KV type; llama-server uses it; {how}")
         elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
-            out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
+            out.append(f"njae: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
         elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
-            out.append(f"moe-cache: {name}={environ[name]} is set: llama-server uses it, and the launcher's memory plan sizes it (your KV type, as -ctk / -ctv after -- would be)")
+            out.append(f"njae: {name}={environ[name]} is set: llama-server uses it, and the launcher's memory plan sizes it (your KV type, as -ctk / -ctv after -- would be)")
         elif name not in LLAMA_ARG_READ:     # third critic, finding 1: the sampling and thinking variables ARE read (sampling_args), so no warning for them
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher's memory plan and its start lines do not "
+            out.append(f"njae: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher's memory plan and its start lines do not "
                        "count it; pass the flag after -- instead so the plan sees it")
     return out
 
@@ -548,15 +548,15 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     out = []
     if ctx_defaulted:
         c = arg_after(cmd, "-c", "--ctx-size")
-        out.append(f"moe-cache: context {c} tokens (the launcher's default{' for --agent' if a.agent else ''}; plain llama-server would use the model's own "
+        out.append(f"njae: context {c} tokens (the launcher's default{' for --agent' if a.agent else ''}; plain llama-server would use the model's own "
                    "training context; a longer prompt is refused; --ctx N changes it)")
     if arg_after(cmd, "-fa", "--flash-attn") == "on":
-        out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
+        out.append("njae: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
         ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
             fa = ("flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; " if "-fa on" in ours else "")
-            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (" + ", ".join(ours) + "; environment settings are not in this list): "
+            out.append("njae: --exact: no token-changing mode is on, but the command still carries flags the launcher added (" + ", ".join(ours) + "; environment settings are not in this list): "
                        + fa + "to change one, pass your own value (or the opposite flag, such as --warmup) after --")
     return out
 
@@ -574,7 +574,7 @@ def drafting_warmup(cmd, user_args):
     if not drafting or "--no-warmup" not in cmd or any(x in ("--warmup", "--no-warmup") for x in user_args):
         return cmd, None
     i = cmd.index("--no-warmup")
-    return cmd[:i] + ["--warmup"] + cmd[i + 1:], ("moe-cache: drafting on: llama-server's 2-token warm-up runs at load (--warmup instead of --no-warmup), so the plugin's "
+    return cmd[:i] + ["--warmup"] + cmd[i + 1:], ("njae: drafting on: llama-server's 2-token warm-up runs at load (--warmup instead of --no-warmup), so the plugin's "
                                                   "start-up fill is not paid inside the first request (--no-warmup after -- turns it off)")
 
 
@@ -583,11 +583,11 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     a.head_cpu_done, a.head_cpu_rule = False, None          # LAUNCHER-1067: per plan (a re-plan builds the command again)
     head_ngl = False          # LAUNCHER-1916: -ngl 999 is ours (the head plan on the --fit path), so the placement read-back still runs
     if head_cpu_asked(a) and head_cpu_on(a) and not dense:          # LAUNCHER-1889: on by default, so said only when you asked for it
-        say("moe-cache: --head-cpu: not used on a MoE model (an expert layer of the same size costs far less per token on the CPU, so experts leave the GPU first)")
+        say("njae: --head-cpu: not used on a MoE model (an expert layer of the same size costs far less per token on the CPU, so experts leave the GPU first)")
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
     if cpu_only:
         extra = ["--device", "none"] + extra          # -ngl 0 alone still lets the KV cache land on a loaded GPU backend
-        say(f"moe-cache: CPU-only ({cpu_why}): --device none and -ngl 0, nothing is put on a GPU")
+        say(f"njae: CPU-only ({cpu_why}): --device none and -ngl 0, nothing is put on a GPU")
     cmd = [ls, "-m", model, "-ngl", "0" if cpu_only else "99", "--n-cpu-moe", ncmoe, "-c", str(ctx), "-fa", "on", "--load-mode", "mmap", "--no-warmup", "--port", str(port)] + pinargs + extra
     user_ngl = any(x in ("-ngl", "--n-gpu-layers", "--gpu-layers") or x.startswith(("--n-gpu-layers=", "--gpu-layers=")) for x in extra)
     if dense and not cpu_only and not user_ngl and (a.auto_fit or not a.no_auto_fit):
@@ -621,10 +621,10 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         if hrule:
             mm_ = f" and the vision projector ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30:.1f} GiB)" if mm_bytes else ""
             need_ = f"{hplan['need_gib'] + ((mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**30 if mm_bytes else 0.0):.1f} GiB{mm_} of {hplan['free_gib']:.1f} GiB free" if hplan else "the plan it made"
-            say(f"moe-cache: dense model, no experts: every layer on the GPU (-ngl 999) with the output head in host RAM: our plan needs {need_} at {ctx} tokens, margin included; "
+            say(f"njae: dense model, no experts: every layer on the GPU (-ngl 999) with the output head in host RAM: our plan needs {need_} at {ctx} tokens, margin included; "
                 "llama.cpp's --fit is off for this start (it refuses to run beside any tensor override, -ot), so this plan, not --fit, places the layers (--no-head-cpu brings --fit back)")
         elif user_ot:          # (no -ngl of yours: this branch runs only without one)
-            say("moe-cache: dense model: your -ot after -- turns llama.cpp's --fit off (llama.cpp refuses to fit beside any tensor override): llama.cpp's default then puts every layer "
+            say("njae: dense model: your -ot after -- turns llama.cpp's --fit off (llama.cpp refuses to fit beside any tensor override): llama.cpp's default then puts every layer "
                 "on the GPU, whatever the free GPU memory; add -ngl N after -- to choose how many")       # LAUNCHER-1916: never a silent --fit off
         else:
             margin = ""
@@ -641,7 +641,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             except Exception:
                 margin = " (the llama-server's help could not be read: no --fit-target of ours)"
             # AUDIT-PUBLIC 8: the margin text above is built from what was really added to cmd (never printed for a flag that is not on the command line)
-            say("moe-cache: dense model, no experts: no -ngl 99 (it makes a file bigger than the GPU abort at load); llama.cpp's --fit places the layers by free GPU memory" + margin
+            say("njae: dense model, no experts: no -ngl 99 (it makes a file bigger than the GPU abort at load); llama.cpp's --fit places the layers by free GPU memory" + margin
                 + ("" if a.auto_fit else ". --no-auto-fit brings -ngl 99 back")
                 + ". Nothing else to tune for a dense model: no experts, so --n-cpu-moe, the cache and --fast do not apply; --ctx N changes how much context (KV cache) must fit")
     # LAUNCHER-983: tell the log scan whether work on the CPU is part of this plan (experts on the CPU by design, FFN weights in RAM, CPU-only, a dense model the estimate says is over the GPU)
@@ -668,13 +668,13 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
-            say("moe-cache: " + why)
+            say("njae: " + why)
     elif dense and not cpu_only and "--load-mode" in cmd:
         why = load_mode_low_ram(a, cmd, extra, machine, model, r["over_gib"] if r and r.get("over_gib") is not None else None)
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
-            say("moe-cache: " + why)
+            say("njae: " + why)
     # LAUNCHER-1691 (owner yes E-344, v0.4.0): the stock path loads a MoE model with CPU-side experts with --load-mode none, not only when the launcher turns on the GPU expert cache
     # (CACHE-1187). Same fit test and the same exceptions (--exact, --stock, -ot, a load flag of yours; --load-mode mmap after -- turns it off); the commit check may still step back to mmap.
     if (method == "none (stock)" and not dense and not cpu_only and "--load-mode" in cmd
@@ -685,24 +685,24 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         else:      # LAUNCHER-1691 (main 12-25): Windows only. On Linux the mapped pages are page cache the system can take back; none made them private memory
             why = None
             if load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=False):
-                say("moe-cache: load: --load-mode mmap kept on Linux: --load-mode none is the default on Windows only. On our test laptop (CUDA, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, "
+                say("njae: load: --load-mode mmap kept on Linux: --load-mode none is the default on Windows only. On our test laptop (CUDA, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, "
                     "two runs per arm, other jobs beside it, drafting off, a forecast) none was ready later (9.8 s instead of 6.4 after the file was dropped from the page cache, 14.3 s instead of 2.9 with it cached) "
                     "and left less RAM free (8.4 GiB instead of 15.1 at the lowest), because mapped pages "
                     "are page cache Linux can take back; --load-mode none after -- uses it anyway")
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
-            say("moe-cache: " + why)
+            say("njae: " + why)
     lazy_table_stage(cmd, extra, model, machine, ls, by_rule="--load-mode" in cmd and cmd[cmd.index("--load-mode") + 1] == "none")      # LAUNCHER-1010
     if method == "none (stock)":
         pass
     elif ncmoe == "0":
         if any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in list(extra) + list(cmd)):
             # critic F1: `extra` also holds the rule inkling_loop_stage added; only what the user typed after -- makes it "your" rule
-            say(f"moe-cache: {ot_cpu_managed_text(cmd, model, own=not any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in (extra if user_extra is None else user_extra)))}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
+            say(f"njae: {ot_cpu_managed_text(cmd, model, own=not any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in (extra if user_extra is None else user_extra)))}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
         else:
-            say(f"moe-cache: all experts fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
+            say(f"njae: all experts fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
     else:
-        say(f"moe-cache: experts of {ncmoe} layers stay on the CPU and are managed by the cache; profile {profile}; plugin loaded by {method}")
+        say(f"njae: experts of {ncmoe} layers stay on the CPU and are managed by the cache; profile {profile}; plugin loaded by {method}")
     return cmd, extra
 
 
@@ -720,29 +720,29 @@ def template_stage(a, extra, model, dry=False):
         own = ctf.model_template(model)
         if ctf.user_chose_template(extra):
             if ctf.needs_inkling_fix(own):
-                say("moe-cache: WARNING: you chose your own chat template or turned Jinja off (after -- or in a LLAMA_ARG_* variable); this model's own template cannot "
+                say("njae: WARNING: you chose your own chat template or turned Jinja off (after -- or in a LLAMA_ARG_* variable); this model's own template cannot "
                     "turn thinking off (reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored by it), so unless your template handles it, "
                     "thinking stays on", err=True)
             return []
         f, kind = ctf.fix_any(own)
         if f and ctf.model_tool_use_template(model):
-            say("moe-cache: WARNING: this model's chat template needs the launcher's " + ("thinking-off" if kind == "thinking-off" else "mid-conversation system message")
+            say("njae: WARNING: this model's chat template needs the launcher's " + ("thinking-off" if kind == "thinking-off" else "mid-conversation system message")
                 + " fix, but the model file also has a separate tool-use template, which llama-server would drop with --chat-template-file; the model's own "
                 "templates are kept, so " + ("thinking off is NOT honoured (the model thinks anyway)" if kind == "thinking-off" else
                                              "a later system message still fails (HTTP 500)") + "; pass your own template after -- to change that", err=True)
             return []
         path, text = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
         if not path and ctf.needs_fix(own):
-            say("moe-cache: WARNING: this model's chat template refuses system messages in the middle of a conversation (Claude Code sends them: HTTP 500), and the automatic "
+            say("njae: WARNING: this model's chat template refuses system messages in the middle of a conversation (Claude Code sends them: HTTP 500), and the automatic "
                 "fix does not recognise its shape; pass your own template: -- --chat-template-file FIXED.jinja", err=True)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (Claude Code then gets HTTP 500 on a model with a strict template)
-        say(f"moe-cache: could not check or fix the chat template ({type(e).__name__}: {e}): the model's own template is used", err=True)
+        say(f"njae: could not check or fix the chat template ({type(e).__name__}: {e}): the model's own template is used", err=True)
         return []
     if not path:
         return []
     if kind == "thinking-off":
         checked = ctf.inkling_checked(own)
-        say("moe-cache: this model's own chat template cannot turn thinking off (it ignores reasoning_effort \"none\", enable_thinking false and --reasoning off: "
+        say("njae: this model's own chat template cannot turn thinking off (it ignores reasoning_effort \"none\", enable_thinking false and --reasoning off: "
             "the model thinks anyway and can spend the whole answer length thinking, with no answer); using a copy that opens the answer as text when a request "
             "turns thinking off (reasoning_effort \"none\", chat_template_kwargs enable_thinking false or reasoning_effort none / 0, or --reasoning off after --; "
             "a numeric top-level reasoning_effort is not read by llama-server; within one request any off setting wins over an on one): " + path + "; "
@@ -753,7 +753,7 @@ def template_stage(a, extra, model, dry=False):
             "model's own; continuing a prefilled assistant message is unchanged "
             "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
     else:
-        say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
+        say("njae: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
             f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
             "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
             "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
@@ -766,11 +766,11 @@ def template_own_note(a, extra, model):
         planner_path()
         import chat_template_fix as ctf
         if not ctf.user_chose_template(extra) and ctf.needs_inkling_fix(ctf.model_template(model)):
-            say("moe-cache: WARNING: " + ("--exact" if a.exact else "--stock") + " keeps this model's own chat template, which cannot turn thinking off: "
+            say("njae: WARNING: " + ("--exact" if a.exact else "--stock") + " keeps this model's own chat template, which cannot turn thinking off: "
                 "reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored, the model thinks on every turn and can use the whole answer "
                 "length thinking (no answer); without " + ("--exact" if a.exact else "--stock") + " the launcher uses a copy that honours thinking off", err=True)
     except Exception as e:
-        say(f"moe-cache: could not check the chat template ({type(e).__name__}: {e})", err=True)
+        say(f"njae: could not check the chat template ({type(e).__name__}: {e})", err=True)
     return []
 
 
@@ -954,7 +954,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
 
 def commit_fits(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes=0):
     """LAUNCHER-1042: (True, "") when the LAUNCHER-991 commit check would start `cmd` as it is; (False, why) when it would refuse it or shrink it (a probe of the unshrunk plan is
-    the load that crashed the desktop). Same decision as commit_stage, said nowhere. Without a Windows commit figure, with --no-commit-check or MOE_CACHE_COMMIT_CHECK=0
+    the load that crashed the desktop). Same decision as commit_stage, said nowhere. Without a Windows commit figure, with --no-commit-check or NJAE_COMMIT_CHECK=0
     commit_stage changes nothing, and so everything fits."""
     old_notes, old_quiet, old_cpu = getattr(_TL, "notes", None), getattr(_TL, "quiet", 0), EXPECT_CPU_WORK[0]
     _TL.notes, _TL.quiet = [], old_quiet + 1

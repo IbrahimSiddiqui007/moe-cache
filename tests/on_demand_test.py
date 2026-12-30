@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `moe_cache.py on-demand` (bin/moe_cache_on_demand.py) with a fake model server: no model, no llama-server; Linux and Windows.
+"""Tests for `njae on-demand` (bin/moe_cache_on_demand.py) with a fake model server: no model, no llama-server; Linux and Windows.
 
   1. without the key: 401 and the model is not started; /health and /v1/models, /props answer without starting it
   2. the first request starts the server; streaming (SSE) passes through piece by piece; local origins get CORS, other origins do not
@@ -636,7 +636,7 @@ for _name, _file, _want, _holds in _shapes:
         _err = repr(e)
     check(f"E1-E3/E7: {_name}: nothing raises, the listener's pool builds, the recovery command works", not _err and _c is not None and len(_p.bs) == 1 + len(_c.get("extra") or []), _err or _buf.getvalue())
     _full = _want[1:] if _want.startswith("=") else _P + _want
-    check(f"E7/E8: {_name}: its one exact line is printed once", ("moe-cache on-demand: " + od.CHOICE_FILE + " " + _full) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
+    check(f"E7/E8: {_name}: its one exact line is printed once", ("njae on-demand: " + od.CHOICE_FILE + " " + _full) in _buf.getvalue() and _n_lines == 1, _buf.getvalue())
     check(f"G5/G6: {_name}: the valid options are kept, the bad one is out", _c is not None and all(_c.get(k) == v for k, v in _holds.items()), (_c, _holds))
     if "K-zz" in str(_file):
         check(f"E5/G2/G7: {_name}: the key is not in the file straight after the load, and not used", _raw_after_load is not None and "K-zz" not in _raw_after_load and od.custom_key() != "K-zz", _raw_after_load)
@@ -957,7 +957,7 @@ open(RACE, "w").write(r'''import os, runpy, sys
 mark = os.path.join(os.environ["XDG_CACHE_HOME"], "race-once")
 if not os.path.exists(mark):
     open(mark, "w").write("1")
-    print("moe-cache: port " + sys.argv[sys.argv.index("--port") + 1] + " is already in use (another llama-server, or on-demand)", flush=True)
+    print("njae: port " + sys.argv[sys.argv.index("--port") + 1] + " is already in use (another llama-server, or on-demand)", flush=True)
     sys.exit(2)
 sys.argv = [sys.argv[0]] + sys.argv[1:]
 runpy.run_path("@FAKE@", run_name="__main__")
@@ -1148,8 +1148,8 @@ if s2 is not None:
     check("the server takes the overrides: 1 MiB budget, no parse limit, no timeout",
           s2.body_limit == 1 << 20 and s2.parse_limit == float("inf") and s2.conn_timeout is None)
     took = [s2.slots.acquire(blocking=False) for _ in range(3)]
-    check("MOE_CACHE_OD_IN_FLIGHT=2: a third request in flight is refused", took == [True, True, False])
-    check("MOE_CACHE_OD_CONNECTIONS=0: connections are not limited", all(s2.connections.acquire(blocking=False) for _ in range(200)))
+    check("NJAE_OD_IN_FLIGHT=2: a third request in flight is refused", took == [True, True, False])
+    check("NJAE_OD_CONNECTIONS=0: connections are not limited", all(s2.connections.acquire(blocking=False) for _ in range(200)))
     s2.server_close()
 for k in ("MOE_CACHE_OD_CONNECTIONS", "MOE_CACHE_OD_IN_FLIGHT", "MOE_CACHE_OD_TIMEOUT_S", "MOE_CACHE_OD_BODY_BUDGET_MIB", "MOE_CACHE_OD_PARSE_MIB"):
     os.environ.pop(k, None)

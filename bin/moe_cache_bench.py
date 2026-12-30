@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""moe_cache.py bench-report MODEL.gguf: one command for friends on Linux and Windows (Reddit C11, R2-1). Runs stock llama-server and moe-cache in the
-order stock, moe-cache, moe-cache, stock (per pair), with the launcher's own defaults, and writes one report to paste into a GitHub issue
+"""njae bench-report MODEL.gguf: one command for friends on Linux and Windows (Reddit C11, R2-1). Runs stock llama-server and njae in the
+order stock, njae, njae, stock (per pair), with the launcher's own defaults, and writes one report to paste into a GitHub issue
 (moe-cache-report-YYYYMMDD-HHMM.md + .json). It only measures: nothing is downloaded, uploaded or changed, and the report holds no prompts, answers,
 user name, host name or folder names. Standard library only; the same code on both systems (no systemd-run: the cache size is the launcher's --ram).
 docs/guides/share-your-numbers.md is the recipe."""
@@ -108,7 +108,7 @@ def doctor_facts(model, ls, ram):
 
 def limit_prefix(gb):
     """The command words that start a program in a user cgroup with a hard memory limit and no swap (Linux, systemd). The launcher reads that limit by itself and sizes
-    its plan to it, so stock and moe-cache both see the same smaller machine."""
+    its plan to it, so stock and njae both see the same smaller machine."""
     return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={gb:g}G", "-p", "MemoryHigh=infinity", "-p", "MemorySwapMax=0", "--"]
 
 
@@ -150,7 +150,7 @@ def plan_argv(model, ls, ram, ctx, extra):
 
 
 def arm_argv(model, mode, a, port, extra=()):
-    """The launcher arguments of one arm's server (after `moe_cache.py`; stock: --stock, moe-cache: --always-plugin). a.extra comes last: the --cache-ram pin
+    """The launcher arguments of one arm's server (after `moe_cache.py`; stock: --stock, njae: --always-plugin). a.extra comes last: the --cache-ram pin
     (cache_ram_pin) sits there after "--". Tests run them through moe_cache.parse_server, so a llama-server flag given as a launcher flag cannot hide again."""
     return (["server", model, "--llama-server", a.llama_server, "--port", str(port), "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + list(BENCH_FAIR_ARGS)
             + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra))
@@ -219,7 +219,7 @@ def model_section(model, size_gb, ram_total_gb):
 
 
 def _launch(model, mode, a, port, tee=None, extra=()):
-    """The server of one run, through `moe_cache.py server` (stock: --stock, moe-cache: --always-plugin). (process, lines, sampler): lines fill from its output (also
+    """The server of one run, through `njae server` (stock: --stock, njae: --always-plugin). (process, lines, sampler): lines fill from its output (also
     appended to the file `tee` when given: the plugin's counters are read from it), the sampler watches its process tree."""
     cmd = [sys.executable, os.path.join(HERE, "moe_cache.py")] + arm_argv(model, mode, a, port, extra)
     if getattr(a, "limit_gb", None):
@@ -279,7 +279,7 @@ def _log_facts(lines):
 
 
 def run_one(model, mode, a, port):
-    """One server start through `moe_cache.py server` (stock: --stock, moe-cache: --always-plugin), one long prompt and one greedy answer.
+    """One server start through `njae server` (stock: --stock, njae: --always-plugin), one long prompt and one greedy answer.
     {'mode', 'decode', 'prefill', 'prompt_tokens', 'ttft_s', 'text', 'plugin_active', 'hit_rate', 'gb_read', 'load_s', 'error'}."""
     import moe_cache_ui as ui
     t0 = time.time()
@@ -307,7 +307,7 @@ def run_one(model, mode, a, port):
         res["ttft_s"] = round(tm.get("prompt_ms", 0) / 1000, 2) if tm.get("prompt_ms") is not None else round(time.time() - t1, 2)
         if getattr(a, "scenario", "") == "agent":
             res.update(agent_turns(url, a))
-        res["plugin_active"] = any("moe-cache: cache mode" in l for l in lines)
+        res["plugin_active"] = any("njae: cache mode" in l for l in lines)
         if mode == "moe-cache":
             pid = ui.child_pid(p.pid)
             # TOOLS-1642 item 2: a missing counter says why (the report prints the reason instead of a bare "-")
@@ -360,7 +360,7 @@ def run_chat_arm(model, mode, a, port, workdir, key, plan_line):
         run = cb._one(ns, f"http://127.0.0.1:{port}", "stock" if mode == "stock" else "moe-cache", log=lambda m: mc.say("bench-report:   " + m))
         o = cb.overall(run)
         res.update(chat=run, decode=o["decode_tps"], prefill=o["prompt_tps"], ttft_s=o["ttft_s"], load_s=load_s, hit_rate=o["hit_rate_dec_pct"], wall_s=run.get("wall_s"),
-                   plugin_active=any("moe-cache: cache mode" in l for l in lines))
+                   plugin_active=any("njae: cache mode" in l for l in lines))
         if run["stop_reason"].startswith("error"):
             res["error"] = run["stop_reason"]
         return res
@@ -412,7 +412,7 @@ def agent_turns(url, a):
 
 
 def order(pairs):
-    """stock, moe-cache, moe-cache, stock for each pair (both sides see the same warm-up and drift)."""
+    """stock, njae, njae, stock for each pair (both sides see the same warm-up and drift)."""
     return [m for _ in range(pairs) for m in ("stock", "moe-cache", "moe-cache", "stock")]
 
 
@@ -446,7 +446,7 @@ def noise_verdict(out):
     elif part:
         v["claimable"] = True
         slow = [k for k in ("prefill", "decode") if v[k] == "slower"]
-        v["sentence"] = ("moe-cache vs stock: " + ", ".join(part) + f"; the difference is larger than the noise (+-{noise:g} %)"
+        v["sentence"] = ("njae vs stock: " + ", ".join(part) + f"; the difference is larger than the noise (+-{noise:g} %)"
                          + ("; but it is SLOWER on " + " and ".join(word[k] for k in slow) if slow else "") + ".")
     else:
         v["claimable"] = False
@@ -511,7 +511,7 @@ def _big_programs(limit_gb=1.0):
 
 def estimate(size_gb, pairs, chat_ctx_tokens=0):
     """(minutes, GB read at most) for a report: 4 runs per pair, each a cold start (the model is read again) plus about 75 s of prompt and answer; a long chat adds
-    about 10 minutes per 65k tokens of conversation (one moe-cache run at 65k took 388 s on the PC, stock is slower)."""
+    about 10 minutes per 65k tokens of conversation (one njae run at 65k took 388 s on the PC, stock is slower)."""
     runs = 4 * max(1, pairs)
     return round(runs * (75 + 4 * size_gb + 600 * chat_ctx_tokens / 65536) / 60), round(runs * size_gb)
 
@@ -567,7 +567,7 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
         tot = min(tot, limit_gb) if tot else limit_gb
     if tot:
         if size >= tot * 0.9:
-            add("size", "ok", f"The model ({size:.0f} GB) is bigger than the usable RAM ({tot:.0f} GB): moe-cache is meant for this.")
+            add("size", "ok", f"The model ({size:.0f} GB) is bigger than the usable RAM ({tot:.0f} GB): njae is meant for this.")
         else:
             add("size", "bad", f"The model ({size:.0f} GB) fits in {tot:.0f} GB of RAM, so the launcher runs stock llama.cpp and there is nothing to compare.",
                 "Pick a bigger model, or tick \"Measure anyway\" for a stress case.")
@@ -601,7 +601,7 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
         add("temp", "warn" if t >= 70 else "ok", f"CPU temperature {t:.0f} C.", "Let the machine cool down first (a hot start throttles the first runs)." if t >= 70 else "")
     ctx = chat_ctx(tot) if chat else 0
     mins, gb = estimate(size, pairs, ctx)
-    add("estimate", "info", f"About {mins} minutes and up to {gb} GB read from the drive for {pairs} pair(s) (stock, moe-cache, moe-cache, stock; cold start"
+    add("estimate", "info", f"About {mins} minutes and up to {gb} GB read from the drive for {pairs} pair(s) (stock, njae, njae, stock; cold start"
         + (f"; long chat to {ctx // 1024}k tokens" if chat else "") + "). Rough; leave the machine alone.")
     return {"model": os.path.basename(model), "size_gb": round(size, 1), "ready": not any(r["level"] == "bad" for r in rows), "pairs": pairs, "minutes": mins, "gb_read": gb,
             "chat_ctx": ctx, "preset": preset_for(real_tot, size, can_limit()[0]), "checks": rows}
@@ -616,7 +616,7 @@ def readable_answer(t):
 
 
 def summarize(runs, exact):
-    """Means per side, ratios and the identity verdict (decode texts of stock vs moe-cache, byte for byte)."""
+    """Means per side, ratios and the identity verdict (decode texts of stock vs njae, byte for byte)."""
     side = {m: [r for r in runs if r["mode"] == m and not r.get("error")] for m in ("stock", "moe-cache")}
     out = {}
     for m, rs in side.items():
@@ -697,14 +697,14 @@ def report_md(d, record_json=None):
     """The report as GitHub markdown, sections in a fixed order (tests/bench_report_test.py checks them)."""
     s, f = d["summary"], d["facts"]
     v = lambda x, unit="": "-" if x is None else f"{x}{unit}"
-    lines = [f"## moe-cache benchmark report",
+    lines = [f"## njae benchmark report",
              "",
-             f"moe-cache {d['version']} · report schema {SCHEMA} · {d['date']} UTC · **{d['start']}** · mode {d['mode']}",
+             f"njae {d['version']} · report schema {SCHEMA} · {d['date']} UTC · **{d['start']}** · mode {d['mode']}",
              "",
              *([f"**EMULATED machine: {d['emulated_limit_gb']:g} GB memory limit** (a hard cgroup limit with no swap on both arms; see Notes). Not a real {d['emulated_limit_gb']:g} GB computer.", ""] if d.get("emulated_limit_gb") else []),
              *([f"**Long chat** (the published method: one real multi-turn conversation filled to a {d['chat']['ctx']}-token context, thinking off, 256-token answers; "
                 f"prompt and decode tok/s are means over the whole conversation)", ""] if d.get("chat") else []),
-             f"**Result:** moe-cache {v(s['moe-cache']['decode'])} tok/s vs stock {v(s['stock']['decode'])} tok/s decode ({v(s['decode_x'], 'x')}), "
+             f"**Result:** njae {v(s['moe-cache']['decode'])} tok/s vs stock {v(s['stock']['decode'])} tok/s decode ({v(s['decode_x'], 'x')}), "
              f"prompt {v(s['moe-cache']['prefill'])} vs {v(s['stock']['prefill'])} tok/s, tokens {s['identity']}",
              "",
              f"**Verdict:** {s['noise']['sentence']}",
@@ -728,14 +728,14 @@ def report_md(d, record_json=None):
              f"| Stock plan | {d.get('stock_plan', '-')} |",
              f"| Fits in RAM | {d['fits']} |",
              "",
-             *(["| | stock | moe-cache | ratio |", "|---|---|---|---|",
+             *(["| | stock | njae | ratio |", "|---|---|---|---|",
                 f"| decode tok/s (mean over the conversation; per run) | {v(s['stock']['decode'])}; {s['stock']['decode_runs']} | {v(s['moe-cache']['decode'])}; {s['moe-cache']['decode_runs']} | {v(s['decode_x'], 'x')} |",
                 f"| prompt tok/s (new tokens read; per run) | {v(s['stock']['prefill'])}; {s['stock']['prefill_runs']} | {v(s['moe-cache']['prefill'])}; {s['moe-cache']['prefill_runs']} | {v(s['prefill_x'], 'x')} |",
                 f"| time to first token, median s | {v(s['stock']['ttft_s'])} | {v(s['moe-cache']['ttft_s'])} | |",
                 f"| server start, s | {v(s['stock']['load_s'])} | {v(s['moe-cache']['load_s'])} | |",
                 f"| cache hit rate (decode) | | {v(s['moe-cache']['hit_rate'], ' %')} | |",
                 "", d["chat"]["bands"]] if d.get("chat") else [
-                "| | stock | moe-cache | ratio |", "|---|---|---|---|",
+                "| | stock | njae | ratio |", "|---|---|---|---|",
                 f"| decode tok/s (mean; runs) | {v(s['stock']['decode'])}; {s['stock']['decode_runs']} | {v(s['moe-cache']['decode'])}; {s['moe-cache']['decode_runs']} | {v(s['decode_x'], 'x')} |",
                 f"| prompt tok/s ({d['prompt_tokens']} tokens) | {v(s['stock']['prefill'])} | {v(s['moe-cache']['prefill'])} | {v(s['prefill_x'], 'x')} |",
                 f"| time to first token, s | {v(s['stock']['ttft_s'])} | {v(s['moe-cache']['ttft_s'])} | |",
@@ -792,13 +792,13 @@ def arm_differences(moe_line, stock_line, skip=()):
     """TOOLS-1642 item 14.9: the settings (not the engine split) in which the two arms' command lines differ, as report notes: -ub, KV types, --min-p, --cache-ram, context, flash attention,
     template. A speed ratio between arms that differ in these mixes them with the plugin's effect, so the report declares them (an arm with no entry for a flag runs llama.cpp's default)."""
     a, b = _flag_values(stock_line), _flag_values(moe_line)
-    rows = [f"{f}: stock {a.get(f, 'default')}, moe-cache {b.get(f, 'default')}" for f in ARM_FLAGS if f not in skip and a.get(f) != b.get(f)]
+    rows = [f"{f}: stock {a.get(f, 'default')}, njae {b.get(f, 'default')}" for f in ARM_FLAGS if f not in skip and a.get(f) != b.get(f)]
     return (["the two arms did not run the same settings (" + "; ".join(rows) + "): the ratio above includes these, not only the plugin"] if rows else [])
 
 
 def cache_ram_pin(plan_line, extra):
-    """TOOLS-1642 item 14.8: --cache-ram of the moe-cache plan as arguments for BOTH arms, so they cannot differ (the launcher sizes it from the free RAM at each start: a warm
-    Inkling report ran stock with 2048 and moe-cache with 0). Nothing when the user gave one or the plan has none. It is a llama-server argument, so it goes after "--"
+    """TOOLS-1642 item 14.8: --cache-ram of the njae plan as arguments for BOTH arms, so they cannot differ (the launcher sizes it from the free RAM at each start: a warm
+    Inkling report ran stock with 2048 and njae with 0). Nothing when the user gave one or the plan has none. It is a llama-server argument, so it goes after "--"
     and must stay the LAST piece of each command (identity 51172314336 on f5495b66: as a launcher flag the launcher's `server` refused it, "unrecognized arguments:
     --cache-ram 0", so every arm and the stock plan failed; the --exact plans had no --cache-ram, which hid it)."""
     if any(x in ("--cache-ram", "-cram") or str(x).startswith("--cache-ram=") for x in extra):
@@ -815,7 +815,7 @@ def fits_text(size_gb, ram_gb, picked, forced):
         cmp_ = f"{real}: model {float(size_gb):.1f} GB, RAM {float(ram_gb):.0f} GB total"
     except (TypeError, ValueError):
         cmp_ = "not known: RAM or model size unreadable"
-    return f"{cmp_}; launcher picked {'stock llama.cpp' if picked == 'stock' else 'moe-cache'}" + (" (moe-cache forced for this report)" if forced else "")
+    return f"{cmp_}; launcher picked {'stock llama.cpp' if picked == 'stock' else 'moe-cache'}" + (" (njae forced for this report)" if forced else "")
 
 
 def real_prompt_tokens(runs, requested):
@@ -880,7 +880,7 @@ def build_chat_record(a, d, chat_runs, devices, llama, cond):
 
 
 def bench_report(argv):
-    ap = argparse.ArgumentParser(prog="moe_cache.py bench-report", description="measure stock llama-server and moe-cache on this machine and write a report "
+    ap = argparse.ArgumentParser(prog="njae bench-report", description="measure stock llama-server and njae on this machine and write a report "
                                  "to paste into a GitHub issue (docs/guides/share-your-numbers.md). Measures only; nothing is uploaded.")
     ap.add_argument("model")
     ap.add_argument("--llama-server", default=mc.default_llama_server())
@@ -892,7 +892,7 @@ def bench_report(argv):
     ap.add_argument("--max-turns", type=int, default=0, help="--chat: stop each conversation after this many turns (0 = fill the context; for a trial)")
     ap.add_argument("--prompt-tokens", type=int, default=2000)
     ap.add_argument("--tokens", type=int, default=128, help="tokens in the timed answer")
-    ap.add_argument("--pairs", type=int, default=1, help="each pair runs stock, moe-cache, moe-cache, stock")
+    ap.add_argument("--pairs", type=int, default=1, help="each pair runs stock, njae, njae, stock")
     ap.add_argument("--out", default=".", help="folder for the report files")
     ap.add_argument("--flush-from", default="", help="Windows: folder(s) with other big files (comma-separated), read so the file cache drops the model before each run")
     ap.add_argument("--warm", action="store_true", help="skip the cold start (the report says WARM)")
@@ -929,7 +929,7 @@ def bench_report(argv):
             mc.say(f"bench-report: --limit-gb {a.limit_gb:g} must be at least 4 and below this machine's RAM ({ram_gb or 0:.0f} GB): nothing would be emulated", err=True); return 2
         ram_gb = a.limit_gb                      # the chat context and the fit rule use the emulated size
     a.ctx = a.ctx or (chat_ctx(ram_gb) if a.chat else 8192)
-    mc.say("moe-cache bench-report: about " + ("30-120 minutes for a long chat (4 conversations per pair)" if a.chat else "5-20 minutes") + "; leave the machine alone (close the browser and games: they hold GPU memory)")
+    mc.say("njae bench-report: about " + ("30-120 minutes for a long chat (4 conversations per pair)" if a.chat else "5-20 minutes") + "; leave the machine alone (close the browser and games: they hold GPU memory)")
     if not os.path.isfile(a.model):
         mc.say(f"bench-report: model not found: {a.model}", err=True); return 2
     if mc.port_busy(a.port):
@@ -958,8 +958,8 @@ def bench_report(argv):
     stock_line = stock_plan[1] if stock_plan and stock_plan[0] else ""      # a failed stock probe gives no plan line — "" (the record shows the reason elsewhere), not the probe's error text
     fits = plan_mode == "stock"
     if fits and not a.force_plugin:
-        mc.say("bench-report: this model fits in your RAM, so moe-cache would not be used (the launcher runs stock llama.cpp). "
-               "Pick a bigger model (`moe_cache.py pick`) or pass --force-plugin.", err=True)
+        mc.say("bench-report: this model fits in your RAM, so njae would not be used (the launcher runs stock llama.cpp). "
+               "Pick a bigger model (`njae pick`) or pass --force-plugin.", err=True)
         return 3
     import moe_cache_ui as ui
     notes, start = ([f"{others}: every arm was planned with the RAM they hold taken off its budget and timed beside them (--allow-other-servers)"] if others else []), "WARM" if a.warm else "COLD"
@@ -976,7 +976,7 @@ def bench_report(argv):
             ok_, why = ui.flush_model_cache(a.model, other)
             if not ok_:
                 if start == "COLD":
-                    notes.append(f"cold start failed ({why}): stock and moe-cache are not comparable with the README rows (WARM)")
+                    notes.append(f"cold start failed ({why}): stock and njae are not comparable with the README rows (WARM)")
                 start = "WARM"
         mc.say(f"bench-report: run {i + 1}/{len(order(a.pairs))}: {mode} ...")
         if mc.port_busy(a.port):
@@ -995,7 +995,7 @@ def bench_report(argv):
     size = sum(os.path.getsize(p) for p in mc.model_parts(a.model)) / 1e9
     ram_total = mc.win_memory()[0] / 1e9 if mc.WINDOWS and mc.win_memory()[0] else mc.meminfo_total_gb()
     if fits:
-        notes.append("the model fits in RAM: moe-cache was forced (--force-plugin); the launcher would run stock")
+        notes.append("the model fits in RAM: njae was forced (--force-plugin); the launcher would run stock")
     if a.limit_gb:
         notes.append(f"EMULATED machine: every server ran in a cgroup with a hard {a.limit_gb:g} GB memory limit and no swap (systemd-run --user, Linux), on a machine with "
                      f"{mc.meminfo_total_gb():.0f} GB. The limit counts the model's file cache like RAM does; storage and CPU are this machine's. Not the same as a real {a.limit_gb:g} GB computer")
@@ -1014,8 +1014,8 @@ def bench_report(argv):
     elif a.judges_identity and not a.exact and arm_differences(plan_line, stock_line, skip=IDENTITY_IGNORE_FLAGS):
         s_["identity"] = "not judged (the two arms ran different default plans, see Notes, and bench-report --exact runs both on one plan and judges it)"
     if s_["identity"] == "DIFFERENT":
-        notes.append(("tokens differ: stock and moe-cache ran with --exact --no-long-prompt and drafting off on both arms" if a.exact else
-                      "tokens differ: stock and moe-cache ran our default plans with drafting off, and the plans matched in the settings the report compares") + " (the plans are above: a different -ub, KV type or layer split would explain it), and a layer computed on the GPU instead of "
+        notes.append(("tokens differ: stock and njae ran with --exact --no-long-prompt and drafting off on both arms" if a.exact else
+                      "tokens differ: stock and njae ran our default plans with drafting off, and the plans matched in the settings the report compares") + " (the plans are above: a different -ub, KV type or layer split would explain it), and a layer computed on the GPU instead of "
                      "the CPU can change the last digits and then a token; the same-split identity proof is the CI identity suite. Please report it anyway")
     d = {"schema": SCHEMA, "version": mc.VERSION, "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"), "start": start,
          "mode": mode_label(a), "os": f"{platform.system()} {platform.release()} ({platform.version()})", "facts": facts,

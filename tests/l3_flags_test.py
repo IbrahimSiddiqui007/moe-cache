@@ -33,22 +33,22 @@ def get(args, stock=False):
 for v in VARS:
     os.environ.pop(v, None)
 base = get([])
-check(base == {} and "MOE_CACHE_L3" not in OUT[0] and "--l3-" not in OUT[0], "no flag: no variable and no line (default plan unchanged)")
-check(get(["--l3-hot"]) == {"MOE_CACHE_L3_HOT": "1"} and "--l3-hot: MOE_CACHE_L3_HOT=1" in OUT[0] and "not measured" in OUT[0], "--l3-hot sets MOE_CACHE_L3_HOT=1 with a line")
+check(base == {} and "MOE_CACHE_L3" not in OUT[0] and "NJAE_L3" not in OUT[0] and "--l3-" not in OUT[0], "no flag: no variable and no line (default plan unchanged)")
+check(get(["--l3-hot"]) == {"MOE_CACHE_L3_HOT": "1"} and "--l3-hot: NJAE_L3_HOT=1" in OUT[0] and "not measured" in OUT[0], "--l3-hot sets NJAE_L3_HOT=1 with a line")
 check(get(["--l3-hot", "--l3-nta", "--l3-pf", "--l3-cat", "--large-pages", "--ccd-wa"]) == {v: "1" for v in VARS}, "every flag sets its variable")
 check(get(["--l3-nta"]) == {} and "needs --l3-hot" in OUT[0], "--l3-nta alone is refused (needs the hot set)")
 check(get(["--l3-pf"]) == {} and "--l3-pf not used: it needs --l3-hot" in OUT[0], "--l3-pf alone is refused (needs the hot set)")
 check(get(["--l3-hot", "--l3-pf"]) == {"MOE_CACHE_L3_HOT": "1", "MOE_CACHE_L3_PF": "1"}, "--l3-hot --l3-pf: both set")
 os.environ["MOE_CACHE_L3_HOT"] = "1"
-check(get(["--l3-nta"]) == {"MOE_CACHE_L3_NTA": "1"}, "--l3-nta with your MOE_CACHE_L3_HOT=1: set")
-check(get(["--l3-hot"]) == {} and "MOE_CACHE_L3_HOT=1 (" in OUT[0], "--l3-hot with your MOE_CACHE_L3_HOT=1: not added twice, said")
+check(get(["--l3-nta"]) == {"MOE_CACHE_L3_NTA": "1"}, "--l3-nta with your NJAE_L3_HOT=1: set")
+check(get(["--l3-hot"]) == {} and "NJAE_L3_HOT=1 (" in OUT[0], "--l3-hot with your NJAE_L3_HOT=1: not added twice, said")
 os.environ.pop("MOE_CACHE_L3_HOT")
 check(get(["--exact", "--l3-hot", "--l3-cat"]) == {} and "--exact: --l3-hot not used" in OUT[0] and "--exact: --l3-cat not used" in OUT[0], "--exact refuses the flags, with a line each")
-check(get(["--exact"]) == {} and "MOE_CACHE_L3" not in OUT[0], "--exact with nothing set: nothing")
+check(get(["--exact"]) == {} and "MOE_CACHE_L3" not in OUT[0] and "NJAE_L3" not in OUT[0], "--exact with nothing set: nothing")
 os.environ["MOE_CACHE_LARGE_PAGES"] = "1"
-check(get(["--exact"]) == {} and "your MOE_CACHE_LARGE_PAGES='1' is kept" in OUT[0], "--exact keeps a value you set, and says so")
+check(get(["--exact"]) == {} and "your NJAE_LARGE_PAGES='1' is kept" in OUT[0], "--exact keeps a value you set, and says so")
 os.environ["MOE_CACHE_LARGE_PAGES"] = "0"
-check(get(["--large-pages"]) == {} and "MOE_CACHE_LARGE_PAGES='0' is kept" in OUT[0], "your 0 wins over the flag, and is said")
+check(get(["--large-pages"]) == {} and "NJAE_LARGE_PAGES='0' is kept" in OUT[0], "your 0 wins over the flag, and is said")
 os.environ.pop("MOE_CACHE_LARGE_PAGES")
 check(get(["--l3-hot"], stock=True) == {} and "--l3-hot not used: the stock engine" in OUT[0], "stock engine (no plugin): nothing set, and said")
 u = io.StringIO()
@@ -71,7 +71,7 @@ l3 = r.cache.get("l3") or {}
 check(l3.get("hot") is True and l3.get("experts") == 40 and abs((l3.get("share") or 0) - 0.3) < 1e-9 and l3.get("cat") is True and l3.get("nta") is False,
       f"control page: hot set size, share of expert bytes 300 / 1000, way split ({l3})")
 ui.Runner.take_snapshot(r, {"hits": 3, "misses": 3, "l3": {"hot": 1, "hot_experts": 5, "hot_bytes": 1}})
-check(r.cache["l3"]["share"] is None, "control page: no byte counts (MOE_CACHE_STATS off): share not recorded, not 0")
+check(r.cache["l3"]["share"] is None, "control page: no byte counts (NJAE_STATS off): share not recorded, not 0")
 html = open(os.path.join(HERE, "..", "ui", "index.html"), encoding="utf-8").read()
 check('id="s-l3-box" hidden' in html and "c.l3.share" in html, "control page: the L3 tile exists, hidden unless the hot set is on")
 print("l3_flags_test: " + ("FAIL %d" % len(FAILS) if FAILS else "OK"))

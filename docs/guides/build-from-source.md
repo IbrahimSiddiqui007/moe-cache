@@ -1,12 +1,12 @@
-# Build llama.cpp and moe-cache from source (Linux and Windows; NVIDIA, AMD, Intel, Vulkan)
+# Build llama.cpp and njae from source (Linux and Windows; NVIDIA, AMD, Intel, Vulkan)
 
 Most people do not need this page: the release files already contain the plugin and, in the Windows zip and the Linux `-ggml0.26` tarball, llama.cpp itself ([install guide](install.md)). Build from source when you want your own llama.cpp (a CUDA, ROCm or SYCL build), a llama.cpp the kits do not ship, or the plugin from a checkout.
 
-On a fresh Ubuntu / Debian machine one script does both builds: `git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd moe-cache && ./install.sh` (add `--vulkan` for AMD / Intel / NVIDIA through Vulkan). It builds the matching llama.cpp and the plugin and prints the next commands. We have not tried it on Ubuntu yet (only on Arch with `--no-apt`); on Debian 12 `--vulkan` fails because its `glslc` is too old for the flash-attention shaders (they use cooperative matrices), so there use a newer Vulkan SDK or a newer release than Debian 12, and please report problems. The rest of this page is the manual route.
+On a fresh Ubuntu / Debian machine one script does both builds: `git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd njae && ./install.sh` (add `--vulkan` for AMD / Intel / NVIDIA through Vulkan). It builds the matching llama.cpp and the plugin and prints the next commands. We have not tried it on Ubuntu yet (only on Arch with `--no-apt`); on Debian 12 `--vulkan` fails because its `glslc` is too old for the flash-attention shaders (they use cooperative matrices), so there use a newer Vulkan SDK or a newer release than Debian 12, and please report problems. The rest of this page is the manual route.
 
 ## GPU backends: what is tested
 
-moe-cache talks to llama.cpp only through ggml's generic backend interface, so it is not tied to CUDA. This table says what is **verified** and what is **expected to work but untested**.
+njae talks to llama.cpp only through ggml's generic backend interface, so it is not tied to CUDA. This table says what is **verified** and what is **expected to work but untested**.
 
 | Backend | Status | Notes |
 |---|---|---|
@@ -32,9 +32,9 @@ CI tests the plugin against llama.cpp b13565, b12969, b12651 and b12207 (see [pl
 
 Other versions may work; the plugin prints a warning if the version differs, and refuses to load (the model then loads normally) when it knows the API differs. Older llama.cpp builds and backend API 2 (ggml 0.25, up to commit `7fe450e19`) are not tested any more (since 2026-11-26).
 
-## 1. Build llama.cpp for your GPU (shared libraries, as moe-cache needs)
+## 1. Build llama.cpp for your GPU (shared libraries, as njae needs)
 
-moe-cache needs a llama.cpp built with shared ggml libraries (`-DBUILD_SHARED_LIBS=ON`). Check llama.cpp's own `docs/build.md` if a flag has moved.
+njae needs a llama.cpp built with shared ggml libraries (`-DBUILD_SHARED_LIBS=ON`). Check llama.cpp's own `docs/build.md` if a flag has moved.
 
 ```bash
 # packages for the Vulkan build: cmake ninja g++ and the Vulkan development files + glslc + SPIR-V headers
@@ -58,14 +58,14 @@ cmake --build build --target llama-server -j8
 ./build/bin/llama-server --list-devices        # your GPU must appear here
 ```
 
-The card is not always `Vulkan0`: with a CPU that has its own graphics, that built-in GPU is often `Vulkan0` and the graphics card is `Vulkan1`. The launcher prints a line `moe-cache: GPU NAME (VulkanN): ...` at start that names the card it uses. If it picked the wrong one, pass `-- --device VulkanN` (the name from the list) to `moe-cache-server`.
+The card is not always `Vulkan0`: with a CPU that has its own graphics, that built-in GPU is often `Vulkan0` and the graphics card is `Vulkan1`. The launcher prints a line `njae: GPU NAME (VulkanN): ...` at start that names the card it uses. If it picked the wrong one, pass `-- --device VulkanN` (the name from the list) to `njae-server`.
 
 Package names differ between distro versions; the tools you need are cmake, ninja, a C++ compiler, the Vulkan headers/loader, `glslc` and the SPIR-V headers. The launcher detects this kind of build and loads the plugin with `GGML_BACKEND_PATH` automatically.
 
 ## 2. Build the plugin
 
 ```bash
-git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd moe-cache
+git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd njae
 GGML_API=4 GGML_LIB_DIR=/path/to/llama.cpp/build/bin ./build.sh   # llama.cpp b12651 and newer, the kits' pin b13565 included (backend API 3, built as moe-cache-api=4)
 GGML_API=3 GGML_LIB_DIR=/path/to/llama.cpp/build/bin ./build.sh   # b12207 / 23b0202a1 (ggml 0.26 to 0.29)
 ./build.sh                                                         # legacy only: llama.cpp 7fe450e19 / ggml 0.25.1 (backend API 2); the default of build.sh
@@ -90,25 +90,25 @@ The kit already ships the DLLs (`ggml-moe-cache-api4.dll` for llama.cpp b12651 a
 - Point the launcher at it when it is not next to `moe-cache.bat` or in `build\win*\`:
 
 ```
-set MOE_CACHE_LIB=C:\moe-cache-kit\ggml-moe-cache-api3.dll
+set NJAE_LIB=C:\moe-cache-kit\ggml-moe-cache-api3.dll
 set LLAMA_SERVER=C:\llama\llama-server.exe
 ```
 
 - To copy a build to a dual-boot Windows disk: mount the Windows partition (`lsblk -f` shows which partition is NTFS; if it says the volume is hibernated, boot Windows once and shut down with "Shift + Shutdown" or disable Fast Startup) and copy the kit and one model to it; Windows cannot read a Linux btrfs disk.
 
-**The identity test, `tools\windows_test.ps1`.** It starts an official `llama-server.exe` twice on the same GGUF (stock, then with the plugin DLL through `GGML_BACKEND_PATH`), sends 4 prompts at temperature 0 and prints PASS / FAIL, decode speed and the plugin's `moe-cache:` log lines. Use a model that **fits in RAM** for it (an 18 GB Qwen3-Coder 30B-A3B Q4_K_M on a 31 GB machine): the script puts each llama-server in a Windows job object capped at RAM minus max(4 GiB, 12.5 %) (`-MemLimitGB N` sets another cap, `-1` none; `MOE_CACHE_MAX_RAM_GB` overrides as in the launcher) and refuses a model file bigger than that cap unless `-AllowBigModel` is given. It is the identity test, not the way to run big models.
+**The identity test, `tools\windows_test.ps1`.** It starts an official `llama-server.exe` twice on the same GGUF (stock, then with the plugin DLL through `GGML_BACKEND_PATH`), sends 4 prompts at temperature 0 and prints PASS / FAIL, decode speed and the plugin's `njae:` log lines. Use a model that **fits in RAM** for it (an 18 GB Qwen3-Coder 30B-A3B Q4_K_M on a 31 GB machine): the script puts each llama-server in a Windows job object capped at RAM minus max(4 GiB, 12.5 %) (`-MemLimitGB N` sets another cap, `-1` none; `NJAE_MAX_RAM_GB` overrides as in the launcher) and refuses a model file bigger than that cap unless `-AllowBigModel` is given. It is the identity test, not the way to run big models.
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\windows_test.ps1 -LlamaDir C:\llama -Model D:\models\qwen3-coder-30b-q4km.gguf -Dll C:\moe-cache-kit\ggml-moe-cache-api3.dll
 ```
 
-Pick the DLL by API: **api3** for llama.cpp 23b0202a1 or newer, **api2** for ggml 0.25.x; a newer llama.cpp may have a newer backend API, and the plugin then prints a clear message and the model loads normally without it. Send back the printed result, `%TEMP%\moe-cache-test\plugin.err.txt` and the llama.cpp release name. Failure modes to report: the DLL fails to load (missing ggml symbol), the plugin refuses on API mismatch (the message names both), or the plugin loads but fewer than 4 of 4 prompts are identical (a bug). The test turns the cache on at 0.5 GiB (`-CacheGiB`), far below the model, so experts are evicted and read again; it fails if the log has no `moe-cache: cache mode` line.
+Pick the DLL by API: **api3** for llama.cpp 23b0202a1 or newer, **api2** for ggml 0.25.x; a newer llama.cpp may have a newer backend API, and the plugin then prints a clear message and the model loads normally without it. Send back the printed result, `%TEMP%\moe-cache-test\plugin.err.txt` and the llama.cpp release name. Failure modes to report: the DLL fails to load (missing ggml symbol), the plugin refuses on API mismatch (the message names both), or the plugin loads but fewer than 4 of 4 prompts are identical (a bug). The test turns the cache on at 0.5 GiB (`-CacheGiB`), far below the model, so experts are evicted and read again; it fails if the log has no `njae: cache mode` line.
 
-The launcher is Python (`bin\moe_cache.py`, standard library only) and runs on Windows the same way; the bash wrappers (`moe-cache-server` ...) do not, so use `python bin\moe_cache.py <command>`. On Windows the plugin is always loaded with `GGML_BACKEND_PATH`.
+The launcher is Python (`bin\moe_cache.py`, standard library only) and runs on Windows the same way; the bash wrappers (`njae-server` ...) do not, so use `python bin\moe_cache.py <command>`. On Windows the plugin is always loaded with `GGML_BACKEND_PATH`.
 
 ## What to expect on a unified-memory machine (Ryzen AI Max, Apple-like layouts)
 
-When the whole model fits in the shared memory the plugin has nothing to cache and steps aside; the useful settings are then llama.cpp's own (`-ngl 99`, a larger `-ub`, flash attention). moe-cache matters when the model is bigger than the memory you can give it.
+When the whole model fits in the shared memory the plugin has nothing to cache and steps aside; the useful settings are then llama.cpp's own (`-ngl 99`, a larger `-ub`, flash attention). njae matters when the model is bigger than the memory you can give it.
 
 ## Build problems
 
@@ -116,5 +116,5 @@ When the whole model fits in the shared memory the plugin has nothing to cache a
 |---|---|
 | `libggml-base.so not found` | `GGML_LIB_DIR=/dir/with/libggml-base.so ./build.sh` |
 | `plugin not loaded` / an API mismatch message at start | the plugin was built for another ggml backend API: rebuild with the `GGML_API` of the table above |
-| Warning about an untested ggml version | Usually fine. If the server crashes at start, rebuild against matching headers or set `MOE_CACHE_DISABLE=1` to run without the plugin |
+| Warning about an untested ggml version | Usually fine. If the server crashes at start, rebuild against matching headers or set `NJAE_DISABLE=1` to run without the plugin |
 | Debian 12 `--vulkan` build fails in the flash-attention shaders | its `glslc` is too old: use a newer Vulkan SDK |

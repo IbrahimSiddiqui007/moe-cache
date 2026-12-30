@@ -86,7 +86,7 @@ extern "C" __attribute__((visibility("default"))) int __libc_start_main(mcexit::
     using start_fn = int (*)(mcexit::main_fn, int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
     start_fn real = (start_fn) dlsym(RTLD_NEXT, "__libc_start_main");
     if (!real) {
-        fputs("moe-cache: cannot find the real __libc_start_main: leaving\n", stderr);
+        fputs("njae: cannot find the real __libc_start_main: leaving\n", stderr);
         _exit(127);
     }
     real_main = main;

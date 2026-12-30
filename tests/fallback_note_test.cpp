@@ -22,16 +22,16 @@ int main() {
     }
     CHECK(printed == 20);                   // a million fallbacks: 20 lines, not a flood
     CHECK(mcfb::running_line(4, "too little free GPU memory") ==
-          "moe-cache: long-prompt blocks run on the CPU instead of the GPU: 4 so far (latest reason: too little free GPU memory); prompts are slower, the output is the same");
+          "njae: long-prompt blocks run on the CPU instead of the GPU: 4 so far (latest reason: too little free GPU memory); prompts are slower, the output is the same");
     CHECK(mcfb::running_line(1, nullptr).find("(latest reason: not recorded)") != std::string::npos);
     CHECK(mcfb::running_line(1, "").find("(latest reason: not recorded)") != std::string::npos);
     // a block whose GPU result had NaN / inf (mc_backend.inl gpu_result_bad sets this reason): the line names it instead of "not recorded"
     CHECK(mcfb::running_line(1, mcblock::BAD_RESULT_WHY) ==
-          "moe-cache: long-prompt blocks run on the CPU instead of the GPU: 1 so far (latest reason: the GPU block's result had NaN or inf values (thrown away, "
+          "njae: long-prompt blocks run on the CPU instead of the GPU: 1 so far (latest reason: the GPU block's result had NaN or inf values (thrown away, "
           "the block computed again on the CPU)); prompts are slower, the output is the same");
     CHECK(mcfb::exit_line(0, 0, 12).empty());          // nothing fell back: no line
     CHECK(mcfb::exit_line(3, 1, 7) ==
-          "moe-cache: long-prompt blocks ran on the CPU instead of the GPU: 3 (1 of them for too little free GPU memory; 7 ran on the GPU; MOE_CACHE_STATS=1 gives the details)");
+          "njae: long-prompt blocks ran on the CPU instead of the GPU: 3 (1 of them for too little free GPU memory; 7 ran on the GPU; NJAE_STATS=1 gives the details)");
     if (fails) {
         fprintf(stderr, "%d checks failed\n", fails);
         return 1;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """MULTIMODEL-003 critic notes N4 / N8 (12-23), model-free:
-   N4: the control page's plan previews leave out the page's own running server (a Start stops it first): PagePlanMachine and dry_run's MOE_CACHE_SHARE_RAM_SKIP.
+   N4: the control page's plan previews leave out the page's own running server (a Start stops it first): PagePlanMachine and dry_run's NJAE_SHARE_RAM_SKIP.
    N8: bench-report refuses to start while another llama-server runs (its RAM would be taken off every arm's budget), unless --allow-other-servers.
    python3 tests/share_ram_page_test.py"""
 import os, sys, tempfile, types

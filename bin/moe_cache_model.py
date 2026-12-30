@@ -256,7 +256,7 @@ def profile_path(model, name, cache_dir, dry=True, say=None):
     arec = note_of(alt)
     if arec is None or arec.get("header_fp") != ident.header_fp:      # the first start with this file: say why the profile there is not used
         if say:
-            say(f"moe-cache: the usage profile {os.path.basename(base)} was learned on another model file with the same name "
+            say(f"njae: the usage profile {os.path.basename(base)} was learned on another model file with the same name "
                 f"({rec.get('size', 0) / 1e9:.1f} GB, header {str(rec.get('header_fp'))[:8]}; this one is {ident.size / 1e9:.1f} GB, header {ident.header_fp[:8]}): "
                 f"not used; a new profile is started ({os.path.basename(alt)})", err=True)
         write_note(alt)

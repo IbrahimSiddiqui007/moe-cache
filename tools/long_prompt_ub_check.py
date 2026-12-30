@@ -33,7 +33,7 @@ looping = pr.looping      # one definition, shared with the start check (bin/moe
 
 
 def parse_blocks(txt):
-    """Per-prompt block counts from the plugin's VRAM lines (MOE_CACHE_VRAM_LINE=1 prints one after each prompt: its own count, not a running total)."""
+    """Per-prompt block counts from the plugin's VRAM lines (NJAE_VRAM_LINE=1 prints one after each prompt: its own count, not a running total)."""
     return [int(m.group(1)) for m in BLOCK_LINE.finditer(txt)]
 
 
@@ -43,7 +43,7 @@ def block_problems(txt, prompt_tokens, ub):
     counts = parse_blocks(txt)
     bad = []
     if len(counts) < 2:
-        return [f"expected a VRAM line after the start-check probe and one after the long prompt, found {len(counts)} (is MOE_CACHE_VRAM_LINE=1 set and the plugin loaded?)"]
+        return [f"expected a VRAM line after the start-check probe and one after the long prompt, found {len(counts)} (is NJAE_VRAM_LINE=1 set and the plugin loaded?)"]
     probe, long_ = counts[0], counts[-1]
     if probe <= 0:
         bad.append("the start-check probe ran no long-prompt GPU block")
@@ -128,7 +128,7 @@ BISECT_TABLE = {
     (False, True): ("only the block-off arm failed: unexpected; please attach the three logs", 1),
 }
 BISECT_C_GARBAGE = {     # arm c (the lower -ub) gave garbage; keyed on arm a (critic N2)
-    True: ("-ub {C} gives garbage too: not a -ub effect; run once with MOE_CACHE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
+    True: ("-ub {C} gives garbage too: not a -ub effect; run once with NJAE_GPU_MIN_TOKENS=0 at -ub {C} and once without the plugin", 1),
     False: ("-ub {C} gives garbage and -ub {A} does not: not the -ub {A} effect of issue 4; please attach the three logs", 1),
 }
 NO_BLOCK = ("arm a shows no sign that the plugin's long-prompt GPU block ran (no block line from the plugin in its log): the plugin is not loaded, or its "
@@ -200,7 +200,7 @@ def main():
     ap.add_argument("--long-tokens", type=int, default=4996, help="size of the long prompt in filler units (about 1.2 tokens each; above 3400 it crosses one full -ub 4096 batch). A software Vulkan device (lavapipe) needs fewer")
     ap.add_argument("--post-timeout", type=int, default=900, help="seconds the long request may take")
     ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
-    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... NJAE_PRELOAD=1 NJAE_VRAM_LINE=1")
     ap.add_argument("--require-count", action="store_true", help="fail when no -ub value continued the count with 41 (for CI: a model that knows the count; without it that case is only a note)")
     ap.add_argument("--require-block", action="store_true", help="fail unless the plugin's long-prompt GPU block ran for the LONG prompt at every -ub (its own VRAM line shows >= ceil(tokens/ub) x the probe's blocks) and no 'instead of the GPU' line appears")
     ap.add_argument("--bisect-block", action="store_true", help="GitHub issue 4: three arms (top -ub block on, top -ub block off, lowest -ub block on) and one reading: the plugin's block or llama.cpp at the top -ub; needs --gpu and two -ub values")

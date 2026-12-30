@@ -21,7 +21,7 @@ permissions:
 
 env:
   LLAMA_RELEASE: b13565       # the official release this CI tests against (ggml 1.3.0, our API 4 tag; PATCH-1336; before it b12969 (ggml 1.1) and b12651 (ggml 1.0); the kit bundles OUR build of the same commit, kit_patched.yml); earlier: b12207 (0.29.0, API 3), b12064 and b11966 (0.28.0) and b11669 (0.27.0) is what earlier kits, the MSI Claw and the first PC runs used
-  LLAMA_TESTED: "no"         # PATCH-1336: "yes" once LLAMA_RELEASE is in MOE_CACHE_TESTED_GGML (after its PC run, as identity.yml's tested column); "no" = the plugin's "tested with ggml" warning is reported, not a failure
+  LLAMA_TESTED: "yes"        # PATCH-1336: "yes" once LLAMA_RELEASE is in MOE_CACHE_TESTED_GGML (after its PC run, as identity.yml's tested column); "no" = the plugin's "tested with ggml" warning is reported, not a failure
 
 jobs:
   dll:
@@ -503,7 +503,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\opencode.json"
           Stop-Process -Id $p.Id
           Start-Sleep 3
-          Get-Content launcher_real.err | Select-String "moe-cache:" | Select-Object -First 30
+          Get-Content launcher_real.err | Select-String "njae:" | Select-Object -First 30
           if (-not $ok) { throw "the launcher's server never became ready" }
           # file-view cache (default): no job memory limit (it would only cap llama.cpp's GPU memory, which Windows commits; RESULTS 60)
           if (Select-String launcher_real.err -Pattern "Windows job memory limit" -SimpleMatch -Quiet) { throw "--ram set a job memory limit although the file-view cache is on" }
@@ -623,7 +623,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache-api3.dll" -Tokens 24 -Ctx 2048 -ExpectRefused
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (wrong mix) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "moe-cache:" | Select-Object -First 6 | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "njae:" | Select-Object -First 6 | ForEach-Object { $_.Line }
           Select-String $log -Pattern "failed to load" -SimpleMatch | Select-Object -First 2 | ForEach-Object { $_.Line }
           # either the plugin's own refusal, or llama.cpp's "failed to load" (Windows resolves imports at load time): a printed reason in both cases
           if (-not (Select-String $log -Pattern "does not match the ggml headers this plugin was built with|failed to load" -Quiet)) { throw "the API 3 DLL was hooked or skipped without a printed reason" }
@@ -641,7 +641,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 48 -Ctx 2048 -Extra "--no-repack"
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (file view) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "MOE_CACHE_WIN_VIEW|evictions|executor ran" | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "(MOE_CACHE|NJAE)_WIN_VIEW|evictions|executor ran" | ForEach-Object { $_.Line }
           if (-not (Select-String $log -Pattern "experts are kept in read-only views of the model file" -Quiet)) { throw "the file-view cache was not used" }
           # AUD-097: the biggest "evictions" of any stats line (not the last one: a final line printed after the cache emptied could read 0), 48 tokens so a 0.2 GiB cache must cycle;
           # on failure show every stats line so a missing line and a zero count can be told apart
@@ -656,7 +656,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 24 -Ctx 2048 -Extra "--no-repack"
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (executor) failed ($LASTEXITCODE)" }
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
-          Select-String $log -Pattern "executor=|moe-cache: CPU weight" | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "executor=|njae: CPU weight" | ForEach-Object { $_.Line }
           if (Select-String $log -Pattern "CPU weight repacking on" -SimpleMatch -Quiet) { throw "the plugin repacked although llama-server had --no-repack (stock did not)" }
           if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) {
             if ($env:LLAMA_TESTED -eq "yes") { throw "the plugin calls ggml of $env:LLAMA_RELEASE untested (MOE_CACHE_TESTED_GGML lacks it)" }
@@ -697,8 +697,154 @@ jobs:
   # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
   # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
   # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
+  # RELEASE-1853 (critic-3): a real upgrade of an installed v0.3.10.6 to this branch's code, with an existing agent config (and on Windows an existing Startup link).
+  # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
+  # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
+  upgrade-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
+      - name: Upgrade smoke - v0.3.10.6 installed, then this branch (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/up"; PFX="$T/prefix"; BIN="$T/bin"; REL="$T/rel"; OLD="$T/old"
+          mkdir -p "$T" "$BIN" "$REL" "$OLD"; cd "$T"
+          URL=https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v0.3.10.6
+          curl -fsSL -o "$OLD/install.sh" "$URL/install.sh"
+          # 1. the old release, installed by its own installer
+          MOE_CACHE_ALLOW_UNVERIFIED=1 bash "$OLD/install.sh" --prefix "$PFX" --bin-dir "$BIN"
+          v0="$("$BIN/moe-cache" --version 2>&1)"; v0="${v0%%$'\n'*}"   # no pipe to head: the old kit prints more lines and dies on a closed pipe (pipefail)
+          echo "old: $v0"
+          case "$v0" in "moe-cache 0.3.10.6"*) ;; *) echo "FAIL: the old install says '$v0'"; exit 1;; esac
+          # 2. the user's own files: agent configs written by the old connect command (provider name moe-cache), a saved UI row
+          mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache"
+          printf '%s\n' 'model_provider = "moe-cache"' '' '[model_providers.moe-cache]' 'name = "moe-cache"' 'base_url = "http://127.0.0.1:8080/v1"' > "$HOME/.codex/config.toml"
+          printf '%s\n' '{"provider": {"moe-cache": {"name": "moe-cache", "options": {"baseURL": "http://127.0.0.1:8080/v1"}}}}' > "$HOME/.config/opencode/opencode.json"
+          printf '%s\n' 'export MOE_CACHE_SIZE_GIB=8' > "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/user.env"
+          sha256sum "$HOME/.codex/config.toml" "$HOME/.config/opencode/opencode.json" "${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache/user.env" > "$T/before.sha"
+          # 3. the branch kit: the old release tarball with this branch's bin/ and planner/ laid over it, as a new version
+          NEW=moe-cache-v0.4.0-ci-ggml0.26-linux-x86_64
+          curl -fsSL -o "$T/old.tar.gz" "$URL/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64.tar.gz"
+          mkdir "$T/x"; tar -xzf "$T/old.tar.gz" -C "$T/x"; mv "$T/x/moe-cache-v0.3.10.6-ggml0.26-linux-x86_64" "$T/x/$NEW"
+          for d in bin planner ui; do if [ -d "$GITHUB_WORKSPACE/$d" ] && [ -d "$T/x/$NEW/$d" ]; then cp -r "$GITHUB_WORKSPACE/$d/." "$T/x/$NEW/$d/"; fi; done
+          # U1: the branch's launcher says 0.4.0-ci, so line 1 of --version shows which code runs after the upgrade
+          sed -i 's/^VERSION = "[^"]*"/VERSION = "0.4.0-ci"/' "$T/x/$NEW/bin/moe_cache.py"
+          grep -q '^VERSION = "0.4.0-ci"' "$T/x/$NEW/bin/moe_cache.py" || { echo "FAIL: the branch launcher could not be stamped"; exit 1; }
+          tar -czf "$REL/$NEW.tar.gz" -C "$T/x" "$NEW"
+          mkdir -p "$T/new"; cp "$GITHUB_WORKSPACE/install.sh" "$T/new/install.sh"      # a copy alone in a folder: next to build.sh it would build from source
+          cp "$T/new/install.sh" "$REL/install.sh"
+          ( cd "$REL" && sha256sum install.sh "$NEW.tar.gz" > SHA256SUMS )
+          # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror), runs it with the old
+          #    MOE_CACHE_* names and checks the result itself. Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
+          "$BIN/moe-cache" update --help >/dev/null 2>&1 || true
+          MOE_CACHE_BASE_URL="file://$REL" MOE_CACHE_ALLOW_UNVERIFIED=1 "$BIN/moe-cache" update --apply --tag v0.4.0-ci --yes
+          ls "$PFX/versions" | grep -q "v0.4.0-ci" || { echo "FAIL: the new version is not installed"; ls "$PFX/versions"; exit 1; }
+          for c in moe-cache njae; do
+            v="$("$BIN/$c" --version 2>&1)"; v="${v%%$'\n'*}"; echo "$c: $v"
+            [ "$v" = "moe-cache 0.4.0-ci" ] || { echo "FAIL: $c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)"; exit 1; }
+          done
+          # the new names reach the installer (critic-3 B1): a refresh run with NJAE_REF names the installed version and does not download another one
+          NJAE_REF=v0.4.0-ci NJAE_BASE_URL="file://$REL" NJAE_ALLOW_UNVERIFIED=1 bash "$T/new/install.sh" --prefix "$PFX" --bin-dir "$BIN"
+          [ "$(readlink "$PFX/current")" = "versions/$NEW" ] || { echo "FAIL: a run with NJAE_REF=v0.4.0-ci changed current to $(readlink "$PFX/current")"; exit 1; }
+          "$BIN/njae" --help >/dev/null 2>&1
+          # NJAE_PYTHON picks the Python for both commands (B3): a Python that does not exist must make the command fail
+          if NJAE_PYTHON=/nonexistent/python "$BIN/njae" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the njae command"; exit 1; fi
+          if NJAE_PYTHON=/nonexistent/python "$BIN/moe-cache" --version >/dev/null 2>&1; then echo "FAIL: NJAE_PYTHON is ignored by the moe-cache command"; exit 1; fi
+          # the user's files are untouched
+          sha256sum -c "$T/before.sha"
+          # undo removes both commands and nothing else
+          bash "$T/new/install.sh" --uninstall --prefix "$PFX" --bin-dir "$BIN"
+          [ ! -e "$BIN/moe-cache" ] && [ ! -e "$BIN/njae" ] || { echo "FAIL: uninstall left a command"; ls "$BIN"; exit 1; }
+          sha256sum -c "$T/before.sha"
+          echo "upgrade smoke (Linux): PASS"
+
+  upgrade-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
+      - name: Upgrade smoke - v0.3.10.6 installed, then this branch (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $T = Join-Path $env:RUNNER_TEMP 'up'; $root = Join-Path $T 'root'; $old = Join-Path $T 'old'; $rel = Join-Path $T 'rel'
+          New-Item -ItemType Directory -Force $T, $old, $rel | Out-Null
+          $url = 'https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v0.3.10.6'
+          foreach ($f in 'install.ps1', 'moe-cache-v0.3.10.6-windows-x64.zip', 'SHA256SUMS-windows') { Invoke-WebRequest -Uri "$url/$f" -OutFile (Join-Path $old $f) }
+          function Run-Installer($script, $argv) {
+            $o = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @argv 2>&1) -join "`n"
+            Write-Host $o
+            if ($LASTEXITCODE -ne 0) { throw "installer failed ($LASTEXITCODE): $script" }
+          }
+          # 1. the old release, installed by its own installer (from the files just downloaded)
+          Run-Installer (Join-Path $old 'install.ps1') @('-Root', $root, '-BaseUrl', $old, '-NoPath', '-YesUnverified')
+          $v0 = (& "$root\bin\moe-cache.cmd" --version 2>&1 | Select-Object -First 1)
+          Write-Host "old: $v0"
+          if ("$v0" -notmatch '^moe-cache 0\.3\.10\.6') { throw "the old install says '$v0'" }
+          # 2. the user's own files: a Startup link (as `on-demand` makes it), agent configs written by the old connect command
+          $startup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
+          New-Item -ItemType Directory -Force $startup | Out-Null
+          $lnk = Join-Path $startup 'moe-cache on-demand.lnk'
+          $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut($lnk); $s.TargetPath = "$root\bin\moe-cache.cmd"; $s.Arguments = 'on-demand'; $s.Save()
+          New-Item -ItemType Directory -Force "$env:USERPROFILE\.codex", "$env:USERPROFILE\.config\opencode" | Out-Null
+          Set-Content -Encoding ascii "$env:USERPROFILE\.codex\config.toml" "model_provider = `"moe-cache`"`n`n[model_providers.moe-cache]`nname = `"moe-cache`"`nbase_url = `"http://127.0.0.1:8080/v1`""
+          Set-Content -Encoding ascii "$env:USERPROFILE\.config\opencode\opencode.json" '{"provider": {"moe-cache": {"name": "moe-cache", "options": {"baseURL": "http://127.0.0.1:8080/v1"}}}}'
+          $mine = @($lnk, "$env:USERPROFILE\.codex\config.toml", "$env:USERPROFILE\.config\opencode\opencode.json")
+          $before = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
+          # 3. the branch kit: the old zip with this branch's bin/ and planner/ laid over it, as a new version; its launcher says 0.4.0-ci (U1)
+          $newName = 'moe-cache-v0.4.0-ci-windows-x64'
+          Expand-Archive (Join-Path $old 'moe-cache-v0.3.10.6-windows-x64.zip') -DestinationPath (Join-Path $T 'x')
+          Rename-Item (Join-Path $T 'x\moe-cache-v0.3.10.6-windows-x64') $newName
+          foreach ($d in 'bin', 'planner', 'ui') { if ((Test-Path "$env:GITHUB_WORKSPACE\$d") -and (Test-Path "$T\x\$newName\$d")) { Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\$d\*" "$T\x\$newName\$d" } }
+          $mc = "$T\x\$newName\bin\moe_cache.py"
+          [IO.File]::WriteAllText($mc, ([IO.File]::ReadAllText($mc) -replace '(?m)^VERSION = "[^"]*"', 'VERSION = "0.4.0-ci"'))
+          if (-not (Select-String -Path $mc -Pattern '^VERSION = "0.4.0-ci"' -Quiet)) { throw "the branch launcher could not be stamped" }
+          Compress-Archive -Path "$T\x\$newName" -DestinationPath "$rel\$newName.zip"
+          $h = (Get-FileHash -Algorithm SHA256 "$rel\$newName.zip").Hash.ToLower()
+          Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $newName.zip"
+          # install.ps1 as a release has it (the version baked in), with its line in SHA256SUMS (the updater checks the script against it)
+          [IO.File]::WriteAllText("$rel\install.ps1", ([IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\install.ps1") -replace '@VERSION@', '0.4.0-ci'))
+          $hs = (Get-FileHash -Algorithm SHA256 "$rel\install.ps1").Hash.ToLower()
+          Set-Content -Encoding ascii "$rel\SHA256SUMS" "$hs  install.ps1"
+          # 4. U2: the upgrade as a v0.3.x user does it: the OLD kit's `moe-cache update --apply` fetches the new installer (from this folder, as a mirror) and checks the result itself.
+          #    Not covered: the download from github.com (the tag is not published), and the build attestation of the installer.
+          $env:MOE_CACHE_BASE_URL = 'file:///' + ($rel -replace '\\', '/'); $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'
+          # run from PowerShell 7 on purpose (many users' default terminal): the old updater starts Windows PowerShell 5.1 with this shell's PSModulePath, and install.ps1 has to cope (the first run of this job failed with "Get-FileHash is not recognized")
+          try { $uo = (& "$root\bin\moe-cache.cmd" update --apply --tag v0.4.0-ci --yes 2>&1) -join "`n"; $urc = $LASTEXITCODE }
+          finally { Remove-Item Env:MOE_CACHE_BASE_URL, Env:MOE_CACHE_ALLOW_UNVERIFIED -ErrorAction SilentlyContinue }
+          Write-Host $uo
+          if ($urc -ne 0) { throw "the old kit's update --apply failed ($urc)" }
+          foreach ($c in 'moe-cache.cmd', 'njae.cmd') {
+            if (-not (Test-Path "$root\bin\$c")) { throw "$c is not installed" }
+            $v = (& "$root\bin\$c" --version 2>&1 | Select-Object -First 1)
+            Write-Host "${c}: $v"
+            if ("$v" -ne 'moe-cache 0.4.0-ci') { throw "$c --version line 1 is '$v', not the branch's launcher (moe-cache 0.4.0-ci)" }
+          }
+          # NJAE_PYTHON picks the Python for both commands (critic-3 B2): a Python that does not exist must make the command fail
+          foreach ($c in 'moe-cache.cmd', 'njae.cmd') {
+            $env:NJAE_PYTHON = 'C:\does\not\exist\python.exe'
+            try { & "$root\bin\$c" --version *> $null; $rc = $LASTEXITCODE } finally { Remove-Item Env:NJAE_PYTHON }
+            if ($rc -eq 0) { throw "NJAE_PYTHON is ignored by $c" }
+          }
+          # the user's files are untouched
+          $after = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
+          if (($before -join ',') -ne ($after -join ',')) { throw "an upgrade changed the Startup link or an agent config" }
+          # U4: uninstall removes both commands (njae.cmd by its marker) and leaves the user's files alone
+          Run-Installer "$env:GITHUB_WORKSPACE\install.ps1" @('-Uninstall', '-Root', $root, '-NoPath')
+          foreach ($c in 'moe-cache.cmd', 'njae.cmd') { if (Test-Path "$root\bin\$c") { throw "uninstall left $c" } }
+          $after = $mine | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash }
+          if (($before -join ',') -ne ($after -join ',')) { throw "the uninstall changed the Startup link or an agent config" }
+          Write-Host "upgrade smoke (Windows): PASS"
+          $global:LASTEXITCODE = 0
+
   record:
-    needs: [dll, installer, windows]
+    needs: [dll, installer, windows, upgrade-linux, upgrade-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Write tested-sha.txt

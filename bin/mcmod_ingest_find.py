@@ -160,14 +160,14 @@ def check_matrix_covers(bf, mat, skip=()):
     this is a guard against the usual gaps, not a proof that every tensor is covered. A matrix that cannot be read (legacy .dat) is not judged."""
     names, have = gguf_tensor_names(bf), gguf_tensor_names(mat)
     if not names or not have:
-        say("moe-cache ingest: the importance matrix could not be read to check that it covers every layer; the quantize step will say if a tensor has no data")
+        say("njae ingest: the importance matrix could not be read to check that it covers every layer; the quantize step will say if a tensor has no data")
         return
     layer = lambda n: (re.match(r"blk\.(\d+)\.", n) or [None, None])[1]
     base = lambda n: re.sub(r"\.(in_sum2|counts)$", "", n)
     need = {layer(n) for n in names if n.endswith(".weight") and layer(n)} - {str(k) for k in skip}
     got = {layer(base(n)) for n in have if layer(base(n))}
     if not got:
-        say("moe-cache ingest: the importance matrix has no per-layer names this tool knows, so its coverage was not checked")
+        say("njae ingest: the importance matrix has no per-layer names this tool knows, so its coverage was not checked")
         return
     gap = sorted(need - got, key=int)
     if gap:
@@ -289,7 +289,7 @@ def pick_quant(params, override=None, env=None, cfg=None, vram=None, imatrix=Non
     if override:
         return override, f"the --quant flag ({override})" + (q2_warning(imatrix, build) if override == "Q2_K" else "")
     if env:
-        return env, f"MOE_CACHE_INGEST_QUANT ({env})" + (q2_warning(imatrix, build) if env == "Q2_K" else "")
+        return env, f"NJAE_INGEST_QUANT ({env})" + (q2_warning(imatrix, build) if env == "Q2_K" else "")
     b = params / 1e9
     if cfg is not None and DENSE_MIN_B <= b <= DENSE_MAX_B and is_dense(cfg):
         if vram:
@@ -406,7 +406,7 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
     if todo and not memo_only:
         tot = sum(os.path.getsize(os.path.join(folder, n)) for n in todo)
         if tot > (1 << 30):
-            say(f"moe-cache ingest: hashing {tot / GIB:.1f} GiB of input files (SHA-256; the first time only: later runs reuse the hashes while the files are unchanged)")
+            say(f"njae ingest: hashing {tot / GIB:.1f} GiB of input files (SHA-256; the first time only: later runs reuse the hashes while the files are unchanged)")
     out = {}
     for n in names:
         p = os.path.join(folder, n)
@@ -454,7 +454,7 @@ def check_cached(out_fn, meta_fn, verify, tools=None):
         if meta.get(k) != v:
             return None, f"it was made with another {k.replace('_sha256', '')} than the one installed now (a llama.cpp update can fix conversion bugs)"
     if verify:
-        say("moe-cache ingest: --verify: rehashing the cached GGUF")
+        say("njae ingest: --verify: rehashing the cached GGUF")
         if sha256_file(out_fn) != meta.get("sha256"):
             return None, "the SHA-256 differs from the one recorded"
     return meta, "ok"
@@ -547,7 +547,7 @@ def _tool_dir(tool):
 def run(cmd, env=None, tail=False, cwd=None):
     """Run a tool. cwd: the folder it starts in; always a trusted one (the tool's own folder), never the caller's, which can be a downloaded model folder: a
     GGML_BACKEND_DL build of llama.cpp loads libggml-*.so from the current folder too (Codex review cfc5c2fa #3, critic F2), so every path in cmd is absolute. tail=True also keeps the last lines of its error output (still shown) on the refusal as .tail, with the exit code as .rc."""
-    say("moe-cache ingest: running " + " ".join(cmd))
+    say("njae ingest: running " + " ".join(cmd))
     lines = []
     if tail:
         p = subprocess.Popen(cmd, env=env, stdout=sys.stderr if QUIET[0] else None, stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd)
@@ -613,11 +613,11 @@ def check_python(py, conv):
         r = subprocess.run([py, conv, "--help"], env=converter_env(conv), capture_output=True, text=True, timeout=300,
                            cwd=os.path.dirname(os.path.abspath(conv)))
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise Refuse(f"{py} cannot run the converter ({e}); set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, transformers and gguf")
+        raise Refuse(f"{py} cannot run the converter ({e}); set NJAE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, transformers and gguf")
     if r.returncode != 0:
         m = re.search(r"No module named '([A-Za-z0-9_.]+)'", r.stderr or "")
         what = f"lacks the Python package {m.group(1)}" if m else "failed on its own start (" + ((r.stderr or "").strip().splitlines() or ["no message"])[-1][:160] + ")"
-        raise Refuse(f"the Python {py} {what}, which the converter needs; set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, "
+        raise Refuse(f"the Python {py} {what}, which the converter needs; set NJAE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, "
                      "transformers and gguf (llama.cpp's requirements/requirements-convert_hf_to_gguf.txt lists them)")
 
 

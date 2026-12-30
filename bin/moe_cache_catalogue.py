@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The model catalogue (models.json at the repo root): one list of the models moe-cache recommends, read by `pick`, `launch`, `models`,
+"""The model catalogue (models.json at the repo root): one list of the models njae recommends, read by `pick`, `launch`, `models`,
 tools/gen_models_md.py (docs/reference/models.md) and tools/check_model_links.py. Standard library only. This file only loads and checks the JSON and turns an
 entry into the dict shape the picker has always used (`legacy`); the fit rule is moe_cache_pick.fit()."""
 import json, os
@@ -19,16 +19,16 @@ def load(path=None, validate=True):
         with open(where, encoding="utf-8") as f:
             doc = json.load(f)
     except OSError as e:
-        raise SystemExit(f"moe-cache: the model catalogue {where} cannot be read ({e}); models.json belongs next to bin/ (reinstall, or git checkout models.json)")
+        raise SystemExit(f"njae: the model catalogue {where} cannot be read ({e}); models.json belongs next to bin/ (reinstall, or git checkout models.json)")
     except ValueError as e:
-        raise SystemExit(f"moe-cache: the model catalogue {where} is damaged ({e}); restore it (reinstall, or git checkout models.json)")
+        raise SystemExit(f"njae: the model catalogue {where} is damaged ({e}); restore it (reinstall, or git checkout models.json)")
     if validate:
         try:
             bad = problems(doc)
         except Exception as e:      # a shape problems() cannot even walk
             bad = [f"unexpected structure ({type(e).__name__}: {e})"]
         if bad:
-            raise SystemExit(f"moe-cache: the model catalogue {where} has {len(bad)} problem(s): " + "; ".join(bad[:3]) + (" ..." if len(bad) > 3 else "") +
+            raise SystemExit(f"njae: the model catalogue {where} has {len(bad)} problem(s): " + "; ".join(bad[:3]) + (" ..." if len(bad) > 3 else "") +
                              "; restore it (reinstall, or git checkout models.json)")
     return doc
 

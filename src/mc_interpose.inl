@@ -16,7 +16,7 @@ bool q2_0_library_is_plain();   // mc_exec.inl
 // GGML_BACKEND_DL): that library's table still binds to these symbols, but RTLD_NEXT cannot find its own functions. Say so instead of calling
 // a null pointer, or (Q2_0) replacing a kernel that could not be compared with the library's (audit 2026-10-29)
 [[noreturn]] static void interpose_no_orig(const char * fn) {
-    fprintf(stderr, "moe-cache: %s of llama.cpp's CPU backend is not visible to the preloaded plugin (its CPU backend is a separate library): "
+    fprintf(stderr, "njae: %s of llama.cpp's CPU backend is not visible to the preloaded plugin (its CPU backend is a separate library): "
                     "load the plugin with --load-method path (GGML_BACKEND_PATH) instead of LD_PRELOAD\n", fn);
     abort();
 }
@@ -25,7 +25,7 @@ extern "C" MOE_CACHE_EXPORT void ggml_vec_dot_q2_0_q8_0(int n, float * s, size_t
     typedef void (*fn_t)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
     static fn_t orig = (fn_t) dlsym(RTLD_NEXT, "ggml_vec_dot_q2_0_q8_0");
     static const bool fast = [] {
-        const char * e = getenv("MOE_CACHE_FAST_KERNELS");
+        const char * e = njae_getenv("MOE_CACHE_FAST_KERNELS");
         return !mcenv::is_off(e) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && q2_0_library_is_plain();
     }();
     if (!orig) {

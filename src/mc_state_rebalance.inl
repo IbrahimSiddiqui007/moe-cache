@@ -176,6 +176,6 @@
             }
         }
         if (done) {
-            fprintf(stderr, "moe-cache: idle rebalance: %zu experts read (%.0f MB total so far), %llu swaps\n", done, rb_bytes_read / 1e6, (unsigned long long) rb_swaps);
+            fprintf(stderr, "njae: idle rebalance: %zu experts read (%.0f MB total so far), %llu swaps\n", done, rb_bytes_read / 1e6, (unsigned long long) rb_swaps);
         }
     }

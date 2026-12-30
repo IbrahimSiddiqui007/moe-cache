@@ -23,6 +23,8 @@ EVERY_S = 2.0               # owner's figure (E-390), a rule of ours
 SLOW_SAMPLE_S = 0.05        # a sample slower than this (median of the first 5) moves the interval to SLOW_EVERY_S
 SLOW_EVERY_S = 10.0
 SPILL_MIB = 128             # owner's figure (E-390), a rule of ours
+AT_START_MIB = 512          # LAUNCHER-1937: the at-start check's own level, a rule of ours set 12-29 from PC readings (n=1 each, forecast): a clean dense 80k start sits
+                            # 154-213 MiB beyond compute + output (not explained), the 09:22 bluescreen start about 2564 MiB; 128 would warn on every clean start
 REARM_MIB = 64              # a new warning only after the residual fell back under baseline + this ...
 REARM_S = 600               # ... and this long after the last warning
 SETTLE_S = 5                # first reading this long after ready
@@ -36,10 +38,10 @@ FULL_MIB = 256              # LAUNCHER-1744 P2 (PC 12-26): a residual rise count
 
 RULE_LABEL = f"rules of ours, not measured: every {EVERY_S:.0f} s, +{SPILL_MIB} MiB in 2 readings with the card within {FULL_MIB} MiB of full or memory moved out of it"
 
-PLUGIN_PIN_RE = re.compile(r"moe-cache: pinned host buffer: [+-]?[\d.]+ MiB for .*?, plugin total ([\d.]+) MiB")
+PLUGIN_PIN_RE = re.compile(r"(?:moe-cache|njae): pinned host buffer: [+-]?[\d.]+ MiB for .*?, plugin total ([\d.]+) MiB")
 # LAUNCHER-1744 (n1228p1869, PLUGIN-1869 patch 0131): the plugin says where its long-prompt GPU block buffer sits, once per block upload. device_local = DEVICE_LOCAL
 # without HOST_VISIBLE, host_visible = both (a ReBAR buffer: Windows counts it as shared memory), host = no DEVICE_LOCAL, unknown = the plugin could not ask.
-BLOCK_RE = re.compile(r"moe-cache: GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory")
+BLOCK_RE = re.compile(r"(?:moe-cache|njae): GPU block buffer: ([\d.]+) MiB in (device_local|host_visible|host|unknown) memory")
 BLOCK_SHARE = 0.9           # a host_visible block counts as sitting in shared memory when the residual ROSE by at least this share of its size since the reading before
                             # its line (2 readings in a row). A rule of ours, not measured.
 BLOCK_LEVEL_MIB = 900       # ... and when its line came before the watch's first reading (the block is placed at the server's warm-up: n1228p1869 arm P), there is no
@@ -49,7 +51,7 @@ BLOCK_LEVEL_MIB = 900       # ... and when its line came before the watch's firs
 
 
 def enabled(argv=None, env=None):
-    """False with --no-vram-watch or MOE_CACHE_VRAM_WATCH=0. --exact keeps it (it changes no token and takes no action)."""
+    """False with --no-vram-watch or NJAE_VRAM_WATCH=0. --exact keeps it (it changes no token and takes no action)."""
     e = os.environ if env is None else env
     return "--no-vram-watch" not in (argv or []) and e.get("MOE_CACHE_VRAM_WATCH", "") != "0"
 
@@ -58,7 +60,8 @@ class Pinned:
     """What the server says about its pinned host memory: llama.cpp's <dev>_Host buffers (known at ready, or not known at this log level) plus the plugin's latest
     'plugin total' (0 until it prints one; a later allocation counts once its line is read)."""
     def __init__(self):
-        self.llama_mib = None       # None = not known
+        self.llama_mib = None       # None = not known; the compute + output host buffers only (LAUNCHER-1937)
+        self.llama_model_mib = 0.0  # the model host buffer, not in shared GPU memory: kept only to say it
         self.plugin_mib = 0.0
         self.block_mib = None       # LAUNCHER-1744: the plugin's GPU block buffer (its latest line); None = no line read
         self.block_place = None     # device_local | host_visible | host | unknown; None = no line read
@@ -70,14 +73,21 @@ class Pinned:
         _p = os.path.dirname(os.path.abspath(__file__))
         sys.path[:] = [_p] + [_e for _e in sys.path if _e != _p]  # syspath-raw: planner/ cannot import bin's moe_cache_syspath before bin/ is on the path (LAUNCHER-1903/1906: first, no duplicate)
         import load_record as lr
-        tot = 0.0; got = False
+        tot = 0.0; model = 0.0; got = False
         for ln in host_lines or []:
             if isinstance(ln, bytes):
                 ln = ln.decode("utf-8", "replace")
             m = lr.HOST_BUF_RE.search(ln)
             if m:
-                tot += float(m.group(3)); got = True
+                got = True
+                if m.group(2) == "model":
+                    model += float(m.group(3))
+                else:
+                    tot += float(m.group(3))
+        # LAUNCHER-1937 (PC 12-29, the LAUNCHER-1932 screen): only the compute and output host buffers are in the process's shared GPU memory. The model host buffer
+        # (the CPU layers' weights; 2270.97 of 2425.25 MiB there) is not: shared was 308 MiB. Counting it hid an at-start spill behind a negative residual.
         self.llama_mib = tot if got else (0.0 if any_buffer else None)
+        self.llama_model_mib = model
 
     def feed(self, line):
         if isinstance(line, bytes):
@@ -105,8 +115,9 @@ class Pinned:
 class SpillDetector:
     """feed(t, ded, sha) with one reading (MiB) -> None or an event dict {kind: 'spill' | 'at_start', ...}. kind 'at_start': the first reading is already spilled.
     room_mib: the plan's room for this card (None: unknown, the at-start check then needs nothing more than the residual)."""
-    def __init__(self, pinned, room_mib=None, total_mib=None, others=None):
+    def __init__(self, pinned, room_mib=None, total_mib=None, others=None, plan_over_mib=None):
         self.pinned, self.room_mib, self.total_mib, self.others_fn = pinned, room_mib, total_mib, others
+        self.plan_over_mib = plan_over_mib      # LAUNCHER-1932: how far the launcher's own estimate put this plan over the room (its warn-only dense line); None: not over / not known
         self.others_t = None; self.others_v = None      # critic F1 on fa5e9f69: the other programs' use, read at most every OTHERS_EVERY_S
         self.n = 0; self.firsts = []; self.base = None; self.base_sha = None
         self.ded_peak = None; self.sha_peak = None
@@ -153,10 +164,12 @@ class SpillDetector:
             return ev
         if self.base is None:
             self.firsts.append((res, sha))
-            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded, t):
+            # LAUNCHER-1932 (PC 12-29, the 09:22 bluescreen run): llama-server held ~1000 MiB beyond its pinned buffers in shared memory from the start while its dedicated memory
+            # sat ~800 MiB under the room (12731 of 13824 MiB), so _full said no and nothing was said. A plan the launcher itself estimated over the room is not "staging": warn
+            if self.n == 1 and self.pinned.known and res >= AT_START_MIB and (self._full(ded, t) or (self.plan_over_mib or 0) >= SPILL_MIB):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
-                self.base = min(r for r, _ in self.firsts)
+                self.base = max(0.0, min(r for r, _ in self.firsts))      # LAUNCHER-1937 (PC 12-29): before the first request the lazily allocated compute host buffer is not there yet (shared 1.7 MiB against 154 pinned), so a negative baseline over-counted the rise by up to that buffer
                 self.base_sha = min(s for _, s in self.firsts)
             return None
         if self.pinned.known:
@@ -203,13 +216,13 @@ class SpillDetector:
     def _warn(self, t, kind, ded, sha, moved):
         self.armed = False; self.over = 0; self.last_warn_t = t; self.warnings += 1
         return {"kind": kind, "ded": ded, "sha": sha, "moved": moved, "ded_peak": self.ded_peak, "pinned": self.pinned.total() if self.pinned.known else None,
-                "weak": not self.pinned.known}
+                "weak": not self.pinned.known, "plan_over_mib": self.plan_over_mib if kind == "at_start" else None}
 
     def summary(self):
         if not self.n:
-            return "moe-cache: GPU spill watch: no reading of llama-server's GPU counters was taken"
+            return "njae: GPU spill watch: no reading of llama-server's GPU counters was taken"
         mode = "pinned sizes known" if self.pinned.known else "pinned sizes not known: dedicated-to-shared moves only"
-        return (f"moe-cache: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
+        return (f"njae: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
                 + (f", baseline {self.base:.0f} MiB" if self.base is not None and self.pinned.known else "")
                 + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})"
                 + self._block_text()
@@ -230,21 +243,25 @@ class SpillDetector:
 def warning_line(ev, others_mib=None, ncmoe=None):
     """The user's line for one event (F-1: what was measured, both causes, no promise that it moves back)."""
     oth = f"; other programs hold {others_mib:.0f} MiB of this card" if others_mib is not None else ""
-    pin = f", pinned host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""
+    pin = f", pinned compute + output host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""      # critic-2 N2 12-29: not the start line's total, which includes the model buffer
     hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     if ev["kind"] in ("block_host", "block_host_visible"):
         where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
-                 f"in host-visible memory, and llama-server's shared system memory beyond its pinned host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
+                 f"in host-visible memory, and llama-server's shared system memory beyond its compute and output host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
                  f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
-        return (f"moe-cache: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
+        return (f"njae: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
                 "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
-    head = ("moe-cache: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its pinned host buffers"
+    head = ("njae: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its compute and output host buffers"
+            + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
-            "moe-cache: warning: GPU spill: Windows moved about {m:.0f} MiB of llama-server's GPU memory to shared system memory").format(m=ev["moved"])
+            "njae: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
+            if not ev.get("weak") else
+            "njae: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
+            # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
     weak = " (pinned sizes not known at this log level: read from dedicated memory falling while shared rose)" if ev.get("weak") else ""
     return (f"{head} (dedicated {ev['ded']:.0f} MiB now, peak {ev['ded_peak']:.0f} MiB; shared {ev['sha']:.0f} MiB{pin}{oth}; {RULE_LABEL}){weak}. "
-            f"Decode may stay slower while it lasts. Causes: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
+            f"Decode may stay slower while it lasts. Possible causes, not told apart here: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
 
 
 def start_line(windows, on, pinned_known=None):
@@ -252,9 +269,9 @@ def start_line(windows, on, pinned_known=None):
     if not windows:
         return None
     if not on:
-        return "moe-cache: GPU spill watch: off (--no-vram-watch or MOE_CACHE_VRAM_WATCH=0)"
+        return "njae: GPU spill watch: off (--no-vram-watch or NJAE_VRAM_WATCH=0)"
     mode = "" if pinned_known in (None, True) else "; pinned sizes not known at this log level, so only moves from dedicated to shared memory count"
-    return (f"moe-cache: GPU spill watch: on (llama-server's shared GPU memory beyond its pinned host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
+    return (f"njae: GPU spill watch: on (llama-server's shared GPU memory beyond its compute and output host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
             "--no-vram-watch turns it off)")
 
 
@@ -262,7 +279,7 @@ def plan_line(windows, on):
     """The --dry-run / plan line, every platform."""
     if not windows:
         return "GPU spill watch: off (Windows only: it reads Windows' per-process GPU counters)"
-    return "GPU spill watch: " + ("on (every 2 s, warn only; --no-vram-watch)" if on else "off (--no-vram-watch or MOE_CACHE_VRAM_WATCH=0)")
+    return "GPU spill watch: " + ("on (every 2 s, warn only; --no-vram-watch)" if on else "off (--no-vram-watch or NJAE_VRAM_WATCH=0)")
 
 
 # ---- the Windows sampler (one kept PDH query for the server's pid) ----
@@ -386,7 +403,7 @@ def demand_spill(ev, others_now, room, cache_dir):
         return False
 
 
-def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None, demand=None):
+def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None, demand=None, plan_over_mib=None):
     """The watch loop (its own thread): waits for ready, settles, then reads every EVERY_S (SLOW_EVERY_S when one sample is slow) while alive(). others() -> the other
     programs' MiB on this card, read once per warning. state (a dict) gets 'det', the detector, so the launcher's exit path says its summary line (V2-5: also after a kill
     or a crash, when this thread may still be asleep). demand ({'room': the launcher's REAL_ROOM, 'cache_dir': the store} or None): a kind 'spill' warning also writes one
@@ -401,7 +418,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
             return None
         sleep(SETTLE_S)
         smp = sampler or PdhSampler(pid, luid)
-        det = SpillDetector(pinned, room_mib, total_mib, others)
+        det = SpillDetector(pinned, room_mib, total_mib, others, plan_over_mib=plan_over_mib)
         if state is not None:
             state["det"] = det
         every, costs, miss, ever = EVERY_S, [], 0, False
@@ -414,7 +431,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
                 costs.append(cost)
                 if len(costs) == 5 and sorted(costs)[2] > SLOW_SAMPLE_S:
                     every = SLOW_EVERY_S
-                    say(f"moe-cache: GPU spill watch: one reading takes {sorted(costs)[2] * 1000:.0f} ms here (over {SLOW_SAMPLE_S * 1000:.0f} ms, a rule of ours): reading every {SLOW_EVERY_S:.0f} s instead")
+                    say(f"njae: GPU spill watch: one reading takes {sorted(costs)[2] * 1000:.0f} ms here (over {SLOW_SAMPLE_S * 1000:.0f} ms, a rule of ours): reading every {SLOW_EVERY_S:.0f} s instead")
             if ded is None or sha is None:
                 # ENGINE-1876 (review item 16): a reading needs both counters; the detector cannot judge a dedicated-only (or shared-only) one, so it is a miss like an
                 # unreadable one, and the stop line names the counter that is missing -- never a watch that reads on and can no longer warn
@@ -422,7 +439,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
                 lost = "Dedicated Usage and Shared Usage" if ded is None and sha is None else ("Shared Usage" if ded is not None else "Dedicated Usage")
                 if miss >= MISS_STOP:
                     whole = ded is None and sha is None
-                    say(("moe-cache: GPU spill watch: stopped" if whole else "moe-cache: warning: GPU spill watch: stopped, a spill can no longer be seen")
+                    say(("njae: GPU spill watch: stopped" if whole else "njae: warning: GPU spill watch: stopped, a spill can no longer be seen")
                         + f" (llama-server's per-process GPU counter{'s' if whole else ''} '{lost}' could not be read "
                         + (f"{MISS_STOP} times in a row)" if ever else "at all)"))
                     break
@@ -446,7 +463,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
             smp.close()
     except Exception as e:
         try:
-            say(f"moe-cache: GPU spill watch: stopped ({type(e).__name__}: {e})")
+            say(f"njae: GPU spill watch: stopped ({type(e).__name__}: {e})")
         except Exception:
             pass
     return det

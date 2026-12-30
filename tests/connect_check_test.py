@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`moe_cache.py connect NAME --check` against a small fake server (standard library http.server), every agent's path: it answers correctly, refuses the
+"""`njae connect NAME --check` against a small fake server (standard library http.server), every agent's path: it answers correctly, refuses the
 key, omits tool calls, returns a malformed tool call, has a smaller context, lacks --jinja or an endpoint, or is not running. No model, temporary HOME.
    python3 tests/connect_check_test.py"""
 import contextlib, http.server, io, json, os, sys, tempfile, threading

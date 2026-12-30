@@ -37,7 +37,7 @@ int main() {
     printf("file_view_load_test: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 #elif !defined(__linux__)
-    printf("file_view_load_test: skipped (Linux, or Windows with MOE_CACHE_TEST_INPAGE_ERROR)\n");
+    printf("file_view_load_test: skipped (Linux, or Windows with NJAE_TEST_INPAGE_ERROR)\n");
     return 0;
 #else
     char path[] = "/var/tmp/fvl_test_XXXXXX";

@@ -58,12 +58,12 @@ CMD = lambda n: ["llama-server", "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", st
 # 1. fits: 20 expert layers on the CPU (7 GB) + embd 0.6 = 7.6 GB; 28 GiB available on 31.1 GiB (keep 4 GiB) -> room ~25.8 GB; the 6 GB table fits beside it too
 for win in (True, False):
     d, say, same = stage(28 * GIB, CMD(20), windows=win)
-    check(d is None and "moe-cache" not in say and same, f"fits ({'Windows' if win else 'Linux'}): no line, command unchanged")
+    check(d is None and "moe-cache" not in say and "njae" not in say and same, f"fits ({'Windows' if win else 'Linux'}): no line, command unchanged")
 
 # 2. does not fit: 40 layers on the CPU (14 GB) + 0.6 = 14.6 GB; the PC case, 31.1 GiB with ~18 GiB in use -> 13.4 GiB available, room 9.4 GiB (~10.1 GB)
 for win in (True, False):
     d, say, same = stage(13.4 * GIB, CMD(40), windows=win)
-    check(d is not None and d["warn"] and "moe-cache: warning: this model needs about 14.6 GB of RAM beside your open apps; 10.1 GB is free. Close apps or use a smaller context/model." in say,
+    check(d is not None and d["warn"] and "njae: warning: this model needs about 14.6 GB of RAM beside your open apps; 10.1 GB is free. Close apps or use a smaller context/model." in say,
           f"does not fit ({'Windows' if win else 'Linux'}): the plain warning ({say.splitlines()[0][:150] if say else ''})")
     check(same, "the command is never changed")
 # no shorter context fits: 32k frees 1.97 GB, 16k 2.95, 8k 3.44: 14.6 - 3.44 = 11.2 > 10.1

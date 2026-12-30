@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`moe_cache.py connect NAME --check`: proves that an agent's setup works end to end, the way that agent talks to the server.
+"""`njae connect NAME --check`: proves that an agent's setup works end to end, the way that agent talks to the server.
 
 Five steps, each timed:  config (URL, key, model, window as the agent's own config file holds them, or as `connect --write` would write them) ->
 models (GET /v1/models answers, lists the model) -> chat (one short streamed request in the agent's protocol returns text) ->
@@ -427,7 +427,7 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
         else:
             add("config", True, t0, f"{cfg_file}: {ctx['url']}, model {ctx['model'] or '(none)'}, window {ctx['window'] or '(none set)'}, key {'set' if ctx['key'] else 'none'}")
     elif not steps:
-        add("config", None, t0, f"no moe-cache entry in {cfg_file} yet: checking what `connect {agent} --write` would write")
+        add("config", None, t0, f"no njae entry in {cfg_file} yet: checking what `connect {agent} --write` would write")
     if url_given and conf is None:
         ctx["url"] = _root(url_given)
     ctx["url"] = ctx["url"] or _root(url_given or default_url)
@@ -544,7 +544,7 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
         elif (r.status and r.status != 200) or r.error:
             if "system message" in low or "beginning" in low:
                 add("system messages", False, t0, f"HTTP {r.status}: ...{r.error[-100:]}",
-                    "this model's chat template refuses a system message in the middle of a conversation (Claude Code produced one): start the server with moe-cache-server (it uses a "
+                    "this model's chat template refuses a system message in the middle of a conversation (Claude Code produced one): start the server with njae-server (it uses a "
                     "copy of the template fixed by one line for Qwen3.8), or pass --chat-template-file FIXED.jinja after the --")
             else:
                 d, f = http_fix(r.status, r.error, "system messages", agent)
@@ -596,7 +596,7 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
     else:
         rows = [(s["step"], s["result"], f"{s['ms'] / 1000:.1f} s", s["detail"]) for s in steps]
         w = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(("step", "result", "time"))]
-        print(f"moe-cache connect {agent} --check   ({proto} protocol, {root})")
+        print(f"njae connect {agent} --check   ({proto} protocol, {root})")
         print(f"  {'step':<{w[0]}}  {'result':<{w[1]}}  {'time':>{w[2]}}  detail")
         for r in rows:
             print(f"  {r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:>{w[2]}}  {r[3]}")

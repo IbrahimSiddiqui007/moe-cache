@@ -46,8 +46,8 @@ def refuse_cwd_backends(server, cwd=None, windows=None):
     """Stop, in one plain line, a start from a folder that ships ggml backend libraries."""
     bad = cwd_backend_libs(server, cwd, windows)
     if bad:
-        raise SystemExit(f"moe-cache: the current folder {cwd or os.getcwd()} holds ggml backend libraries ({', '.join(bad[:4])}), which llama.cpp loads from the current folder and "
-                         "runs; nothing was started. Start moe-cache from another folder (cd out of this one)")
+        raise SystemExit(f"njae: the current folder {cwd or os.getcwd()} holds ggml backend libraries ({', '.join(bad[:4])}), which llama.cpp loads from the current folder and "
+                         "runs; nothing was started. Start njae from another folder (cd out of this one)")
 
 
 def tool_dir(tool):
