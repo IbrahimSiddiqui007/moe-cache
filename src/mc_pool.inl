@@ -372,8 +372,8 @@ struct exec_pool_t {
 #endif
                 (void) pinned;
                 (void) i;
-#ifdef MOE_CACHE_TEST_CORE_KIND     // tests only (ccd_pool_test): give worker i a core type, so the E-core skip runs on a machine without E-cores
-                t_core_kind = MOE_CACHE_TEST_CORE_KIND(i);
+#ifdef MC_POOL_FAKE_CORE_KIND     // tests only (ccd_pool_test): give worker i a core type, so the E-core skip runs on a machine without E-cores
+                t_core_kind = MC_POOL_FAKE_CORE_KIND(i);
                 if (t_core_kind == 2) {
                     n_ecore.fetch_add(1, std::memory_order_relaxed);
                 }
