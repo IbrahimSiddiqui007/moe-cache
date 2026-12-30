@@ -116,8 +116,52 @@ if sys.platform.startswith("linux"):
         check(not any("keeping the machine awake" in x for x in lines) and (any("not listed" in x for x in lines) == want_warn),
               f"...never says 'keeping awake'; a live helper whose lock is not listed says so once, a refusal is quiet ({name}: {lines})")
         rel()
+    # F1: a fake that DOES take the lock (it writes its pid, which --list prints), to see which thread-local state the check thread's line meets
+    d = os.path.join(fk, "works")
+    os.makedirs(d)
+    pidf = os.path.join(fk, "works.pid")
+    with open(os.path.join(d, "systemd-inhibit"), "w") as fh:
+        fh.write('#!/bin/sh\nif [ "$1" = "--list" ]; then echo "WHO UID USER PID COMM WHAT WHY MODE"; '
+                 f'p=$(cat {pidf} 2>/dev/null); [ -n "$p" ] && echo "fakewho 0 u $p cat sleep:idle llama-server is running block"; exit 0; fi\n'
+                 f'echo $$ > {pidf}\nexec cat\n')
+    os.chmod(os.path.join(d, "systemd-inhibit"), 0o755)
+    import contextlib, io
+    os.environ["PATH"] = d + os.pathsep + old_path
+    for what, quiet, notes in (("plain caller: the line is printed", 0, None), ("quiet caller: nothing printed, a notes recorder still gets it", 1, []),
+                               ("quiet caller with no recorder: nothing printed", 1, None)):
+        buf, rec = io.StringIO(), ([] if notes is not None else None)
+        if os.path.exists(pidf):
+            os.remove(pidf)
+        mc._TL.quiet, mc._TL.notes = quiet, ([rec] if rec is not None else [])
+        try:
+            with contextlib.redirect_stdout(buf):
+                c, rel, note = mc.keep_awake(cmd)
+                held_ok = rel.done.wait(10) and rel.held["held"]
+        finally:
+            mc._TL.quiet, mc._TL.notes = 0, []
+        printed = "keeping the machine awake" in buf.getvalue()
+        got = rec is not None and any("keeping the machine awake" in t for t, _e in rec)
+        check(held_ok and printed == (not quiet) and (got if quiet and notes is not None else True), f"keep-awake line, {what} (held {held_ok}, printed {printed}, recorded {got})")
+        rel()
+        check(rel.done.is_set() and not os.path.exists(f"/proc/{open(pidf).read().strip()}") if os.path.exists(pidf) and open(pidf).read().strip() else True,
+              "...release() ends the helper")
     os.environ["PATH"] = old_path
     shutil.rmtree(fk, ignore_errors=True)
+
+# F3: an exception out of the server run still stops the keep-awake helper (and its check thread)
+_calls, _real_ka, _real_inner = [], mc.keep_awake, mc._run_child_once
+mc.keep_awake = lambda c, allow_sleep=False, say=None: (c, (lambda: _calls.append("released")), "")
+def _boom(*a, **k):
+    raise RuntimeError("boom")
+mc._run_child_once = _boom
+try:
+    mc.run_child_once(cmd, {})
+    raised = False
+except RuntimeError:
+    raised = True
+finally:
+    mc.keep_awake, mc._run_child_once = _real_ka, _real_inner
+check(raised and _calls == ["released"], f"an exception out of the server run still releases the keep-awake helper (raised {raised}, calls {_calls})")
 
 if lock_pids():
     print(f"  note: {len(lock_pids())} njae keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
@@ -130,6 +174,9 @@ if mc.WINDOWS:
     check("keeping the PC awake" in note and c == cmd, f"Windows: power request set, command unchanged ({note[:50]})")
     rel()
     check(True, "release call runs")
+elif done is not None and not rel.held["held"] and subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True).returncode == 0:
+    diag(os.getpid())
+    check(False, "the lock list is readable here, so the lock must be held (F2: a real-systemd regression must not pass as 'skipped quietly')")
 elif done is not None and rel.held["held"]:
     check(c == cmd and any("keeping the machine awake" in x for x in lines), "Linux: the command stays llama-server's own (not wrapped)")
     me = os.getpid()

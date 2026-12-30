@@ -344,7 +344,15 @@ def keep_awake(cmd, allow_sleep=False, say=None):
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             return cmd, (lambda: None), ""
-        out = say or (lambda m: (sys.stderr.write(m + "\n"), sys.stderr.flush()))
+        # F1: say() reads the caller's thread-local quiet / notes (_TL); the check thread is another thread, so it gets a copy of them (taken here, set in
+        # the thread: nothing slow on the start path)
+        tl_notes, tl_quiet, tl_say = list(getattr(_TL, "notes", ())), getattr(_TL, "quiet", 0), say
+        def out(m, err=False):
+            _TL.notes, _TL.quiet = tl_notes, tl_quiet
+            if tl_say is None or tl_say is globals()["say"]:
+                globals()["say"](m, err=err)
+            else:
+                tl_say(m)                                  # a caller's own collector (tests)
         stop, done, st = threading.Event(), threading.Event(), {"held": False}
 
         def end_helper(wait=5):
@@ -369,7 +377,8 @@ def keep_awake(cmd, allow_sleep=False, say=None):
                 t0, listed = time.time(), None
                 while not stop.is_set():
                     if h.poll() is not None:
-                        return                                    # refused (logind): quiet, as before
+                        end_helper(0.0)                           # refused (logind): quiet, as before; its stdin pipe is closed too (F4)
+                        return
                     listed = _inhibit_listed(inh, h.pid)
                     if listed or (listed is None and time.time() - t0 >= 0.3):      # an unreadable list: trust a live helper
                         st["held"] = True
@@ -378,7 +387,7 @@ def keep_awake(cmd, allow_sleep=False, say=None):
                         return
                     if time.time() - t0 >= 3.0:
                         if listed is False:
-                            out("njae: note: systemd-inhibit is running but its lock is not listed (a changed list format?); the machine may sleep while the server runs")
+                            out("njae: note: systemd-inhibit is running but its lock is not listed (a changed list format?); the machine may sleep while the server runs", err=True)
                         end_helper(0.0)
                         return
                     stop.wait(0.1)
