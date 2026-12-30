@@ -174,9 +174,12 @@ if mc.WINDOWS:
     check("keeping the PC awake" in note and c == cmd, f"Windows: power request set, command unchanged ({note[:50]})")
     rel()
     check(True, "release call runs")
-elif done is not None and not rel.held["held"] and subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True).returncode == 0:
+elif done is not None and not rel.held["held"] and subprocess.run(["systemd-inhibit", "--what=sleep:idle", "--who=probe", "--why=awake_test probe", "--mode=block", "true"],
+                                                                 capture_output=True).returncode == 0:
+    # F2: a plain systemd-inhibit takes a lock on this machine (CI's logind lists locks but refuses ours at once, so a readable list alone is no proof),
+    # so keep_awake must hold one too: a real-systemd regression must not pass as 'skipped quietly'
     diag(os.getpid())
-    check(False, "the lock list is readable here, so the lock must be held (F2: a real-systemd regression must not pass as 'skipped quietly')")
+    check(False, "systemd-inhibit can take a lock here, so keep_awake must hold one (F2)")
 elif done is not None and rel.held["held"]:
     check(c == cmd and any("keeping the machine awake" in x for x in lines), "Linux: the command stays llama-server's own (not wrapped)")
     me = os.getpid()
