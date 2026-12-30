@@ -102,33 +102,39 @@ static inline void dot_q4_k_avx2(int n, float * s, const void * vx, const void *
 
 __attribute__((target("avx2,fma,f16c")))
 static inline void multi_q4_k_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    if (ncol <= 0 || n < 256) {
+        return;
+    }
     const block_q4_K * x = (const block_q4_K *) vx;
     const int nb = n / 256;
     const __m256i mask_lo = _mm256_set1_epi8(0x0F);
-    __m256 acc_f[8];
-    __m128 acc_m[8];
-    for (int k = 0; k < ncol; k++) {
-        acc_f[k] = _mm256_setzero_ps();
-        acc_m[k] = _mm_setzero_ps();
-    }
-    for (int i = 0; i < nb; i++) {
-        const float dx   = _cvtsh_ss(x[i].d);
-        const float dmin = _cvtsh_ss(x[i].dmin);
-        int32_t sc[8], mn[8];
-        unpack_scales_mins(x[i].scales, sc, mn);
-        __m256i qlo[4], qhi[4];
-        for (int c = 0; c < 4; c++) {
-            const __m256i q = _mm256_loadu_si256((const __m256i *) (x[i].qs + 32 * c));
-            qlo[c] = _mm256_and_si256(q, mask_lo);
-            qhi[c] = _mm256_and_si256(_mm256_srli_epi16(q, 4), mask_lo);
+    for (int c0 = 0; c0 < ncol; c0 += 8) {
+        const int nc = (ncol - c0) < 8 ? (ncol - c0) : 8;
+        __m256 acc_f[8];
+        __m128 acc_m[8];
+        for (int k = 0; k < nc; k++) {
+            acc_f[k] = _mm256_setzero_ps();
+            acc_m[k] = _mm_setzero_ps();
         }
-        for (int k = 0; k < ncol; k++) {
-            const block_q8_K * y = (const block_q8_K *) vy[k];
-            acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f[k], acc_m[k]);
+        for (int i = 0; i < nb; i++) {
+            const float dx   = _cvtsh_ss(x[i].d);
+            const float dmin = _cvtsh_ss(x[i].dmin);
+            int32_t sc[8], mn[8];
+            unpack_scales_mins(x[i].scales, sc, mn);
+            __m256i qlo[4], qhi[4];
+            for (int c = 0; c < 4; c++) {
+                const __m256i q = _mm256_loadu_si256((const __m256i *) (x[i].qs + 32 * c));
+                qlo[c] = _mm256_and_si256(q, mask_lo);
+                qhi[c] = _mm256_and_si256(_mm256_srli_epi16(q, 4), mask_lo);
+            }
+            for (int k = 0; k < nc; k++) {
+                const block_q8_K * y = (const block_q8_K *) vy[c0 + k];
+                acc_q4_k_unpacked(dx, dmin, sc, mn, qlo, qhi, y[i], acc_f[k], acc_m[k]);
+            }
         }
-    }
-    for (int k = 0; k < ncol; k++) {
-        *s[k] = q4_k_finish(acc_f[k], acc_m[k]);
+        for (int k = 0; k < nc; k++) {
+            *s[c0 + k] = q4_k_finish(acc_f[k], acc_m[k]);
+        }
     }
 }
 

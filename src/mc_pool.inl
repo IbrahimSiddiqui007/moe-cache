@@ -162,18 +162,19 @@ struct exec_pool_t {
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
+    std::vector<exec_task_t> slot_tasks[2];         // per job slot task copies for fast_barrier so stragglers never read caller-owned vectors
     std::vector<int> gweight;
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
 
     static void work(exec_job_t * j, exec_pool_t * pool = nullptr, bool worker = false, int home = 0) {
+        if (worker && j->skip_ecore && !j->nosteal && t_core_kind == 2) {     // ENGINE-1965: with hot lists (nosteal) only a group's own threads may take
+            return;                                                         // them, so an all-E-core group must still run its own work (else a hang)
+        }
 #ifdef _WIN32
         exec_where_t & wh = g_exec_where;
         wh.op = j->name;
 #endif
         const bool tm = pool && pool->times;
-        if (worker && j->skip_ecore && !j->nosteal && t_core_kind == 2) {     // ENGINE-1965: with hot lists (nosteal) only a group's own threads may take
-            return;                                                         // them, so an all-E-core group must still run its own work (else a hang)
-        }
         uint64_t busy = 0, fw = 0, nch_done = 0;
         static const int claim_n = njae_getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(njae_getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
         int fin = 0;       // idea D10: finished chunks are counted once per worker when it runs out of chunks, not one atomic add per chunk
@@ -431,7 +432,7 @@ struct exec_pool_t {
 
     // runs the job on the pool and the calling thread; returns when every chunk is done and no worker is inside the job any more.
     // One caller only (the backend's compute thread).
-    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name) {
+    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name, int n_tok = 0) {
         if (n_tasks <= 0 || rows <= 0) {     // idea D17: no chunks, so no publish, no wake-up, no barrier
             return;
         }
@@ -483,10 +484,16 @@ struct exec_pool_t {
                 cpu_relax();
             }
         }
-        exec_job_t * j = &jobs[which];
+        const int slot = which;
+        exec_job_t * j = &jobs[slot];
         which ^= 1;
         j->name = name;
-        j->tasks = tasks;
+        if (fast_barrier) {
+            slot_tasks[slot].assign(tasks, tasks + n_tasks);
+            j->tasks = slot_tasks[slot].data();
+        } else {
+            j->tasks = tasks;
+        }
         j->nch = (int) ((rows + chunk - 1) / chunk);
         j->total = n_tasks * j->nch;
         j->chunk = chunk;
@@ -498,14 +505,16 @@ struct exec_pool_t {
         j->ngroups = ccd.n_groups();
         j->skip_ecore = false;
         if (hybrid_mode != mcccd::HYBRID_OFF) {
-            int max_ncol = 1;
-            for (int ti = 0; ti < n_tasks; ti++) {
-                if (tasks[ti].ncol > max_ncol) { max_ncol = tasks[ti].ncol; }
+            int eff_tok = n_tok;
+            if (eff_tok <= 0) {
+                eff_tok = 1;
+                for (int ti = 0; ti < n_tasks; ti++) {
+                    if (tasks[ti].ncol > eff_tok) { eff_tok = tasks[ti].ncol; }
+                }
             }
-            j->skip_ecore = (hybrid_mode == mcccd::HYBRID_P_ONLY) || (hybrid_mode == mcccd::HYBRID_AUTO && max_ncol <= 1);
+            j->skip_ecore = (hybrid_mode == mcccd::HYBRID_P_ONLY) || (hybrid_mode == mcccd::HYBRID_AUTO && eff_tok <= 1);
         }
         if (j->ngroups) {
-            const int slot = (int) (j - jobs);
             gweight.resize((size_t) n_tasks);
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
