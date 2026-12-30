@@ -58,7 +58,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v1/messages/count_tokens" and MODE["m"] != "noendpoint":
-            return self.send(404, {"error": "not found"}) if MODE["m"] == "nocount" else self.send(200, {"input_tokens": 12})
+            return self.send(500, {"error": {"message": "x"}}) if MODE["m"] == "count500" else self.send(404, {"error": "not found"}) if MODE["m"] == "nocount" else self.send(200, {"input_tokens": 12})
         proto = {"/v1/chat/completions": "chat", "/v1/responses": "responses", "/v1/messages": "messages"}.get(self.path)
         if not proto or (MODE["m"] == "noendpoint" and proto != "chat"):
             return self.send(404, {"error": "not found"})
@@ -66,6 +66,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(400, {"error": {"message": "model not found"}})
         if MODE["m"] == "midsys" and proto == "chat" and any(m.get("role") == "system" for m in (body.get("messages") or [])[1:]):
             return self.send(500, {"error": {"message": "\n------\nWhile executing CallExpression at line 109, column 9 in source:\nSystem message must be at the beginning.", "type": "server_error"}})
+        if proto == "messages" and not body.get("messages") and MODE["m"] == "err500":      # a server that crashes on an empty request
+            return self.send(500, {"error": {"message": "boom"}})
         if proto == "messages" and not body.get("messages"):      # LAUNCHER-1942: an error body in the Anthropic shape
             return self.send(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "messages: at least one message is required"}})
         if proto == "messages" and not body.get("stream"):        # LAUNCHER-1942: the plain (not streamed) message
@@ -253,12 +255,21 @@ for mode, word in (("msg_noevent", "event line"), ("msg_nostart", "message_start
 MODE["m"] = "nocount"
 rc, j = result("claude")
 check(rc == 0 and steps(j)["messages api"]["result"] == "pass" and "count_tokens is not served" in steps(j)["messages api"]["detail"], "claude: no count_tokens endpoint is a note, not a failure")
+for mode, word in (("err500", "HTTP 500"), ("count500", "count_tokens answered HTTP 500")):
+    MODE["m"] = mode
+    rc, j = result("claude")
+    st = steps(j)["messages api"]
+    check(rc == 0 and st["result"] == "pass" and word in st["detail"], f"claude: {mode} is a note in the messages api step, not a failure (F1: Claude Code never sends those requests) ({st['detail'][-80:]})")
 MODE["m"] = "ok"
 ok_ev = [("message_start", {"type": "message_start", "message": {"role": "assistant", "usage": {}}}), ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
          ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}), ("content_block_stop", {"type": "content_block_stop", "index": 0}),
          ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}), ("message_stop", {"type": "message_stop"})]
 check(cc.message_stream_problems(ok_ev) == [] and cc.message_stream_problems([]) == ["the stream held no events"], "message_stream_problems: a conformant stream has none, an empty one is named")
 check(any("not message_stop" in p for p in cc.message_stream_problems(ok_ev[:-1])) and any("never stopped" in p for p in cc.message_stream_problems(ok_ev[:3] + ok_ev[4:])), "message_stream_problems: a missing message_stop and a block that never stops are named")
+tool_ev = [ok_ev[0], ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "c", "name": "n", "input": {}}}), ok_ev[3],
+           ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 1}}), ok_ev[5]]
+check(cc.message_stream_problems(tool_ev) == [] and any("stop_reason 'tool_use' without" in p for p in cc.message_stream_problems(ok_ev[:4] + [("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}), ok_ev[5]])),
+      "message_stream_problems (N1): a tool_use block cut by max_tokens is fine; stop_reason tool_use without a tool_use block is named")
 check(any("outside" in p for p in cc.message_stream_problems(ok_ev[:1] + ok_ev[2:])), "message_stream_problems: a delta without its block start is named")
 check(any("usage.output_tokens" in p for p in cc.message_stream_problems(ok_ev[:4] + [("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}), ok_ev[5]])), "message_stream_problems: a message_delta without output_tokens is named")
 check(cc.message_body_problems(200, json.dumps({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}})) == []

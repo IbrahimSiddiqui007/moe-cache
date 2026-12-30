@@ -441,8 +441,10 @@ def message_stream_problems(events):
         bad.append("no message_delta with a stop_reason")
     elif stop not in MSG_STOP_REASONS:
         bad.append(f"stop_reason {stop!r} is not one the SDK knows")
-    elif ("tool_use" in kinds.values()) != (stop == "tool_use"):
-        bad.append(f"stop_reason {stop!r} with{'' if 'tool_use' in kinds.values() else 'out'} a tool_use block")
+    elif stop == "tool_use" and "tool_use" not in kinds.values():
+        bad.append("stop_reason 'tool_use' without a tool_use block")
+    elif "tool_use" in kinds.values() and stop not in ("tool_use", "max_tokens"):       # max_tokens: the real API sends it when the answer is cut inside the tool call
+        bad.append(f"stop_reason {stop!r} with a tool_use block")
     if stop is not None and not usage_ok:
         bad.append("message_delta has no integer usage.output_tokens")
     for i, text in partial.items():
@@ -494,7 +496,8 @@ def post_json(root, path, key, body, timeout):
 def messages_api(root, key, model, streams, timeout):
     """The "messages api" step of `connect claude --check`: the answers carry the shape Claude Code's SDK reads, beyond "some text came back".
     streams = [(label, events)] already read by the chat and tool-call steps (those requests are not repeated); then one small non-streamed request, the token-count
-    endpoint and an error answer. Returns (ok, detail, fix). A missing count_tokens or an error body without type "error" is a note, not a failure."""
+    endpoint and an error answer. Returns (ok, detail, fix). Only what Claude Code sends decides: the streamed and plain messages. count_tokens (any status but a bad 200 body) and the error answer
+    to an empty request are notes, not failures: Claude Code does not send an empty request, and a server may answer count_tokens its own way."""
     bad, notes = [], []
     for label, ev in streams:
         bad += [f"{label}: {p}" for p in message_stream_problems(ev)]
@@ -511,10 +514,10 @@ def messages_api(root, key, model, streams, timeout):
     elif st in (404, 405, 501):
         notes.append("/v1/messages/count_tokens is not served (HTTP %d)" % st)
     else:
-        bad.append(f"count_tokens: HTTP {st}")
+        notes.append(f"count_tokens answered HTTP {st}")
     st, text = post_json(root, "/v1/messages", key, {"model": model, "max_tokens": 16, "messages": []}, timeout)
     if st == 0 or st >= 500:
-        bad.append(f"an empty request answers HTTP {st}, not an error body")
+        notes.append(f"an empty request answered HTTP {st} (Claude Code never sends one)")
     elif 400 <= st < 500:
         try:
             j = json.loads(text)
@@ -522,7 +525,7 @@ def messages_api(root, key, model, streams, timeout):
         except ValueError:
             j, err = None, None
         if not isinstance(err, dict) or not isinstance(err.get("message"), str):
-            bad.append("an error answer has no error.message")
+            notes.append("an error answer has no error.message")
         elif j.get("type") != "error":
             notes.append('its error body has no "type": "error" (the message is still readable)')
     if bad:
