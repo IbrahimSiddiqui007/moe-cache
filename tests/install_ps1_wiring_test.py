@@ -21,4 +21,7 @@ check(0 <= i_len < i_full and "catch [IO.PathTooLongException] { throw $deep }" 
 check("260 characters for a file and 248 for a folder" in src and "keeps every path under $maxPath" in src, "install.ps1: the too-deep text names the 260 / 248 limits and the guard's own figure")
 check(src.count("throw ($deep -replace 'too deep:'") == 2 and "Windows stops at 260. Use a shorter" not in src, "install.ps1: both length refusals give the same text (PowerShell 7 named in both)")
 
+# LAUNCHER-1945: the zip is downloaded under the njae name when SHA256SUMS-windows lists it, else the old name; the line check and the attestation use the same $name
+i_pick, i_get = code.find('$njaeName = "njae-v$Version-windows-x64"'), code.find('Get-File $BaseUrl "$name.zip"')
+check(0 <= i_pick < i_get and '$name = $njaeName' in code and 'Get-File $BaseUrl \'SHA256SUMS-windows\'' in code[:i_get], "install.ps1: the njae zip name is picked from SHA256SUMS-windows before the zip is downloaded")
 print(f"install.ps1 wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)

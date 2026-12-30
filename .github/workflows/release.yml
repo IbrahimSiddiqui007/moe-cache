@@ -189,6 +189,8 @@ jobs:
           bash -n dist/install.sh
           # PACKAGING-1627 F2: the installer scripts are listed in SHA256SUMS, so `update --apply` can check the script it runs even without gh
           ( cd dist && sha256sum install.sh install.ps1 >> SHA256SUMS )
+          # LAUNCHER-1945 (v0.4.1): the same tarballs under the njae name too (byte-identical, hash lines appended); the old names stay for old installers
+          tools/release_twins.sh dist "$V"
 
       - name: Attest build provenance
         if: github.ref_type == 'tag'   # a manual run on a branch must not get the same signature as a release
@@ -205,6 +207,7 @@ jobs:
           name: moe-cache-release-files
           path: |
             dist/moe-cache-v*-linux-x86_64.tar.gz
+            dist/njae-v*-linux-x86_64.tar.gz
             dist/SHA256SUMS
             dist/install.sh
             dist/install.ps1
@@ -218,13 +221,13 @@ jobs:
           NOTES="Prebuilt plugin, Linux x86-64, built by GitHub Actions from this tag. Verify the download: gh attestation verify <tarball> -R ${GITHUB_REPOSITORY}. Windows: the windows-x64 zip. Not tested: macOS. Start with bin/moe-cache-check."
           # a draft is not found by tag name through every API, so look it up in the list (a re-run of this workflow finds its own draft or an existing release)
           if [ -n "$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq ".[] | select(.tagName==\"$TAG\") | .tagName")" ]; then
-            gh release upload "$TAG" dist/moe-cache-v*-linux-x86_64.tar.gz dist/SHA256SUMS dist/install.sh dist/install.ps1 --clobber
+            gh release upload "$TAG" dist/moe-cache-v*-linux-x86_64.tar.gz dist/njae-v*-linux-x86_64.tar.gz dist/SHA256SUMS dist/install.sh dist/install.ps1 --clobber
           else
             # notes: docs/releases/RELEASE_NOTES_<tag>.md when it exists (written for the release), else the short text above
             if [ -f "docs/releases/RELEASE_NOTES_$TAG.md" ]; then N=(--notes-file "docs/releases/RELEASE_NOTES_$TAG.md"); else N=(--notes "$NOTES" --generate-notes); fi
             # never --latest here: the release is a draft until the publish job has both the Linux files and the Windows kit
             gh release create "$TAG" --verify-tag --draft --title "moe-cache $TAG" "${N[@]}" \
-              dist/moe-cache-v*-linux-x86_64.tar.gz dist/SHA256SUMS dist/install.sh dist/install.ps1
+              dist/moe-cache-v*-linux-x86_64.tar.gz dist/njae-v*-linux-x86_64.tar.gz dist/SHA256SUMS dist/install.sh dist/install.ps1
           fi
 
   windows-kit:
@@ -292,6 +295,8 @@ jobs:
           unzip -l "dist/moe-cache-v$V-windows-x64.zip" | grep -E "moe-cache-v$V-windows-x64/python/(python\.exe|pythonw\.exe|VERSION|LICENSE\.txt|python3[0-9]+\._pth)$" | wc -l | grep -qx 5 || { echo "FAIL: the kit's python\\ is incomplete (python.exe, pythonw.exe, VERSION, LICENSE.txt, ._pth)"; exit 1; }
           echo "Windows kit: $(du -h "dist/moe-cache-v$V-windows-x64.zip" | cut -f1) ($(unzip -l "dist/moe-cache-v$V-windows-x64.zip" | grep -c "/python/") files in python\\)"
           python3 packaging/fill_manifests.py "dist/moe-cache-v$V-windows-x64.zip"   # scoop / winget manifests (a check here; packages.yml publishes them after the release)
+          # LAUNCHER-1945 (v0.4.1): the kit under the njae name too (byte-identical; its hash line is appended to SHA256SUMS-windows). The manifests above keep the old name.
+          tools/release_twins.sh dist "$V"
 
       - name: Cache save (kit's llama.cpp zip; only after a build that passed its sha256)
         if: steps.kitzip.outputs.cache-hit != 'true'
@@ -311,6 +316,7 @@ jobs:
           name: moe-cache-windows-kit
           path: |
             dist/moe-cache-v*-windows-x64.zip
+            dist/njae-v*-windows-x64.zip
             dist/SHA256SUMS-windows
             dist/packaging/
 
@@ -319,7 +325,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/moe-cache-v*-windows-x64.zip dist/SHA256SUMS-windows --clobber
+        run: gh release upload "$TAG" dist/moe-cache-v*-windows-x64.zip dist/njae-v*-windows-x64.zip dist/SHA256SUMS-windows --clobber
 
   publish:
     # the last step of the workflow, and since v0.3.7 it does NOT publish (owner 2026-11-05: no pre-release; the draft's own files are smoke-tested first).
@@ -339,8 +345,8 @@ jobs:
         run: |
           V="${TAG#v}"
           assets=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          for pat in "moe-cache-v$V-linux-x86_64.tar.gz" "moe-cache-v$V-ggml0.26-linux-x86_64.tar.gz" "SHA256SUMS" "install.sh" "install.ps1" "moe-cache-v$V-windows-x64.zip" "SHA256SUMS-windows"; do
+          for pat in "moe-cache-v$V-linux-x86_64.tar.gz" "moe-cache-v$V-ggml0.26-linux-x86_64.tar.gz" "SHA256SUMS" "install.sh" "install.ps1" "moe-cache-v$V-windows-x64.zip" "SHA256SUMS-windows" "njae-v$V-linux-x86_64.tar.gz" "njae-v$V-ggml0.26-linux-x86_64.tar.gz" "njae-v$V-windows-x64.zip"; do
             echo "$assets" | grep -Fxq "$pat" || { echo "FAIL: $pat is not attached to $TAG; the release stays a draft"; exit 1; }
           done
-          echo "all seven files are attached to the draft $TAG. Smoke-test the draft's own files, then publish: tools/publish_release.sh $TAG"
+          echo "all ten files are attached (seven, and the njae twins of the three packages) to the draft $TAG. Smoke-test the draft's own files, then publish: tools/publish_release.sh $TAG"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq '"isDraft=\(.isDraft)"'

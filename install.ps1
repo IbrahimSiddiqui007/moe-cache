@@ -266,6 +266,13 @@ function Install-MoeCache {
         try {
             Say '1/3 download (nothing is installed until the hash matches)'
             Get-File $BaseUrl 'SHA256SUMS-windows' (Join-Path $tmp 'SHA256SUMS-windows')
+            # LAUNCHER-1945 (v0.4.1): a release lists the kit under two names (njae-v...-windows-x64.zip and moe-cache-v...-windows-x64.zip, same bytes; the
+            # old name stays for old installers). The njae name is taken when SHA256SUMS-windows has a line for it, else the old name. Only the download
+            # name differs: Expand-Kit drops the zip's top folder whatever it is called, so nothing else depends on it.
+            $njaeName = "njae-v$Version-windows-x64"
+            foreach ($l in Get-Content -LiteralPath (Join-Path $tmp 'SHA256SUMS-windows')) {
+                if ($l -match '^\s*[0-9A-Fa-f]{64}\s+\*?(\S+)\s*$' -and $Matches[1] -eq "$njaeName.zip") { $name = $njaeName; break }
+            }
             Get-File $BaseUrl "$name.zip" (Join-Path $tmp "$name.zip")
             $want = $null
             foreach ($line in Get-Content -LiteralPath (Join-Path $tmp 'SHA256SUMS-windows')) {
