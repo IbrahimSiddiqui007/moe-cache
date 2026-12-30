@@ -10,6 +10,7 @@
   njae update --check                                            is a newer njae or llama.cpp out? (downloads nothing)
   njae update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
   njae bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs njae on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
+  njae bench-pack SPEC.json --model MODEL.gguf [--out DIR]       the arms of a whitelisted JSON spec on this machine, drafting off; one zip for a tester (no port opened, nothing uploaded)
   njae bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
   njae learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
   njae project save|restore|list [NAME] [--url URL] [--api-key KEY] save / restore a running server's prompt state
@@ -503,6 +504,9 @@ def main():
     if sys.argv[1:2] == ["bench-report"]:     # R2-1: stock vs moe-cache on this machine, a report to paste into a GitHub issue
         from moe_cache_bench import bench_report
         return bench_report(sys.argv[2:]) or 0
+    if sys.argv[1:2] == ["bench-pack"]:     # LAUNCHER-1941: a whitelisted JSON spec, the arms on this machine, one zip (bin/moe_cache_bench_pack.py)
+        from moe_cache_bench_pack import bench_pack
+        return bench_pack(sys.argv[2:]) or 0
     if sys.argv[1:2] == ["bench-record"]:     # the benchmark record's tools: collect, monitor, assemble, validate, card (docs/reference/benchmark-template.md)
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0
