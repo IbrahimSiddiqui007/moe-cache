@@ -52,6 +52,7 @@ check(mc.pick_gpu_full(TWO, want="Vulkan5")[0] == "Vulkan0", "a typed card the l
 check(mc.pick_gpu_full(PC, want="Vulkan0")[0] == "Vulkan1", "a typed integrated card: not its shared-RAM figure; the discrete card, as before (the warning above names both)")
 mc.USER_DEVICE[0] = "Vulkan1"
 check(mc.pick_gpu_full(TWO)[0] == "Vulkan1", "the stage's remembered card is used by later re-reads (after a failed load)")
+check(mc.pick_gpu_full(TWO, want="")[0] == "Vulkan0", "want='' (outside a plan): no typed card, even with a remembered one (critic-2 N2)")
 mc.USER_DEVICE[0] = None
 print("\nuser_device_igpu_test:", "FAIL" if fails else "PASS", f"({len(fails)} failed)")
 sys.exit(1 if fails else 0)

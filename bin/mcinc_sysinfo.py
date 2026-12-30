@@ -475,8 +475,8 @@ def dedicated_vram_of(name, ded):
     return None if d == -1 else d
 
 
-def pick_gpu(listing):
-    g = pick_gpu_full(listing)
+def pick_gpu(listing, want=None):
+    g = pick_gpu_full(listing, want)
     return g[:3] if g else None
 
 
@@ -509,7 +509,7 @@ def pick_gpu_full(listing, want=None):
     if not devs:
         m = re.search(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+)$", listing, re.M)     # a device line without memory figures
         return (m.group(1), m.group(2).strip(), 0, 0) if m else None
-    want = want or USER_DEVICE[0]
+    want = USER_DEVICE[0] if want is None else want      # '' = no typed card (callers outside a plan: the doctor, the control page; critic-2 N1/N2 on d82f1344)
     if want:      # LAUNCHER-1935: the card the user typed, when the list has it, is the card the server uses: its room is measured, not the largest card's (not listed: as before)
         mine = [x for x in devs if x[0].lower() == str(want).strip().lower() and not is_igpu_name(x[1].strip())]      # an integrated card lists shared system RAM as its memory: not a room (as before, and LAUNCHER-1679 warns)
         if mine:
