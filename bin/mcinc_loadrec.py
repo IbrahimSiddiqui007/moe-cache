@@ -485,7 +485,7 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                     if "said" not in st:           # llama.cpp's pinned buffers are all printed by now (the ready line of LAUNCHER-1716 came before ready)
                         st["said"] = True
                         pinned_now(seen)
-                        sayw(vw.start_line(True, True, pinned.known))
+                        sayw(vw.start_line(True, True, pinned.known, plugin=bool(pinned.plugin_mib)))
                     return True
                 def others_now():
                     import gguf_plan as gp

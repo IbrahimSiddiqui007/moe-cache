@@ -191,7 +191,7 @@ _GPU = {"done": False, "gpu": None, "watched": 0.0}
 def windows_gpu_once(ls):
     """Windows without nvidia-smi (AMD, Intel): the GPU the launcher picks (llama-server --list-devices, discrete before integrated) with its
     free memory, and its total dedicated VRAM from the registry. {name, free, total, integrated} or None."""
-    g = mc.pick_gpu(mc.list_devices(ls, ttl=0))      # ttl=0: the control page shows free memory, so it must not be answered from the launcher's 60 s memo
+    g = mc.pick_gpu(mc.list_devices(ls, ttl=0), want=mc.typed_device([]) or "")      # LAUNCHER-1935 (critic-2 N2): LLAMA_ARG_DEVICE's card, never the last plan's; ttl=0: the control page shows free memory, so it must not be answered from the launcher's 60 s memo
     if not g:
         return None
     ded = mc.dedicated_vram_of(g[1], mc.win_dedicated_vram())

@@ -397,5 +397,13 @@ chk = vw.SpillDetector(pw, room_mib=14221)
 feed_all(chk, [(14566, 308.0)] * 3)
 check("residual (shared minus pinned) 154 to 154 MiB" in chk.summary(), f"the summary's residual uses compute + output ({chk.summary()[:120]})")
 
+# LAUNCHER-1937 note (critic-2 12-29): with the plugin on, its pinned buffers are subtracted too, and every text says so
+lp = vw.warning_line({"kind": "spill", "ded": 12900, "sha": 900, "moved": 237, "ded_peak": 13100, "pinned": 599, "plugin_mib": 258, "weak": False}, others_mib=None, ncmoe=None)
+check("beyond its compute and output host buffers and the plugin's pinned buffers rose about 237 MiB" in lp and "pinned compute + output host buffers 341 MiB + the plugin's 258 MiB" in lp, f"plugin on: the rise line names the plugin's buffers ({lp[:220]})")
+la = vw.warning_line({"kind": "at_start", "ded": 12900, "sha": 900, "moved": 600, "ded_peak": 13100, "pinned": 599, "plugin_mib": 258, "weak": False})
+check("shared system memory beyond its compute and output host buffers and the plugin's pinned buffers" in la, "plugin on: the at-start line names them too")
+lo = vw.warning_line({"kind": "spill", "ded": 12900, "sha": 900, "moved": 237, "ded_peak": 13100, "pinned": 154, "plugin_mib": 0.0, "weak": False})
+check("plugin" not in lo and "pinned compute + output host buffers 154 MiB" in lo, "plugin off: as before")
+check("and the plugin's pinned buffers" in vw.start_line(True, True, True, plugin=True) and "plugin" not in vw.start_line(True, True, True), "ready line: names the plugin's buffers only when it is on")
 print(f"\n{'FAILED: ' + str(len(fails)) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)

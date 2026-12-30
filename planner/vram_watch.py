@@ -211,11 +211,11 @@ class SpillDetector:
         self.block_warned = True; self.warnings += 1
         self.armed = False; self.over = 0; self.last_warn_t = t           # critic-2 F2: the old rule does not warn a second time for the same rise
         return {"kind": "block_" + p.block_place, "ded": ded, "sha": sha, "moved": res if p.block_place == "host_visible" else p.block_mib, "ded_peak": self.ded_peak,
-                "pinned": p.total() if p.known else None, "weak": False, "block_mib": p.block_mib}
+                "pinned": p.total() if p.known else None, "plugin_mib": p.plugin_mib, "weak": False, "block_mib": p.block_mib}
 
     def _warn(self, t, kind, ded, sha, moved):
         self.armed = False; self.over = 0; self.last_warn_t = t; self.warnings += 1
-        return {"kind": kind, "ded": ded, "sha": sha, "moved": moved, "ded_peak": self.ded_peak, "pinned": self.pinned.total() if self.pinned.known else None,
+        return {"kind": kind, "ded": ded, "sha": sha, "moved": moved, "ded_peak": self.ded_peak, "pinned": self.pinned.total() if self.pinned.known else None, "plugin_mib": self.pinned.plugin_mib,
                 "weak": not self.pinned.known, "plan_over_mib": self.plan_over_mib if kind == "at_start" else None}
 
     def summary(self):
@@ -243,19 +243,22 @@ class SpillDetector:
 def warning_line(ev, others_mib=None, ncmoe=None):
     """The user's line for one event (F-1: what was measured, both causes, no promise that it moves back)."""
     oth = f"; other programs hold {others_mib:.0f} MiB of this card" if others_mib is not None else ""
-    pin = f", pinned compute + output host buffers {ev['pinned']:.0f} MiB" if ev.get("pinned") is not None else ""      # critic-2 N2 12-29: not the start line's total, which includes the model buffer
+    plug = bool(ev.get("plugin_mib"))      # LAUNCHER-1937 note (critic-2 12-29): with the plugin on, its own pinned buffers are subtracted too, and the text says so
+    bufs = "its compute and output host buffers and the plugin's pinned buffers" if plug else "its compute and output host buffers"
+    pin = (f", pinned compute + output host buffers {ev['pinned'] - ev['plugin_mib']:.0f} MiB + the plugin's {ev['plugin_mib']:.0f} MiB" if plug else
+           f", pinned compute + output host buffers {ev['pinned']:.0f} MiB") if ev.get("pinned") is not None else ""      # critic-2 N2 12-29: not the start line's total, which includes the model buffer
     hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     if ev["kind"] in ("block_host", "block_host_visible"):
         where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
-                 f"in host-visible memory, and llama-server's shared system memory beyond its compute and output host buffers is {ev['moved']:.0f} MiB, so it most likely sits in "
+                 f"in host-visible memory, and llama-server's shared system memory beyond {bufs} is {ev['moved']:.0f} MiB, so it most likely sits in "
                  f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
         return (f"njae: warning: GPU spill: the plugin's GPU block buffer ({ev['block_mib']:.1f} MiB) is {where} (dedicated {ev['ded']:.0f} MiB, shared {ev['sha']:.0f} MiB{pin}{oth}). "
                 "Long prompts may run much slower while it lasts. Causes: the card offered no VRAM-only buffer type for it, that buffer type was switched off (the plugin's gpu_block_buffer start line says which), or the card is full"
                 f"{hint}")
-    head = ("njae: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond its compute and output host buffers"
+    head = ("njae: warning: GPU spill at start: about {m:.0f} MiB of llama-server's GPU memory sit in shared system memory beyond " + bufs
             + (f" (the plan was estimated {ev['plan_over_mib'] / 1024:.1f} GiB over the GPU room)" if ev.get("plan_over_mib") else "")
             if ev["kind"] == "at_start" else
-            "njae: warning: GPU spill: llama-server's shared GPU memory beyond its compute and output host buffers rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
+            "njae: warning: GPU spill: llama-server's shared GPU memory beyond " + bufs + " rose about {m:.0f} MiB since its first readings, with the card full or its dedicated memory falling"
             if not ev.get("weak") else
             "njae: warning: GPU spill: llama-server's shared GPU memory rose about {m:.0f} MiB while its dedicated memory fell").format(m=ev["moved"])
             # main 12-29 (LAUNCHER-1937): say the measured rise, not a cause; a move by Windows is not proven (screen run 1: 334 MiB, the card exactly full, dedicated 192 MiB under its peak)
@@ -264,14 +267,15 @@ def warning_line(ev, others_mib=None, ncmoe=None):
             f"Decode may stay slower while it lasts. Possible causes, not told apart here: another program took GPU memory (close it), or this server's own memory grew (a longer context or a draft model){hint}")
 
 
-def start_line(windows, on, pinned_known=None):
+def start_line(windows, on, pinned_known=None, plugin=False):
     """Rule 6: one line at ready on Windows. None on Linux and macOS (the watch does not exist there; the --dry-run plan says so)."""
     if not windows:
         return None
     if not on:
         return "njae: GPU spill watch: off (--no-vram-watch or NJAE_VRAM_WATCH=0)"
     mode = "" if pinned_known in (None, True) else "; pinned sizes not known at this log level, so only moves from dedicated to shared memory count"
-    return (f"njae: GPU spill watch: on (llama-server's shared GPU memory beyond its compute and output host buffers, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
+    bufs = "its compute and output host buffers and the plugin's pinned buffers" if plugin else "its compute and output host buffers"
+    return (f"njae: GPU spill watch: on (llama-server's shared GPU memory beyond {bufs}, every {EVERY_S:.0f} s; warns at +{SPILL_MIB} MiB, a rule of ours{mode}; "
             "--no-vram-watch turns it off)")
 
 

@@ -112,6 +112,13 @@ with tempfile.TemporaryDirectory() as t:
         check("-np" not in nk and fitt not in (None, "256") and getattr(ak, "dense_margin_mib", None) == int(fitt)
               and "slots stay" in tk and "and a fit margin of" in tk and "-np 1 (one request" not in tk, f"{what}: the fit margin applies and its slots stay (no -np 1), with its own line")
         check(getattr(ak, "margin_locked", False) and getattr(ak, "margin_slots_kept", None) is True, f"{what}: margin_slots_kept marks that -np is not the margin's (critic-2 N1 on ebe29f1d)")
+        import types, moe_cache_planfile as pf      # critic-2 N1 on 5967972a: the plan file's slots row is not the margin's in agent / project mode
+        def _slots(aa, cc):
+            rec = pf.build(types.SimpleNamespace(a=aa, cmd=cc, user_flags={}, user_extra=[], argv_in=[], commit_changed={}, autotune={}, tuned={}, planner_info={}, env={}, avail=None, ctx=65536, engine="plugin", model=m, ncmoe_user=None, port=8080, py="python3"))
+            return next((r for r in rec["settings"] if r.get("setting") == "slots"), None)
+        sr = _slots(ak, nk + ["-np", "4"])
+        check(sr is not None and "dense spill margin" not in str(sr.get("why", "")), f"{what}: the plan file's slots row does not say the margin set -np ({sr})")
+        check(sr is not None and f"({what})" in str(sr.get("why", "")), f"{what}: the slots row names {what} ({sr})")
         tk2, nk2, ak2 = run(user=("--", "-np", "2"), **kw)
         check("-fitt" not in nk2 or nk2[nk2.index("-fitt") + 1] == "256", f"{what} with your own -np: nothing (your -np wins)")
     unchanged("a learned (not fresh) room", room_fresh=False)
@@ -126,6 +133,10 @@ with tempfile.TemporaryDirectory() as t:
           f"LAUNCHER-1932: 2.4 GiB over: the margin applies and the line says it is beyond the measured range ({t4[:100]})")
     t1, n1, a1 = run(fit=SPILL)
     check(getattr(a1, "margin_slots_kept", None) is False, "the plain start: -np 1 is the margin's own (margin_slots_kept False)")
+    import types, moe_cache_planfile as pf
+    _rec = pf.build(types.SimpleNamespace(a=a1, cmd=n1, user_flags={}, user_extra=[], argv_in=[], commit_changed={}, autotune={}, tuned={}, planner_info={}, env={}, avail=None, ctx=65536, engine="plugin", model=m, ncmoe_user=None, port=8080, py="python3"))
+    _sr = next((r for r in _rec["settings"] if r.get("setting") == "slots"), None)
+    check(_sr is not None and "dense spill margin" in str(_sr.get("why", "")), f"the plain start: the plan file's slots row says the margin set -np 1 ({_sr})")
     check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
     unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
     t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
