@@ -301,6 +301,8 @@ The table above is the short list. This part covers the remaining `NJAE_*` names
 | `NJAE_OD_BODY_BUDGET_MIB` | on-demand listener: request bodies held at once, across all requests, including those waiting for a cold model (default 512 MiB; `0` = no limit) |
 | `NJAE_OD_PARSE_MIB` | on-demand listener: largest request body it parses as JSON, for routing among several models or for prompt progress (default 32 MiB; `0` = no limit) |
 | `NJAE_PYTHON` | Python used by the small scripts in `bin/` (`njae-check`, `njae-bench-report`, ...). | python3 | advanced |
+| `NJAE_NO_NOTICE` | `1` hides the one-line "the old name is now njae" notice (shown at most once a day, on a terminal, when you start the program as the old command name `moe-cache`, and at the end of an update). `njae migrate --no-notice` remembers the same in the cache folder. | unset | advanced |
+| `NJAE_INVOKED_AS` | Set by the `moe-cache` / `njae` command files to say which name started the program; the launcher removes it at once. Do not set it yourself. | unset | advanced |
 | `NJAE_REF` | Release tag the installer installs. `njae update --apply` sets it for the installer it runs; `install.sh` defaults to the tag of the release it came from. It must look like a release tag (`v0.3.8`, `v0.3.8-beta1`); anything else is refused. | the release tag | set by the launcher |
 | `NJAE_REPACK` | `on` (or `1`/`true`/`yes`): use llama.cpp's repacked CPU weight layout. `auto` (default): do what stock llama.cpp does (repacked when no GPU is in use), so results stay identical. Anything else: off. | auto | advanced |
 | `NJAE_SIBLINGS` | `0` turns off the sibling batch load. | on | advanced |
