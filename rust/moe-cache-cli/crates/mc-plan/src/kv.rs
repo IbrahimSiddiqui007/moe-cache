@@ -47,13 +47,15 @@ pub fn kv_elems(kv: &KvType) -> (f64, f64) {
     }
 }
 
-/// A header number for arithmetic (a bool counts as an int). A str, list or None operand: Python raises TypeError in every product below (a str times an
-/// int repeats it, and the next product with a float raises): the class is Python's, the text is not (owed: the fuzz makes no such header).
+/// A header number for arithmetic (a bool counts as an int). A str or list operand: every product below meets a float (a str or list times an int
+/// repeats it, and the next product with a float raises), so Python's text is "can't multiply sequence by non-int of type 'float'" (the fuzz's odd
+/// headers show it). None: the class is Python's, the text is not (owed: Python names the other operand's type).
 fn n(v: Option<&Meta>) -> Result<Num> {
     match v {
         Some(Meta::Int(i)) => Ok(Num::Int(*i)),
         Some(Meta::Bool(b)) => Ok(Num::Int(*b as i128)),
         Some(Meta::Float(x)) => Ok(Num::Float(*x)),
+        Some(Meta::Str(_) | Meta::List(_)) => raise("TypeError", "can't multiply sequence by non-int of type 'float'"),
         _ => raise("TypeError", "unsupported operand type for the KV arithmetic (a header value that is not a number)"),
     }
 }

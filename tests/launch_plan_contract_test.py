@@ -1259,7 +1259,7 @@ def fuzz_check(out_dir, seed, n):
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
     print(f"  fuzz: seed {seed}, {n} cases on {len(models)} random headers ({len(fixtures)} files) in {secs:.1f} s; tune answered {ok}, errors seen {errs}; written to {d}")
-    sha, want = fuzz_sha(d), FUZZ_SHA.get((seed, n))
+    sha, want = fuzz_sha(d), FUZZ_SHA.get((seed, n, os.name))
     print(f"  fuzz: oracle sha256 {sha} (both files, the Python version left out, path separators as /); recorded {want or 'none for this seed and size'}")
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
@@ -1267,9 +1267,11 @@ def fuzz_check(out_dir, seed, n):
     return 0 if len(cases) == n and ok > n // 2 else 1
 
 
-# The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, the same on Linux and Windows: a planner answer that differs on Windows fails the emit there (a
-# generator or planner change records the new value, printed by the emit; Python 3.14 gave the same hash).
-FUZZ_SHA = {(20261230, 10000): "e7d000c5ff9399751efadf068139ab2a1e0e0a49f57017ee09deaf031cc88d40"}
+# The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a planner answer that changes fails the emit (a generator or planner change
+# records the new value, printed by the emit; Python 3.14 gave the Linux hash). Windows answers differently by design (a failed memory query assumes
+# 8 GiB; backslashes in its messages count): its value is taken from its CI run's emit line.
+FUZZ_SHA = {(20261230, 10000, "posix"): "e7d000c5ff9399751efadf068139ab2a1e0e0a49f57017ee09deaf031cc88d40",
+            (20261230, 10000, "nt"): "823baa461de512de2e74faad60e09dd7ebce93e660b97c7322d9b0e1854cbb13"}
 
 
 def fuzz_sha(d):

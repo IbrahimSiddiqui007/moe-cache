@@ -16,7 +16,7 @@
 //!   Unicode digit, and integers of any size).
 //! - Windows paths: the OS lowercase map of glob's normcase (Rust's to_lowercase differs on a few letters).
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
-//! - kv: a str, list or None header value in the KV arithmetic raises TypeError as Python does, with another text.
+//! - kv: a None header value in the KV arithmetic raises TypeError as Python does, with another text (a str or list gives Python's text).
 //! - kv: a block count past llama.cpp's 512 layers gives `Unsupported` (the per-layer lists are not built).
 //! - Thin or no fuzz cases (the same rules by reading, not shown equal): the looped-model KV rule reaches its answer on a few headers only; the
 //!   `dense_first` window pattern (no table row in either language); an OSError from the model file; the machine readers' unreadable or garbled
