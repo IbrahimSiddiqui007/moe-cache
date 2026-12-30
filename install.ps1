@@ -217,7 +217,7 @@ function Install-MoeCache {
         }
         Remove-Item -LiteralPath $rec -Force
         foreach ($d in $bin, $Root) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d -Force } }
-        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { 'the njae folder under your user cache' }
+        $keptCache = if ($old.own_cache) { (Join-Path $Root 'cache\moe-cache') } else { $realCache = 'moe-cache'; ('the ' + $realCache + ' folder under your user cache, and the njae link beside it if you made one') }      # the real folder keeps its old name: njae is only a link to it
         Say "njae was removed. Kept: your models and your settings ($keptCache), and any other file you put in these folders."
         return 0
     }
