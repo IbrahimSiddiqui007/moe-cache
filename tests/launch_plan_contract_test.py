@@ -1092,7 +1092,28 @@ def fuzz_check(out_dir, seed, n):
     return 0 if len(cases) == n and ok > n // 2 else 1
 
 
+def compare_fuzz(a, b):
+    """Two fuzz oracles (cases.json of --emit-fuzz with the same seed and N, made by different Pythons): every case whose answers differ, by output.
+    -> the number of differing cases (a finding, not a failure: the caller decides)."""
+    ca, cb = (json.load(open(os.path.join(x, "fuzz", "cases.json"), encoding="utf-8")) for x in (a, b))
+    if (ca["seed"], ca["n"]) != (cb["seed"], cb["n"]):
+        print(f"  fuzz compare: different runs (seed/n {ca['seed']}/{ca['n']} against {cb['seed']}/{cb['n']})")
+        return len(ca["cases"]) or 1
+    diff = {}
+    for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
+        for k in sorted(set(x) | set(y)):
+            if x.get(k) != y.get(k):
+                diff.setdefault(k, []).append(i)
+    n = len({i for v in diff.values() for i in v})
+    print(f"  fuzz compare {a} against {b}: {n} of {len(ca['cases'])} cases differ" + "".join(f"; {k}: cases {v}" for k, v in diff.items()))
+    return n
+
+
 def main():
+    if "--compare-fuzz" in sys.argv:
+        i = sys.argv.index("--compare-fuzz")
+        compare_fuzz(sys.argv[i + 1], sys.argv[i + 2])
+        return 0
     if "--emit-fuzz" in sys.argv:
         i = sys.argv.index("--emit-fuzz")
         return fuzz_check(sys.argv[i + 1], int(sys.argv[i + 2]), int(sys.argv[i + 3]))
