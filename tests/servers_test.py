@@ -127,10 +127,20 @@ def start_ready(path, model, port, tries=3):
     check(False, f"{path}: {model} did not get ready ({why} after {i + 1} tries)")
     print(f"{len(fails)} failed"); sys.exit(1)
 
+def on_port(port):
+    """TEST-1959: a server runs on exactly the port it was given: the fake's own argv has --port <port> (a server that ignored its port would not), and the page lists that port as ready."""
+    try:
+        a = json.load(open(os.path.join(TMP, f"argv-{port}.json")))
+    except (OSError, ValueError):
+        return False
+    i = a.index("--port") if "--port" in a else -1
+    listed = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
+    return i >= 0 and a[i + 1] == str(port) and port in listed and listed[port]["state"] == "ready"
+
 check(json.loads(req("/api/servers")[1])["managed"] == [], "no server: nothing managed")
 _P1_first, _P3_first = P1, P3
 st, body, P1 = start_ready("/api/start", alpha, P1)
-check(st == 200, f"main server ready on {P1} (first given {_P1_first}; a taken port is retried on a fresh one, TEST-1959)")
+check(st == 200 and on_port(P1), f"main server ready on {P1} and runs on exactly that port (first given {_P1_first}; a taken port is retried on a fresh one, TEST-1959)")
 st, body = req("/api/servers/start", {"model": beta, "port": P1})
 check(st == 400 and "another server of this page" in body, "a second server on the main server's port: refused")
 _P2_taken = P2
@@ -142,7 +152,7 @@ m = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
 check(set(m) == {P1, P2} and m[P1]["main"] and not m[P2]["main"] and "Beta" in m[P2]["model"], f"managed list: main and extra ({[(p, x['main'], x['state']) for p, x in m.items()]})")
 st, body, P3 = start_ready("/api/servers/start", gamma, P3)
 _taken3.close()
-check(st == 200 and P3 != _P3_first, f"a third server (the second extra) is allowed: its first port {_P3_first} was taken, the page refused it, and it started on {P3} (TEST-1959)")     # ready, so the fourth below meets two live extras (TEST-1819)
+check(st == 200 and P3 != _P3_first and on_port(P3), f"a third server (the second extra) is allowed: its first port {_P3_first} was taken, the page refused it, and it runs on exactly {P3} (TEST-1959)")     # ready, so the fourth below meets two live extras (TEST-1819)
 st, body = req("/api/servers/start", {"model": delta, "port": free_port()})
 check(st == 400 and "at most 2" in body, "a fourth server is refused")
 check(req("/api/servers/start", {"model": "/etc/passwd", "port": free_port()})[0] == 400, "an unlisted model is refused (the same checks as Start)")
