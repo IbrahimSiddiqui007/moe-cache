@@ -8,7 +8,7 @@ Replaces token identity for the approximate levels. Standard library only (Linux
                   [--env K=V ...] [--args "..."] [--common-args=ARGS] [--ram-env K=V ...]     (extra plugin environment / llama.cpp arguments for the candidate only, on top of the level)
 Exit status: 0 = pass, 1 = a limit missed, 2 = the plugin was not active or a run failed.
 """
-import argparse, array, atexit, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, array, atexit, hashlib, json, math, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -414,6 +414,12 @@ def _f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def top1_misses(npos, top):
+    """The most top-1 misses that a printed 'Same top p' of top % (3 decimals, so the true value is within 0.0005) over npos positions can hide
+    (critic-2 N2 on 688f51cd: a plain round() could count one miss too few at about 98k positions)."""
+    return math.floor(npos * (100.0 - top + 0.0005) / 100.0 + 1e-9)
+
+
 def base_ties(path, chunks=None):
     """ENGINE-1939: the positions of a llama-perplexity base file (--kl-divergence-base) whose stored top log-prob is shared by two or more tokens.
     The file keeps each position as two floats (scale, min log-prob) and n_vocab uint16 steps of scale (tools/perplexity/perplexity.cpp log_softmax at
@@ -707,7 +713,7 @@ def main():
                 print("   base file ties: not read (top-1 judged as printed)"); res["base_ties"] = None
             else:
                 ties, npos = bt
-                flips = round(npos * (100.0 - top) / 100.0)
+                flips = top1_misses(npos, top)
                 res.update(base_ties=ties, base_positions=npos, top1_misses=flips)
                 ok = flips <= ties
                 print(f"   base file ties: {ties} of {npos} positions hold two tokens on the same stored top step; top-1 misses {flips} "
