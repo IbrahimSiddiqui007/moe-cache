@@ -2,6 +2,7 @@
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/stable_vec_test.cpp -o /tmp/claude-1000/c694/svt -lpthread
 #include "mc_stable_vec.h"
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <thread>
 
@@ -39,6 +40,7 @@ int main() {
     for (size_t i = 0; i < 100; ++i) w[i] = (long)i;
     std::atomic<bool> stop{false};
     std::atomic<long> reader_bad{0};
+    std::atomic<bool> first_read{false};
     long reads = 0;
     std::thread reader([&]() {
         while (!stop.load(std::memory_order_relaxed)) {
@@ -46,8 +48,13 @@ int main() {
                 if (w[i] != (long)i) reader_bad.fetch_add(1, std::memory_order_relaxed);
             }
             reads++;
+            first_read.store(true, std::memory_order_release);
         }
     });
+    // the reader must have read once before the growing starts (else the main thread can finish first and the test proves nothing); 10 s, then a failure, not a hang
+    auto t0 = std::chrono::steady_clock::now();
+    while (!first_read.load(std::memory_order_acquire) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) std::this_thread::yield();
+    CHECK(first_read.load(std::memory_order_acquire));
     for (int g = 1; g <= 100; ++g) {
         w.resize(100 + (size_t)g * mcstable::stable_vec<long>::CHUNK);
         w[99 + (size_t)g * mcstable::stable_vec<long>::CHUNK] = 0;
