@@ -893,8 +893,16 @@ def win_gpu_check(base, hw, wc):
            "merge": [[list(x), pr(lambda: hw.merge_gpu(*x))] for x in merges],
            "as_text": [[x, pr(lambda: wc.as_text([(p, [tuple(i) for i in its]) for p, its in x]))] for x in texts],
            "float_repr": [[struct_hex(f), repr(f)] for f in floats]}
-    # the inputs hold floats (nan, inf) that JSON cannot carry: they go as hex bits, the Rust side decodes them
-    out = json.loads(json.dumps(out, default=str).replace("NaN", '"nan!"').replace("-Infinity", '"-inf!"').replace("Infinity", '"inf!"'))
+    # input floats go as "h:<hex bits>": JSON has no nan or inf, and a decimal float read back may differ in its last bit
+    def bits(x):
+        if isinstance(x, float):
+            return "h:" + struct_hex(x)
+        if isinstance(x, (list, tuple)):
+            return [bits(y) for y in x]
+        if isinstance(x, dict):
+            return {k: bits(y) for k, y in x.items()}
+        return x
+    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k != "float_repr" else v for k, v in out.items()}
     with open(os.path.join(base, "gpu.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=0)
     n = sum(len(v) for v in out.values())

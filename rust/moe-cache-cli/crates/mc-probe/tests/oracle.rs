@@ -303,11 +303,9 @@ fn win_live_match_python() {
 }
 
 fn in_f64(v: &Value) -> Option<f64> {
-    match v.as_str() {
-        Some("nan!") => Some(f64::NAN),
-        Some("inf!") => Some(f64::INFINITY),
-        Some("-inf!") => Some(f64::NEG_INFINITY),
-        _ => v.as_f64(),
+    match v.as_str().and_then(|s| s.strip_prefix("h:")) {
+        Some(h) => Some(f64::from_bits(u64::from_str_radix(h, 16).unwrap())),
+        None => v.as_f64(),
     }
 }
 
