@@ -137,7 +137,8 @@ struct exec_pool_t {
     const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF, &hybrid_bad);
     std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
     std::atomic<int> n_typed{0};       // workers past their pin and core-type read (critic-2 F2: the start line waits for them, so its count is whole)
-    bool opt_said = false;             // the start lines of the two switches above, once, at the first pool job
+    bool opt_said = false;             // the fast-barrier line and the bad-word note, once, at the first pool job
+    bool hybrid_said = false;          // the E-core line, once, at the first pool job after every worker read its core type
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
@@ -338,7 +339,7 @@ struct exec_pool_t {
         for (int i = 0; i < n_workers; i++) {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
             const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
-            th.emplace_back([this, cpu, home] {
+            th.emplace_back([this, cpu, home, i] {
                 mcthr::mark_own();
                 // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
                 // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
@@ -370,6 +371,13 @@ struct exec_pool_t {
                 }
 #endif
                 (void) pinned;
+                (void) i;
+#ifdef MOE_CACHE_TEST_CORE_KIND     // tests only (ccd_pool_test): give worker i a core type, so the E-core skip runs on a machine without E-cores
+                t_core_kind = MOE_CACHE_TEST_CORE_KIND(i);
+                if (t_core_kind == 2) {
+                    n_ecore.fetch_add(1, std::memory_order_relaxed);
+                }
+#endif
                 n_typed.fetch_add(1, std::memory_order_release);
                 static const int spin_limit = [] {
                     const char * e = njae_getenv("MOE_CACHE_POOL_SPIN");
@@ -441,7 +449,7 @@ struct exec_pool_t {
             work(&lj, nullptr, false);
             return;
         }
-        if (!opt_said && (fast_barrier || hybrid_mode != mcccd::HYBRID_OFF || hybrid_bad)) {
+        if (!opt_said && (fast_barrier || hybrid_bad)) {
             opt_said = true;
             if (fast_barrier) {
                 fprintf(stderr, "njae: NJAE_POOL_FAST_BARRIER=1: an executor op returns once its last chunk is written, without waiting for idle "
@@ -450,22 +458,18 @@ struct exec_pool_t {
             if (hybrid_bad) {
                 fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s is not a value it knows (auto, p-only or off): it stays off\n", njae_getenv("MOE_CACHE_HYBRID_PHASE"));
             }
-            if (hybrid_mode != mcccd::HYBRID_OFF) {
-                // every worker counts itself once its core type is read; wait for them (at most 1 s, once) so the count below is whole
-                const uint64_t t0 = exec_now_ns();
-                while (n_typed.load(std::memory_order_acquire) < (int) th.size() && exec_now_ns() - t0 < 1000000000ull) {
-                    std::this_thread::yield();
-                }
-                const int ne = n_ecore.load(std::memory_order_relaxed), nt = n_typed.load(std::memory_order_relaxed);
-                const bool hot_lists = l3hot_on && l3_nosteal && ccd.pin_experts && ccd.n_groups() > 0;
-                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s%s; unset or 0 turns it off)\n",
-                        hybrid_mode == mcccd::HYBRID_P_ONLY ? "p-only" : "auto",
-                        hot_lists ? "changes nothing while the L3 hot set is on (its hot lists must be run by their own group's threads)"
-                        : hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
-                                                            : "single-token executor ops do not run on efficiency-core threads",
-                        ne, (int) th.size(), nt < (int) th.size() ? ", not all threads had started" : "",
-                        ne == 0 && !hot_lists ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
-            }
+        }
+        // critic-2 F2: the E-core line is printed only once every worker has read its core type (checked at each job until then), so its count is whole
+        if (!hybrid_said && hybrid_mode != mcccd::HYBRID_OFF && n_typed.load(std::memory_order_acquire) >= (int) th.size()) {
+            hybrid_said = true;
+            const int ne = n_ecore.load(std::memory_order_relaxed);
+            const bool hot_lists = l3hot_on && l3_nosteal && ccd.pin_experts && ccd.n_groups() > 0;
+            fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s; unset or 0 turns it off)\n",
+                    hybrid_mode == mcccd::HYBRID_P_ONLY ? "p-only" : "auto",
+                    hot_lists ? "skip not applied: the L3 hot set is on, and its hot lists must be run by their own group's threads"
+                    : hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
+                                                        : "single-token executor ops do not run on efficiency-core threads",
+                    ne, (int) th.size(), ne == 0 && !hot_lists ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
         }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):
         // wait for it to leave before this job slot is rewritten, so no worker ever reads a job while it is being filled

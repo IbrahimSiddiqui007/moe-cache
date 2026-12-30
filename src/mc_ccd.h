@@ -408,6 +408,54 @@ inline int hybrid_phase_mode(const char * v, int def = HYBRID_OFF, bool * bad = 
     return HYBRID_OFF;
 }
 
+// hybrid_plan_t / make_hybrid_plan / hybrid_phase_split: a P:E chunk split model, not called by the engine (only by tests/ccd_test.cpp); kept until
+// the owner decides (ENGINE-1961). Its per-CPU weights are unmeasured.
+struct hybrid_plan_t {
+    std::vector<int> p_cpus;
+    std::vector<int> e_cpus;
+    int p_weight_pct = 200;     // relative throughput of one P-core thread vs one E-core thread (100 = equal, 200 = 2:1)
+    bool valid() const { return !p_cpus.empty() && !e_cpus.empty(); }
+};
+
+inline hybrid_plan_t make_hybrid_plan(const std::vector<int> & p_cpus, const std::vector<int> & e_cpus, int p_weight_pct = 200) {
+    hybrid_plan_t hp;
+    if (p_cpus.empty() || e_cpus.empty()) { return hp; }
+    hp.p_cpus = p_cpus;
+    hp.e_cpus = e_cpus;
+    hp.p_weight_pct = std::max(100, std::min(400, p_weight_pct));
+    return hp;
+}
+
+struct hybrid_split_t {
+    int active_p = 0;
+    int active_e = 0;
+    int p_chunks = 0;
+    int e_chunks = 0;
+};
+
+// Pure phase split: for single-token decode (ncol <= 1) or HYBRID_P_ONLY, assign 100% of chunks to P-cores (zero E-core barrier stall).
+// For multi-token verify / prefill (ncol >= 2) under HYBRID_AUTO, split chunks proportionally to (n_p * p_weight_pct) : (n_e * 100).
+inline hybrid_split_t hybrid_phase_split(const hybrid_plan_t & hp, int mode, int ncol, int total_chunks) {
+    hybrid_split_t out;
+    if (!hp.valid() || mode == HYBRID_OFF || total_chunks <= 0) { return out; }
+    out.active_p = (int) hp.p_cpus.size();
+    if (mode == HYBRID_P_ONLY || ncol <= 1 || total_chunks <= out.active_p) {
+        out.active_e = 0;
+        out.p_chunks = total_chunks;
+        out.e_chunks = 0;
+        return out;
+    }
+    out.active_e = (int) hp.e_cpus.size();
+    const int64_t pw = (int64_t) out.active_p * (int64_t) hp.p_weight_pct;
+    const int64_t ew = (int64_t) out.active_e * 100ll;
+    int pc = (int) (((int64_t) total_chunks * pw + (pw + ew) / 2) / (pw + ew));
+    if (pc < 1) { pc = 1; }
+    if (pc > total_chunks) { pc = total_chunks; }
+    out.p_chunks = pc;
+    out.e_chunks = total_chunks - pc;
+    return out;
+}
+
 inline std::string describe(const plan_t & p) {
     std::string s;
     for (int g = 0; g < p.n_groups(); g++) {

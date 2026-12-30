@@ -1,6 +1,7 @@
 // DECODE-923 / ENGINE-1767 (the same-meaning gate of the default-on pinned split, by construction: same bytes): the real executor pool with the CCD split (by load and pinned): every output value is written exactly once per column and equals the unsplit pool's,
 // with late experts (flag still set), many jobs back to back and more groups than a job has tasks. The plugin is included whole; no model.
 //   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/ccd_pool_test.cpp -o /tmp/ccd_pool_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/ccd_pool_test
+#define MOE_CACHE_TEST_CORE_KIND(i) ((i) % 2 ? 2 : 1)     // ENGINE-1965: odd workers count as efficiency cores (the E-core skip runs here)
 #include "../src/moe_cache_plugin.cpp"
 #include <cstdio>
 #include <random>
@@ -11,7 +12,9 @@ static int fails = 0;
 extern "C" const char * ggml_version(void) { return "test"; }
 extern "C" const char * ggml_commit(void) { return "test"; }
 
+static std::atomic<int> ecore_dots{0};     // rows computed on a thread that counts as an efficiency core
 static void fake_dot(int n, float * s, size_t, const void * x, size_t, const void * y, size_t, int) {
+    if (t_core_kind == 2) { ecore_dots.fetch_add(1, std::memory_order_relaxed); }
     float v = 0;
     for (int i = 0; i < n; i++) { v += (float) ((const uint8_t *) x)[i] * (float) ((const uint8_t *) y)[i]; }
     *s += v;      // adds: a row computed twice would show
@@ -48,7 +51,10 @@ int main() {
         setenv("MOE_CACHE_HYBRID_PHASE", "auto", 1);
         exec_pool_t fb, fbns;
         unsetenv("MOE_CACHE_POOL_FAST_BARRIER");
+        setenv("MOE_CACHE_HYBRID_PHASE", "p_only", 1);      // critic-2 F1: the underscore spelling is P-only
+        exec_pool_t po;
         unsetenv("MOE_CACHE_HYBRID_PHASE");
+        CHECK(po.hybrid_mode == mcccd::HYBRID_P_ONLY && !po.fast_barrier);
         CHECK(fb.fast_barrier && fbns.fast_barrier && !plain.fast_barrier && fb.hybrid_mode == mcccd::HYBRID_AUTO && plain.hybrid_mode == mcccd::HYBRID_OFF);
         split.ccd = mcccd::make_plan(topo(groups, 4), 6);
         pinned.ccd = split.ccd;
@@ -70,10 +76,12 @@ int main() {
         hot.start(cpus, 5);
         ns.start(cpus, 5);
         fb.start(cpus, 5);
+        po.ccd = split.ccd;
+        po.start(cpus, 5);
         fbns.start(cpus, 5);
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
-            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a, pv = a;
             std::vector<uint8_t> flag((size_t) ntask, 0);
             auto build = [&](std::vector<float> & out, bool late, bool multi = false) {
                 std::vector<exec_task_t> v((size_t) ntask);
@@ -94,7 +102,7 @@ int main() {
             const auto ta = build(a, false), tb = build(b, it % 50 == 0), tc = build(c, false, true), td = build(d, it % 50 == 25);
             auto th = build(h, false);
             auto tq = build(q, it % 50 == 10);      // P4: a late hot expert (its home threads wait on the read)
-            auto tf = build(f, false, it % 3 == 0), tf2 = build(f2, false), tg = build(g, false);
+            auto tf = build(f, false, it % 3 == 0), tf2 = build(f2, false), tg = build(g, false), tp = build(pv, it % 50 == 0);
             for (int i = 0; i < ntask; i++) { th[(size_t) i].home = i % 3 == 0 ? -1 : (i * 7 + it) % (groups + 1) - (i % 5 == 0 ? 2 : 0); }   // some -1, some out of range
             for (int i = 0; i < ntask; i++) { tq[(size_t) i].home = it % 7 == 0 ? 0 : th[(size_t) i].home; }      // P4: sometimes every task hot on group 0 (lopsided)
             for (int i = 0; i < ntask; i++) { tg[(size_t) i].home = tq[(size_t) i].home; }
@@ -114,8 +122,14 @@ int main() {
             hot.run(th.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "hot");
             if (it % 50 == 10 && loader.joinable()) { ns.run(tq.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "nosteal"); loader.join(); }
             else { ns.run(tq.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "nosteal"); }
+            ecore_dots = 0;
+            po.run(tp.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "p_only");    // ENGINE-1965 p-only: no row on an E-core worker, every row still done
+            CHECK(ecore_dots.load() == 0);
+            CHECK(a == pv);
+            ecore_dots = 0;
             fb.run(tf.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fast");      // back to back on one pool: the second refills the other slot,
             fb.run(tf2.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fast2");    // the next iteration's first refills this one while stragglers may be inside
+            if (ncol == 1 && !(it % 3 == 0)) { CHECK(ecore_dots.load() == 0); }     // auto: single-token ops skip E-core workers (fb runs: no multi here)
             fbns.run(tg.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fastns");
             CHECK(a == f);
             CHECK(a == f2);
