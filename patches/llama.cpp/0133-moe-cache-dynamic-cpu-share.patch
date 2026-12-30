@@ -1,0 +1,60 @@
+From: NJAE <njae@local>
+Subject: [PATCH 0133] moe-cache: opt-in dynamic cpu_share scaling (LLAMA_MOE_CACHE_DYN_CPU_SHARE)
+
+Scales CPU miss share dynamically by batch size and rolling miss-rate EMA
+when LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (default off; exact upstream behavior when unset).
+
+---
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1120,6 +1120,8 @@
+ 
+     float    cpu_share = 0.0f;
+     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
++    bool     dyn_cpu_share = false; // LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (opt-in)
++    float    miss_ema = 0.25f;      // rolling miss-rate EMA for dynamic cpu_share
+     int32_t  n_zero    = 0; // zero slots per group
+ 
+     // the CPU share of the lookups within the graph: the device copies the misses that it leaves to the host, the selected experts and
+@@ -1379,6 +1381,12 @@
+ 
+         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
+         cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
++        if (const char * v = std::getenv("LLAMA_MOE_CACHE_DYN_CPU_SHARE")) {
++            dyn_cpu_share = (std::strcmp(v, "1") == 0 || std::strcmp(v, "on") == 0 || std::strcmp(v, "true") == 0);
++        }
++        if (dyn_cpu_share && cpu_share_q > 0) {
++            LLAMA_LOG_INFO("%s: dynamic cpu_share enabled (base %.1f%%)\n", __func__, 100.0*cpu_share);
++        }
+         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
+             trace = fopen(path, "wb");
+             if (trace == nullptr) {
+@@ -2499,7 +2507,16 @@
+         }
+ 
+         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
+-        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
++        uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
++        if (dyn_cpu_share && share_q > 0) {
++            if (n_tokens >= 8) {
++                share_q = 0;
++            } else if (n_tokens == 1 && miss_ema > 0.35f) {
++                const float boost = 1.0f + std::min(1.0f, (miss_ema - 0.35f) * 2.0f);
++                const uint64_t scaled = (uint64_t) std::lround((double) share_q * (double) boost);
++                share_q = (uint32_t) std::min<uint64_t>(65536ull, scaled);
++            }
++        }
+         auto n_cpu = [&](size_t n_miss) {
+             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
+             l.cpu_acc = acc & 0xffff;
+@@ -2508,6 +2525,10 @@
+         size_t n_hit = 0;
+         if (!g.lru.plan(pil, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
+             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
++        }
++        if (dyn_cpu_share && n_tokens == 1 && n_used > 0) {
++            const float cur_miss = 1.0f - (float) n_hit / (float) std::max<size_t>(1, ids.size());
++            miss_ema = 0.9375f * miss_ema + 0.0625f * std::clamp(cur_miss, 0.0f, 1.0f);
+         }
+         if (has_cpu) {
+             int32_t * cpu_map = (int32_t *) l.cpu_map->data;
