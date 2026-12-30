@@ -21,11 +21,28 @@ def _set_sparse(fileno):
         raise OSError(ctypes.get_last_error(), "FSCTL_SET_SPARSE failed")
 
 
+def _set_end(fileno, size):
+    """Windows: the end of the file moved to size with SetFileInformationByHandle(FileEndOfFileInfo). Python's truncate() goes through the C runtime's
+    _chsize_s, which writes zeros to grow a file, and written zeros take disk space even in a sparse file (the 10^4-case planner fuzz, about 100 fake
+    models of up to 77 GB, filled the hosted runner's disk that way)."""
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.SetFileInformationByHandle.restype = wintypes.BOOL
+    end = ctypes.c_longlong(size)
+    if not k32.SetFileInformationByHandle(wintypes.HANDLE(msvcrt.get_osfhandle(fileno)), 6, ctypes.byref(end), ctypes.sizeof(end)):   # 6 = FileEndOfFileInfo
+        raise OSError(ctypes.get_last_error(), "SetFileInformationByHandle(FileEndOfFileInfo) failed")
+
+
 def truncate(f, size):
     """f: a file opened for writing. Marks it sparse (Windows), flushes what was written, and extends (or cuts) it to size bytes."""
     f.flush()
     _set_sparse(f.fileno())
-    f.truncate(size)
+    if sys.platform == "win32":
+        _set_end(f.fileno(), size)
+    else:
+        f.truncate(size)
 
 
 def truncate_path(path, size):
