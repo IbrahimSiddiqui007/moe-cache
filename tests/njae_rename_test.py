@@ -139,6 +139,10 @@ def tree_hash(root):
             p_ = os.path.join(d, f)
             h.update(p_.encode() + (os.readlink(p_).encode() if os.path.islink(p_) else open(p_, "rb").read()))
     return h.hexdigest()
+f1 = ('echo "run; ' + OLDW + ' server"\n' + OLDW + ' launch a \\\n  ' + OLDW + '\ncat <<EOF\n' + OLDW + ' server\nEOF\n' + OLDW + '.conf\ncat ' + OLDW + '.conf\n' + OLDW + ' launch\n')
+f1h = {n: c for n, o, w, c, y in nm.scan_text(f1, shell=True, njae=True)}
+check(f1h.get(1) == "CHECK" and f1h.get(3) == "CHECK" and f1h.get(5) == "CHECK" and 7 not in f1h and 8 not in f1h and f1h.get(9) == "SAFE" and f1h.get(2) == "SAFE",
+      "migrate: inside quotes, a continued line and a here-document are CHECK; a file name (.conf) is no hit; a real command stays SAFE (critic F1)")
 with tempfile.TemporaryDirectory() as tmp:
     proj, home = os.path.join(tmp, "proj"), os.path.join(tmp, "home")
     os.makedirs(os.path.join(proj, "sub")); os.makedirs(os.path.join(proj, "node_modules")); os.makedirs(os.path.join(home, ".config", "systemd", "user")); os.makedirs(os.path.join(home, ".cache", OLDW))
@@ -169,6 +173,15 @@ with tempfile.TemporaryDirectory() as tmp:
     nm.run(["--dir", proj, "--json"], environ=env, out=jl.append, which=lambda n: shim if n == "njae" else None)
     doc = _j.loads("\n".join(jl))
     check(doc["writes"] == 0 and doc["counts"]["SAFE"] >= 2 and doc["files_looked_at"] == 2, "migrate --json: counts, 2 project files looked at, writes: 0")
+    # a start-up file that is a link (stow, chezmoi) is read through the link
+    os.rename(os.path.join(home, ".bashrc"), os.path.join(tmp, "dot-bashrc")); os.symlink(os.path.join(tmp, "dot-bashrc"), os.path.join(home, ".bashrc"))
+    ln = []
+    os.environ["HOME"] = home
+    try:
+        nm.run([], environ=env, out=ln.append, which=lambda n: shim if n == "njae" else None)
+    finally:
+        os.environ["HOME"] = real_home
+    check(any(".bashrc:2" in x for x in ln), "migrate: a symlinked ~/.bashrc is read through the link")
     check(nm.run(["--dir", os.path.join(tmp, "nope")], environ=env, out=lines.append) == 2 and nm.run(["--apply"], environ=env, out=lines.append) == 2, "migrate: a missing folder and an unknown option (--apply is not in this version) exit 2")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
