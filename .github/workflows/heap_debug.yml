@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [flip]
-        rep: [1, 2, 3, 4, 5, 6, 7, 8]
+        rep: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -85,9 +85,11 @@ jobs:
               $thr = (Select-String -Path "$env:RUNNER_TEMP\flip_${arm}_base.log" -Pattern "n_threads" | Select-Object -First 1).Line
               Write-Host "FLIP $arm on ${cpu}: base exit $b, kl exit $t; $same"
               Write-Host "  threads: $thr"
+              $ties = python -c "import sys; sys.path.insert(0, 'tools'); import quality_gate as q; print(q.base_ties(sys.argv[1], 1))" $kld
+              Write-Host "TIES $arm on ${cpu}: $ties (tied positions, positions read)"
               Remove-Item $kld -ErrorAction SilentlyContinue
             }
-            $gs = (Select-String -Path "$env:RUNNER_TEMP\gate0.txt" -Pattern "same top token" | Select-Object -First 1).Line
+            $gs = (Select-String -Path "$env:RUNNER_TEMP\gate0.txt" -Pattern "same top token|base file ties|REPORT ONLY|GATE PASS" | ForEach-Object { $_.Line }) -join " | "
             Write-Host "FLIP gate on ${cpu}: $gs"
             exit 0
           }

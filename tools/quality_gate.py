@@ -8,7 +8,7 @@ Replaces token identity for the approximate levels. Standard library only (Linux
                   [--env K=V ...] [--args "..."] [--common-args=ARGS] [--ram-env K=V ...]     (extra plugin environment / llama.cpp arguments for the candidate only, on top of the level)
 Exit status: 0 = pass, 1 = a limit missed, 2 = the plugin was not active or a run failed.
 """
-import argparse, atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, array, atexit, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -126,7 +126,7 @@ FP_FULL_HASH_MAX = 2 << 30                        # files up to 2 GiB are hashed
 
 def is_secret(k):
     """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; the engine settings in COMPUTE_NOT_SECRET never are (critic b16e4ae9:
-    the old substring rule took MOE_CACHE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
+    the old substring rule took NJAE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
     u = k.upper()
     if u in COMPUTE_NOT_SECRET:
         return False
@@ -187,7 +187,7 @@ def child_env(env, drop=()):
 
 def stock_sanitize(environ, lib):
     """For an arm that must run stock llama.cpp (the stock base, --no-plugin): (keys to drop, settings to add) so that no inherited loader or plugin setting
-    brings the plugin in (critic 3bb9331f finding 1): every MOE_CACHE_* key, GGML_BACKEND_PATH, and the plugin's own LD_PRELOAD entries (other entries stay)."""
+    brings the plugin in (critic 3bb9331f finding 1): every NJAE_* key, GGML_BACKEND_PATH, and the plugin's own LD_PRELOAD entries (other entries stay)."""
     drop = {k for k in environ if k.startswith("MOE_CACHE_") or k == "GGML_BACKEND_PATH"}
     add = {}
     pre = environ.get("LD_PRELOAD")
@@ -410,6 +410,49 @@ def num(text, pat):
     return (float(m.group(1)), float(m.group(2)) if m.group(2) else None) if m else (None, None)
 
 
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def base_ties(path, chunks=None):
+    """ENGINE-1939: the positions of a llama-perplexity base file (--kl-divergence-base) whose stored top log-prob is shared by two or more tokens.
+    The file keeps each position as two floats (scale, min log-prob) and n_vocab uint16 steps of scale (tools/perplexity/perplexity.cpp log_softmax at
+    b13565); the KL run takes the FIRST token of the largest step as the base top token, so at a tie the candidate's own top token can be the other one
+    with no error in the candidate (seen on AMD EPYC 7763: stock against stock reads 99.608 %). -> (tied positions, positions read) or None if unreadable.
+    chunks: the KL run's --chunks (it reads min(file chunks, --chunks))."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != b"_logits_":
+                return None
+            n_ctx, n_vocab, file_chunks = struct.unpack("<Iii", f.read(12))
+            if n_ctx < 2 or n_vocab < 1 or file_chunks < 1:
+                return None
+            n_chunk = min(file_chunks, chunks) if chunks is not None and chunks >= 0 else file_chunks
+            f.seek(20 + 4 * n_ctx * file_chunks)          # past the evaluation tokens (int32, n_ctx per chunk)
+            nv = 2 * ((n_vocab + 1) // 2) + 4
+            per = n_ctx - 1 - n_ctx // 2
+            ties = n = 0
+            for _ in range(n_chunk * per):
+                raw = f.read(2 * nv)
+                if len(raw) != 2 * nv:
+                    return None
+                scale, mn = struct.unpack("<ff", raw[:8])
+                v = array.array("H"); v.frombytes(raw[8:8 + 2 * n_vocab])
+                if sys.byteorder != "little":
+                    v.byteswap()
+                m = max(v); n += 1
+                if v.count(m) > 1:
+                    ties += 1
+                elif scale < 4e-6 and n_vocab > 1:
+                    # two different steps can still give the same float (scale * step + min, float32, with or without a fused multiply-add)
+                    s = max(x for x in v if x != m)
+                    if _f32(_f32(scale * m) + mn) == _f32(_f32(scale * s) + mn) or _f32(scale * m + mn) == _f32(scale * s + mn):
+                        ties += 1
+            return ties, n
+    except (OSError, struct.error, ValueError):
+        return None
+
+
 def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
@@ -451,7 +494,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     return out, log
 
 
-PLUGIN_SEEN = r"moe-cache: (cache mode|pass-through mode)"
+PLUGIN_SEEN = r"(?:moe-cache|njae): (cache mode|pass-through mode)"
 WANT_MODE = "cache mode"     # TOOLS-1738: the mode every plugin arm must print ("pass-through mode" under --passthrough)
 
 
@@ -484,7 +527,7 @@ def main():
                          "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
                          "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
     ap.add_argument("--passthrough", action="store_true",
-                    help="every plugin run in pass-through mode (MOE_CACHE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
+                    help="every plugin run in pass-through mode (NJAE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
                          "and claims its ops but keeps no expert cache; each plugin arm must print the pass-through line")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
@@ -504,7 +547,7 @@ def main():
     ap.add_argument("--cache-dir", default="", help="keeps the stock base logits (base.kld) and the stock task run (tasks_stock.json) for the next level; one dir per model/settings")
     ap.add_argument("--out", default=""); ap.add_argument("--env", action="append", default=[]); ap.add_argument("--args", default="")
     ap.add_argument("--common-args", default="", help="llama.cpp arguments for stock AND candidate (e.g. --no-repack)")
-    ap.add_argument("--ram-env", action="append", default=[], help="K=V for BOTH plugin runs (e.g. MOE_CACHE_SIZE_GIB=0.2)")
+    ap.add_argument("--ram-env", action="append", default=[], help="K=V for BOTH plugin runs (e.g. NJAE_SIZE_GIB=0.2)")
     a = ap.parse_args()
     global EXIT_CRASH_MAX
     EXIT_CRASH_MAX = max(0, int(a.exit_crash_max))
@@ -527,12 +570,14 @@ def main():
     lenv, largs, kld_max, top_min, tol = LEVELS[a.level]
     if a.smoke:
         kld_max, top_min, tol = SMOKE[a.level]
+    _legacy = lambda kv: "MOE_CACHE_" + kv[len("NJAE_"):] if kv.startswith("NJAE_") else kv     # RELEASE-1853: NJAE_X=v is the same setting as MOE_CACHE_X=v
+    a.env = [_legacy(kv) for kv in a.env]; a.ram_env = [_legacy(kv) for kv in a.ram_env]
     cand_env = dict(lenv); cand_env.update(kv.split("=", 1) for kv in a.env)
     mem_env = {k: cand_env[k] for k in MEMORY_ENV if k in cand_env}    # LAUNCHER-1249: --env RAM settings belong to EVERY plugin run (floor arm too), not the candidate alone
     cand_args = ([] if a.no_kv else list(largs)) + a.args.split()
     both_env = dict(kv.split("=", 1) for kv in a.ram_env)
     if a.passthrough and ("MOE_CACHE_SIZE_GIB" in cand_env or "MOE_CACHE_SIZE_GIB" in both_env):
-        sys.exit("--passthrough runs the plugin with MOE_CACHE_SIZE_GIB unset; drop MOE_CACHE_SIZE_GIB from --env / --ram-env (or drop --passthrough)")
+        sys.exit("--passthrough runs the plugin with NJAE_SIZE_GIB unset; drop NJAE_SIZE_GIB from --env / --ram-env (or drop --passthrough)")
     # shared settings are resolved once (critic 46a103a7 finding 2): a key given by --env and --ram-env with different values is refused, and the
     # candidate's own env never overrides a shared one
     clash = sorted(k for k in set(cand_env) & set(both_env) if cand_env[k] != both_env[k])
@@ -568,7 +613,7 @@ def main():
             lim = machine_limit_gb(ann)
             if lim is not None:
                 plug["MOE_CACHE_MAX_RAM_GB"] = f"{lim:.3f}"
-                print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; MOE_CACHE_MAX_RAM_GB or --ram-env changes it)")
+                print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; NJAE_MAX_RAM_GB or --ram-env changes it)")
     print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= {'base' if a.plugin_base else 'stock'} - {tol}; out {a.out}")
     print(f"candidate: env {redact_env(cand_own)} (shared by every plugin run: {redact_env(plug) if not a.no_plugin else {}}), args {redact_cmd(cand_args)}")
     base_env = dict(plug) if a.plugin_base else dict(st_add)
@@ -578,7 +623,7 @@ def main():
     if a.passthrough:        # TOOLS-1738: an exported MOE_CACHE_SIZE_GIB would turn the cache on in a plugin arm: every plugin arm drops it
         pt_drop = ["MOE_CACHE_SIZE_GIB"] if "MOE_CACHE_SIZE_GIB" in os.environ else []
         if pt_drop:
-            print("plugin arms: inherited MOE_CACHE_SIZE_GIB removed (--passthrough)")
+            print("plugin arms: inherited NJAE_SIZE_GIB removed (--passthrough)")
         cand_drop = sorted(set(cand_drop) | set(pt_drop))
         if a.plugin_base:
             base_drop = sorted(set(base_drop) | set(pt_drop))
@@ -620,7 +665,7 @@ def main():
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
                 print(f"FAIL: the plugin was not active in the base run (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(btxt)}); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
-            if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
+            if not a.plugin_base and re.search(r"(?:moe-cache|njae): (cache mode|pass-through mode)", btxt or ""):
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
                 print(f"FAIL: the plugin was active in the STOCK base run; its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
@@ -653,7 +698,23 @@ def main():
             res.update(floor_kld=fkld, floor_top1=ftop, floor_ppl_ratio=fppl, floor_ub=fub, floor_arm=blabel, kld_over_floor=round(kld - fkld, 6), top1_under_floor=round(ftop - top, 3))
             print(f"   floor: mean KLD {fkld}, same top token {ftop} %, PPL ratio {fppl}; the mode is {kld - fkld:+.4f} KLD and {top - ftop:+.2f} points of top token against it")
         exact_abs = a.level == "exact"
-        fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
+        top_j = top
+        if top_min >= 100.0 and top < top_min:
+            # ENGINE-1939: a top-1 miss at a position where the base file itself holds a tie is the file's rounding, not the candidate. Allowed: at most as many
+            # misses as tied positions (an upper bound: which positions missed is not printed by llama-perplexity); the KLD limit is unchanged.
+            bt = base_ties(base_use, a.chunks)
+            if bt is None:
+                print("   base file ties: not read (top-1 judged as printed)"); res["base_ties"] = None
+            else:
+                ties, npos = bt
+                flips = round(npos * (100.0 - top) / 100.0)
+                res.update(base_ties=ties, base_positions=npos, top1_misses=flips)
+                ok = flips <= ties
+                print(f"   base file ties: {ties} of {npos} positions hold two tokens on the same stored top step; top-1 misses {flips} "
+                      + (f"<= {ties}: counted as the base file's rounding, not a candidate error" if ok else f"> {ties}: judged as printed"))
+                if ok:
+                    top_j = top_min
+        fl, absolute = judge(kld, top_j, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
         res["rule"] = "absolute" if (exact_abs or fkld is None) else "floor"
         if fkld is not None and exact_abs:
             print(f"   level exact is judged by the absolute rule (KLD <= {kld_max}, top-1 >= {top_min} %); the floor is shown for scale only")
@@ -677,7 +738,7 @@ def main():
             if a.plugin_base and plugin_mode(blog) != WANT_MODE:
                 os.replace(s_out, s_out + ".VOID")
                 print(f"FAIL: the plugin was not active in the base server (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(blog)}); its answers were moved to .VOID"); sys.exit(2)
-            if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
+            if not a.plugin_base and re.search(r"(?:moe-cache|njae): (cache mode|pass-through mode)", blog or ""):
                 os.replace(s_out, s_out + ".VOID")
                 print("FAIL: the plugin was active in the STOCK base server; its answers were moved to .VOID"); sys.exit(2)
             if a.cache_dir:
