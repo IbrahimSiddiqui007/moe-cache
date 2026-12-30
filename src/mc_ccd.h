@@ -433,8 +433,8 @@ struct hybrid_split_t {
     int e_chunks = 0;
 };
 
-// Pure phase split: for single-token decode (ncol <= 1) or HYBRID_P_ONLY, assign 100% of chunks to P-cores (zero E-core barrier stall).
-// For multi-token verify / prefill (ncol >= 2) under HYBRID_AUTO, split chunks proportionally to (n_p * p_weight_pct) : (n_e * 100).
+// The split model (not used by the engine): single-token ops (ncol <= 1) or HYBRID_P_ONLY give every chunk to P-cores; multi-token ops under
+// HYBRID_AUTO would split chunks by (n_p * p_weight_pct) : (n_e * 100). The engine only skips E-core workers (mc_pool.inl work()); it never weights chunks.
 inline hybrid_split_t hybrid_phase_split(const hybrid_plan_t & hp, int mode, int ncol, int total_chunks) {
     hybrid_split_t out;
     if (!hp.valid() || mode == HYBRID_OFF || total_chunks <= 0) { return out; }

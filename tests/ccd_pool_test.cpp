@@ -53,7 +53,10 @@ int main() {
         unsetenv("MOE_CACHE_POOL_FAST_BARRIER");
         setenv("MOE_CACHE_HYBRID_PHASE", "p_only", 1);      // critic-2 F1: the underscore spelling is P-only
         exec_pool_t po;
+        setenv("MOE_CACHE_HYBRID_PHASE", "auot", 1);        // critic-2 N5: a word it does not know: off, and the note is printed at the first job
+        exec_pool_t bw;
         unsetenv("MOE_CACHE_HYBRID_PHASE");
+        CHECK(bw.hybrid_bad && bw.hybrid_mode == mcccd::HYBRID_OFF && !bw.opt_said);
         CHECK(po.hybrid_mode == mcccd::HYBRID_P_ONLY && !po.fast_barrier);
         CHECK(fb.fast_barrier && fbns.fast_barrier && !plain.fast_barrier && fb.hybrid_mode == mcccd::HYBRID_AUTO && plain.hybrid_mode == mcccd::HYBRID_OFF);
         split.ccd = mcccd::make_plan(topo(groups, 4), 6);
@@ -79,6 +82,8 @@ int main() {
         po.ccd = split.ccd;
         po.start(cpus, 5);
         fbns.start(cpus, 5);
+        bw.start(std::vector<int>(5, -1), 5);
+        long plain_ecore = 0;               // critic-2 N4: the positive control, rows the plain pool (no skip) computes on faked E-core workers
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
             std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a, pv = a;
@@ -115,7 +120,15 @@ int main() {
                 __atomic_store_n(&flag[(size_t) ntask - 1], 1, __ATOMIC_RELEASE);
                 loader = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); __atomic_store_n(&flag[(size_t) ntask - 1], 0, __ATOMIC_RELEASE); });
             }
+            ecore_dots = 0;
             plain.run(ta.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "plain");
+            plain_ecore += ecore_dots.load();
+            if (it == 0) {
+                std::vector<float> bv = a;
+                auto tbw = build(bv, false);
+                bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                CHECK(bw.opt_said && bv == a);
+            }
             split.run(tb.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "split");
             pinned.run(td.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "pinned");   // ENGINE-1767: late expert at it % 50 == 25
             if (loader.joinable()) { loader.join(); }
@@ -144,6 +157,7 @@ int main() {
             CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
+        CHECK(plain_ecore > 0);             // so the == 0 checks of p_only and auto are not empty: E-core workers do take rows without the skip
         printf("%d groups: %llu chunks taken from another group (split), %llu (pinned)\n", groups, (unsigned long long) split.ccd_stolen.load(),
                (unsigned long long) pinned.ccd_stolen.load());
     }

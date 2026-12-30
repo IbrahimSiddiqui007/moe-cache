@@ -1,4 +1,4 @@
-moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU expert cache. With LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (default off; unset or 0 = upstream behaviour) and --moe-cache-cpu-share above 0, batches of 8+ tokens leave no misses to the CPU and single-token steps looked up on the host raise the share by up to 2x when the rolling miss rate is over 35 % (by default ubatches of up to 8 tokens are looked up inside the graph with the fixed share, so that half acts only when in-graph lookup is off; see the README). One start line when the variable is set. Acts only with --moe-cache-mib, which the njae launcher's default does not use.
+moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU expert cache. With LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (default off; unset or 0 = upstream behaviour) and --moe-cache-cpu-share above 0, ubatches looked up on the host change: 8 or more tokens leave no misses to the CPU, and single-token steps raise the share by up to 2x when the rolling miss rate is over 35 %. Ubatches of up to 8 tokens looked up inside the graph keep the fixed share. Whether a small ubatch is looked up inside the graph depends on the setup: it goes to the host when in-graph lookup is off, when an eval callback is set, when its experts do not fit the cache slots, or when the context's threads leave fewer than 2 hardware threads spare (for example -t at or near all hardware threads); see the README. One start line when the variable is set. Acts only with --moe-cache-mib, which the njae launcher's default does not use.
 
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
 index 0a28784..ea63a52 100644
@@ -19,7 +19,7 @@ index 0a28784..ea63a52 100644
 +        }
 +        if (dyn_cpu_share) {
 +            if (cpu_share_q > 0) {
-+                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1: dynamic cpu_share on (base %.1f%%) for ubatches looked up on the host: over 8 tokens, or all when in-graph lookup is off (smaller ones keep the fixed share in the graph); unset or 0 turns it off\n", __func__, 100.0*cpu_share);
++                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1: dynamic cpu_share on (base %.1f%%) for ubatches looked up on the host (8 or more tokens: share 0; single tokens: raised by up to 2x while misses are over 35%%); ubatches of up to 8 tokens looked up inside the graph keep the fixed share; unset or 0 turns it off\n", __func__, 100.0*cpu_share);
 +            } else {
 +                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 changes nothing here: no --moe-cache-cpu-share above 0\n", __func__);
 +            }
