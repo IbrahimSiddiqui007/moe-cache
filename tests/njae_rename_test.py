@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory() as ap:
 with tempfile.TemporaryDirectory() as bp:
     home_, cache_ = os.path.join(bp, "home"), os.path.join(bp, "home", ".cache", OLDW)
     pfx_ = os.path.join(home_, "share", "pfx"); os.makedirs(os.path.join(pfx_, "versions", "k", "tools")); os.makedirs(cache_); os.makedirs(os.path.join(home_, "proj"))
-    open(os.path.join(pfx_, ".installed"), "w").write("version=1\n")
+    open(os.path.join(pfx_, ".installed"), "w").write("version=1\nprefix=" + pfx_ + "\n")
     open(os.path.join(pfx_, "versions", "k", "tools", "x.sh"), "w").write(OLDW + " launch\n")
     open(os.path.join(cache_, "y.sh"), "w").write(OLDW + " launch\n")
     open(os.path.join(home_, "proj", "z.sh"), "w").write(OLDW + " launch\n")
@@ -305,5 +305,26 @@ with tempfile.TemporaryDirectory() as bp:
         rcf = nm.run(["--dir", ro, "--apply", "--yes"], environ={}, out=lf.append, which=wh2, cache_dir=cache_)
     tf = "\n".join(lf)
     check(rcf == 1 and "could not be written" in tf and "njae migrate --undo" in tf and open(os.path.join(ro, "b.sh")).read().startswith("njae") and open(os.path.join(ro, "a.sh")).read().startswith(OLDW), "apply: one file that cannot be written is named and skipped; the others are edited and the undo line is printed")
+# critic-3 F3/F4 on M4
+with tempfile.TemporaryDirectory() as qp:
+    cache3 = os.path.join(qp, "cache"); os.makedirs(cache3)
+    prj = os.path.join(qp, "proj"); os.makedirs(os.path.join(prj, "sub")); open(os.path.join(prj, "sub", ".installed"), "w").write("")     # a Makefile stamp, not njae's record
+    open(os.path.join(prj, "sub", "a.sh"), "w").write(OLDW + " launch\n")
+    pfx3 = os.path.join(prj, "pfx"); os.makedirs(os.path.join(pfx3, "versions")); open(os.path.join(pfx3, ".installed"), "w").write("version=1\nprefix=" + pfx3 + "\n"); open(os.path.join(pfx3, "b.sh"), "w").write(OLDW + " launch\n")
+    sh3 = os.path.join(qp, "njae"); open(sh3, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(sh3, 0o755)
+    wh3 = lambda n: sh3 if n == "njae" else None
+    l3 = []
+    nm.run(["--dir", prj, "--apply", "--yes"], environ={}, out=l3.append, which=wh3, cache_dir=cache3)
+    check(open(os.path.join(prj, "sub", "a.sh")).read().startswith("njae") and open(os.path.join(pfx3, "b.sh")).read().startswith(OLDW) and "skipped " + pfx3 in "\n".join(l3), "apply: a bare .installed stamp does not hide a project folder; a real install prefix is left out and named")
+    lr3 = []
+    nm.run(["--dir", prj], environ={}, out=lr3.append, which=wh3, cache_dir=cache3)
+    check("skipped " + pfx3 in "\n".join(lr3) and "b.sh" not in "\n".join(lr3), "report: the real install prefix is left out and named, its files are not listed")
+    open(os.path.join(prj, "sub", "c.sh"), "w").write(OLDW + " launch\n")
+    import unittest.mock as _mk3
+    real3 = os.replace
+    l4 = []
+    with _mk3.patch("os.replace", lambda a_, b_: (_ for _ in ()).throw(PermissionError("locked")) if str(b_).endswith(".sh") else real3(a_, b_)):
+        rc4 = nm.run(["--dir", os.path.join(prj, "sub"), "--apply", "--yes"], environ={}, out=l4.append, which=wh3, cache_dir=cache3)
+    check(rc4 == 1 and "could not be written; nothing was changed" in "\n".join(l4), "apply: when every write fails it says so and exits 1 (not 'nothing to change')")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

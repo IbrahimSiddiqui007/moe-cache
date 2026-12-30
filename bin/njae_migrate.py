@@ -127,29 +127,38 @@ def read_text(path, follow=False):
 
 
 def _is_own(path, cache_dir):
-    """True for a folder that belongs to njae itself: the cache folder, an install prefix (has .installed) or a Windows install root (install.json beside kit). A project walk never enters them."""
+    """True for a folder that belongs to njae itself: the cache folder, an install prefix (a .installed record with version= and prefix= lines, beside a versions folder) or a
+    Windows install root (install.json beside kit with the launcher in it). A bare .installed stamp in a project (a Makefile's `touch .installed`) is not one."""
     try:
         if cache_dir and os.path.realpath(path) == os.path.realpath(cache_dir):
             return True
-        return os.path.isfile(os.path.join(path, ".installed")) or (os.path.isfile(os.path.join(path, "install.json")) and os.path.isdir(os.path.join(path, "kit")))
+        rec = os.path.join(path, ".installed")
+        if os.path.isfile(rec) and os.path.isdir(os.path.join(path, "versions")):
+            with open(rec, encoding="utf-8", errors="replace") as f:
+                keys = {l.split("=", 1)[0] for l in f.read(4096).splitlines() if "=" in l}
+            if {"version", "prefix"} <= keys:
+                return True
+        return os.path.isfile(os.path.join(path, "install.json")) and os.path.isfile(os.path.join(path, "kit", "bin", "moe_cache.py"))
     except OSError:
         return False
 
 
-def walk_project(root, cache_dir=None):
-    """os.walk over a project: no symlinked folders, no SKIP_DIRS, and none of njae's own folders (see _is_own)."""
+def walk_project(root, cache_dir=None, notes=None):
+    """os.walk over a project: no symlinked folders, no SKIP_DIRS, and none of njae's own folders (see _is_own; each one left out is added to `notes`)."""
     for d, dirs, files in os.walk(root, followlinks=False):
         if _is_own(d, cache_dir):
             dirs[:] = []
+            if notes is not None:
+                notes.append(d)
             continue
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(d, x)))
         yield d, files
 
 
-def scan_dir(root, njae, cache_dir=None):
+def scan_dir(root, njae, cache_dir=None, notes=None):
     """Walk `root` (symlinked folders and files are not followed) -> ({path: hits}, files looked at)."""
     out, seen = {}, 0
-    for d, files in walk_project(root, cache_dir):
+    for d, files in walk_project(root, cache_dir, notes):
         for fn in sorted(files):
             if not want_file(fn):
                 continue
@@ -273,9 +282,9 @@ def apply_safe(dirs, njae, cache_dir, out):
         os.chmod(runs_dir(cache_dir), 0o700)
     except OSError:
         pass
-    entries, skipped = [], []
+    entries, skipped, failed, own = [], [], 0, []
     for d in dirs:
-        for root, files in walk_project(d, cache_dir):
+        for root, files in walk_project(d, cache_dir, own):
             for fn in sorted(files):
                 if not fn.lower().endswith(SHELL_EXT):
                     continue
@@ -312,6 +321,7 @@ def apply_safe(dirs, njae, cache_dir, out):
                     os.chmod(orig, 0o600)
                 except OSError as e:
                     skipped.append((path, "could not keep a copy (%s)" % e))
+                    failed += 1
                     continue
                 entries.append({"file": os.path.abspath(path), "copy": orig, "before": hashlib.sha256(raw).hexdigest(), "after": hashlib.sha256(new).hexdigest(), "edits": len(spans), "_new": new})
     journal = os.path.join(rd, "journal.json")
@@ -324,7 +334,7 @@ def apply_safe(dirs, njae, cache_dir, out):
         os.replace(tmp, journal)
         os.chmod(journal, 0o600)
     save("planned")
-    done, failed = 0, 0
+    done = 0
     for e in entries:
         try:
             if _sha(e["file"]) != e["before"]:
@@ -339,10 +349,15 @@ def apply_safe(dirs, njae, cache_dir, out):
             e["after"] = e["before"]
             failed += 1
     save("applied")      # always: the files written so far can be undone even when one later file failed
+    for d in own:
+        out("  skipped %s: njae's own install or cache folder" % d)
     for path, why in skipped:
         out("  skipped %s: %s" % (path, why))
     if not done:
         shutil.rmtree(rd, ignore_errors=True)
+        if failed:
+            out("njae migrate: %d file(s) could not be written; nothing was changed" % failed)
+            return 1, None
         out("njae migrate: nothing to change")
         return 0, None
     out("njae migrate: %d file(s) edited; a copy of each is in %s (close a script that is running before you rely on it)" % (done, rd))
@@ -503,21 +518,23 @@ def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None, ask=i
         rc, _rid = apply_safe(dirs, njae, cache_dir, out)
         return rc
     rows = [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for p, n, o, w, c, y in own_places(home, environ, njae)]
-    looked = 0
+    looked, own_skipped = 0, []
     for d in dirs:
-        found, seen = scan_dir(d, njae, cache_dir)
+        found, seen = scan_dir(d, njae, cache_dir, own_skipped)
         looked += seen
         for p, hits in found.items():
             rows += [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for n, o, w, c, y in hits]
     counts = {k: sum(1 for r in rows if r["class"] == k) for k in (SAFE, CHECK, STAYS)}
     if as_json:
-        out(json.dumps({"hits": rows, "counts": counts, "files_looked_at": looked, "njae_command": njae, "writes": 0}, indent=1))
+        out(json.dumps({"hits": rows, "counts": counts, "files_looked_at": looked, "njae_command": njae, "writes": 0, "skipped_njae_own": own_skipped}, indent=1))
         return 0
     out("njae migrate: report only; nothing is written. Both names keep working (" + OLD + " = njae, " + OLDE + "X = NJAE_X).")
     for r in rows:
         where = r["file"] + (":%d" % r["line"] if r["line"] else "") if r["file"] else "(this machine)"
         arrow = "%s -> %s" % (r["old"], r["new"]) if r["old"] != r["new"] else r["old"]
         out("  %-5s %s  %s   [%s]" % (r["class"], where, arrow, r["why"]))
+    for d in own_skipped:
+        out("  skipped %s: njae's own install or cache folder" % d)
     out("%d SAFE, %d CHECK, %d STAYS%s" % (counts[SAFE], counts[CHECK], counts[STAYS], "; %d project file(s) looked at" % looked if dirs else ""))
     if not dirs:
         out("to look through a project too: njae migrate --dir PROJECT")
