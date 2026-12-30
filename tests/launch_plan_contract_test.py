@@ -344,7 +344,33 @@ def reader_check(out_dir, models):
     return bad
 
 
+def read_back(d):
+    """C7, the other way: after the Rust parity test, Python reads the cache file the Rust reader wrote in d/disk_cache: it must parse, be byte for byte
+    what json.dump writes for it, and hold Python's planted entry and the Rust entry (the uncached table) for the second file. -> number of failures."""
+    case = json.load(open(os.path.join(d, "oracle.json"), encoding="utf-8"))["disk_cache"]
+    f = os.path.join(d, case["file"])
+    text = open(f, encoding="utf-8").read()
+    doc = json.loads(text)
+    bad = 0
+    if json.dumps(doc, separators=(",", ":")) != text:
+        bad += 1
+        print("  FAIL read back: the file Rust wrote is not what json.dump writes for it")
+    gguf_plan.launcher_cache_dir = lambda: os.path.dirname(f)
+    os.environ.pop("MOE_CACHE_GGUF_CACHE", None)
+    os.environ.pop("MOE_CACHE_LOAD_RECORD", None)
+    gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
+    gguf_plan._TENSORS.clear()
+    got = {k: [list(x) for x in gguf_plan.read_tensors(os.path.join(d, case[k]))] for k in ("gguf", "gguf2")}
+    if got != {"gguf": case["planted"], "gguf2": case["real2"]}:
+        bad += 1
+        print("  FAIL read back: Python read", got, "from the cache file Rust wrote")
+    print(f"  read back: Python read the cache file the Rust reader wrote ({len(doc.get('t', {}))} entries), {bad} problem(s)")
+    return bad
+
+
 def main():
+    if "--read-back-gguf" in sys.argv:
+        return 1 if read_back(sys.argv[sys.argv.index("--read-back-gguf") + 1]) else 0
     write_facts = "--write-facts" in sys.argv
     write_env = "--write-env" in sys.argv
     emit = sys.argv[sys.argv.index("--emit") + 1] if "--emit" in sys.argv else None

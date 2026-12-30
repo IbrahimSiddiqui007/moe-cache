@@ -208,6 +208,9 @@ jobs:
           cargo --version
           cargo test --workspace --locked
 
+      - name: Python reads back the GGUF table cache the Rust reader wrote (tests/launch_plan_contract_test.py --read-back-gguf)
+        run: python3 tests/launch_plan_contract_test.py --read-back-gguf "$RUNNER_TEMP/mc_gguf"
+
   quick:
     needs: [quick-cpp, quick-tests, quick-py38, quick-rust]
     if: always()
