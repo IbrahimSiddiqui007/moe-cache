@@ -2,6 +2,8 @@
 
 Code that lost or gained nothing in a paired run leaves the program and is recorded here, so it can come back if the situation changes. Until commit 71b6f292 each item was a patch file under `archive/` at the top of the repo; the files left the working tree after that commit and stay in git history. Every `archive/...` path below means that file at commit 71b6f292: `git show 71b6f292:archive/plugin/NAME.patch`. A new loser is a row here plus the commit id that still holds its code.
 
+The figures in the rows below are historical records, not current claims: each was measured on our test PC (or the machine named in the row) at the date shown, with drafting as recorded at the time, and none is a published speed number.
+
 ## Restore
 Plugin: `git show 71b6f292:archive/plugin/NAME.patch | git apply` from the top of the repo. llama.cpp: `git show 71b6f292:archive/llama.cpp/FILE > patches/llama.cpp/FILE`. Later changes to the same lines may need a small manual fix.
 
@@ -180,4 +182,4 @@ The README sections as they were:
 ## Notes on 0001
 `ggml_vk_wait_for_fence` waits for the last 20 % of a graph by polling `getFenceStatus` with 1000 `pause` instructions between polls. The patch made the count an env value (N blocks of 10 pauses, unset = 100 = stock). Only the poll interval changes, so output cannot change. Tested at N = 10.
 
-| plugin/lookahead_avx512_removal_CLEANUP-1198.patch | `MOE_CACHE_LOOKAHEAD*`, `MOE_CACHE_AVX512` (restore: `git apply -R archive/plugin/lookahead_avx512_removal_CLEANUP-1198.patch`) | lookahead prefetch -25 / -12 / -74 % decode on three models; AVX-512 IQ kernels 0.60-0.77x of llama.cpp on a Zen 4 (Intel AVX-512 never measured); both off by default, removed 2026-11-23 |
+| plugin: the lookahead and AVX-512 removal patch (the file whose name starts `lookahead_avx512_removal`) | `MOE_CACHE_LOOKAHEAD*`, `MOE_CACHE_AVX512` (restore: `git show "71b6f292:$(git ls-tree --name-only 71b6f292 archive/plugin/ | grep lookahead_avx512_removal)" | git apply -R`) | lookahead prefetch -25 / -12 / -74 % decode on three models; AVX-512 IQ kernels 0.60-0.77x of llama.cpp on a Zen 4 (Intel AVX-512 never measured); both off by default, removed 2026-11-23 |
