@@ -103,6 +103,8 @@ pass-through. A trace is argv, env, signals sent, exit codes, the interleaved st
 
 During the opt-in release and for a rollback both launchers read and write the same files (load records, room ceilings and learned overheads,
 `gguf_tensors_v1.json`, XUSE profiles, plan files). Each format gets a spec and cross-read tests both ways (Python writes, Rust reads, and back).
+The specs: `contract/state_files.v1.md` (every file, its writer and reader, path rule, format, write method and damaged-file rule). Cross-read both ways
+in CI so far: `gguf_tensors_v1.json` (the Rust parity test reads Python's file and writes its own entry; `--read-back-gguf` has Python read that back).
 
 ## Cut-over
 
