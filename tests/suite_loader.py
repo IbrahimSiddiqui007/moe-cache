@@ -21,8 +21,8 @@ import re
 import subprocess
 import sys
 
-_BEGIN = re.compile(r"^# ==== case: (\S+) ====\n$")
-_END = re.compile(r"^# ==== end: (\S+) ====\n$")
+_BEGIN = re.compile(r"^# ==== case: (\S+) ====\r?\n$")     # \r?: a Windows checkout with CRLF line ends still finds its markers
+_END = re.compile(r"^# ==== end: (\S+) ====\r?\n$")
 
 
 def cases(path):

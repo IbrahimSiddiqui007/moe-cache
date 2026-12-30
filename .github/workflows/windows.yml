@@ -395,7 +395,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "bench_report_test failed" }
           python tests\bench_record_test.py
           if ($LASTEXITCODE -ne 0) { throw "bench_record_test failed" }
-          python tests\bench_bugs_1642_test.py
+          python tests\bench_flow_test.py --case bench_bugs_1642_test
           if ($LASTEXITCODE -ne 0) { throw "bench_bugs_1642_test failed" }
           $k ="$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
           Remove-Item Env:MOE_CACHE_LIB -ErrorAction SilentlyContinue
@@ -440,36 +440,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "connect_check test failed" }
           python tests/models_catalogue_test.py
           if ($LASTEXITCODE -ne 0) { throw "models_catalogue test failed" }
-          python tests/model_parts_test.py
+          python tests/desktop_test.py --case model_parts_test
           if ($LASTEXITCODE -ne 0) { throw "model_parts test failed" }
           python tests/multigpu_test.py
           if ($LASTEXITCODE -ne 0) { throw "multigpu test failed" }
-          python tests/commit_guard_test.py       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
+          python tests/planner_win_test.py --case commit_guard_test       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
           if ($LASTEXITCODE -ne 0) { throw "commit_guard test failed" }
-          python tests/hw_win_test.py             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
+          python tests/planner_win_test.py --case hw_win_test             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
           if ($LASTEXITCODE -ne 0) { throw "hw_win test failed" }
           python tests/autotune_test.py           # LAUNCHER-994: measured auto-tune (fake timings, a fake llama-server script)
           if ($LASTEXITCODE -ne 0) { throw "autotune test failed" }
-          python tests/room_test.py               # LAUNCHER-1133: the planner plans against the GPU room the card really gives (fake counters)
+          python tests/planner_win_test.py --case room_test               # LAUNCHER-1133: the planner plans against the GPU room the card really gives (fake counters)
           if ($LASTEXITCODE -ne 0) { throw "room test failed" }
           python tests/real_room_test.py          # LAUNCHER-1131: paging detector, learned GPU ceiling, load measurements (fake counters, recorded log lines)
           if ($LASTEXITCODE -ne 0) { throw "real_room test failed" }
-          python tests/vram_watch_test.py         # LAUNCHER-1744: the GPU spill watch (fake PDH readings; the real PDH path through the empty-counter case)
+          python tests/planner_win_test.py --case vram_watch_test         # LAUNCHER-1744: the GPU spill watch (fake PDH readings; the real PDH path through the empty-counter case)
           if ($LASTEXITCODE -ne 0) { throw "vram_watch test failed" }
-          python tests/stall_watch_test.py        # LAUNCHER-1744: the stall heartbeat (fake b13565 /slots JSON)
+          python tests/planner_win_test.py --case stall_watch_test        # LAUNCHER-1744: the stall heartbeat (fake b13565 /slots JSON)
           if ($LASTEXITCODE -ne 0) { throw "stall_watch test failed" }
-          python tests/vram_watch_wiring_test.py  # LAUNCHER-1744: the launcher's wiring of both (fake child, fake readings)
+          python tests/planner_win_test.py --case vram_watch_wiring_test  # LAUNCHER-1744: the launcher's wiring of both (fake child, fake readings)
           if ($LASTEXITCODE -ne 0) { throw "vram_watch_wiring test failed" }
-          python tests/win_counters_test.py       # LAUNCHER-1725: the native PDH read of the planner's GPU memory counters (same text as PowerShell; real readers must not raise)
+          python tests/planner_win_test.py --case win_counters_test       # LAUNCHER-1725: the native PDH read of the planner's GPU memory counters (same text as PowerShell; real readers must not raise)
           if ($LASTEXITCODE -ne 0) { throw "win_counters test failed" }
-          python tests/env_block_test.py          # BENCH-1150: the environment block of a published number (fake probe, fake gputaskman); the real commit_free ctypes call runs here
+          python tests/planner_win_test.py --case env_block_test          # BENCH-1150: the environment block of a published number (fake probe, fake gputaskman); the real commit_free ctypes call runs here
           if ($LASTEXITCODE -ne 0) { throw "env block test failed" }
-          python tests/load_mode_test.py          # LAUNCHER-1133 follow-up: low RAM keeps --load-mode none for a dense model that spills
+          python tests/planner_win_test.py --case load_mode_test          # LAUNCHER-1133 follow-up: low RAM keeps --load-mode none for a dense model that spills
           if ($LASTEXITCODE -ne 0) { throw "load mode test failed" }
-          python tests/avail_reserve_test.py      # the plugin's cache plans with the RAM available now minus the reserve (Windows)
+          python tests/planner_win_test.py --case avail_reserve_test      # the plugin's cache plans with the RAM available now minus the reserve (Windows)
           if ($LASTEXITCODE -ne 0) { throw "avail reserve test failed" }
           $env:REQUIRE_JINJA2 = "1"               # the rendering checks fail instead of skipping when jinja2 is missing
-          python tests/model_folders_test.py      # GUI-1052: model folders on every fixed drive (the real drive query runs here)
+          python tests/desktop_test.py --case model_folders_test      # GUI-1052: model folders on every fixed drive (the real drive query runs here)
           if ($LASTEXITCODE -ne 0) { throw "model_folders test failed" }
           python tests/chat_template_fix_test.py  # AGENTS-992: Qwen3.8 template and mid-conversation system messages
           if ($LASTEXITCODE -ne 0) { throw "chat_template_fix test failed" }
@@ -478,9 +478,9 @@ jobs:
           $env:REQUIRE_NODE = "1"
           python tests/ui_test.py       # control page (GUI1) without a model
           if ($LASTEXITCODE -ne 0) { throw "control page test failed" }
-          python tests/monitor_test.py  # GUI-041: the Monitor view's numbers, the Runner's hooks and the page's chart code
+          python tests/desktop_test.py --case monitor_test  # GUI-041: the Monitor view's numbers, the Runner's hooks and the page's chart code
           if ($LASTEXITCODE -ne 0) { throw "monitor test failed" }
-          python tests/mini_hw_test.py  # GUI-044/046: the mini window and the hardware readings (Windows kernel32 calls)
+          python tests/desktop_test.py --case mini_hw_test  # GUI-044/046: the mini window and the hardware readings (Windows kernel32 calls)
           if ($LASTEXITCODE -ne 0) { throw "mini/hw test failed" }
           python tests/audit_test.py    # GUI-043: the audit's scoring and orchestration against a fake server
           if ($LASTEXITCODE -ne 0) { throw "audit test failed" }
@@ -523,15 +523,15 @@ jobs:
 
       - name: Keep-awake power request and doctor overview (no model)
         run: |
-          python tests/awake_test.py
+          python tests/desktop_test.py --case awake_test
           if ($LASTEXITCODE -ne 0) { throw "keep-awake test failed" }
-          python tests/doctor_test.py
+          python tests/desktop_test.py --case doctor_test
           if ($LASTEXITCODE -ne 0) { throw "doctor test failed" }
-          python tests/desk_margin_test.py
+          python tests/planner_win_test.py --case desk_margin_test
           if ($LASTEXITCODE -ne 0) { throw "desk margin test failed" }
           python tests/oom_retry_test.py
           if ($LASTEXITCODE -ne 0) { throw "oom retry test failed" }
-          python tests/diffusion_test.py
+          python tests/desktop_test.py --case diffusion_test
           if ($LASTEXITCODE -ne 0) { throw "diffusion test failed" }
 
       - name: On-demand endpoint (fake server, then Granite; then autostart in the Startup folder, installed and removed)

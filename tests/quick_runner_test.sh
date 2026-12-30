@@ -90,6 +90,8 @@ check '[ "$(cd "$T" && python3 tests/s_test.py --list | tr "\n" " ")" = "g_test 
 tb="$(cd "$T" && python3 tests/s_test.py --case e_test 2>&1)"; check 'echo "$tb" | grep -q "s_test.py\", line 23, in <module>"' "a traceback names the suite's real line number"
 (cd "$T" && python3 tests/s_test.py >/dev/null 2>&1); r=$?; check '[ $r -eq 1 ]' "a whole-suite run exits 1 when a case fails (rc $r)"
 (cd "$T" && python3 tests/s_test.py --case nope >/dev/null 2>&1); r=$?; check '[ $r -ne 0 ]' "an unknown case is an error (rc $r)"
+sed 's/$/\r/' "$S" > "$T/tests/crlf_test.py"; (cd "$T" && python3 tests/crlf_test.py --list | tr -d "\r" | tr "\n" " " | grep -q "^g_test u_test a_test e_test $"); r=$?; check '[ $r -eq 0 ]' "a suite checked out with CRLF line ends still lists its cases"
+rm -f "$T/tests/crlf_test.py"
 # the runner: a suite whose cases and PY_TESTS words differ fails, and a word runs its case
 python3 - "$T/tools/run_quick_tests.sh" <<'PYEOF'
 import re, sys

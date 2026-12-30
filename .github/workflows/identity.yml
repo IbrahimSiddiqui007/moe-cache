@@ -129,12 +129,12 @@ jobs:
           REQUIRE_NODE=1 python3 tests/ui_test.py      # control page (GUI1): model list, plan reasons, start/stop, live stats; fake models and server
           python3 tests/security_test.py     # external-audit regressions: key race, key disclosure, chat saves, custom key, CORS loopback, wrong-model state
           python3 tests/on_demand_test.py    # on-demand endpoint: key, CORS, start on first request, SSE pass-through, idle stop, restart; fake server
-          python3 tests/awake_test.py        # keep-awake lock (I47)
+          python3 tests/desktop_test.py --case awake_test        # keep-awake lock (I47)
           python3 tests/ingest_safetensors_test.py   # TOOLS-1769: safetensors folder ingest (stub converter, no download)
-          python3 tests/doctor_test.py       # doctor/check overview (N34)
-          python3 tests/desk_margin_test.py   # GPU margin scales with what the desktop holds
+          python3 tests/desktop_test.py --case doctor_test       # doctor/check overview (N34)
+          python3 tests/planner_win_test.py --case desk_margin_test   # GPU margin scales with what the desktop holds
           python3 tests/oom_retry_test.py   # GPU out of memory at load: one retry with a new plan
-          python3 tests/diffusion_test.py    # moe_cache.py diffusion: command, environment, asserts (S3)
+          python3 tests/desktop_test.py --case diffusion_test    # moe_cache.py diffusion: command, environment, asserts (S3)
           python3 tests/warm_test.py         # warm-session saver (N27): waits by file size and change, restore, no save while busy; fake server
           python3 tests/bench_report_test.py   # bench-report (R2-1): sections, backend line, privacy, fit rule, identity; fakes
           python3 tests/bench_record_test.py   # benchmark record (docs/reference/benchmark-template.md): probes, sampler, schema, card lines; fakes
