@@ -112,6 +112,7 @@ struct exec_job_t {
     struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
     // ENGINE-1873 P4: lists 0..ng-1 = each group's hot tasks (own threads only), ng..2ng-1 = its shared ones; steal_hot = the guard opened (once per op)
     bool     nosteal = false;
+    bool     skip_ecore = false;   // MOE_CACHE_HYBRID_PHASE=auto|p_only: keep single-token decode off E-cores
     int      l3pf = 0;             // ENGINE-1873 P5b: 0 = today (T0 2 rows ahead, every row); 1 = cold rows (home < 0) T0 4 rows ahead, hot rows none; 2 = the same with NTA
     int      gthreads[mcccd::MAXG] = {};
     alignas(64) std::atomic<bool> steal_hot{false};
@@ -132,6 +133,7 @@ struct exec_pool_t {
     // on other CCDs to decrement `inside`. Only the recycled slot's counter is waited on before refilling jobs[which].
     struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
     const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
+    const int hybrid_mode = mcccd::hybrid_phase_mode(njae_getenv("MOE_CACHE_HYBRID_PHASE"), mcccd::HYBRID_OFF);
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
@@ -163,6 +165,9 @@ struct exec_pool_t {
         wh.op = j->name;
 #endif
         const bool tm = pool && pool->times;
+        if (worker && j->skip_ecore && t_core_kind == 2) {
+            return;
+        }
         uint64_t busy = 0, fw = 0, nch_done = 0;
         static const int claim_n = njae_getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(njae_getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
         int fin = 0;       // idea D10: finished chunks are counted once per worker when it runs out of chunks, not one atomic add per chunk
@@ -452,6 +457,14 @@ struct exec_pool_t {
         j->next.store(0, std::memory_order_relaxed);
         j->done.store(0, std::memory_order_relaxed);
         j->ngroups = ccd.n_groups();
+        j->skip_ecore = false;
+        if (hybrid_mode != mcccd::HYBRID_OFF) {
+            int max_ncol = 1;
+            for (int ti = 0; ti < n_tasks; ti++) {
+                if (tasks[ti].ncol > max_ncol) { max_ncol = tasks[ti].ncol; }
+            }
+            j->skip_ecore = (hybrid_mode == mcccd::HYBRID_P_ONLY) || (hybrid_mode == mcccd::HYBRID_AUTO && max_ncol <= 1);
+        }
         if (j->ngroups) {
             const int slot = (int) (j - jobs);
             gweight.resize((size_t) n_tasks);
