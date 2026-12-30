@@ -24,6 +24,8 @@ Standard library only, Python 3.8 and up.
   njae migrate --json               the same as one JSON document
   njae migrate --dir PROJECT --apply [--yes]   replace the SAFE words only, in the scripts of PROJECT; a copy of each file is kept in the cache folder
   njae migrate --undo RUN           put the files of that run back (a file you changed since is left alone)
+  njae migrate --link               make `njae` a link to the cache folder `@OLD@` beside it (a symlink; a junction on Windows); the real folder keeps its name, nothing moves
+  njae migrate --unlink             remove that link again (only a link to the cache folder)
   njae migrate --no-notice          stop the once-a-day "the old name is now njae" line (the one thing this command writes: a marker in the cache folder)"""
 DOC = DOC.replace("@OLD@", OLD).replace("@OLDE@", OLDE)
 NEW = "njae"
@@ -179,6 +181,12 @@ def own_places(home, environ, njae):
     cache = os.path.join(environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), OLD)
     if os.path.isdir(cache):
         rows.append((cache, 0, OLD, OLD, STAYS, "the cache and settings folder keeps its name: njae reads it under this name (key, settings, chats)"))
+    if os.path.isdir(cache):
+        lp = link_path(cache)
+        if os.path.lexists(lp):
+            rows.append((lp, 0, NEW, NEW, STAYS, "the njae folder name: " + ("a link to the real folder" if _same(lp, cache) else "NOT a link to the real folder: look at it yourself")))
+        else:
+            rows.append((lp, 0, NEW, NEW, STAYS, "optional: `njae migrate --link` makes this name a link to the real folder (nothing is moved or renamed)"))
     if njae:
         rows.append((njae, 0, NEW, NEW, STAYS, "the njae command is installed (the " + OLD + " command stays beside it as an alias)"))
     else:
@@ -408,6 +416,84 @@ def undo_run(run_id, cache_dir, out):
     return 1 if bad else 0
 
 
+# ---- the njae folder link (LAUNCHER-1949, owner E-574): the real folder keeps its name, `njae` is a link to it ----
+# Nothing moves and nothing is renamed: njae still reads and writes the real folder, so the key, the settings and the chats stay where an install
+# of any age finds them. The link (a relative symlink; a junction on Windows) only gives the folder a name the user can know it by.
+import subprocess
+
+
+def link_path(cache_dir):
+    return os.path.join(os.path.dirname(os.path.abspath(cache_dir)), NEW)
+
+
+def link_target(path):
+    """Where `path` points when it is a symlink or a Windows junction, else None."""
+    try:
+        return os.readlink(path)
+    except (OSError, ValueError, NotImplementedError):
+        return None
+
+
+def _same(path, cache_dir):
+    t = link_target(path)
+    if t is None:
+        return False
+    full = t if os.path.isabs(t) else os.path.join(os.path.dirname(os.path.abspath(path)), t)
+    return os.path.normcase(os.path.realpath(full)) == os.path.normcase(os.path.realpath(cache_dir))
+
+
+def make_link(cache_dir, out=print, windows=None, run=subprocess.run):
+    """Create njae -> the cache folder beside it. -> exit code. Never overwrites: a real folder or another link called njae is named and left alone.
+    os.symlink and mklink /J are each one atomic step that fails when the name exists, so a launcher starting at the same time cannot make half of it."""
+    windows = (os.name == "nt") if windows is None else windows
+    lp = link_path(cache_dir)
+    if not os.path.isdir(cache_dir) or os.path.islink(cache_dir):
+        out("njae migrate: there is no cache folder yet (it is made the first time njae runs a model): nothing to link")
+        return 0
+    if os.path.lexists(lp):
+        if _same(lp, cache_dir):
+            out("njae migrate: %s already points at %s" % (lp, cache_dir))
+            return 0
+        out("njae migrate: %s exists and is not a link to %s: look at it yourself, nothing was changed" % (lp, cache_dir))
+        return 1
+    try:
+        if windows:
+            cmd = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "cmd.exe")      # by full path: never a cmd.exe from the current folder
+            r = run([cmd, "/d", "/c", "mklink", "/J", lp, os.path.abspath(cache_dir)], capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                out("njae migrate: could not make the junction (%s)" % ((r.stdout or "") + (r.stderr or "")).strip()[:200])
+                return 1
+        else:
+            os.symlink(os.path.basename(os.path.abspath(cache_dir)), lp)      # relative: the pair can be moved together
+    except FileExistsError:
+        out("njae migrate: %s appeared while this ran: nothing was changed" % lp)
+        return 1
+    except (OSError, subprocess.SubprocessError) as e:
+        out("njae migrate: could not make the link (%s)" % e)
+        return 1
+    out("njae migrate: %s -> %s (the real folder keeps its name; njae reads it as before)" % (lp, os.path.basename(os.path.abspath(cache_dir))))
+    return 0
+
+
+def remove_link(cache_dir, out=print, windows=None):
+    """Remove njae only when it is a link to the cache folder; never a real folder, never another link."""
+    windows = (os.name == "nt") if windows is None else windows
+    lp = link_path(cache_dir)
+    if not os.path.lexists(lp):
+        out("njae migrate: no %s to remove" % lp)
+        return 0
+    if not _same(lp, cache_dir):
+        out("njae migrate: %s is not a link to %s: left alone" % (lp, cache_dir))
+        return 1
+    try:
+        os.rmdir(lp) if windows else os.unlink(lp)       # a junction goes with rmdir and the folder behind it stays
+    except OSError as e:
+        out("njae migrate: could not remove the link (%s)" % e)
+        return 1
+    out("njae migrate: removed the link %s (the folder %s is untouched)" % (lp, cache_dir))
+    return 0
+
+
 # ---- the once-a-day notice (LAUNCHER-1947) ----
 NOTICE_FILE = "njae-notice"
 NOTICE_COMMANDS = ("launch", "models", "pick", "doctor", "check", "room", "update", "learn", "connect", "bench-report")      # commands a person reads; never key, server, on-demand, ui or --json output a script parses
@@ -479,6 +565,10 @@ def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None, ask=i
             return silence_notice(cache_dir, out)
         if a == "--json":
             as_json = True
+        elif a == "--link":
+            return make_link(cache_dir, out)
+        elif a == "--unlink":
+            return remove_link(cache_dir, out)
         elif a == "--apply":
             apply_ = True
         elif a in ("--yes", "-y"):

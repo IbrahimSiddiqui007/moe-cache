@@ -155,6 +155,9 @@ jobs:
       - name: "drive figures on Windows (GetDriveTypeW on the system drive, the drive-kind cache; LAUNCHER-1758)"
         shell: powershell
         run: python tests\drive_fs_win_test.py
+      - name: "njae migrate --link on Windows (a real junction: made, read through, removed; the folder stays)"
+        shell: powershell
+        run: python tests\njae_rename_test.py --win-junction
       - name: install.ps1 in PowerShell 7
         shell: pwsh
         run: pwsh -NoProfile -File tests/install_ps1_test.ps1

@@ -3,6 +3,17 @@
    python3 tests/njae_rename_test.py"""
 import importlib.util
 import os
+import sys
+if sys.argv[1:2] == ["--win-junction"]:      # LAUNCHER-1949: windows.yml runs this on a real Windows runner: a real junction, no mock
+    import tempfile as _tf
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+    import njae_migrate as _nm
+    with _tf.TemporaryDirectory() as _d:
+        _real = os.path.join(_d, "moe-cache"); os.makedirs(_real); open(os.path.join(_real, "api.key"), "w").write("k")
+        _o = []
+        _ok = _nm.make_link(_real, _o.append) == 0 and open(os.path.join(_d, "njae", "api.key")).read() == "k" and _nm.make_link(_real, _o.append) == 0 and _nm.remove_link(_real, _o.append) == 0 and os.path.isfile(os.path.join(_real, "api.key")) and not os.path.lexists(os.path.join(_d, "njae"))
+        print("\n".join(_o)); print("junction: " + ("PASS" if _ok else "FAIL")); sys.exit(0 if _ok else 1)
+import os
 import subprocess
 import sys
 
@@ -326,5 +337,31 @@ with tempfile.TemporaryDirectory() as qp:
     with _mk3.patch("os.replace", lambda a_, b_: (_ for _ in ()).throw(PermissionError("locked")) if str(b_).endswith(".sh") else real3(a_, b_)):
         rc4 = nm.run(["--dir", os.path.join(prj, "sub"), "--apply", "--yes"], environ={}, out=l4.append, which=wh3, cache_dir=cache3)
     check(rc4 == 1 and "could not be written; nothing was changed" in "\n".join(l4), "apply: when every write fails it says so and exits 1 (not 'nothing to change')")
+# ---- LAUNCHER-1949: the njae folder is a link to the real folder
+with tempfile.TemporaryDirectory() as lk:
+    base = os.path.join(lk, "cache"); real = os.path.join(base, OLDW); os.makedirs(real)
+    open(os.path.join(real, "api.key"), "w").write("k\n"); ll = []
+    check(nm.make_link(os.path.join(base, "nope"), ll.append) == 0 and not os.path.exists(os.path.join(base, "njae")) and "nothing to link" in ll[0], "link: with no cache folder nothing is made")
+    ll = []
+    check(nm.make_link(real, ll.append) == 0 and os.path.islink(os.path.join(base, "njae")) and os.readlink(os.path.join(base, "njae")) == OLDW and open(os.path.join(base, "njae", "api.key")).read() == "k\n", "link: njae is a relative link to the real folder and reaches its files")
+    check(os.path.isdir(real) and not os.path.islink(real) and os.listdir(real) == ["api.key"], "link: the real folder is not renamed, moved or changed")
+    ll = []
+    check(nm.make_link(real, ll.append) == 0 and "already points" in ll[0], "link: a second run is a no-op")
+    ll = []
+    check(nm.run(["--dir", lk], environ={"XDG_CACHE_HOME": base}, out=ll.append, cache_dir=real, which=lambda n: None) == 0, "link: the report still runs")
+    ll = []
+    check(nm.remove_link(real, ll.append) == 0 and not os.path.lexists(os.path.join(base, "njae")) and os.path.isdir(real), "unlink: removes the link, the folder stays")
+    os.makedirs(os.path.join(base, "njae")); open(os.path.join(base, "njae", "mine"), "w").write("x")
+    ll = []
+    check(nm.make_link(real, ll.append) == 1 and nm.remove_link(real, ll.append) == 1 and open(os.path.join(base, "njae", "mine")).read() == "x", "link / unlink: a real folder called njae is named and never touched")
+    import shutil as _sh
+    _sh.rmtree(os.path.join(base, "njae")); os.symlink("elsewhere", os.path.join(base, "njae"))
+    check(nm.make_link(real, ll.append) == 1 and nm.remove_link(real, ll.append) == 1 and os.readlink(os.path.join(base, "njae")) == "elsewhere", "link / unlink: another link called njae is left alone")
+    os.unlink(os.path.join(base, "njae"))
+    calls = []
+    class _R:
+        returncode = 0; stdout = ""; stderr = ""
+    nm.make_link(real, lambda x: None, windows=True, run=lambda cmd, **k: calls.append(cmd) or _R())
+    check(calls and calls[0][0].replace("\\", "/").lower().endswith("system32/cmd.exe") and calls[0][1:5] == ["/d", "/c", "mklink", "/J"] and calls[0][5] == os.path.join(base, "njae") and calls[0][6] == real, "link on Windows: mklink /J through cmd.exe by full path, link name then the real folder")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
