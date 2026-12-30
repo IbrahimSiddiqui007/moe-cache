@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Linux machine probes: a port of the moe-cache launcher's memory, cgroup and CPU readers with their rules kept"
+description = "Machine probes (Linux and Windows): a port of the moe-cache launcher's memory, CPU and GPU readers with their rules kept"
 
 [dependencies]
 mc-gguf = { path = "../mc-gguf" }

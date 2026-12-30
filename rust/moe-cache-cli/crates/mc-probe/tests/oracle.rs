@@ -22,12 +22,9 @@ fn int(i: i128) -> Value {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (fake /proc and /sys trees, shell scripts, sparse headers): run by the Linux CI job")]
 fn probes_match_python() {
-    let Ok(dir) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
-        eprintln!("probes_match_python: skipped (no MC_GGUF)");
-        return;
-    };
+    let dir = std::env::var("MC_GGUF").expect("MC_GGUF is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let base = format!("{}/probe", dir.trim_end_matches('/'));
     let oracle: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no probe/oracle.json")).expect("not JSON");
     let cases = oracle["cases"].as_array().expect("no cases");
@@ -79,12 +76,9 @@ fn num(n: Num) -> Value {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (fake /proc and /sys trees, shell scripts, sparse headers): run by the Linux CI job")]
 fn gpu_probes_match_python() {
-    let Ok(dir) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
-        eprintln!("gpu_probes_match_python: skipped (no MC_GGUF)");
-        return;
-    };
+    let dir = std::env::var("MC_GGUF").expect("MC_GGUF is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let base = format!("{}/gpu", dir.trim_end_matches('/'));
     let oracle: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no gpu/oracle.json")).expect("not JSON");
     let cases = oracle["cases"].as_array().expect("no cases");
@@ -135,12 +129,9 @@ fn opt_tuple4(g: Option<(String, String, i128, i128)>) -> Value {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Linux fixtures (fake /proc and /sys trees, shell scripts, sparse headers): run by the Linux CI job")]
 fn listing_matches_python() {
-    let Ok(dir) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
-        eprintln!("listing_matches_python: skipped (no MC_GGUF)");
-        return;
-    };
+    let dir = std::env::var("MC_GGUF").expect("MC_GGUF is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let base = format!("{}/listing", dir.trim_end_matches('/'));
     // the oracle ran the fake servers without a ZES_ENABLE_SYSMAN of the caller (the variable is the user's own switch, passed through to llama-server)
     unsafe { std::env::remove_var("ZES_ENABLE_SYSMAN") };
@@ -224,11 +215,7 @@ fn mask_json(m: u128) -> Value {
 
 #[test]
 fn win_cores_match_python() {
-    let Ok(dir) = std::env::var("MC_WIN") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not: run tests/launch_plan_contract_test.py --emit-win DIR (or --emit-gguf DIR) first");
-        eprintln!("win_cores_match_python: skipped (no MC_WIN)");
-        return;
-    };
+    let dir = std::env::var("MC_WIN").expect("MC_WIN is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/cores.json", dir.trim_end_matches('/'))).expect("no win/cores.json")).expect("not JSON");
     let cases = o["cases"].as_array().expect("cases");
     assert!(!cases.is_empty(), "win/cores.json lists no cases");
@@ -262,10 +249,7 @@ fn win_cores_match_python() {
 #[cfg(windows)]
 #[test]
 fn win_live_match_python() {
-    let Ok(dir) = std::env::var("MC_WIN") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not");
-        return;
-    };
+    let dir = std::env::var("MC_WIN").expect("MC_WIN is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/live.json", dir.trim_end_matches('/'))).expect("no win/live.json")).expect("not JSON");
     let (tot, avail) = win_memory();
     let (lim, free) = win_commit();
@@ -275,8 +259,10 @@ fn win_live_match_python() {
     if json!(tot) != o["win_memory"][0] {
         bad.push(format!("total memory: rust {tot:?} python {}", o["win_memory"][0]));
     }
-    if json!(lim) != o["win_commit"][0] {
-        bad.push(format!("commit limit: rust {lim:?} python {}", o["win_commit"][0]));
+    // the commit limit grows when Windows grows the page file between the two reads: within 1 %, labelled, not equal
+    let plim = o["win_commit"][0].as_f64();
+    if !matches!((lim, plim), (Some(r), Some(p)) if (r - p).abs() <= 0.01 * r.max(p)) {
+        bad.push(format!("commit limit: rust {lim:?} python {} (more than 1 % apart)", o["win_commit"][0]));
     }
     if !(avail.is_some_and(|a| a <= tot.unwrap_or(0.0)) && free.is_some_and(|f| f <= lim.unwrap_or(0.0))) {
         bad.push(format!("free figures: memory {avail:?} of {tot:?}, commit {free:?} of {lim:?}"));
@@ -344,11 +330,7 @@ fn luid_rows(r: &[(Luid, f64)]) -> Value {
 
 #[test]
 fn win_gpu_parsers_match_python() {
-    let Ok(dir) = std::env::var("MC_WIN") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not: run tests/launch_plan_contract_test.py --emit-win DIR (or --emit-gguf DIR) first");
-        eprintln!("win_gpu_parsers_match_python: skipped (no MC_WIN)");
-        return;
-    };
+    let dir = std::env::var("MC_WIN").expect("MC_WIN is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/gpu.json", dir.trim_end_matches('/'))).expect("no win/gpu.json")).expect("not JSON");
     let mut bad = Vec::new();
     let mut n = 0;
@@ -397,6 +379,11 @@ fn win_gpu_parsers_match_python() {
             cmp(format!("serde_json reads {}", c[1]), json!(back.to_bits()), &json!(x.to_bits()));
         }
     }
+    for c in o["bytes_repr"].as_array().unwrap() {
+        let h = c[0].as_str().unwrap();
+        let b: Vec<u8> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect();
+        cmp(format!("bytes repr {h}"), json!(py_bytes_repr(&b)), &c[1]);
+    }
     for b in &bad {
         println!("  DIFF {b}");
     }
@@ -410,10 +397,7 @@ fn win_gpu_parsers_match_python() {
 #[cfg(windows)]
 #[test]
 fn win_gpu_live_match_python() {
-    let Ok(dir) = std::env::var("MC_WIN") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not");
-        return;
-    };
+    let dir = std::env::var("MC_WIN").expect("MC_WIN is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/live_gpu.json", dir.trim_end_matches('/'))).expect("no win/live_gpu.json")).expect("not JSON");
     let mut bad = Vec::new();
     let ads = dxgi_adapters();
@@ -440,6 +424,12 @@ fn win_gpu_live_match_python() {
             bad.push(format!("driver of {name:?}: rust {got:?} python {want}"));
         }
     }
+    for (name, want) in o["registry"].as_object().expect("no registry cases") {
+        let got = hkcu_value("Software\\moe-cache-ci-regtest", name).map(|(s, m)| json!([s, opt_i(m)]));
+        if got.as_ref() != Some(want) {
+            bad.push(format!("registry value {name}: rust {got:?} python {want}"));
+        }
+    }
     let missing = "\\No Such Object(*)\\No Such Counter";
     match (pdh_read(&[ADAPTER_DEDICATED, PROC_DEDICATED, missing]), o["pdh"].get("error")) {
         (None, Some(_)) => {}
@@ -459,4 +449,28 @@ fn win_gpu_live_match_python() {
     }
     println!("live Windows GPU readings: {} DXGI adapters, {} registry adapters, {} differences from Python", ads.len(), o["dedicated"].as_object().map_or(0, |m| m.len()), bad.len());
     assert!(bad.is_empty(), "{} live Windows GPU differences (each listed above)", bad.len());
+}
+
+/// physical_cores' Windows branch (the core records, the processor groups, os.cpu_count()) on every OS: the count and the one line it says.
+#[test]
+fn win_physical_cores_match_python() {
+    let dir = std::env::var("MC_WIN").expect("MC_WIN is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/physical.json", dir.trim_end_matches('/'))).expect("no win/physical.json")).expect("not JSON");
+    let mut bad = Vec::new();
+    let cases = o["cases"].as_array().unwrap();
+    for c in cases {
+        let cores: Vec<(u8, Vec<u32>)> = c["cores"].as_array().unwrap().iter()
+            .map(|x| (x[0].as_u64().unwrap() as u8, x[1].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect())).collect();
+        let (n, said) = physical_cores_windows(&cores, c["groups"].as_u64().unwrap() as usize, c["cpu_count"].as_u64().map(|x| x as usize));
+        let got = json!({"out": {"ok": n}, "said": said.into_iter().collect::<Vec<_>>()});
+        let want = json!({"out": c["out"], "said": c["said"].as_array().unwrap().iter().map(|s| s[0].clone()).collect::<Vec<_>>()});
+        if got != want {
+            bad.push(format!("{}: rust {got} python {want}", c));
+        }
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{} physical_cores Windows cases, {} differences", cases.len(), bad.len());
+    assert!(bad.is_empty(), "{} physical_cores differences (each listed above)", bad.len());
 }

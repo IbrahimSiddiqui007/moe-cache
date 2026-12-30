@@ -720,15 +720,10 @@ jobs:
           name: windows-logs
           path: logs
 
-  # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
-  # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
-  # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
-  # RELEASE-1853 (critic-3): a real upgrade of an installed v${{ matrix.base }} to this branch's code, with an existing agent config (and on Windows an existing Startup link).
-  # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
-  # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
   rust-windows:
     # The Rust launcher's crates on real Windows: cargo test, and the Windows memory, commit and core probes against the Python launcher's on the same runner.
-    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip, the Windows ones run.
+    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests are ignored on Windows. The planner
+    # fuzz is emitted here too (on the Python the Windows kit ships) and its tests run on Windows paths. A missing MC_WIN or MC_FUZZ fails a test, never skips it.
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -739,18 +734,31 @@ jobs:
       - name: Record the commit this job tests
         shell: bash
         run: git rev-parse HEAD
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.15.3"     # the Python the Windows kit ships (tools/win_python_pin.txt)
       - name: The Windows probe oracle (tests/launch_plan_contract_test.py --emit-win; core records and the live memory, commit and core readings)
         shell: pwsh
         run: python tests/launch_plan_contract_test.py --emit-win "$env:RUNNER_TEMP\mc_win"
+      - name: The planner fuzz on Windows paths (tests/launch_plan_contract_test.py --emit-fuzz; the Linux job's seed and size, sparse files)
+        shell: pwsh
+        run: |
+          python --version
+          python tests/launch_plan_contract_test.py --emit-fuzz "$env:RUNNER_TEMP\mc_fuzz" 20261230 10000
+          if ($LASTEXITCODE -ne 0) { throw "the fuzz oracle exit $LASTEXITCODE" }
       - name: cargo test, every crate of rust/moe-cache-cli (Linux-fixture tests skip here; the Windows probe tests run)
         shell: pwsh
         working-directory: rust/moe-cache-cli
         env:
           MC_WIN: ${{ runner.temp }}\mc_win
+          MC_FUZZ: ${{ runner.temp }}\mc_fuzz
         run: |
-          Remove-Item Env:CI -ErrorAction SilentlyContinue
           cargo --version
           cargo test --workspace --locked
+      - name: Remove the registry test key (HKCU\Software\moe-cache-ci-regtest; written by the oracle step), also when a step above failed
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath 'HKCU:\Software\moe-cache-ci-regtest' -Recurse -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath 'HKCU:\Software\moe-cache-ci-regtest') { throw 'registry test key still there' }
       - name: The live-readings probe (the Rust Windows readers as JSON, for a check against the Python launcher on a real GPU; not part of the kit)
         shell: pwsh
         working-directory: rust/moe-cache-cli
@@ -766,6 +774,12 @@ jobs:
           path: rust/moe-cache-cli/target/release/examples/live.exe
           if-no-files-found: error
 
+  # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
+  # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
+  # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
+  # RELEASE-1853 (critic-3): a real upgrade of an installed v${{ matrix.base }} to this branch's code, with an existing agent config (and on Windows an existing Startup link).
+  # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
+  # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
   upgrade-linux:
     runs-on: ubuntu-24.04
     strategy:
