@@ -66,22 +66,9 @@ fn short(v: &Value) -> String {
     if s.chars().count() > 300 { format!("{}...", s.chars().take(300).collect::<String>()) } else { s }
 }
 
-#[test]
-fn reader_matches_python() {
-    // in CI the fixtures are required (a silent skip would read as a pass); locally the test is skipped without MC_GGUF
-    let Ok(dir_env) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
-        eprintln!("reader_matches_python: skipped (no MC_GGUF)");
-        return;
-    };
-    // the oracle's readers run with the disk cache off (tests/launch_plan_contract_test.py reader_check); its own cases come after the fixtures
-    unsafe { std::env::set_var("MOE_CACHE_GGUF_CACHE", "0") };      // the only test of this binary: no other thread reads the environment
-    let dir = dir_env.trim_end_matches('/').to_string();      // Python joins with os.path.join, so a trailing / would change the masked paths
-    let text = fs::read_to_string(Path::new(&dir).join("oracle.json")).expect("MC_GGUF has no oracle.json");
-    let oracle: Value = serde_json::from_str(&text).expect("oracle.json is not JSON");
-    let fixtures = oracle["fixtures"].as_array().expect("oracle.json has no fixtures");
-    assert!(!fixtures.is_empty(), "oracle.json lists no fixtures");
-    let mask = |t: &str| t.replace(dir.as_str(), "<DIR>");
+/// Each fixture of an oracle.json (its "fixtures" list) through the Rust reader against Python's record: one line per difference.
+fn fixture_diffs(dir: &str, fixtures: &[Value]) -> Vec<String> {
+    let mask = |t: &str| t.replace(dir, "<DIR>");
     let mut bad: Vec<String> = Vec::new();
     for fx in fixtures {
         let name = fx["file"].as_str().expect("fixture without a file name");
@@ -129,6 +116,42 @@ fn reader_matches_python() {
                 bad.push(format!("{name} {f}: rust {} python {}", short(&got[f]), short(&fx[f])));
             }
         }
+    }
+    bad
+}
+
+#[test]
+fn reader_matches_python() {
+    // in CI the fixtures are required (a silent skip would read as a pass); locally the test is skipped without MC_GGUF
+    let Ok(dir_env) = std::env::var("MC_GGUF") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
+        eprintln!("reader_matches_python: skipped (no MC_GGUF)");
+        return;
+    };
+    // the oracle's readers run with the disk cache off (tests/launch_plan_contract_test.py reader_check); its own cases come after the fixtures
+    unsafe { std::env::set_var("MOE_CACHE_GGUF_CACHE", "0") };      // the only test of this binary: no other thread reads the environment
+    let dir = dir_env.trim_end_matches('/').to_string();      // Python joins with os.path.join, so a trailing / would change the masked paths
+    let text = fs::read_to_string(Path::new(&dir).join("oracle.json")).expect("MC_GGUF has no oracle.json");
+    let oracle: Value = serde_json::from_str(&text).expect("oracle.json is not JSON");
+    let fixtures = oracle["fixtures"].as_array().expect("oracle.json has no fixtures");
+    assert!(!fixtures.is_empty(), "oracle.json lists no fixtures");
+    let mut bad = fixture_diffs(&dir, fixtures);
+    // the planner fuzz (tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N): its random MoE headers through the same readers, and the shape of its cases
+    match std::env::var("MC_FUZZ") {
+        Ok(fz) => {
+            let fd = format!("{}/fuzz", fz.trim_end_matches('/'));
+            let fo: Value = serde_json::from_str(&fs::read_to_string(format!("{fd}/oracle.json")).expect("MC_FUZZ has no fuzz/oracle.json")).expect("not JSON");
+            let ff = fo["fixtures"].as_array().expect("fuzz oracle without fixtures");
+            let fb = fixture_diffs(&fd, ff);
+            let cs: Value = serde_json::from_str(&fs::read_to_string(format!("{fd}/cases.json")).expect("MC_FUZZ has no fuzz/cases.json")).expect("not JSON");
+            let cases = cs["cases"].as_array().expect("fuzz cases");
+            if cases.len() as u64 != cs["n"].as_u64().unwrap_or(0) || cases.iter().any(|c| c["tune_out"].get("ok").or(c["tune_out"].get("err")).is_none()) {
+                bad.push(format!("fuzz cases.json: {} cases for n = {}, or a case without an answer", cases.len(), cs["n"]));
+            }
+            println!("fuzz: seed {}, {} random headers ({} files) through the reader, {} differences; {} planner cases read", cs["seed"], cs["models"], ff.len(), fb.len(), cases.len());
+            bad.extend(fb.into_iter().map(|b| format!("fuzz {b}")));
+        }
+        Err(_) => assert!(std::env::var("CI").is_err(), "CI is set but MC_FUZZ is not: run tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N first"),
     }
     // the cache file's place under each environment (Python's own answers, POSIX rules)
     let cases = oracle["cache_paths"].as_array().expect("oracle.json has no cache_paths");

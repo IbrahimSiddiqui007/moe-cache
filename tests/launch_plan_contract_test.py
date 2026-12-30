@@ -971,7 +971,81 @@ def win_check(out_dir):
     return bad
 
 
+def _fuzz_inputs(rnd, n_main):
+    """Random tune() arguments (planner/gguf_plan.py) and plan_info() arguments (planner/plan.py) for one case."""
+    GIB_ = 1 << 30
+    t = {"ctx": rnd.choice([2048, 8192, 32768, 65536, 131072, 262144]), "free": rnd.choice([None, rnd.randint(0, 48) * GIB_ + rnd.randint(0, GIB_), rnd.uniform(0.5, 24) * GIB_]),
+         "kv_q8": rnd.random() < 0.3, "want_cache": rnd.random() < 0.7, "reserve_gb": rnd.choice([0.0, 0.25, 0.5, 1.0, 2.5]),
+         "ub": rnd.choice([None, None, 256, 512, 1024, 2048, 4096]), "long_prompt": rnd.random() < 0.2, "plugin": rnd.random() < 0.8,
+         "free_source": rnd.choice([None, "nvidia-smi", "nvidia-smi-free", "amd-sysfs", "dxgi"]), "mtp": rnd.random() < 0.2, "keep_ub": rnd.random() < 0.1,
+         "cut_block": rnd.random() < 0.8, "llama_build": rnd.choice([None, 12000, 13565]),
+         "floor_ncmoe": rnd.choice([None, None, rnd.randint(0, n_main)]), "floor_ub_max": rnd.choice([None, None, 512, 2048])}
+    if rnd.random() < 0.25:
+        t["measured"] = {"non_expert_mib": rnd.uniform(300, 9000), "gap_mib": rnd.uniform(0, 900),
+                         "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
+        if rnd.random() < 0.5:
+            t["measured"]["draft_mib"] = rnd.uniform(0, 800)
+    # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: the fuzz always gives both, so the answers are the planner's alone
+    p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "q8_0"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]), "ram_gib": rnd.uniform(4, 128)}
+    return t, p
+
+
+def fuzz_check(out_dir, seed, n):
+    """A.2d0 (track plan F7 / 6.1): n random planner cases on random MoE headers (gguf_build.fuzz_model), the oracle for the Rust planner port. Written to
+    out_dir/fuzz: the headers (sparse), oracle.json (each header through the reader, as --emit-gguf's fixtures) and cases.json (tune() and plan_info() answers,
+    floats as IEEE bits). Same seed, same files and answers. -> number of problems with the run itself (a crash of the harness, not a planner error)."""
+    import importlib.util, random, time
+    d = os.path.join(out_dir, "fuzz")
+    os.makedirs(d, exist_ok=True)
+    rnd = random.Random(seed)
+    t0 = time.time()
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith(("NJAE_", "MOE_CACHE_", "LLAMA_"))}
+    os.environ["MOE_CACHE_GGUF_CACHE"] = "0"
+    try:
+        spec = importlib.util.spec_from_file_location("gguf_plan_fuzz", os.path.join(HERE, "planner", "gguf_plan.py"))
+        gp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gp)
+        spec = importlib.util.spec_from_file_location("plan_fuzz", os.path.join(HERE, "planner", "plan.py"))
+        pl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pl)
+        models, fixtures = [], []
+        for i in range(max(1, n // 100)):
+            names = gguf_build.fuzz_model(rnd, d, i)
+            models.append(names[0])
+            for name in names:
+                fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name)})
+        mask = lambda s: s.replace(d, "<DIR>")
+        cases = []
+        for k in range(n):
+            name = rnd.choice(models)
+            p = os.path.join(d, name)
+            n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
+            ti, pi = _fuzz_inputs(rnd, n_main)
+            def run(fn):
+                try:
+                    return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
+                except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
+                    return {"err": type(e).__name__, "msg": mask(str(e))}
+            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, **ti)),
+                          "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi))})
+    finally:
+        os.environ.pop("MOE_CACHE_GGUF_CACHE", None)
+        os.environ.update(saved)
+    secs = time.time() - t0
+    with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
+    with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
+        json.dump({"seed": seed, "n": n, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "cases": cases}, f, indent=0, ensure_ascii=True)
+    ok = sum("ok" in c["tune_out"] for c in cases)
+    errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
+    print(f"  fuzz: seed {seed}, {n} cases on {len(models)} random headers ({len(fixtures)} files) in {secs:.1f} s; tune answered {ok}, errors seen {errs}; written to {d}")
+    return 0 if len(cases) == n and ok > n // 2 else 1
+
+
 def main():
+    if "--emit-fuzz" in sys.argv:
+        i = sys.argv.index("--emit-fuzz")
+        return fuzz_check(sys.argv[i + 1], int(sys.argv[i + 2]), int(sys.argv[i + 3]))
     if "--emit-win" in sys.argv:
         return win_check(sys.argv[sys.argv.index("--emit-win") + 1])
     if "--read-back-gguf" in sys.argv:

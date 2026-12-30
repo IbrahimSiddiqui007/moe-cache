@@ -199,12 +199,16 @@ jobs:
       - name: Emit the contract bundles and the GGUF reader fixtures (tests/launch_plan_contract_test.py --emit, --emit-gguf; synthetic header and the header twin, no download)
         run: python3 tests/launch_plan_contract_test.py --emit "$RUNNER_TEMP/mc_bundles" --emit-gguf "$RUNNER_TEMP/mc_gguf"
 
+      - name: The planner fuzz (tests/launch_plan_contract_test.py --emit-fuzz; 10000 cases on 100 random MoE headers, fixed seed, sparse files)
+        run: time python3 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz" 20261230 10000
+
       - name: cargo test, every crate of rust/moe-cache-cli, on the emitted bundles
         working-directory: rust/moe-cache-cli
         env:
           MC_BUNDLES: ${{ runner.temp }}/mc_bundles
           MC_GGUF: ${{ runner.temp }}/mc_gguf
           MC_WIN: ${{ runner.temp }}/mc_gguf
+          MC_FUZZ: ${{ runner.temp }}/mc_fuzz
         run: |
           cargo --version
           cargo test --workspace --locked

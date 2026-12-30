@@ -343,3 +343,92 @@ EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "
           "off_past_end.gguf": "ok", "nkv_2e64.gguf": "ValueError", "nt_2e64.gguf": "ValueError", "strlen_2e64.gguf": "ValueError",
           "arr_u32_2e64.gguf": "ValueError", "arr_str_2e64.gguf": "ValueError", "strlen_maxstr.gguf": "ValueError", "strval_over_maxstr.gguf": "ok",
           "bad_type.gguf": "ValueError", "bad_elem_type.gguf": "ValueError", "tokens.gguf": "ok", "hostile_inarr.gguf": "ok"}
+
+
+# ---- the planner fuzz (track plan F7 / 6.1, A.2d0): random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
+# bytes per block and values per block of the ggml types the generator uses (ggml.c type traits)
+FUZZ_TYPES = {0: (4, 1), 1: (2, 1), 8: (34, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256), 18: (98, 256), 23: (136, 256)}
+FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch"]
+
+
+def _nbytes(dims, t):
+    per, blk = FUZZ_TYPES[t]
+    n = 1
+    for d in dims:
+        n *= d
+    return -(-n // blk) * per
+
+
+def fuzz_model(rnd, d, i):
+    """One random MoE model under d: [file names] (several when split). Layers, experts, dense prefix, expert quant types, attention shapes (plain, MLA,
+    sliding window, hybrid interval, per-layer KV heads), MTP head, router bias and shared experts, vocab and output head, split files."""
+    arch = rnd.choice(FUZZ_ARCHS)
+    n_main = rnd.randint(2, 64)
+    n_next = rnd.choice([0, 0, 0, 1])
+    blocks = n_main + n_next
+    dense = rnd.choice([0, 0, 0, 1, 3]) if n_main > 3 else 0
+    n_exp = rnd.choice([4, 8, 16, 32, 64, 128, 256, 512])
+    used = rnd.randint(1, min(8, n_exp))
+    emb = 256 * rnd.randint(1, 24)
+    ff = 256 * rnd.randint(1, 12)
+    vocab = rnd.choice([1000, 32000, 151936, 262144])
+    heads = rnd.choice([4, 8, 16, 32, 64])
+    kvh = rnd.choice([h for h in (1, 2, 4, 8, heads) if heads % h == 0])
+    et = rnd.choice(list(FUZZ_TYPES))
+    kvs = [kv_str("general.architecture", arch), kv_str("general.name", f"fuzz-{i}"), kv_u32(f"{arch}.block_count", blocks), kv_u32(f"{arch}.expert_count", n_exp),
+           kv_u32(f"{arch}.expert_used_count", used), kv_u32(f"{arch}.embedding_length", emb), kv_u32(f"{arch}.expert_feed_forward_length", ff),
+           kv_u32(f"{arch}.context_length", rnd.choice([4096, 32768, 131072, 262144])), kv_u32(f"{arch}.attention.head_count", heads)]
+    if rnd.random() < 0.15:
+        kvs.append(kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh]) for _ in range(blocks)]))
+    else:
+        kvs.append(kv_u32(f"{arch}.attention.head_count_kv", kvh))
+    if rnd.random() < 0.5:
+        kvs += [kv_u32(f"{arch}.attention.key_length", 128), kv_u32(f"{arch}.attention.value_length", 128)]
+    att = rnd.random()
+    if att < 0.15:
+        kvs += [kv_u32(f"{arch}.attention.kv_lora_rank", 512), kv_u32(f"{arch}.rope.dimension_count", 64)]
+    elif att < 0.25:
+        kvs.append(kv_u32(f"{arch}.attention.sliding_window", rnd.choice([128, 4096])))
+    elif att < 0.35:
+        kvs.append(kv_u32(f"{arch}.full_attention_interval", rnd.choice([2, 4])))
+    if dense:
+        kvs.append(kv_u32(f"{arch}.leading_dense_block_count", dense))
+    if n_next:
+        kvs.append(kv_u32(f"{arch}.nextn_predict_layers", n_next))
+    shexp = rnd.random() < 0.3
+    tens = [("token_embd.weight", [emb, vocab], rnd.choice([1, 12, 14]))]
+    if rnd.random() < 0.7:
+        tens.append(("output.weight", [emb, vocab], rnd.choice([1, 12, 14])))
+    tens.append(("output_norm.weight", [emb], 0))
+    for l in range(blocks):
+        p = f"blk.{l}."
+        tens += [(p + "attn_norm.weight", [emb], 0), (p + "attn_q.weight", [emb, emb], 12), (p + "attn_k.weight", [emb, 128 * kvh], 12),
+                 (p + "attn_v.weight", [emb, 128 * kvh], 12), (p + "attn_output.weight", [emb, emb], 12)]
+        if l < dense:
+            tens += [(p + n, [emb, 4 * ff] if n != "ffn_down.weight" else [4 * ff, emb], 12) for n in ("ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")]
+            continue
+        tens.append((p + "ffn_gate_inp.weight", [emb, n_exp], 0))
+        dt = rnd.choice([et, et, rnd.choice(list(FUZZ_TYPES))])
+        tens += [(p + "ffn_gate_exps.weight", [emb, ff, n_exp], et), (p + "ffn_up_exps.weight", [emb, ff, n_exp], et), (p + "ffn_down_exps.weight", [ff, emb, n_exp], dt)]
+        if rnd.random() < 0.2:
+            tens.append((p + "exp_probs_b.bias", [n_exp], 0))
+        if shexp:
+            tens += [(p + n, [emb, ff], 12) for n in ("ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight")]
+        if l >= n_main:
+            tens += [(p + "nextn.eh_proj.weight", [2 * emb, emb], 12), (p + "nextn.enorm.weight", [emb], 0)]
+    n_files = rnd.choice([1, 1, 1, 2, 3])
+    per = -(-len(tens) // n_files)
+    names = []
+    for k in range(n_files):
+        part = tens[k * per:(k + 1) * per]
+        extra = [kv("split.no", 2, k), kv("split.count", 2, n_files)] if n_files > 1 else []
+        off, table = 0, b""
+        for name, dims, t in part:
+            table += tensor(name, dims, t, off)
+            off += -(-_nbytes(dims, t) // 32) * 32
+        head = gguf((kvs if k == 0 else kvs[:1]) + extra, len(part), table)
+        head += b"\0" * ((-len(head)) % 32)
+        name = f"fuzz{i:03d}.gguf" if n_files == 1 else f"fuzz{i:03d}-{k + 1:05d}-of-{n_files:05d}.gguf"
+        write(d, name, head, sparse_to=len(head) + off)
+        names.append(name)
+    return names
