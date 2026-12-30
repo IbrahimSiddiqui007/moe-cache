@@ -9,7 +9,7 @@ import njae_env
 
 OLD = "moe-cache"
 OLDE = "MOE_CACHE_"
-DOC = """njae migrate (LAUNCHER-1946, v0.4.1, part M2 of LAUNCHER-1944): REPORT ONLY. It finds the old @OLD@ names in the places njae set up on this machine and, with
+DOC = """njae migrate: a report, nothing is written. It finds the old @OLD@ names in the places njae set up on this machine and, with
 --dir, in a project of yours, and shows each hit as  file:line  old -> new  with a class:
   SAFE   a command word that is the first word of a command in a shell script (.sh .bash .zsh .ps1 .bat .cmd) and this machine has the njae command: replace it by hand or
          with sed; the old command keeps working too.
