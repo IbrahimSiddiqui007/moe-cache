@@ -5,6 +5,7 @@
 | Area | Change |
 |---|---|
 | Quality gate / level `exact` and ties in the base file | **Bug fix (test tool, not the user path).** `tools/quality_gate.py` at level `exact` no longer fails a candidate whose only top-token misses sit where the base logits file itself holds a tie. llama-perplexity stores each position of the base as 16-bit steps, and when two tokens land on the same top step it takes the first as the base's top token; a candidate that picks the other one is not wrong. Seen on GitHub's AMD EPYC 7763 runners, where stock llama.cpp against itself also reads 99.608 % same top token (1 of 255 positions; mean KLD 1e-06). The gate now counts the tied positions of the base file and allows at most that many misses (an upper bound: llama-perplexity does not say which positions missed); the KLD limit is unchanged, and `gate.json` records `base_ties`, `base_positions` and `top1_misses`. |
+| Agents / `connect claude --check` and `connect NAME --go` | **New: a "messages api" step in the Claude Code check, and the one-click form `connect NAME --go` (= `--write --check`).** The step reads the answers the chat and tool-call steps already got and checks what the Anthropic SDK needs beyond "text came back" (event lines, message_start ... message_stop, stop_reason, usage, tool_use input), then asks for a small plain message, `/v1/messages/count_tokens` and an error answer. Tested against a fake server only; not yet against a real llama-server |
 
 ## 0.4.0 (2026-12-29)
 

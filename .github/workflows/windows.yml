@@ -501,6 +501,13 @@ jobs:
           if ($ok) { (Invoke-WebRequest -UseBasicParsing -Method Post -ContentType application/json -Headers @{ Authorization = "Bearer $key" } -Body $body http://127.0.0.1:8090/v1/chat/completions).Content }
           python bin/moe_cache.py connect opencode --url http://127.0.0.1:8090 --write --config "$env:RUNNER_TEMP\opencode.json"
           Get-Content "$env:RUNNER_TEMP\opencode.json"
+          # LAUNCHER-1942: connect claude --check against this real server: the "messages api" step (Anthropic event stream, plain message, count_tokens, error body) must pass.
+          # The other steps are not asserted (Granite on a CPU runner may not call tools; the window is 4096 here).
+          python bin/moe_cache.py connect claude --url http://127.0.0.1:8090 --write --config "$env:RUNNER_TEMP\claude.json" | Out-Null
+          $chk = (python bin/moe_cache.py connect claude --url http://127.0.0.1:8090 --config "$env:RUNNER_TEMP\claude.json" --check --json --timeout 120 | Out-String)
+          $chk
+          $m = ($chk | ConvertFrom-Json).steps | Where-Object { $_.step -eq "messages api" }
+          if (-not $m -or $m.result -ne "pass") { throw "connect claude --check: the messages api step did not pass against the real server: $($m.result) $($m.detail)" }
           Stop-Process -Id $p.Id
           Start-Sleep 3
           Get-Content launcher_real.err | Select-String "njae:" | Select-Object -First 30
