@@ -108,16 +108,22 @@ fn plan_info_matches_python() {
     let mask = |t: &str| mask_dir(t, &dir);
     let o = fuzz_full(&dir);
     let home = format!("{dir}{SEP}home");
-    let mach = Machine {
-        smi_free: &|| panic!("the fuzz always gives vram_gib: nvidia-smi is never read"),
-        amd_free: &|| panic!("the fuzz always gives vram_gib: the AMD files are never read"),
-        mem_avail: &|| panic!("the fuzz always gives ram_gib: free RAM is never read"),
-        home: Some(&home),
-    };
     let cases = o["cases"].as_array().expect("no cases");
     let mut bad = Vec::new();
+    let mut read = 0;
     for (i, c) in cases.iter().enumerate() {
         let p = &c["plan_info"];
+        // the machine the case gives (the oracle's stubbed readers), or none: then a read is a harness bug
+        let m = &p["machine"];
+        let given = !m.is_null();
+        read += usize::from(given);
+        let smi = given.then(|| (!m["smi_free"].is_null()).then(|| dec_float(&m["smi_free"]))).flatten();
+        let amd = given.then(|| m["amd_free"].as_i64().map(|v| v as i128)).flatten();
+        let mem = given.then(|| m["mem_avail"].as_i64().expect("mem_avail") as i128);
+        let (s, am, me) = (move || if given { smi } else { panic!("case {i}: nvidia-smi read with no machine given") },
+                           move || if given { amd } else { panic!("case {i}: the AMD files read with no machine given") },
+                           move || if given { mem } else { panic!("case {i}: free RAM read with no machine given") });
+        let mach = Machine { smi_free: &s, amd_free: &am, mem_avail: &me, home: Some(&home) };
         let a = PlanArgs {
             model: format!("{dir}{SEP}{}", c["model"].as_str().expect("no model")),
             ctx: p["ctx"].as_i64().expect("ctx") as i128,
@@ -146,8 +152,9 @@ fn plan_info_matches_python() {
         eprintln!("  DIFF {l}");
     }
     assert_eq!(cases.len() as u64, o["n"].as_u64().expect("no case count"), "cases.json holds fewer cases than it says");
+    assert!(read >= cases.len() / 10, "only {read} cases read the machine");
     assert!(bad.is_empty(), "{} of {} plan_info cases differ from Python", bad.len(), cases.len());
-    eprintln!("plan_info: {} fuzz cases equal to Python", cases.len());
+    eprintln!("plan_info: {} fuzz cases equal to Python ({read} of them read the stubbed machine)", cases.len());
 }
 
 /// The fuzz's cases.json, refused unless it is the full CI size (10000 cases on 100 headers or more; a smaller emit is no check).

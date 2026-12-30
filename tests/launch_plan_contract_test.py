@@ -1031,13 +1031,84 @@ def _fuzz_inputs(rnd, n_main):
                          "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
         if rnd.random() < 0.5:
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
-    # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: the fuzz always gives both, so the answers are the planner's alone
+    # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: given here, or read from the stubbed machine below
     p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "f16", "q8_0", "q8_0", "q4_0", "bf16"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]),
          "ram_gib": rnd.uniform(4, 128), "profile": rnd.choice([None, None, None, "", "p.usage"])}   # bf16: plan.py refuses it (PlanError)
+    # the machine plan_info reads for a figure it is not given (a quarter of the cases): stubbed readers, the same on every OS (fuzz_machine)
+    if rnd.random() < 0.25:
+        m = {"smi": rnd.choice(["rows", "rows", "cli", "rows_none", "none"]), "smi_mib": rnd.choice([0, rnd.randint(1, 49152)]),
+             "cards": sorted(rnd.sample(range(len(FUZZ_CARDS)), rnd.randint(0, 3))), "mem_kib": rnd.randint(0, 64 << 20)}
+        p["machine"] = m
+        if rnd.random() < 0.8:
+            p["vram_gib"] = None
+        if rnd.random() < 0.6:
+            p["ram_gib"] = None
     # gguf_plan.kv_bytes: every KV type form the planner holds (False / True / a name / a (K, V) pair; an unknown name sizes as f16)
     k = {"ctx": t["ctx"], "kv_q8": rnd.choice([False, True, "q4_0", "bf16", "f32", "q5_1", "q4_1", "iq4_nl", "zz9", ("q8_0", "q4_0"), ("f16", "q5_0")]),
          "n_seq": rnd.randint(1, 8), "ub": rnd.choice([None, 128, 512, 2048]), "swa_full": rnd.random() < 0.1}
     return t, p, k
+
+
+# Fake amdgpu sysfs cards for the machine fuzz: (vendor, mem_info_vram_total, mem_info_vram_used or None for a missing file)
+FUZZ_CARDS = [("0x1002", 16 << 30, 1 << 30), ("0x1002", 512 << 20, 0), ("0x10de", 24 << 30, 0), ("0x1002", 8 << 30, (15 << 29)), ("0x1002", 3 << 30, None),
+              ("0x1002", 16 << 30, 4 << 30)]
+
+
+def fuzz_machine(d, m):
+    """plan.py's machine readers stubbed with the case's machine m (nvidia-smi rows or its command line, amdgpu sysfs cards under d, free RAM), as a
+    context: -> (enter, leave, the readers' answers as the Rust Machine takes them: smi_free bytes or None, amd_free bytes or None, mem_avail bytes)."""
+    import builtins, glob as glob_, types
+    mib = m["smi_mib"]
+    rows = {"rows": [{"free": mib}], "cli": None, "rows_none": [{"free": None}], "none": None}[m["smi"]]
+    cards = [os.path.join(d, "sysfs", f"card{k}", "device") for k in m["cards"]]
+    best = None
+    for k in m["cards"]:
+        v, tot, used = FUZZ_CARDS[k]
+        if v == "0x1002" and used is not None and tot >= 2**30 and (best is None or tot > best[0]):
+            best = (tot, tot - used)
+    want = {"smi_free": float(mib) * 2**20 if m["smi"] in ("rows", "cli") else None, "amd_free": best[1] if best else None, "mem_avail": m["mem_kib"] * 1024}
+    meminfo = f"MemTotal:       99999999 kB\nMemAvailable:   {m['mem_kib']} kB\n"
+
+    def check_output(cmd, **kw):
+        if m["smi"] == "cli":
+            return f"{mib}\n".encode()
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+
+    class Glob:
+        def __getattr__(self, k):
+            return getattr(glob_, k)
+
+        def glob(self, pat, **kw):
+            return list(cards) if pat.startswith("/sys/class/drm/") else glob_.glob(pat, **kw)
+
+    def fake_open(f, *a, **kw):
+        return io.StringIO(meminfo) if f == "/proc/meminfo" else builtins.open(f, *a, **kw)
+
+    class Kernel32:                                   # Windows: GlobalMemoryStatusEx fills ullAvailPhys
+        @staticmethod
+        def GlobalMemoryStatusEx(ref):
+            ref._obj.ullAvailPhys = m["mem_kib"] * 1024
+            return 1
+    saved = {}
+
+    def enter(pl):
+        saved.update(rows=gguf_plan.smi_rows, sub=pl.subprocess, glob=pl.glob)
+        gguf_plan.smi_rows = lambda: rows
+        pl.subprocess = types.SimpleNamespace(check_output=check_output, DEVNULL=-3)
+        pl.glob = Glob()
+        pl.open = fake_open
+        if os.name == "nt":
+            import ctypes
+            saved["k32"] = ctypes.windll.kernel32
+            ctypes.windll.kernel32 = Kernel32()
+
+    def leave(pl):
+        gguf_plan.smi_rows, pl.subprocess, pl.glob = saved["rows"], saved["sub"], saved["glob"]
+        del pl.open
+        if "k32" in saved:
+            import ctypes
+            ctypes.windll.kernel32 = saved["k32"]
+    return enter, leave, want
 
 
 def fuzz_check(out_dir, seed, n):
@@ -1061,6 +1132,13 @@ def fuzz_check(out_dir, seed, n):
         spec = importlib.util.spec_from_file_location("plan_fuzz", os.path.join(HERE, "planner", "plan.py"))
         pl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pl)
+        for k, (vendor, tot, used) in enumerate(FUZZ_CARDS):
+            c = os.path.join(d, "sysfs", f"card{k}", "device")
+            os.makedirs(c, exist_ok=True)
+            for f, v in (("vendor", vendor), ("mem_info_vram_total", tot), ("mem_info_vram_used", used)):
+                if v is not None:
+                    with open(os.path.join(c, f), "w", encoding="utf-8") as fh:
+                        fh.write(f"{v}\n")
         models, fixtures = [], []
         for i in range(max(1, n // 100)):
             names = gguf_build.fuzz_model(rnd, d, i)
@@ -1082,8 +1160,21 @@ def fuzz_check(out_dir, seed, n):
                     return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
                 except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
                     return {"err": type(e).__name__, "msg": mask(str(e))}
+            mach = pi.pop("machine", None)
+            def plan_out():
+                if mach is None:
+                    return run(lambda: pl.plan_info(p, **pi))
+                enter, leave, want = fuzz_machine(d, mach)
+                enter(pl)
+                try:
+                    return run(lambda: pl.plan_info(p, **pi))
+                finally:
+                    leave(pl)
+            pinfo = gguf_build.enc(pi)
+            if mach is not None:
+                pinfo["machine"] = gguf_build.enc(fuzz_machine(d, mach)[2])
             cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
-                          "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi)),
+                          "plan_info": pinfo, "plan_info_out": plan_out(),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
                                                                "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
     finally:
@@ -1108,7 +1199,7 @@ def fuzz_check(out_dir, seed, n):
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, the same on Linux and Windows: a planner answer that differs on Windows fails the emit there (a
 # generator or planner change records the new value, printed by the emit; Python 3.14 gave the same hash).
-FUZZ_SHA = {(20261230, 10000): "9fef4a730aa01be9679e32d3688953a8e5a68c2a1fd2e549a19e8bd44d47885c"}
+FUZZ_SHA = {(20261230, 10000): "4a3bcb31d8bc9af4ef346bac26c71320bd0482dac0d1c093150d74fcd1268f73"}
 
 
 def fuzz_sha(d):
@@ -1130,13 +1221,25 @@ def compare_fuzz(a, b):
     if (ca["seed"], ca["n"]) != (cb["seed"], cb["n"]):
         print(f"  fuzz compare: different runs (seed/n {ca['seed']}/{ca['n']} against {cb['seed']}/{cb['n']})")
         return len(ca["cases"]) or 1
-    diff = {}
+    def texts_out(o):                                 # the same answer with every error text taken out: only the class stays
+        if isinstance(o, dict):
+            return {k: (None if k == "msg" and "err" in o else texts_out(v)) for k, v in o.items()}
+        return [texts_out(v) for v in o] if isinstance(o, list) else o
+    diff, text = {}, {}
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
         for k in sorted(set(x) | set(y)):
             if x.get(k) != y.get(k):
-                diff.setdefault(k, []).append(i)
+                (diff if texts_out(x.get(k)) != texts_out(y.get(k)) else text).setdefault(k, []).append(i)
     n = len({i for v in diff.values() for i in v})
-    print(f"  fuzz compare {a} against {b}: {n} of {len(ca['cases'])} cases differ" + "".join(f"; {k}: cases {v}" for k, v in diff.items()))
+    nt = len({i for v in text.values() for i in v} - {i for v in diff.values() for i in v})
+    print(f"  fuzz compare {a} against {b}: {n} of {len(ca['cases'])} cases differ in an answer or an error class" + "".join(f"; {k}: cases {v}" for k, v in diff.items()))
+    if nt:
+        ex = {}
+        for k, v in text.items():
+            o = ca["cases"][v[0]][k]; q = cb["cases"][v[0]][k]
+            ex[k] = (json.dumps(o)[:160], json.dumps(q)[:160])
+        print(f"  fuzz compare: {nt} more cases differ only in an error text (the interpreter's wording, listed, not counted)"
+              + "".join(f"; {k}: {len(v)} cases, e.g. case {v[0]}: {ex[k][0]} against {ex[k][1]}" for k, v in text.items()))
     return n
 
 

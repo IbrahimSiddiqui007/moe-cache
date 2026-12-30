@@ -583,7 +583,8 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
 
 // ---------------------------------------------------------------- plan.py plan_info
 
-/// What plan_info reads from the machine when it is not given a figure (plan.py: nvidia-smi, the AMD sysfs files, free RAM, the home folder).
+/// What plan_info reads from the machine when it is not given a figure (plan.py: nvidia-smi, the AMD sysfs files, free RAM, the home folder). The fuzz gives
+/// it the answers of plan.py's readers stubbed per case (tests/launch_plan_contract_test.py fuzz_machine); the readers themselves are the probe's.
 pub struct Machine<'a> {
     /// nvidia-smi's memory.free of the first GPU in bytes (MiB x 2^20, a float), None when there is no reading
     pub smi_free: &'a dyn Fn() -> Option<f64>,
