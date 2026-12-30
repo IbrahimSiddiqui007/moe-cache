@@ -151,7 +151,8 @@ else
   launch_par() {
     local name="$1"; shift
     wait_slot
-    local td="$PAR_DIR/$name.tmp" log="$PAR_DIR/$name.log"
+    local fn="${name//:/__}"      # a suite word is suite_test:case; a ':' in TMPDIR splits a PATH entry built from it (and is no file name on Windows)
+    local td="$PAR_DIR/$fn.tmp" log="$PAR_DIR/$fn.log"
     mkdir -p "$td"
     ( TMPDIR="$td" "$@" ) >"$log" 2>&1 &
     PIDS+=("$!"); NAMES+=("$name"); LOGS+=("$log")
