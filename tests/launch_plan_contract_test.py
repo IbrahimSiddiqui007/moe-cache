@@ -1020,7 +1020,7 @@ def win_check(out_dir):
 def _fuzz_inputs(rnd, n_main):
     """Random tune() arguments (planner/gguf_plan.py) and plan_info() arguments (planner/plan.py) for one case."""
     GIB_ = 1 << 30
-    t = {"ctx": rnd.choice([2048, 8192, 32768, 65536, 131072, 262144]), "free": rnd.choice([None, rnd.randint(0, 48) * GIB_ + rnd.randint(0, GIB_), rnd.uniform(0.5, 24) * GIB_]),
+    t = {"ctx": rnd.choice([2048, 3000, 8192, 32768, 65536, 100000, 131072, 262144, 300000, 1048576]), "free": rnd.choice([None, rnd.randint(0, 48) * GIB_ + rnd.randint(0, GIB_), rnd.uniform(0.5, 24) * GIB_]),
          "kv_q8": rnd.random() < 0.3, "want_cache": rnd.random() < 0.7, "reserve_gb": rnd.choice([0.0, 0.25, 0.5, 1.0, 2.5]),
          "ub": rnd.choice([None, None, 256, 512, 1024, 2048, 4096]), "long_prompt": rnd.random() < 0.2, "plugin": rnd.random() < 0.8,
          "free_source": rnd.choice([None, "nvidia-smi", "nvidia-smi-free", "amd-sysfs", "dxgi"]), "mtp": rnd.random() < 0.2, "keep_ub": rnd.random() < 0.1,
@@ -1033,7 +1033,10 @@ def _fuzz_inputs(rnd, n_main):
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
     # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: the fuzz always gives both, so the answers are the planner's alone
     p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "q8_0"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]), "ram_gib": rnd.uniform(4, 128)}
-    return t, p
+    # gguf_plan.kv_bytes: every KV type form the planner holds (False / True / a name / a (K, V) pair; an unknown name sizes as f16)
+    k = {"ctx": t["ctx"], "kv_q8": rnd.choice([False, True, "q4_0", "bf16", "f32", "q5_1", "q4_1", "iq4_nl", "zz9", ("q8_0", "q4_0"), ("f16", "q5_0")]),
+         "n_seq": rnd.randint(1, 8), "ub": rnd.choice([None, 128, 512, 2048]), "swa_full": rnd.random() < 0.1}
+    return t, p, k
 
 
 def fuzz_check(out_dir, seed, n):
@@ -1069,14 +1072,16 @@ def fuzz_check(out_dir, seed, n):
             name = rnd.choice(models)
             p = os.path.join(d, name)
             n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
-            ti, pi = _fuzz_inputs(rnd, n_main)
+            ti, pi, ki = _fuzz_inputs(rnd, n_main)
             def run(fn):
                 try:
                     return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
                 except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
                     return {"err": type(e).__name__, "msg": mask(str(e))}
             cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
-                          "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi))})
+                          "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi)),
+                          "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
+                                                               "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
     finally:
         for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
             os.environ.pop(k, None)

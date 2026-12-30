@@ -3,7 +3,7 @@
 //! floats by their bits. A missing variable fails the test: it never skips.
 
 use mc_gguf::Meta;
-use mc_plan::{Machine, PlanArgs, PyErr};
+use mc_plan::{KvOne, KvType, Machine, Num, PlanArgs, PyErr};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -146,4 +146,55 @@ fn plan_info_matches_python() {
     assert!(cases.len() >= 100, "only {} fuzz cases", cases.len());
     assert!(bad.is_empty(), "{} of {} plan_info cases differ from Python", bad.len(), cases.len());
     eprintln!("plan_info: {} fuzz cases equal to Python", cases.len());
+}
+
+fn kv_one(v: &Value) -> KvOne {
+    match v {
+        Value::Bool(b) => KvOne::Flag(*b),
+        Value::String(s) => KvOne::Name(s.clone()),
+        other => panic!("a KV type part that is neither a bool nor a name: {other}"),
+    }
+}
+
+fn num_or_none(r: mc_plan::Result<Option<Num>>, mask: &dyn Fn(&str) -> String) -> Value {
+    match r {
+        Ok(None) => json!({"ok": null}),
+        Ok(Some(Num::Int(i))) => json!({"ok": int(i)}),
+        Ok(Some(Num::Float(x))) => json!({"ok": float(x)}),
+        Err(e) => err(&e, mask),
+    }
+}
+
+#[test]
+fn kv_matches_python() {
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let mask = |t: &str| t.replace(&dir, "<DIR>");
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}{SEP}cases.json")).expect("no cases.json")).expect("not JSON");
+    let cases = o["cases"].as_array().expect("no cases");
+    let mut bad = Vec::new();
+    let mut n = 0;
+    for (i, c) in cases.iter().enumerate() {
+        let Some(k) = c.get("kv") else { continue };
+        n += 1;
+        let model = format!("{dir}{SEP}{}", c["model"].as_str().expect("no model"));
+        let kv = match &k["kv_q8"] {
+            Value::Array(p) => KvType::Pair(kv_one(&p[0]), kv_one(&p[1])),
+            v => KvType::One(kv_one(v)),
+        };
+        let ctx = k["ctx"].as_i64().expect("ctx") as i128;
+        let got = json!({
+            "kv_bytes": num_or_none(mc_plan::kv_bytes(&model, ctx, &kv, k["n_seq"].as_i64().expect("n_seq") as i128, k["ub"].as_i64().map(|u| u as i128),
+                                                      k["swa_full"].as_bool().expect("swa_full")), &mask),
+            "kv_or_flat": num_or_none(mc_plan::kv_or_flat(&model, ctx, &kv).map(Some), &mask),
+        });
+        if got != c["kv_out"] {
+            bad.push(format!("case {i} ({}): rust {got} python {}", c["model"], c["kv_out"]));
+        }
+    }
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(n >= 100, "only {n} kv cases");
+    assert!(bad.is_empty(), "{} of {n} kv cases differ from Python", bad.len());
+    eprintln!("kv: {n} fuzz cases equal to Python");
 }

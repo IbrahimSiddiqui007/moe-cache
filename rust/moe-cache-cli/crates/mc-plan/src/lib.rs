@@ -1,7 +1,8 @@
 //! The placement planner, ported from the Python launcher with its rules kept: the same answer, bit for bit, on every input (checked against the Python
 //! planner by the planner fuzz in tests/launch_plan_contract_test.py --emit-fuzz, and the reader against its fixtures).
 //!
-//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), and the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses.
+//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
+//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
 //!
 //! Owed (not ported, or not the same yet):
@@ -10,6 +11,10 @@
 //! - ZeroDivisionError texts are Python 3.12's ("float division by zero", "float floor division by zero", "integer division or modulo by zero"): the CI
 //!   oracle's interpreter; Python 3.14 says "division by zero".
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
+//! - kv: a str, list or None header value in the KV arithmetic raises TypeError as Python does, with another text.
+
+mod kv;
+pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
 
 use mc_gguf::Meta;
 use std::fs::File;
