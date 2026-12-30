@@ -141,6 +141,8 @@ fn listing_matches_python() {
         return;
     };
     let base = format!("{}/listing", dir.trim_end_matches('/'));
+    // the oracle ran the fake servers without a ZES_ENABLE_SYSMAN of the caller (the variable is the user's own switch, passed through to llama-server)
+    unsafe { std::env::remove_var("ZES_ENABLE_SYSMAN") };
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no listing/oracle.json")).expect("not JSON");
     let mut bad = Vec::new();
     let mut n = 0;

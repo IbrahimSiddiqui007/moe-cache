@@ -578,7 +578,8 @@ IGPU_NAMES = ["AMD Radeon(TM) Graphics", "AMD Radeon Graphics (RADV RAPHAEL_MEND
               "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) Pro A60", "Arc  B580 Graphics", "XArc A770 Graphics", "_Arc A770 Graphics", "1Arc A770 Graphics",
               "Arc(tm) b580 Graphics", "Arc A7 Graphics", "GRAPHICS (x)", "Graphics (x) y", "Graphics ()", "Graphics(x)", "foo graphics", "Graphics (a\nb)",
               "Graphics\n", "Graphics\n\n", "Graphics (x)\n", "NVIDIA GeForce RTX 4060", "radeon(tm) graphics", "Radeon(TM)Graphics", "Radeon 123m", "Radeon 12M",
-              "Arc Pro  B50 Graphics", "Arc Pro B5 Graphics", "Graphics ) (", "x Graphics (y) (z)", ""]
+              "Arc Pro  B50 Graphics", "Arc Pro B5 Graphics", "Graphics ) (", "x Graphics (y) (z)", "",
+              "Graph\u0131cs", "Graph\u0130Cs", "Graphic\u017f", "Radeon 8060\u017f", "\u0131r\u0131s Xe", "Intel(R) Arc(TM) Pro A60 Graphic\u017f", "UHD Graph\u0131cs"]
 DEDICATED = [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060": 8}), ("AMD Radeon(TM) RX 7600", {"AMD Radeon RX 7600": 8, "AMD Radeon RX 7600 XT": 16}),
              ("amd radeon rx 7600 (radv navi33)", {"AMD Radeon RX 7600": 8}), ("Short", {"Short": 1, "Shortish name": 2}), ("Shrt", {"Shrt x": 3}),
              ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16}), ("A  B   C  D E", {"a b c d e f": 4}), ("X", {}), ("Name (C) Corp", {"name corp": 5})]

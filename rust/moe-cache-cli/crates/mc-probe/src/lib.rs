@@ -16,7 +16,10 @@
 //! (the same as Python's for the usual cases); after the 5 s limit Rust returns at once where Python also waits for a grandchild holding the pipe.
 //! The device list (bin/mcinc_sysinfo.py, bin/mcinc_draftwrap.py): parity on the C1d corpus (contract/llama_texts) and a fake llama-server.
 //! Owed there: \d and the case-insensitive names fold ASCII only (Python takes Unicode digits, and folds letters such as U+017F and U+212A); a MiB
-//! figure past i128 saturates; \b and \w use Rust's alphanumeric class.
+//! figure past i128 saturates and one of 4300 digits or more raises ValueError in Python; \b and \w use Rust's alphanumeric class (it counts
+//! combining marks and circled letters that Python's isalnum does not); `resolve_program` tests the x bits and a regular file where Python's
+//! shutil.which asks os.access(X_OK) (noexec mounts, a file of another user, a FIFO), and uses the POSIX path rules on Windows too (the Windows port comes later);
+//! dedicated_for lowers with Rust's to_lowercase.
 
 use mc_gguf::{Error, Result, py_int_value, py_isspace, py_repr};
 use std::path::{Path, PathBuf};
@@ -344,12 +347,12 @@ pub fn py_float(s: &str) -> Option<f64> {
 
 /// subprocess.run([prog, *args], capture_output=True, text=True, errors="replace", timeout=5): (returncode, stdout with universal newlines);
 /// None where Python raises (the program cannot be started, or the time limit passed: the child is killed).
-pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i32, String)> {
+pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i64, String)> {
     run_capture(prog, args, None, &[], 5).map(|(rc, out, _)| (rc, out))
 }
 
 /// The same with a working folder, extra environment and a time limit in seconds: (returncode, stdout, stderr), each with universal newlines.
-pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> Option<(i32, String, String)> {
+pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> Option<(i64, String, String)> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(prog);
@@ -360,8 +363,10 @@ pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, en
     let mut child = cmd.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
-    let ot = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); b });
-    let et = std::thread::spawn(move || { let mut b = Vec::new(); let _ = err.read_to_end(&mut b); b });
+    let (otx, orx) = std::sync::mpsc::channel();
+    let (etx, erx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); let _ = otx.send(b); });
+    std::thread::spawn(move || { let mut b = Vec::new(); let _ = err.read_to_end(&mut b); let _ = etx.send(b); });
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -374,12 +379,14 @@ pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, en
             }
         }
     };
-    let b = ot.join().ok()?;
-    let e = et.join().ok()?;
+    // Python's communicate(timeout) also waits for the pipes to close (a grandchild may hold them): the same limit covers that wait
+    let left = |_: ()| std::time::Duration::from_secs(timeout_s).saturating_sub(start.elapsed());
+    let b = orx.recv_timeout(left(())).ok()?;
+    let e = erx.recv_timeout(left(())).ok()?;
     #[cfg(unix)]
-    let rc = { use std::os::unix::process::ExitStatusExt; status.code().unwrap_or_else(|| -status.signal().unwrap_or(1)) };
+    let rc = { use std::os::unix::process::ExitStatusExt; status.code().map_or_else(|| -i64::from(status.signal().unwrap_or(1)), i64::from) };
     #[cfg(not(unix))]
-    let rc = status.code().unwrap_or(1);
+    let rc = status.code().map_or(1, |c| i64::from(c as u32));       // Windows: Python's returncode is the unsigned exit code
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").replace('\r', "\n");
     Some((rc, text(&b), text(&e)))
 }
@@ -402,7 +409,7 @@ pub fn smi_forget() {
     *SMI.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn smi_parse(rc: i32, out: &str) -> Option<Vec<SmiRow>> {
+fn smi_parse(rc: i64, out: &str) -> Option<Vec<SmiRow>> {
     let mut rows = Vec::new();
     for line in py_splitlines(py_strip(out)) {
         let f: Vec<&str> = line.splitn(4, ',').map(py_strip).collect();
@@ -614,37 +621,55 @@ pub fn pick_gpu(listing: &str, ded: &[(String, i128)]) -> Option<(String, String
     pick_gpu_full(listing, ded).map(|g| (g.0, g.1, g.2))
 }
 
-fn ci_at(s: &str, i: usize, pat: &str) -> bool {
-    s.len() >= i + pat.len() && s.is_char_boundary(i) && s.is_char_boundary(i + pat.len()) && s[i..i + pat.len()].eq_ignore_ascii_case(pat)
+/// Python re.I on an ASCII pattern at byte i: the end of the match. Besides ASCII case, Python folds i with U+0130 and U+0131, s with U+017F and
+/// k with U+212A.
+fn ci_end(s: &str, i: usize, pat: &str) -> Option<usize> {
+    if !s.is_char_boundary(i) {
+        return None;
+    }
+    let mut it = s[i..].char_indices();
+    for p in pat.chars() {
+        let (_, c) = it.next()?;
+        let lp = p.to_ascii_lowercase();
+        let ok = c.to_ascii_lowercase() == lp && c.is_ascii()
+            || (lp == 'i' && matches!(c, '\u{130}' | '\u{131}'))
+            || (lp == 's' && c == '\u{17f}')
+            || (lp == 'k' && c == '\u{212a}');
+        if !ok {
+            return None;
+        }
+    }
+    Some(it.next().map_or(s.len(), |(k, _)| i + k))
 }
 
-fn ci_finds<'a>(s: &'a str, pat: &'a str) -> impl Iterator<Item = usize> + 'a {
-    (0..s.len()).filter(move |&i| ci_at(s, i, pat))
+fn ci_finds<'a>(s: &'a str, pat: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    s.char_indices().filter_map(move |(i, _)| ci_end(s, i, pat).map(|e| (i, e)))
 }
 
 /// IGPU_NAME_RE.search
 fn igpu_re(n: &str) -> bool {
-    for p in ci_finds(n, "radeon") {
-        let a = p + 6;
-        if ci_at(n, a, " graphics") || (ci_at(n, a, "(tm)") && ci_at(n, a + 4, " graphics")) {
+    for (_, a) in ci_finds(n, "radeon") {
+        if ci_end(n, a, " graphics").is_some() || ci_end(n, a, "(tm)").and_then(|b| ci_end(n, b, " graphics")).is_some() {
             return true;
         }
         let w = spaces_at(n, a);
         if w > 0 {
             let d = a + w;
-            if digits_at(n, d) >= 3 && ci_at(n, d + 3, "m") {
+            if digits_at(n, d) >= 3 && ci_end(n, d + 3, "m").is_some() {
                 return true;
             }
-            if ci_at(n, d, "80") && (ci_at(n, d + 2, "5") || ci_at(n, d + 2, "6")) && ci_at(n, d + 3, "0s") {
-                return true;
+            if let Some(e) = ci_end(n, d, "80") {
+                if matches!(n.as_bytes().get(e), Some(b'5' | b'6')) && ci_end(n, e + 1, "0s").is_some() {
+                    return true;
+                }
             }
         }
     }
     if ci_finds(n, "uhd graphics").next().is_some() || ci_finds(n, "iris").next().is_some() || ci_finds(n, "intel(r) graphics").next().is_some() {
         return true;
     }
-    ci_finds(n, "graphics").any(|p| {
-        let rest = &n[p + 8..];
+    ci_finds(n, "graphics").any(|(_, e)| {
+        let rest = &n[e..];
         let body = rest.strip_suffix('\n').unwrap_or(rest);
         body.is_empty() || (body.starts_with(" (") && body.ends_with(')') && body.len() >= 3 && !body.contains('\n'))
     })
@@ -653,14 +678,14 @@ fn igpu_re(n: &str) -> bool {
 /// ARC_NAME_RE.search: `\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}`
 fn arc_re(n: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let model = |m: usize| (ci_at(n, m, "a") || ci_at(n, m, "b")) && digits_at(n, m + 1) >= 2;
-    ci_finds(n, "arc").any(|p| {
+    let model = |m: usize| ci_end(n, m, "a").or_else(|| ci_end(n, m, "b")).is_some_and(|e| digits_at(n, e) >= 2);
+    ci_finds(n, "arc").any(|(p, e)| {
         if n[..p].chars().next_back().is_some_and(word) {
             return false;
         }
-        let mut starts = vec![p + 3];
-        if ci_at(n, p + 3, "(tm)") {
-            starts.push(p + 7);
+        let mut starts = vec![e];
+        if let Some(t) = ci_end(n, e, "(tm)") {
+            starts.push(t);
         }
         starts.into_iter().any(|a| {
             let w = spaces_at(n, a);
@@ -671,11 +696,9 @@ fn arc_re(n: &str) -> bool {
             if model(b) {
                 return true;
             }
-            if !ci_at(n, b, "pro") {
-                return false;
-            }
-            let w2 = spaces_at(n, b + 3);
-            w2 > 0 && model(b + 3 + w2)
+            let Some(pe) = ci_end(n, b, "pro") else { return false };
+            let w2 = spaces_at(n, pe);
+            w2 > 0 && model(pe + w2)
         })
     })
 }
@@ -689,8 +712,8 @@ fn ded_norm(t: &str) -> String {
     let mut s = String::new();
     let mut i = 0;
     while i < t.len() {
-        if let Some(k) = ["(r)", "(tm)", "(c)"].iter().find(|k| ci_at(t, i, k)) {
-            i += k.len();
+        if let Some(e) = ["(r)", "(tm)", "(c)"].iter().find_map(|k| ci_end(t, i, k)) {
+            i = e;
             continue;
         }
         let c = t[i..].chars().next().unwrap();
@@ -787,7 +810,12 @@ pub fn list_devices_crash_note(ls: &str, rc: i64, text: &str) -> Option<String> 
 
 /// os.path.abspath (POSIX)
 fn py_abspath(p: &str) -> String {
-    let full = if p.starts_with('/') { p.to_string() } else { format!("{}/{p}", std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()) };
+    let full = if p.starts_with('/') {
+        p.to_string()
+    } else {
+        let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        if cwd.ends_with('/') { format!("{cwd}{p}") } else { format!("{cwd}/{p}") }
+    };
     let mut parts: Vec<&str> = Vec::new();
     for c in full.split('/') {
         match c {
@@ -827,8 +855,11 @@ pub fn resolve_program(server: &str) -> Option<String> {
     if server.contains('/') {
         return Some(py_abspath(server));
     }
-    let path = std::env::var("PATH").ok()?;
-    path.split(':').map(|d| if d.is_empty() { ".".to_string() } else { d.to_string() }).map(|d| format!("{d}/{server}")).find(|p| {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/bin:/usr/bin".to_string());      // unset: os.confstr("CS_PATH") of glibc
+    if path.is_empty() {
+        return None;
+    }
+    path.split(':').map(|d| if d.is_empty() { server.to_string() } else if d.ends_with('/') { format!("{d}{server}") } else { format!("{d}/{server}") }).find(|p| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -870,8 +901,8 @@ impl ListDevices {
         let Some((rc, out, err)) = run_capture(std::ffi::OsStr::new(&prog), &["--list-devices"], Some(Path::new(&cwd)), &env, 60) else { return String::new() };
         let text = format!("{out}{err}");
         self.stdout.insert(ls.to_string(), (text.clone(), out));
-        self.rc.insert(ls.to_string(), rc as i64);
-        let note = list_devices_crash_note(ls, rc as i64, &text);
+        self.rc.insert(ls.to_string(), rc);
+        let note = list_devices_crash_note(ls, rc, &text);
         if !text.is_empty() && rc != 0 && note.is_none() {
             return String::new();
         }
