@@ -668,6 +668,18 @@ def _launch_plan(a, extra, argv, machine):
         weights_ram_stage(a, model, ctx, cmd, machine, method == "none (stock)")      # LAUNCHER-1165: warns (never changes the plan) when the weights left in RAM will not fit beside the open apps
     if commit_refusal:
         say(commit_refusal, err=True)       # the plan still describes the launch (--dry-run, the control page); run_launch_plan refuses to start it
+    if getattr(a, "gpu_plan", False) or getattr(a, "kv_pool", None):
+        # LAUNCHER-1954: the final command's GPU memory per part (--gpu-plan) and the hard KV floor (--kv-pool GIB: a plan under it is refused, never shrunk silently)
+        import gguf_plan
+        free_mib = getattr(a, "plan_free_mib", None)
+        gp = gguf_plan.gpu_plan_parts(model, cmd, env, free_mib / 1024 if free_mib else (planner_info or {}).get("free_vram_GiB") or None, getattr(a, "room_used_gib", None))
+        if getattr(a, "gpu_plan", False):
+            for line in gguf_plan.gpu_plan_lines(gp):
+                say(line)
+        pool_why = gguf_plan.kv_pool_problem(gp, float(a.kv_pool)) if getattr(a, "kv_pool", None) else None
+        if pool_why:
+            say(pool_why, err=True)
+            commit_refusal = commit_refusal or pool_why
     say(f"njae: web UI and API will be at http://127.0.0.1:{port}")
     # Windows has no cgroups: --ram became a job memory limit on llama-server when the plugin runs (WP3). Stock runs are not limited by it (their
     # model lives in the file cache, which job limits do not count), so it is left off there. A job limit caps committed memory, and Windows

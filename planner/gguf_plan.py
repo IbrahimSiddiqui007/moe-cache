@@ -2973,6 +2973,93 @@ def fast_kv_hint(path, ctx, free=None, reserve_gb=0.5, ub=None, min_ctx=131072, 
             "It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
 
 
+def _cmd_value(cmd, *names):
+    """The value after the last of these flags in a llama-server command (`-c 8192`, or `--ctx-size=8192`), else None."""
+    v = None
+    for i, x in enumerate(cmd):
+        x = str(x)
+        if x in names and i + 1 < len(cmd):
+            v = str(cmd[i + 1])
+        elif x.startswith("--") and "=" in x and x.split("=", 1)[0] in names:
+            v = x.split("=", 1)[1]
+    return v
+
+
+def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
+    """LAUNCHER-1954 (--gpu-plan): the planned GPU memory of one final llama-server command, in GiB per part, from the GGUF header and the command alone (no server runs):
+    weights (every tensor the command leaves on the GPU: the file minus the host-side token embedding, minus the tensors its -ot rules send to the CPU, minus the experts of layers
+    0 .. --n-cpu-moe-1), kv (kv_bytes at the command's -c, KV types, -np, -ub), compute (the compute-buffer table at -c and -ub, which errs high where it was not measured), pinned
+    (the plugin's host reserve, MOE_CACHE_HOST_RESERVE_MIB: host memory, NOT counted in the GPU total) and others (the other programs' dedicated GPU memory, when it was read).
+    -> dict(weights, kv, compute, pinned, others, total, free, ...) with None for a part that cannot be sized, or None when the model cannot be read. The same sizing as the planner's
+    own fit, so the lines say what the plan assumed, not what a load will measure (a load's real figures come from llama-server's log)."""
+    GiB = 2**30
+    try:
+        total, host, pairs = 0, 0, []
+        for pth in shards(model):
+            for name, size in read_tensors(pth):
+                total += size
+                host += size if is_host_side(name) else 0
+                pairs.append((name, size))
+    except Exception:
+        return None
+    if not pairs:
+        return None
+    cpu_only = _cmd_value(cmd, "-ngl", "--n-gpu-layers") == "0" or _cmd_value(cmd, "--device", "-dev") == "none"
+    head = output_head(pairs)
+    ctx = int(_cmd_value(cmd, "-c", "--ctx-size") or 0)
+    ub = int(_cmd_value(cmd, "-ub", "--ubatch-size") or 512)
+    nseq = int(_cmd_value(cmd, "-np", "--parallel") or 4)
+    ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or "f16"
+    ncmoe = _cmd_value(cmd, "--n-cpu-moe", "-ncmoe")
+    w = (total - host) + (head["bytes"] if head["tied"] else 0)           # a tied model's output copy of token_embd is on the GPU (LAUNCHER-1067)
+    ov = cpu_override_bytes(model, cmd, only_experts=False)
+    if ov:
+        w -= ov["bytes"]
+    if ncmoe and ncmoe.isdigit():
+        lay = model_layout(model)
+        by = lay.get("expert_bytes_by_layer") or {}
+        moved = sum(v for k, v in by.items() if k < int(ncmoe))
+        w -= moved
+    kv = kv_bytes(model, ctx, kv_q8=(ctk == "q8_0"), n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
+    comp = compute_buffer_guess_mib(ctx, ub) if ctx else None
+    pin = None
+    for k, v in (env or []):
+        if k == "MOE_CACHE_HOST_RESERVE_MIB":
+            try:
+                pin = float(v) / 1024
+            except ValueError:
+                pass
+    parts = {"weights": 0.0 if cpu_only else max(w, 0) / GiB, "kv": None if kv is None else (0.0 if cpu_only else kv / GiB),
+             "compute": None if comp is None else (0.0 if cpu_only else comp / 1024), "pinned": pin,
+             "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": ctk, "cpu_only": cpu_only}
+    parts["total"] = sum(parts[k] or 0.0 for k in ("weights", "kv", "compute", "others"))       # pinned is host memory
+    return parts
+
+
+def gpu_plan_lines(p):
+    """The --gpu-plan lines for gpu_plan_parts(): one line of parts, one line of what they add up to against the free GPU memory, and a label that this is a plan, not a measurement."""
+    if not p:
+        return ["njae: --gpu-plan: the model's header could not be read: no GPU memory plan"]
+    f = lambda x: "not sized" if x is None else f"{x:.2f} GiB"
+    out = [f"njae: GPU plan at -c {p['ctx']} -ub {p['ub']} -np {p['n_seq']} KV {p['kv_type']}: weights {f(p['weights'])}, KV {f(p['kv'])}, compute buffers {f(p['compute'])}, "
+           f"others (other programs) {f(p['others']) if p['others'] is not None else 'not read'}, pinned host reserve {f(p['pinned'])} (host memory, not in the total)"]
+    fr = p["free"]
+    out.append(f"njae: GPU plan total {p['total']:.2f} GiB" + (f" of {fr:.2f} GiB free ({fr - p['total']:+.2f} GiB left)" if fr is not None else " (free GPU memory not read)")
+               + (": CPU only, nothing planned on the GPU" if p["cpu_only"] else "") + ". A plan from the GGUF header and our tables, not a measurement: a load prints the real figures.")
+    return out
+
+
+def kv_pool_problem(p, pool_gib):
+    """LAUNCHER-1954 (--kv-pool GIB): None when the planned KV cache is at least pool_gib GiB, else the reason the plan cannot keep the floor (the planner never
+    shrinks the KV below it by itself: it says so and the start is refused)."""
+    if p is None or p["kv"] is None:
+        return f"njae: --kv-pool {pool_gib:g} GiB: the KV cache of this model cannot be sized from its header, so the floor cannot be checked: refusing (drop --kv-pool, or set -c yourself)"
+    if p["kv"] + 1e-9 < pool_gib:
+        return (f"njae: --kv-pool {pool_gib:g} GiB: the plan keeps only {p['kv']:.2f} GiB of KV cache at -c {p['ctx']} (KV {p['kv_type']}, -np {p['n_seq']}): raise -c, "
+                f"or lower --kv-pool")
+    return None
+
+
 if __name__ == "__main__":
     import sys
     for p in sys.argv[1:]:

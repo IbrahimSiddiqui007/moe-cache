@@ -640,6 +640,51 @@ def plan_file_problems(plan):
     return bad
 
 
+def gpu_plan_test(model):
+    """LAUNCHER-1954: --gpu-plan prints the planned GPU memory per part and --kv-pool refuses a plan whose KV cache is under the floor."""
+    import gguf_plan as gp
+    bad = 0
+    def check(ok, what):
+        nonlocal bad
+        print(("  ok   " if ok else "  FAIL ") + what)
+        bad += 0 if ok else 1
+    GiB = 2**30
+    with tempfile.TemporaryDirectory() as tmp:
+        r0 = run_case("linux", ["--vram", "8"], [], model, tmp)
+        check("GPU plan" not in r0["stdout"], "without --gpu-plan: no GPU plan lines")
+        r1 = run_case("linux", ["--vram", "8", "--gpu-plan"], [], model, tmp)
+        out = r1["stdout"]
+        lines = [l for l in out.splitlines() if "GPU plan" in l]
+        check(len(lines) == 2 and all(w in lines[0] for w in ("weights", "KV", "compute buffers", "others", "pinned")) and "not a measurement" in lines[1],
+              f"--gpu-plan: one line of parts (weights, KV, compute buffers, others, pinned) and one total line that says it is a plan ({len(lines)} lines)")
+        check(r1["rc"] == 0, "--gpu-plan: exit 0")
+        # the parts from the command itself
+        base = ["llama-server", "-m", model, "-c", "32768", "-ub", "512", "-np", "1", "-ctk", "f16", "-ctv", "f16", "--n-cpu-moe", "0"]
+        p0 = gp.gpu_plan_parts(model, base, [], 8.0, None)
+        check(p0 and p0["kv"] is not None and abs(p0["kv"] - 40960 * 32768 / GiB) < 0.01, f"KV: 40 layers x 2 KV heads x (128 + 128) x 2 bytes x 32768 tokens = 1.25 GiB (got {p0 and p0['kv']})")
+        pq = gp.gpu_plan_parts(model, base[:-4] + ["-ctk", "q8_0", "-ctv", "q8_0", "--n-cpu-moe", "0"], [], 8.0, None)
+        check(pq and p0 and pq["kv"] < p0["kv"], "KV: q8_0 is smaller than f16")
+        pn = gp.gpu_plan_parts(model, base[:-1] + ["40"], [], 8.0, None)
+        lay = gp.model_layout(model)
+        check(pn and abs((p0["weights"] - pn["weights"]) * GiB - sum(lay["expert_bytes_by_layer"].values())) < 1024, "weights: --n-cpu-moe 40 takes every expert layer off the GPU")
+        pc = gp.gpu_plan_parts(model, base + ["-ngl", "0"], [], 8.0, None)
+        check(pc and pc["cpu_only"] and pc["weights"] == 0.0 and pc["kv"] == 0.0 and pc["total"] == 0.0, "-ngl 0: nothing planned on the GPU")
+        pe = gp.gpu_plan_parts(model, base, [("MOE_CACHE_HOST_RESERVE_MIB", "2048")], 8.0, 0.5)
+        check(pe["pinned"] == 2.0 and pe["others"] == 0.5 and abs(pe["total"] - (pe["weights"] + pe["kv"] + pe["compute"] + 0.5)) < 1e-9, "pinned is shown but is host memory, not in the total; others are in it")
+        check(gp.gpu_plan_parts(os.path.join(tmp, "missing.gguf"), base, [], 8.0, None) is None and "could not be read" in gp.gpu_plan_lines(None)[0], "an unreadable model: no plan, and the line says so")
+        # --kv-pool: a floor, never a silent shrink
+        kv_gib = p0["kv"]
+        check(gp.kv_pool_problem(p0, kv_gib - 0.1) is None and gp.kv_pool_problem(p0, kv_gib + 0.1) and "keeps only" in gp.kv_pool_problem(p0, kv_gib + 0.1), "kv_pool_problem: at or over the floor is fine, under it says what the plan keeps")
+        check("cannot be sized" in (gp.kv_pool_problem({"kv": None}, 1.0) or ""), "kv_pool_problem: a KV cache that cannot be sized refuses (the floor cannot be checked)")
+        r2 = run_case("linux", ["--vram", "8", "--kv-pool", "1000"], [], model, tmp)
+        check(r2["rc"] == 1 and "--kv-pool 1000 GiB" in r2["stderr"] and "REFUSE" in r2["stderr"], f"--kv-pool 1000: --dry-run says the plan is refused and exits 1 (rc {r2['rc']})")
+        r3 = run_case("linux", ["--vram", "8", "--kv-pool", "0.01"], [], model, tmp)
+        check(r3["rc"] == 0 and "--kv-pool" not in r3["stderr"], "--kv-pool 0.01: the plan keeps it, nothing said, exit 0")
+        r4 = run_case("linux", ["--vram", "8", "--kv-pool", "0"], [], model, tmp)
+        check(r4["rc"] != 0 or "out of range" in r4["stderr"] or "--kv-pool" in r4["stderr"], "--kv-pool 0 is not a floor: refused by the option check")
+    return bad
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     record = "--record" in sys.argv
@@ -664,7 +709,7 @@ def main():
             for cname, opts, extra in CASES:
                 results[f"{mname}/{cname}"] = run_case(mname, opts, extra, model, tmp)
     fp = fingerprint(model)
-    inj_bad = injection_test(model) + vk_pin_test(model) + lib_env_test(model) + exit_preload_plan_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model)
+    inj_bad = injection_test(model) + vk_pin_test(model) + lib_env_test(model) + exit_preload_plan_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model) + gpu_plan_test(model)
     # --plan-json is the same plan as --dry-run: the lines the page shows (dry_run_lines) are the dry run's lines in the same order, nothing else is printed
     consistent_bad = 0
     with tempfile.TemporaryDirectory() as tmp:
