@@ -16,6 +16,10 @@
 //! - Windows paths: the OS lowercase map of glob's normcase (Rust's to_lowercase differs on a few letters).
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
 //! - kv: a str, list or None header value in the KV arithmetic raises TypeError as Python does, with another text.
+//! - kv: a block count past llama.cpp's 512 layers gives `Unsupported` (the per-layer lists are not built).
+//! - Compared by no fuzz case yet (the same rules, not shown equal): the looped-model and short-convolution KV rule, the KV error paths of headers
+//!   that miss or break key_length, value_length or the ssm keys, the machine readers' failure modes (a missing or broken file, no GPU), and the
+//!   `Unsupported` answers themselves.
 
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};

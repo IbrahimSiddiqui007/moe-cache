@@ -95,6 +95,11 @@ fn or<'a>(a: Option<&'a Meta>, b: Option<&'a Meta>) -> Option<&'a Meta> {
     if truthy(a) { a } else { b }
 }
 
+/// a - b of two header integers, Unsupported past i128 (Python's ints have no limit)
+fn isub(a: i128, b: i128) -> Result<i128> {
+    a.checked_sub(b).map_or_else(|| crate::unsupported("an integer past i128"), Ok)
+}
+
 fn sub(a: Num, b: Num) -> Result<Num> {
     add(a, match b {
         Num::Int(i) => Num::Int(i.checked_neg().map_or_else(|| crate::unsupported("an integer past i128"), Ok)?),
@@ -223,7 +228,7 @@ fn mla_kv_bytes(g: &G, blocks: Option<&Meta>, ctx: i128, kv: &KvType) -> Result<
     if !(int_gt(lora, 0) && int_gt(rope, 0) && int_gt(blocks, 0)) {
         return Ok(None);
     }
-    let n_main = int_of(blocks.unwrap()) - int_or0(g.g("nextn_predict_layers"))?;
+    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
     let (ek, ev) = kv_elems(kv);
     let lr = add(Num::Int(int_of(lora.unwrap())), Num::Int(int_of(rope.unwrap())))?;
     let mut per_tok = mul(mul(Num::Int(n_main), lr)?, Num::Float(ek))?;
@@ -284,7 +289,7 @@ fn swa_kv_bytes(arch: &str, g: &G, blocks: Option<&Meta>, heads: Option<&Meta>, 
         Some(Meta::Int(w)) if *w >= 0 => *w,
         _ => return Ok(None),
     };
-    let n_main = int_of(blocks.unwrap()) - int_or0(g.g("nextn_predict_layers"))?;
+    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
     let is_swa = if win == 0 {
         if arch != "gemma3" {
             return Ok(None);
@@ -354,6 +359,11 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
     let g = G { m: &m, arch: py_str(mc_gguf::get(&m, "general.architecture")) };
     let arch = g.arch.clone();
     let (blocks, heads0, kvh) = (g.g("block_count"), g.g("attention.head_count"), g.g("attention.head_count_kv"));
+    if matches!(blocks, Some(Meta::Int(b)) if *b > 512) {
+        // the per-layer lists below would be built that long; llama.cpp loads at most LLAMA_MAX_LAYERS = 512 layers (Python's answer here: an
+        // allocation or a hang until its own bound lands)
+        return crate::unsupported("a block count past llama.cpp's 512 layers");
+    }
     let heads_owned: Option<Meta> = match heads0 {
         Some(Meta::List(l)) => {
             let mut best: Option<&Meta> = None;
@@ -393,7 +403,7 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
         Some(l) => Kl::N(Num::Int(l.iter().copied().max().unwrap_or(heads))),
         None => kl_or(kvh, Kl::N(Num::Int(heads))),
     };
-    let n_main = int_of(blocks.unwrap()) - int_or0(g.g("nextn_predict_layers"))?;
+    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
     let k_len = k_len_of(&g, heads)?;
     let v_len = kl_or(g.g("attention.value_length"), k_len);
     let interval = int_or0(g.g("full_attention_interval"))?;
@@ -431,7 +441,7 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
         let a = mul(mul(mul(rank, floordiv(inner, rank)?)?, n_state)?, Num::Int(4))?;
         let b = mul(mul(sub(conv, Num::Int(1))?, add(inner, mul(mul(Num::Int(2), groups)?, n_state)?)?)?, Num::Int(4))?;
         let per_layer = add(a, b)?;
-        state = mul(mul(Num::Int(n_main - n_attn), per_layer)?, Num::Int(n_seq))?;
+        state = mul(mul(Num::Int(isub(n_main, n_attn)?), per_layer)?, Num::Int(n_seq))?;
     }
     Ok(Some(add(mul(Num::Int(ctx), per_tok)?, state)?))
 }

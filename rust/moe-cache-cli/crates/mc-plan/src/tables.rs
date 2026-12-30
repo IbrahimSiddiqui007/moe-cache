@@ -199,7 +199,7 @@ pub fn shape_compute_mib(shape: Option<&[Option<Meta>]>, ctx: i128, ub: i128) ->
         }
     };
     let s = match v {
-        Num::Int(i) => Num::Float(int_truediv(i * ub, 2048)?),
+        Num::Int(i) => Num::Float(int_truediv(i.checked_mul(ub).map_or_else(|| unsupported("an integer past i128"), Ok)?, 2048)?),
         Num::Float(x) => Num::Float(x * ub as f64 / 2048.0),
     };
     Ok(Some(py_max(Num::Int(SHAPE_FLOOR_MIB), s)))
@@ -213,7 +213,12 @@ pub fn scaled_compute_mib(mbuf: &[(i128, Num)], ub: i128) -> Result<(Option<Num>
     let margin = if m > ub { SCALE_DOWN_MARGIN } else { SCALE_MARGIN };
     let x = match v {
         Num::Int(i) => int_truediv(i.checked_mul(ub).map_or_else(|| unsupported("an integer past i128"), Ok)?, m)? * margin,
-        Num::Float(f) => f * ub as f64 / m as f64 * margin,
+        Num::Float(f) => {
+            if m == 0 {
+                return raise("ZeroDivisionError", "division by zero"); // a recorded -ub of 0: Python's f * ub / m raises
+            }
+            f * ub as f64 / m as f64 * margin
+        }
     };
     Ok((Some(py_max(Num::Int(SHAPE_FLOOR_MIB), Num::Float(x))), Some(m)))
 }
@@ -338,9 +343,14 @@ pub fn smi_gap_gib(free_source: Option<&str>) -> f64 {
     if free_source == Some("nvidia-smi-free") { SMI_FREE_GAP_GIB } else { SMI_GAP_GIB }
 }
 
-/// Python's str.strip() / float()'s own stripping of an ASCII string: space, \t \n \v \f \r and \x1c-\x1f.
+/// Python's str.strip() of an ASCII string: space, \t \n \v \f \r and \x1c-\x1f.
 fn py_strip(s: &str) -> &str {
     s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\x1c'..='\x1f'))
+}
+
+/// float()'s own stripping of an ASCII string: space, \t \n \v \f \r only (float("\x1f2") raises ValueError; str.strip() removes \x1f).
+fn py_float_strip(s: &str) -> &str {
+    s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
 }
 
 /// Python's float(s) of a string: surrounding whitespace, a sign, inf / infinity / nan in any case, digits with single underscores between them, a
@@ -349,7 +359,7 @@ pub fn py_float_parse(s: &str) -> Result<Option<f64>> {
     if !s.is_ascii() {
         return unsupported("float() of a string with non-ASCII characters");
     }
-    let t = py_strip(s);
+    let t = py_float_strip(s);
     let b = t.as_bytes();
     for (i, c) in b.iter().enumerate() {
         if *c == b'_' && !(i > 0 && b[i - 1].is_ascii_digit() && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
@@ -427,10 +437,14 @@ mod tests {
     fn floats_parse_as_python() {
         // float(s) in Python 3.15: None where it raises ValueError
         for (s, want) in [("1_0", Some(10.0)), ("1__0", None), ("_1", None), ("1_", None), ("1e1_0", Some(1e10)), (" +.5 ", Some(0.5)), ("5.", Some(5.0)),
-                          (".", None), ("e5", None), ("1e", None), ("0x1", None), ("-iNfInItY", Some(f64::NEG_INFINITY)), ("in_f", None), ("", None), ("1.5e-3", Some(1.5e-3)), ("\x1f2\x0b", Some(2.0)), ("1._5", None)] {
+                          (".", None), ("e5", None), ("1e", None), ("0x1", None), ("-iNfInItY", Some(f64::NEG_INFINITY)), ("in_f", None), ("", None), ("1.5e-3", Some(1.5e-3)), ("\x1f2\x0b", None), ("\x0b2\x0c", Some(2.0)), ("\x1c2", None), ("1._5", None)] {
             assert_eq!(py_float_parse(s).unwrap(), want, "{s:?}");
         }
         assert!(py_float_parse("nan").unwrap().unwrap().is_nan());
+        // str.strip() first, then float(): the \x1c-\x1f strip happens only where Python strips the text itself
+        assert_eq!(floor_block_pays_share(Some("\x1f0.25\x1c")).unwrap(), 0.25);
+        assert_eq!(room_gap_first_start_mib(Some("\x1f600")).unwrap(), ROOM_GAP_FIRST_START_MIB as f64); // v.strip() is not empty, float(v) raises
+        assert_eq!(room_gap_first_start_mib(Some(" 600\t")).unwrap(), 600.0);
     }
 
     #[test]

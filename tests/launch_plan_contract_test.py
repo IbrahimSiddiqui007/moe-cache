@@ -1054,8 +1054,8 @@ def _fuzz_inputs(rnd, n_main):
          "free": rnd.choice([rnd.randint(0, 48) * GIB_, rnd.uniform(0, 48) * GIB_F]), "compute_mib": rnd.choice([0, rnd.randint(1, 8000), rnd.uniform(0, 8000)]),
          "reserve_gb": rnd.choice([0.0, 0.25, 1.0, 2.5]), "block": rnd.choice([0, rnd.randint(0, 3 * GIB_), rnd.uniform(0, 3) * GIB_F]),
          "free_source": rnd.choice([None, "nvidia-smi", "nvidia-smi-free", "amd-sysfs", "dxgi"]),
-         "env_share": rnd.choice([None, "", " ", "0.7", " 0.3 ", "2", "-1", "abc", "inf", "-inf", "nan", "1_0", "1e-1", "+.5", "0x1"]),
-         "env_gap": rnd.choice([None, "", " 600 ", "5000", "-3", "1e3", "inf", "nan", "x", "2_5", "4096.0"]),
+         "env_share": rnd.choice([None, "", " ", "0.7", " 0.3 ", "2", "-1", "abc", "inf", "-inf", "nan", "1_0", "1e-1", "+.5", "0x1", "\x1f0.25\x1c", "\x0b0.5\x0c", " \x1d0.4"]),
+         "env_gap": rnd.choice([None, "", " 600 ", "5000", "-3", "1e3", "inf", "nan", "x", "2_5", "4096.0", "\x1f600", "\x1c 700 \x1f", "\t800\r", "\x0b900"]),
          "mbuf": (t.get("measured") or {}).get("buffers") or rnd.choice([{}, {512: {"compute_mib": rnd.uniform(50, 3000)}, 2048: {"compute_mib": 0}},
                                                                        {1024: {"compute_mib": rnd.randint(50, 3000)}, 4096: {"compute_mib": rnd.uniform(50, 3000)}}])}
     return t, p, k, b
@@ -1258,7 +1258,7 @@ def fuzz_check(out_dir, seed, n):
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, the same on Linux and Windows: a planner answer that differs on Windows fails the emit there (a
 # generator or planner change records the new value, printed by the emit; Python 3.14 gave the same hash).
-FUZZ_SHA = {(20261230, 10000): "7ff1aebf73cd520d6f01e3bb904e3f7011b415aa5ccde084c1869f424ec26f49"}
+FUZZ_SHA = {(20261230, 10000): "c8686ef6777fa242f90e6e6cdc27570dab45177476ef11e31eef46ba6be63443"}
 
 
 def fuzz_sha(d):

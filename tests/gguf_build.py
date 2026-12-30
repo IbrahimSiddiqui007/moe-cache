@@ -431,10 +431,22 @@ def fuzz_model(rnd, d, i):
         kvs.append(kv_u32(f"{arch}.leading_dense_block_count", dense))
     if n_next:
         kvs.append(kv_u32(f"{arch}.nextn_predict_layers", n_next))
+    if rnd.random() < 0.1:                    # a looped model (kv_bytes' loop rule): a repeated stretch of layers, a window with a per-layer pattern and KV head list,
+        st = rnd.randint(0, blocks - 1)       # sometimes a short-convolution cache; a later key with the same name wins; most are valid, some break one rule
+        full = lambda: rnd.choice([blocks] * 5 + [blocks - 1])
+        kvs += [kv_u32(f"{arch}.loop.count", rnd.choice([2, 3, 3, 1])), kv_u32(f"{arch}.loop.start", st),
+                kv_u32(f"{arch}.loop.end", rnd.choice([rnd.randint(st + 1, blocks)] * 5 + [st])),
+                kv_u32(f"{arch}.attention.sliding_window", rnd.choice([512, 1024, 1024, 0])), kv_u32(f"{arch}.attention.key_length", rnd.choice([128, 128, 64, 0])),
+                kv_arr(f"{arch}.attention.sliding_window_pattern", 7, [rnd.choice([0, 1]) for _ in range(full())]),
+                kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh, kvh]) for _ in range(full())])]
+        if rnd.random() < 0.5:
+            kvs.append(kv_u32(f"{arch}.shortconv.l_cache", rnd.choice([1, 3, 4])))
     if rnd.random() < 0.15:                   # odd headers, so the error paths run: a number key stored as a string, a float or a bool, or dropped
         for _ in range(rnd.randint(1, 2)):
             key = f"{arch}." + rnd.choice(["block_count", "expert_count", "expert_used_count", "embedding_length", "attention.head_count",
-                                           "attention.head_count_kv", "context_length", "expert_feed_forward_length", "nextn_predict_layers"])
+                                           "attention.head_count_kv", "context_length", "expert_feed_forward_length", "nextn_predict_layers",
+                                           "attention.key_length", "attention.value_length", "attention.sliding_window", "ssm.inner_size", "ssm.state_size",
+                                           "full_attention_interval", "attention.kv_lora_rank", "loop.start"])
             at = [j for j, x in enumerate(kvs) if x.startswith(s(key) + struct.pack("<I", 4))]
             if at:
                 v = struct.unpack("<I", kvs[at[0]][-4:])[0]

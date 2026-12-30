@@ -1648,6 +1648,10 @@ mod tests {
         assert_eq!(parse_cpus(" 0-3,5,,7\n"), Some(vec![0, 1, 2, 3, 5, 7]));
         assert_eq!(parse_cpus("a-b"), None);
         assert_eq!(parse_cpus("3-1"), Some(vec![]));
+        // a range end past u64 is refused, like a single value past u64 (it was cast to a wrong u64 before)
+        assert_eq!(parse_cpus("0-18446744073709551616"), None);
+        assert_eq!(parse_cpus("18446744073709551616"), None);
+        assert_eq!(parse_cpus("18446744073709551615-18446744073709551615"), Some(vec![u64::MAX]));
         assert_eq!(hex_sum(&[0, 0]).as_deref(), Some("0x2"));
         assert_eq!(hex_sum(&[]).as_deref(), Some("0x0"));
         assert_eq!(hex_sum(&[64]).as_deref(), Some("0x10000000000000000"));
