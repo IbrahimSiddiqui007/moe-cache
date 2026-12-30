@@ -122,7 +122,7 @@ jobs:
           if [ ${{ matrix.san }} = thread ]; then export METHOD=preload; else export MOE_CACHE_LIB="$(gcc -print-file-name=libasan.so):$MOE_CACHE_LIB"; fi
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_san_pt.txt || echo "identity.sh exit ${PIPESTATUS[0]} (the checks below decide; critic 25e8d6a6 N3)"
           python3 tools/ci/san_report.py ident_san_pt/plugin.log --need-active
-          grep -q "moe-cache: pass-through mode" ident_san_pt/plugin.log || { echo "FAIL: the plugin did not run in pass-through mode"; exit 1; }
+          grep -q "njae: pass-through mode" ident_san_pt/plugin.log || { echo "FAIL: the plugin did not run in pass-through mode"; exit 1; }
           grep -qx "PASS" identity_san_pt.txt || { echo "FAIL: not identical under the sanitizer (pass-through)"; exit 1; }
 
       - name: llama-bench under the sanitizer, cache mode and pass-through (TOOLS-1715, ENGINE-1712)
@@ -143,7 +143,7 @@ jobs:
                 $LB -m granite.gguf -p 16 -n 16 -r 1 --n-cpu-moe 999 -o md > bench_san/$mode.$i.md 2> $log || rc=$?
               echo "== llama-bench $mode run $i: exit $rc"; cat bench_san/$mode.$i.md
               python3 tools/ci/san_report.py $log --rc $rc --need-active || bad=1
-              if [ $mode = passthrough ] && ! grep -q "moe-cache: pass-through mode" $log; then echo "FAIL: not in pass-through mode"; bad=1; fi
+              if [ $mode = passthrough ] && ! grep -q "njae: pass-through mode" $log; then echo "FAIL: not in pass-through mode"; bad=1; fi
               grep -q "tg16" bench_san/$mode.$i.md || { echo "FAIL: no tg16 result"; bad=1; }
             done
           done

@@ -104,8 +104,8 @@ const iq3_choice_t & iq3_choice() {
     static const iq3_choice_t c = [] {
         iq3_choice_t r;
         bool vnni = false;
-        const char * e = getenv("MOE_CACHE_FAST_KERNELS");
-        const char * k = getenv("MOE_CACHE_IQ3_KERNEL");
+        const char * e = njae_getenv("MOE_CACHE_FAST_KERNELS");
+        const char * k = njae_getenv("MOE_CACHE_IQ3_KERNEL");
         // CLEANUP-1736 P0 (main 12-25): the AVX-512VBMI+VNNI kernel is OFF by default on every CPU, Intel and AMD; only MOE_CACHE_IQ3_KERNEL=1
         // picks it. It is bit-identical, but slower than the library's own AVX-512 IQ3_XXS kernel: 338 vs 231 ns median per dot (x0.68), one
         // microbench run on the test PC's Ryzen 9 7950X (kit cb8e82e5, ggml-cpu-zen4, tests/kernel_variants.cpp bench; forecast, not decode).
@@ -133,7 +133,7 @@ const iq3_choice_t & iq3_choice() {
             tt->vec_dot(8 * 256, &x, 0, w.data(), 0, a.data(), 0, 1);
             mine(8 * 256, &y, 0, w.data(), 0, a.data(), 0, 1);
             if (memcmp(&x, &y, sizeof(float)) != 0) {
-                fprintf(stderr, "moe-cache: this llama.cpp's IQ3_XXS kernel gives other bits than the plugin's: llama.cpp's own is used\n");
+                fprintf(stderr, "njae: this llama.cpp's IQ3_XXS kernel gives other bits than the plugin's: llama.cpp's own is used\n");
                 return r;
             }
         }
@@ -171,9 +171,9 @@ bool iq3_pick_library(const iq3_choice_t & c, const char * where) {
         };
     };
     const fastk3::pick_t pr = fastk3::pick_kernel(timed(c.lib), timed(c.mine));
-    fprintf(stderr, "moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at first use%s: llama.cpp's own %.0f ns, "
+    fprintf(stderr, "njae: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at first use%s: llama.cpp's own %.0f ns, "
                     "the plugin's %s %.0f ns per 2048-weight dot (median of %d, alternating): %s; the multi-column kernel follows this pick; "
-                    "MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
+                    "NJAE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
             where, pr.lib_ns / kDots, c.name, pr.mine_ns / kDots, fastk3::kPickReps,
             pr.use_library ? "llama.cpp's own is used (at least 5 % faster)" : "the plugin's is used (llama.cpp's own is not at least 5 % faster)");
     return pr.use_library;
@@ -207,7 +207,7 @@ ggml_vec_dot_t fast_iq3_dot() {
             // bound briefly to read its type), then gets its old CPUs back. If every CPU of the list is an efficiency core, the pick is timed on
             // the first one and is the pick for every core (the compute threads run only there), said so. With MOE_CACHE_CPU_PIN=off nothing is
             // bound and the start line names the core the timing began on.
-            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const char * off = njae_getenv("MOE_CACHE_CPU_PIN");
             const std::vector<int> pins = mcenv::is_off(off) ? std::vector<int>() : pin_cpus();
             const int perf_cpu = fastk3::first_perf_cpu(pins, [](int cpu) {
                 mcccd::thread_mask_t probe;           // its own object per CPU: the destructor puts back the CPUs from before this probe
@@ -330,7 +330,7 @@ bool q2_0_library_is_plain() {
             return true;                  // nothing to compare with: keep the measured behaviour of the supported versions
         }
         if (!q2_0_library_matches(lib, fastk::vec_dot_q2_0_q8_0_avx2<true>)) {
-            fprintf(stderr, "moe-cache: this llama.cpp has its own Q2_0 kernel (results differ from the plain C loop)\n");
+            fprintf(stderr, "njae: this llama.cpp has its own Q2_0 kernel (results differ from the plain C loop)\n");
             return false;
         }
         return true;
@@ -345,7 +345,7 @@ bool q2_0_library_is_upstream() {
             return false;
         }
         const bool same = q2_0_library_matches(lib, fastk::vec_dot_q2_0_up_avx2);
-        fprintf(stderr, "moe-cache: Q2_0: %s\n", same ? "llama.cpp's AVX2 kernel (#30447): the executor uses an exact faster version of it"
+        fprintf(stderr, "njae: Q2_0: %s\n", same ? "llama.cpp's AVX2 kernel (#30447): the executor uses an exact faster version of it"
                                                      : "llama.cpp's kernel is neither the plain loop nor #30447's AVX2 one: using it unchanged");
         return same;
     }();
@@ -354,7 +354,7 @@ bool q2_0_library_is_upstream() {
 namespace {
 bool fast_kernels_enabled() {
     static const bool on = [] {
-        const char * e = getenv("MOE_CACHE_FAST_KERNELS");
+        const char * e = njae_getenv("MOE_CACHE_FAST_KERNELS");
         return !mcenv::is_off(e) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") &&
                q2_0_library_is_plain();
     }();
@@ -362,7 +362,7 @@ bool fast_kernels_enabled() {
 }
 bool upstream_q2_0_enabled() {
     static const bool on = [] {
-        const char * e = getenv("MOE_CACHE_FAST_KERNELS");
+        const char * e = njae_getenv("MOE_CACHE_FAST_KERNELS");
         return !mcenv::is_off(e) && q2_0_library_is_upstream();
     }();
     return on;
@@ -431,11 +431,11 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
             // main 12-25 (rule 8): a refusal says why, once per reason, so the executor can never fall back silently on scaled layers again (L24: 906 ops, no word)
             static std::atomic<int> said_b{0}, said_shape{0}, said_dev{0};
             if (nd->src[4]) {
-                if (said_b++ == 0) fprintf(stderr, "moe-cache: executor: %s carries an input scale (scale_b), which llama.cpp's CPU kernel never reads: graphs with it run on llama.cpp's own path\n", nd->name);
+                if (said_b++ == 0) fprintf(stderr, "njae: executor: %s carries an input scale (scale_b), which llama.cpp's CPU kernel never reads: graphs with it run on llama.cpp's own path\n", nd->name);
             } else if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32)) {
-                if (said_shape++ == 0) fprintf(stderr, "moe-cache: executor: %s carries a weight scale of a type or shape it does not apply: graphs with it run on llama.cpp's own path\n", nd->name);
+                if (said_shape++ == 0) fprintf(stderr, "njae: executor: %s carries a weight scale of a type or shape it does not apply: graphs with it run on llama.cpp's own path\n", nd->name);
             } else if (said_dev++ == 0) {
-                fprintf(stderr, "moe-cache: executor: the weight scale of %s is not in host memory (buffer %s): graphs with it run on llama.cpp's own path\n", nd->name,
+                fprintf(stderr, "njae: executor: the weight scale of %s is not in host memory (buffer %s): graphs with it run on llama.cpp's own path\n", nd->name,
                         nd->src[3]->buffer ? ggml_backend_buffer_name(nd->src[3]->buffer) : "none");
             }
             // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::scale_rows), the
@@ -537,10 +537,10 @@ bool stock_uses_tiled(const ggml_tensor * nd) {
     // GGML_CPU_TILED_MM_FORCE=1 (a llama.cpp test switch, honoured unless GGML_CPU_TILED_MM=0) makes stock take the tiled routine for any row
     // count: then every op goes back to llama.cpp
     static const bool tiled_forced = [] {
-        const char * f = getenv("GGML_CPU_TILED_MM_FORCE"), * m = getenv("GGML_CPU_TILED_MM");
+        const char * f = njae_getenv("GGML_CPU_TILED_MM_FORCE"), * m = njae_getenv("GGML_CPU_TILED_MM");
         const bool on = f && atoi(f) == 1 && !(m && atoi(m) == 0);
         if (on) {
-            fprintf(stderr, "moe-cache: GGML_CPU_TILED_MM_FORCE=1: every expert op is left to llama.cpp's tiled routine (the executor would add up in another order)\n");
+            fprintf(stderr, "njae: GGML_CPU_TILED_MM_FORCE=1: every expert op is left to llama.cpp's tiled routine (the executor would add up in another order)\n");
         }
         return on;
     }();
@@ -644,7 +644,7 @@ void test_skip_count(state_t & s, uint64_t skipped, uint64_t computed) {
     s.test_computed += computed;
     static thread_local uint64_t ops = 0;
     if (++ops % 20000 == 0) {
-        fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_pct,
+        fprintf(stderr, "njae: TEST_SKIP_PCT=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_pct,
                 (unsigned long long) s.test_skipped.load(), (unsigned long long) s.test_computed.load());
     }
 }
@@ -792,7 +792,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                 // CACHE-693: bad router data (below -1 or past the last expert), not a bookkeeping error. be_compute_run's group scan already failed the graph before any op ran
                 // (stock ops assert on such an id); this is the second guard: the pick's row is zeroed (memory stays safe) and be_compute fails the graph
                 if (mcreadfail::bad_id_count()++ == 0) {
-                    fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n", e, (int) w->ne[2] - 1, w->name);
+                    fprintf(stderr, "njae: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n", e, (int) w->ne[2] - 1, w->name);
                 }
                 memset((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2], 0, (size_t) w->ne[1] * sizeof(float));
                 continue;
@@ -863,14 +863,14 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
         const size_t row_bytes = (size_t) w->ne[1] * sizeof(float);
         for (const auto & t : pr.tasks) {
             if (t.ncol < 1 || t.ncol > EXEC_MAXCOL) {
-                fprintf(stderr, "moe-cache: internal: an expert task of %s has %d columns (1-%d allowed; %d tokens, %d picks); stopping before memory is "
+                fprintf(stderr, "njae: internal: an expert task of %s has %d columns (1-%d allowed; %d tokens, %d picks); stopping before memory is "
                         "overwritten (please report this line)\n", nd->name, t.ncol, EXEC_MAXCOL, n_tok, n_ids);
                 abort();
             }
             for (int k = 0; k < t.ncol; k++) {
                 const char * d = (const char *) t.dsts[k];
                 if (!lo || d < lo || d + row_bytes > hi) {
-                    fprintf(stderr, "moe-cache: internal: output of %s (%p, %zu bytes) does not hold column %d of an expert at %p (%d tokens, %d picks); "
+                    fprintf(stderr, "njae: internal: output of %s (%p, %zu bytes) does not hold column %d of an expert at %p (%d tokens, %d picks); "
                             "stopping before memory is overwritten (please report this line)\n", nd->name, (const void *) lo, ggml_nbytes(nd), k,
                             (const void *) d, n_tok, n_ids);
                     abort();
@@ -1023,7 +1023,7 @@ bool hybrid_requested();       // mc_hybrid.inl
 
 // One line that says what is really active, and why not when something is off (several speed-ups depend on how the plugin was loaded).
 void print_capabilities(state_t & s, const char * graph_refusal) {
-    std::string o = "moe-cache: active:";
+    std::string o = "njae: active:";
     const bool preload = mcenv::env_on("MOE_CACHE_PRELOAD");
     o += std::string(" load=") + (preload ? "LD_PRELOAD" : "GGML_BACKEND_PATH");
     o += std::string(" cache=") + (s.cache_on ? "on" : "off(pass-through or disabled)");
@@ -1039,7 +1039,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
                                              : "unused(the executor is off: " + exec_off_why + ")";
     const bool kernels_idle = !exec_off_why.empty() || graph_refused;
     if (!s.exec_on) {
-        o += " executor=off(MOE_CACHE_EXEC=0)";
+        o += " executor=off(NJAE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
         o += std::string(" executor=off(") + (s.repack_tag ? "repacked weights" : "gpu_min_tokens=1") + ")";
     } else if (exec_refused) {      // ENGINE-1652 F1 / B1, 2.1: every expert layer has input scales
@@ -1054,7 +1054,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
              (graph_refused ? std::string("; refuses the first graph: it carries ") + graph_refusal + ", so graphs like it run on llama.cpp's own path" : std::string()) + ")";
     }
 #ifdef MC_X86_KERNELS
-    o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
+    o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(NJAE_FAST_KERNELS=0 or no AVX2)"
                                                                 : !upstream_q2_0_enabled() ? "off(llama.cpp's own)"
                                                                 : !kernels_idle ? "executor(column sums, exact to llama.cpp's #30447)" : unused.c_str())
                                                                : preload ? "on(interposed)" : !kernels_idle ? "executor only(not preloaded)" : unused.c_str());
@@ -1062,9 +1062,9 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
                                                                           : (!g_iq3_eff_picked.load() ? "on(executor, performance cores; efficiency cores pick at first use)"
                                                                           : (g_iq3_eff_library_won.load() ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
                                                                                                    : "on(executor, performance and efficiency cores)")))
-                                                           : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: MOE_CACHE_IQ3_KERNEL=1 forces it on)"
-                                                                    : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
-    o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
+                                                           : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: NJAE_IQ3_KERNEL=1 forces it on)"
+                                                                    : "off(NJAE_FAST_KERNELS=0 or NJAE_IQ3_KERNEL=0, no AVX2, or not Intel: NJAE_IQ3_KERNEL=1 forces it on)"));
+    o += std::string(" pool_park=") + (pool_park_enabled() ? "on(NJAE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
                                        : kernels_idle ? unused
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
@@ -1079,7 +1079,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
         o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
     }
     if (s.gpu_dev) {      // PREFILL-1786 (critic e5a7d0bc F2): the start line names token slicing and its off switch
-        o += mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true) ? " token_slice=on(MOE_CACHE_TOKEN_SLICE=0 turns it off)" : " token_slice=off(MOE_CACHE_TOKEN_SLICE=0)";
+        o += mcenv::env_flag("MOE_CACHE_TOKEN_SLICE", true) ? " token_slice=on(NJAE_TOKEN_SLICE=0 turns it off)" : " token_slice=off(NJAE_TOKEN_SLICE=0)";
     }
     {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
         const bool dflt_src = !strcmp(s.gpu_min_src, "default");
@@ -1099,21 +1099,21 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor never dropping a scale; "packed" builds lack the second
     o += " exec_scales=applied";          // ENGINE-1652 2.1: the executor applies scale_as itself (and refuses scale_b); a build without this word refused every scaled node
     if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start (LAUNCHER-1806: block on only)
-        o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
+        o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; NJAE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(NJAE_GPU_GIVEBACK=0)";
         // PLUGIN-1869: which buffer type the block graphs get (mc_backend.inl)
-        o += block_buft_for_dev(s.gpu_dev, true) ? (s.gpu_dl_forced ? " gpu_block_buffer=device_local(MOE_CACHE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)"
-                                              : " gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; MOE_CACHE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)")
-                                           : (!s.gpu_device_local ? " gpu_block_buffer=default(MOE_CACHE_GPU_DEVICE_LOCAL=0)" : " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)");
+        o += block_buft_for_dev(s.gpu_dev, true) ? (s.gpu_dl_forced ? " gpu_block_buffer=device_local(NJAE_GPU_DEVICE_LOCAL=1: VRAM only, no fit check)"
+                                              : " gpu_block_buffer=device_local-if-it-fits(VRAM only, not host-visible, where the card keeps max(2048 MiB, 15 % of it) free after the first block and other programs' use, else the default buffer: Windows cannot move a VRAM-only buffer to shared memory, so on a full card it moves other GPU memory instead; one line at the first block says which; NJAE_GPU_DEVICE_LOCAL=0 turns it off, =1 skips the check)")
+                                           : (!s.gpu_device_local ? " gpu_block_buffer=default(NJAE_GPU_DEVICE_LOCAL=0)" : " gpu_block_buffer=default(no VRAM-only buffer type offered: a llama.cpp without patch 0131, not Vulkan, or GGML_VK_DISABLE_DEVICE_LOCAL_BUFT set)");
         // main 12-29 (1): without the launcher nobody passes other programs' GPU use, and the Vulkan budget on Windows AMD does not leave it out (LAUNCHER-1133: 15419 MiB
         // "free" while the desktop held ~3.8 GiB), so the fit check's free figure can be too high there: said at start
         if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_others_set) {
 #ifdef _WIN32
-            o += " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher does not set it yet)";
+            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher does not set it yet)";
 #else
-            o += " gpu_block_buffer_others=not-known(MOE_CACHE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
+            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
 #endif
         }
-        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
+        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; NJAE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(NJAE_GPU_CHECK=0)";
     }
     if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
@@ -1138,14 +1138,14 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
         };
         std::string nd;
         for (const auto & f : flags) {
-            const char * v = getenv(f.name);
+            const char * v = njae_getenv(f.name);
             if (v && *v && mcenv::flag_value(v, f.def) != f.def) {
                 nd += std::string(" ") + f.name + "=" + (f.def ? "off" : "on");
             }
         }
-        const char * gc = getenv("MOE_CACHE_GPU_CATCH");
+        const char * gc = njae_getenv("MOE_CACHE_GPU_CATCH");
         if (gc && *gc && mcguard::catch_mode(gc) == 0) {
-            nd += " MOE_CACHE_GPU_CATCH=off";
+            nd += " NJAE_GPU_CATCH=off";
         }
         nd += mctest::active_part(mctest::from_environment());      // TRAPS-E: test-only switches (they change results)
         if (!nd.empty()) {
@@ -1155,11 +1155,11 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     fprintf(stderr, "%s\n", o.c_str());
     if (!s.scaled_layers.empty() && s.exec_on) {     // ENGINE-1652 F1, 2.1: the flags that live in the executor or the bank do nothing for these layers: one line each
         if ((s.route_mode || s.fewer > 0) && !s.input_scaled_layers.empty()) {
-            fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with input scales: their graphs run on "
+            fprintf(stderr, "njae: --fast (NJAE_ROUTE / NJAE_FEWER) does nothing for the %zu expert layers with input scales: their graphs run on "
                             "llama.cpp's own CPU kernels, every expert computed\n", s.input_scaled_layers.size());
         }
         if (hybrid_requested() && !s.input_scaled_layers.empty()) {      // 2.1: weight-scaled layers are in the bank (scales gathered per slot)
-            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales (llama.cpp's own CPU kernels "
+            fprintf(stderr, "njae: --hybrid (NJAE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales (llama.cpp's own CPU kernels "
                             "run them)\n", s.input_scaled_layers.size());
         }
     }

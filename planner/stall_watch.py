@@ -32,7 +32,7 @@ DEVICE_LOST_RE = re.compile(r"ggml_vulkan: device lost\b|vk::DeviceLostError|Err
 
 
 def enabled(argv=None, env=None):
-    """False with --no-stall-watch or MOE_CACHE_STALL_WATCH=0. --exact and --stock keep it (it changes no token and takes no action)."""
+    """False with --no-stall-watch or NJAE_STALL_WATCH=0. --exact and --stock keep it (it changes no token and takes no action)."""
     e = os.environ if env is None else env
     return "--no-stall-watch" not in (argv or []) and e.get("MOE_CACHE_STALL_WATCH", "") != "0"
 
@@ -205,34 +205,34 @@ def event_line(ev):
     if k == "stall":
         what = "decoding" if ev["phase"] == "decode" else "processing the prompt"
         how = {True: "/slots answers but no counter moves", False: "the server's main loop does not answer /slots", None: "no new prompt progress line (log-only)"}[ev["answered"]]
-        return (f"moe-cache: warning: llama-server made no progress for at least {ev['for']:.0f} s while {what} ({how}; limit {ev['limit']:.0f} s, {RULE_LABEL}): "
+        return (f"njae: warning: llama-server made no progress for at least {ev['for']:.0f} s while {what} ({how}; limit {ev['limit']:.0f} s, {RULE_LABEL}): "
                 "the GPU or its driver may be stuck. It is not stopped; if it stays stuck, stop it and start again")
     if k == "resumed":
-        return f"moe-cache: llama-server " + ("is idle again" if ev.get("idle") else "is making progress again") + f" after a stall of about {ev['after']:.0f} s"
+        return f"njae: llama-server " + ("is idle again" if ev.get("idle") else "is making progress again") + f" after a stall of about {ev['after']:.0f} s"
     if k == "device_lost":
-        return ("moe-cache: warning: the GPU driver reset the device (device lost) while llama-server ran. llama-server is still running, but every request "
+        return ("njae: warning: the GPU driver reset the device (device lost) while llama-server ran. llama-server is still running, but every request "
                 "will fail from now on: stop it and start again. Usual causes: a single GPU job longer than Windows' TDR limit (try a smaller -ub), "
                 "an overclock or undervolt, or the driver itself")
     if k == "log_only":
         st = ev.get('status')
         why = f"HTTP {st}" if isinstance(st, int) else str(st)
-        return (f"moe-cache: stall heartbeat: /slots is not available here ({why}): it now reads llama.cpp's prompt progress lines only, "
+        return (f"njae: stall heartbeat: /slots is not available here ({why}): it now reads llama.cpp's prompt progress lines only, "
                 "so a stall while decoding is not seen")
     return None
 
 
 def start_line(on, log_only_why=None):
     if not on:
-        return "moe-cache: stall heartbeat: off (--no-stall-watch or MOE_CACHE_STALL_WATCH=0)"
+        return "njae: stall heartbeat: off (--no-stall-watch or NJAE_STALL_WATCH=0)"
     if log_only_why:
-        return (f"moe-cache: stall heartbeat: log-only ({log_only_why}): no /slots requests; it reads llama.cpp's prompt progress lines only, so a stall while "
+        return (f"njae: stall heartbeat: log-only ({log_only_why}): no /slots requests; it reads llama.cpp's prompt progress lines only, so a stall while "
                 f"decoding is not seen, and a GPU device lost; never stops the server; --no-stall-watch turns it off")
-    return (f"moe-cache: stall heartbeat: on (reads /slots every {POLL_BUSY_S:.0f} s during a request; says no progress after {DECODE_FLOOR_S:.0f} s decoding / "
+    return (f"njae: stall heartbeat: on (reads /slots every {POLL_BUSY_S:.0f} s during a request; says no progress after {DECODE_FLOOR_S:.0f} s decoding / "
             f"{PREFILL_FLOOR_S:.0f} s on the prompt or more on a slow machine, {RULE_LABEL}, and a GPU device lost; never stops the server; --no-stall-watch turns it off)")
 
 
 def plan_line(on):
-    return "stall heartbeat: " + ("on (warn only; --no-stall-watch)" if on else "off (--no-stall-watch or MOE_CACHE_STALL_WATCH=0)")
+    return "stall heartbeat: " + ("on (warn only; --no-stall-watch)" if on else "off (--no-stall-watch or NJAE_STALL_WATCH=0)")
 
 
 def run(watch, get_slots, say, alive, ready, sleep=None, clock=None):
@@ -269,7 +269,7 @@ def run(watch, get_slots, say, alive, ready, sleep=None, clock=None):
             sleep(POLL_BUSY_S if (watch.busy or watch.log_only) else POLL_IDLE_S)
     except Exception as e:
         try:
-            say(f"moe-cache: stall heartbeat: stopped ({type(e).__name__}: {e})")
+            say(f"njae: stall heartbeat: stopped ({type(e).__name__}: {e})")
         except Exception:
             pass
 

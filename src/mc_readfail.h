@@ -2,6 +2,7 @@
 // fill here (instead of abort()), the experts stay "not resident" (be_compute evicts them), and the graph that needed them returns GGML_STATUS_FAILED, so
 // llama.cpp fails that one request and the next request reads the expert again. Header-only, no ggml: tests/read_fail_test.cpp.
 #pragma once
+#include "njae_getenv.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -74,7 +75,7 @@ inline int take_bad_ids() {
 // CI test switches (CACHE-693) can be held back until a file exists: MOE_CACHE_TEST_ARM_FILE=path. The test script creates it once the server is listening, so the injected
 // failure lands in a real request and not while the model loads. Unset = armed from the start. Only looked at while a switch is set.
 inline bool test_armed() {
-    static const char * f = getenv("MOE_CACHE_TEST_ARM_FILE");
+    static const char * f = njae_getenv("MOE_CACHE_TEST_ARM_FILE");
     if (!f || !*f) {
         return true;
     }
@@ -87,7 +88,7 @@ inline bool test_armed() {
 }
 // test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert group of the process counts one pick as past the last expert (the ids are not changed); checked once per group
 inline bool bad_id_inject_now() {
-    static std::atomic<long> left = [] { const char * e = getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
+    static std::atomic<long> left = [] { const char * e = njae_getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
     long v = left.load(std::memory_order_relaxed);
     if (v > 0 && !test_armed()) {
         return false;

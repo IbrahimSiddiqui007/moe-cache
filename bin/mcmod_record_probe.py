@@ -258,7 +258,7 @@ def ot_cpu_layers(line):
 
 
 def env_in_line(line):
-    """{NAME: value} for the MOE_CACHE_* / GGML_* / LLAMA_* assignments in a command line printed as 'env A=1 B=2 llama-server ...' or, on Windows,
+    """{NAME: value} for the NJAE_* / GGML_* / LLAMA_* assignments in a command line printed as 'env A=1 B=2 llama-server ...' or, on Windows,
     '$env:A="1"; $env:B="2"; & llama-server.exe ...' (the value without its quotes and the ;)."""
     out = {}
     for m in re.finditer(r"\b((?:MOE_CACHE|GGML|LLAMA)_[A-Z0-9_]+)=(?:\"([^\"]*)\"|'([^']*)'|([^\s;\"']+))", line):      # TOOLS-1642 item 3: PowerShell's $env:A="auto"; (quotes and the ; are not the value)
@@ -618,7 +618,7 @@ def gb(x):
 
 
 def find_gtm():
-    """Path of gputaskman: MOE_CACHE_GTM, then `gputaskman` / `gtm` on PATH, then the Windows install folder; None when there is none."""
+    """Path of gputaskman: NJAE_GTM, then `gputaskman` / `gtm` on PATH, then the Windows install folder; None when there is none."""
     p = os.environ.get("MOE_CACHE_GTM")
     if p:
         return shutil.which(p) or (p if os.path.exists(p) else None)
@@ -671,7 +671,7 @@ def linux_top_ram():
 
 
 def env_snapshot(pr, pids, g=None, t_s=None):
-    """The block's fields at this moment. pr: probe, pids: the server's process tree (moe-cache), g: a gputaskman dict or None."""
+    """The block's fields at this moment. pr: probe, pids: the server's process tree (njae), g: a gputaskman dict or None."""
     pids = set(pids)
     sysd = (g or {}).get("system") or {}
     ram = sysd.get("ram") or {}

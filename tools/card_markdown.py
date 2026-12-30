@@ -175,7 +175,7 @@ def render():
 
 def details_table(data):
     lines = ["Test details for each row (the card draws the decode table as bars; same numbers):\n",
-             "| Model | Size, drive | stock tok/s | moe-cache tok/s | with MTP tok/s | Test details |", "|---|---|---|---|---|---|"]
+             "| Model | Size, drive | stock tok/s | njae tok/s | with MTP tok/s | Test details |", "|---|---|---|---|---|---|"]
     for d in data:
         lines.append("| %s | %s | %.2f | %.2f | %s | %s |" % (d["m"], d["s"], d["stock"], d["mc"], ("%.2f" % d["mtp"]) if d.get("mtp") else "–",
                                                           "<br>".join(x.replace("|", "\\|") for x in d["d"])))

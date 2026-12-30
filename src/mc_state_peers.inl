@@ -28,28 +28,28 @@
 
     // called once, when the auto-mode budget is set
     void peers_start() {
-        const char * d = getenv("MOE_CACHE_PEERS");
+        const char * d = njae_getenv("MOE_CACHE_PEERS");
         if (!mcenv::is_on(d) || !auto_mode) {        // TRAPS-D: =0 / off made a peer folder called "0" / "off"
             return;
         }
         std::error_code ec;
         std::filesystem::create_directories(peer_fs(d), ec);
         if (ec) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_PEERS=%s: cannot make the folder (%s): the peer registry is off\n", d, ec.message().c_str());
+            fprintf(stderr, "njae: NJAE_PEERS=%s: cannot make the folder (%s): the peer registry is off\n", d, ec.message().c_str());
             return;
         }
 #ifndef _WIN32
         {
             const std::string why = mcpeers::secure_dir(d);
             if (!why.empty()) {
-                fprintf(stderr, "moe-cache: MOE_CACHE_PEERS=%s: %s: the peer registry is off\n", d, why.c_str());
+                fprintf(stderr, "njae: NJAE_PEERS=%s: %s: the peer registry is off\n", d, why.c_str());
                 return;
             }
         }
 #endif
         peer_dir = d;
         peer_cap = ram_cap() != (size_t) -1 ? ram_cap() : plat::mem_total() / 8 * 7;
-        if (const char * v = getenv("MOE_CACHE_PEER_CAP_GIB")) {
+        if (const char * v = njae_getenv("MOE_CACHE_PEER_CAP_GIB")) {
             size_t x = 0;
             if (parse_gib("MOE_CACHE_PEER_CAP_GIB", v, x) && x > 0) {
                 peer_cap = x;
@@ -57,7 +57,7 @@
         }
         peers_on = true;
         peer_th = std::thread([this] { mcthr::mark_own(); peer_main(); });
-        fprintf(stderr, "moe-cache: peer registry (PROTOTYPE, not run with two real servers) in %s: the servers there share %.1f GiB; this one's own share is %.1f GiB\n",
+        fprintf(stderr, "njae: peer registry (PROTOTYPE, not run with two real servers) in %s: the servers there share %.1f GiB; this one's own share is %.1f GiB\n",
                 d, peer_cap / 1073741824.0, peer_share() / 1073741824.0);
     }
 
@@ -152,12 +152,12 @@
             const mcpeers::verdict v = mcpeers::decide(me, others, peer_cap, me.beat_ms, 5000, (uint64_t) 1 << 30);
             peer_ceiling.store(v.ceiling);
             if (v.live != peer_live_said) {
-                fprintf(stderr, "moe-cache: peer registry: %d other server(s) alive, this one may hold up to %.1f GiB of the %.1f GiB\n", v.live, v.ceiling / 1073741824.0, peer_cap / 1073741824.0);
+                fprintf(stderr, "njae: peer registry: %d other server(s) alive, this one may hold up to %.1f GiB of the %.1f GiB\n", v.live, v.ceiling / 1073741824.0, peer_cap / 1073741824.0);
                 peer_live_said = v.live;
             }
             if (v.shrink_to && v.shrink_to < budget) {
                 if (me.beat_ms > peer_said_ms + 10000) {
-                    fprintf(stderr, "moe-cache: peer registry: another server is busy and wants memory: cache budget %.1f -> %.1f GiB (%s)\n", budget / 1073741824.0, v.shrink_to / 1073741824.0,
+                    fprintf(stderr, "njae: peer registry: another server is busy and wants memory: cache budget %.1f -> %.1f GiB (%s)\n", budget / 1073741824.0, v.shrink_to / 1073741824.0,
                             me.active ? "above its share" : "this one is quiet");
                     peer_said_ms = me.beat_ms;
                 }

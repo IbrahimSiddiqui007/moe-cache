@@ -5,6 +5,7 @@
 // Test switches (CI only; unset = off, a function-local static check plus one relaxed load): MOE_CACHE_TEST_FAIL_ALLOC=N makes the Nth read-buffer request (ensure() call, i.e. read job) of the process fail once; while it is armed each call drops and re-allocates the cached buffer,
 // MOE_CACHE_TEST_FAIL_ALLOC_ALL=1 makes every one fail.
 #pragma once
+#include "njae_getenv.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
@@ -45,8 +46,8 @@ struct inject_t {
 inline inject_t & inject() {
     static inject_t * t = [] {
         auto * p = new inject_t;
-        const char * a = getenv("MOE_CACHE_TEST_FAIL_ALLOC");
-        const char * b = getenv("MOE_CACHE_TEST_FAIL_ALLOC_ALL");
+        const char * a = njae_getenv("MOE_CACHE_TEST_FAIL_ALLOC");
+        const char * b = njae_getenv("MOE_CACHE_TEST_FAIL_ALLOC_ALL");
         p->set(a ? atol(a) : 0, b && b[0] == '1');
         return p;
     }();

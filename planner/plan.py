@@ -244,7 +244,7 @@ def _compute(a):
             m = MS(); m.dwLength = ctypes.sizeof(MS)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
                 return m.ullAvailPhys
-            print("moe-cache: the memory query failed: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
+            print("njae: the memory query failed: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
             return 8 * GIB
         for l in open("/proc/meminfo", encoding="utf-8"):
             if l.startswith("MemAvailable"): return int(l.split()[1]) * 1024

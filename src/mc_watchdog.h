@@ -67,9 +67,9 @@ struct watchdog_t {
         const uint64_t ran = now > st ? now - st : 0;
         if (ran < next_ms) { return false; }
         char b[400];
-        snprintf(b, sizeof(b), "moe-cache: a graph computed by the plugin's backend has been running for %.0f s (limit %.0f s): the GPU, or a CPU expert read, may be hung (upstream llama.cpp issue 29926: the Vulkan fence wait has no timeout, "
+        snprintf(b, sizeof(b), "njae: a graph computed by the plugin's backend has been running for %.0f s (limit %.0f s): the GPU, or a CPU expert read, may be hung (upstream llama.cpp issue 29926: the Vulkan fence wait has no timeout, "
                  "so decode spins with no error). Nothing can cancel it from here; %s", ran / 1000.0, limit_ms / 1000.0,
-                 exit_action ? "ending the process now (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit) so a supervisor can restart it" : "restart the server if it does not return (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit does that on its own)");
+                 exit_action ? "ending the process now (NJAE_GRAPH_WATCHDOG_ACTION=exit) so a supervisor can restart it" : "restart the server if it does not return (NJAE_GRAPH_WATCHDOG_ACTION=exit does that on its own)");
         if (say) { say(b); } else { fprintf(stderr, "%s\n", b); }
         reports.fetch_add(1);
         next_ms = ran * 2;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-1790 (rule 8, PC 2026-12-26 Inkling-2-Mini UD-IQ4_XS, raw e1652_ink_iq4_hybrid): --hybrid must never be a silent no-op. gpu_cache_stage asks for the
-GPU bank (MOE_CACHE_HYBRID) only when the plan leaves expert layers to --n-cpu-moe; the looped-model rule's -ot placement (--n-cpu-moe 0) skipped it with no word.
+GPU bank (NJAE_HYBRID) only when the plan leaves expert layers to --n-cpu-moe; the looped-model rule's -ot placement (--n-cpu-moe 0) skipped it with no word.
 Checks: a plan with expert layers on the CPU says hybrid is ON (stdout) and asks for the bank; an -ot placement with --n-cpu-moe 0 says "--hybrid not applied" with the
 -ot reason (stderr), asks for no bank and keeps the placement; a plan with every expert on the GPU says "not applied" with that reason; no --hybrid says nothing.
 No GPU, no model.   python3 tests/hybrid_applied_test.py"""
@@ -43,7 +43,7 @@ a, out, env, ex = stage(True, "12", [])
 on = lines("--hybrid (experimental): ON")
 check(out == "999" and ("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")) in env and a.hybrid_applied is True,
       f"--n-cpu-moe 12: hybrid applied (every expert to the CPU side, the bank asked for) [ncmoe {out}, env {env}]")
-check(len(on) == 1 and on[0][1] is False and "'moe-cache: hybrid:' lines say what the bank holds" in on[0][0] and "GPU bank of N experts in M layers" in on[0][0], f"applied: one ON line on stdout that points at the server's bank line ({on})")
+check(len(on) == 1 and on[0][1] is False and "'njae: hybrid:' lines say what the bank holds" in on[0][0] and "GPU bank of N experts in M layers" in on[0][0], f"applied: one ON line on stdout that points at the server's bank line ({on})")
 check(not lines("not applied"), "applied: no 'not applied' line")
 a, out, env, ex = stage(True, "12", [], profile=os.path.join(HERE, "no-such-profile.usage"))
 check(len(lines("no usage profile yet")) == 1, "applied with no usage profile: the first-session line is still said")

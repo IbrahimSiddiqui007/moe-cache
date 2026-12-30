@@ -72,4 +72,17 @@ if os.name != "nt":
         mc.check(["--llama-server", vls])
     line = next((l for l in buf.getvalue().splitlines() if "ggml version" in l), "")
     check("not one we tested" not in line, f"LAUNCHER-674: doctor: a tested commit (b12207) gets no warning ({line[:100]})")
+    for ver_, tag_ in (("version: 13565 (commit 223a76a1f)", "b13565, the v0.4.0 kit"), ("version: 12969 (commit 74e7f4465)", "b12969")):
+        open(vls, "w").write("#!/bin/sh\necho '" + ver_ + "'\nexit 0\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            mc.check(["--llama-server", vls])
+        line = next((l for l in buf.getvalue().splitlines() if "ggml version" in l), "")
+        check("not one we tested" not in line and "matches a tested commit" in line, f"doctor: a tested commit ({tag_}) gets no warning ({line[:100]})")
+    open(vls, "w").write("#!/bin/sh\necho 'version: 12345 (abcdef1)'\nexit 0\n")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        mc.check(["--llama-server", vls])
+    line = next((l for l in buf.getvalue().splitlines() if "ggml version" in l), "")
+    check("b12969 and b13565" in line or "74e7f4465 = b12969 and 223a76a1f = b13565" in line, f"doctor: the warning for an untested build lists b13565 among the tested ones ({line[:200]})")
 sys.exit(1 if fails else 0)

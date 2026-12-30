@@ -49,7 +49,7 @@ cpu_api_t & CPU() {
         cpu_api_t r;
         r.dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         if (!r.dev) {
-            fprintf(stderr, "moe-cache: no CPU backend is loaded: the plugin needs llama.cpp's CPU backend (libggml-cpu). Use a llama.cpp build that includes it, or run with --stock; stopping at start-up\n");
+            fprintf(stderr, "njae: no CPU backend is loaded: the plugin needs llama.cpp's CPU backend (libggml-cpu). Use a llama.cpp build that includes it, or run with --stock; stopping at start-up\n");
             abort();
         }
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(r.dev);
@@ -73,21 +73,21 @@ static bool g_pin_off = false;      // MOE_CACHE_CPU_PIN=off: no pinning at all,
 static bool g_pin_env = false;      // MOE_CACHE_CPU_MASK set: it wins over llama.cpp's -C / -Cr
 std::vector<int> pin_cpus() {
     std::vector<int> out;
-    const char * off = getenv("MOE_CACHE_CPU_PIN");
+    const char * off = njae_getenv("MOE_CACHE_CPU_PIN");
     if (mcenv::is_off(off)) {        // TRAPS-D: 0 / false / no as "off"
         g_pin_off = true;
         const mcargs::server_args & sa = server_args();
         if (sa.cpu.has_mask() || sa.cpu_batch.has_mask()) {        // LAUNCHER-1464 follow-up (critic 6, R22): said, not silent
-            fprintf(stderr, "moe-cache: MOE_CACHE_CPU_PIN=off: the expert threads are not pinned and do not follow llama.cpp's -C / -Cr either "
+            fprintf(stderr, "njae: NJAE_CPU_PIN=off: the expert threads are not pinned and do not follow llama.cpp's -C / -Cr either "
                             "(llama.cpp's own threads still do); unset it to follow them\n");
         }
         return out;
     }
-    if (const char * m = getenv("MOE_CACHE_CPU_MASK")) {
+    if (const char * m = njae_getenv("MOE_CACHE_CPU_MASK")) {
         if (mcenv::is_off(m)) {
             return out;             // TRAPS-D: =off / false / no read as hex digits ("off" pinned to CPUs 0-7); now no pinning, as =0 always gave
         }
-        g_pin_src = "CPUs of MOE_CACHE_CPU_MASK";
+        g_pin_src = "CPUs of NJAE_CPU_MASK";
         g_pin_env = true;
         return mask_cpus(m);
     }
@@ -267,7 +267,7 @@ static void say_block_placement(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     }
     c->block_buf_said = sz;
     c->block_buf_said_buf = buf;
-    fprintf(stderr, "moe-cache: GPU block buffer: %.1f MiB in %s memory (%s)\n", sz / 1048576.0, block_placement_word(buf),
+    fprintf(stderr, "njae: GPU block buffer: %.1f MiB in %s memory (%s)\n", sz / 1048576.0, block_placement_word(buf),
             ggml_backend_buft_name(ggml_backend_buffer_get_type(buf)));
 }
 
@@ -279,8 +279,8 @@ static void dl_alloc_failed(moe_cache_backend_ctx * c) {
     const int fit_now = S().gpu_dl_fit.load(), fit_new = mcdl::fit_after_failed_alloc(fit_now, S().gpu_dl_forced, was_dl);
     if (fit_new != fit_now) {
         S().gpu_dl_fit = fit_new;
-        fprintf(stderr, "moe-cache: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): "
-                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; MOE_CACHE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
+        fprintf(stderr, "njae: GPU block buffer type: a block buffer allocation failed (out of GPU memory, after the VRAM-only type had already tried the default memory too): "
+                "this block runs on the CPU, and the next blocks use the GPU's default buffer type; NJAE_GPU_DEVICE_LOCAL=1 keeps the VRAM-only type\n");
     }
 }
 
@@ -379,7 +379,7 @@ static ggml_cgraph * gpu_alloc_rules(moe_cache_backend_ctx * c, state_t & s, ggm
     if (st.bad || n_scr + n_dep > MC_DEP_TENSORS || (size_t) n + n_dep + n_scr > (size_t) ggml_graph_size(g)) {
         static std::atomic<int> said{0};
         if (said++ == 0) {
-            fprintf(stderr, "moe-cache: the GPU backend asked for allocation rules on a prompt block that the plugin cannot apply (%zu kept groups, %zu scratch; more than it has room for, or a scratch request of 0 bytes): "
+            fprintf(stderr, "njae: the GPU backend asked for allocation rules on a prompt block that the plugin cannot apply (%zu kept groups, %zu scratch; more than it has room for, or a scratch request of 0 bytes): "
                             "such blocks stay on the CPU. Please report this line with your llama.cpp build\n", n_dep, n_scr);
         }
         return nullptr;
@@ -414,7 +414,7 @@ static ggml_cgraph * gpu_alloc_rules(moe_cache_backend_ctx * c, state_t & s, ggm
     if (order.size() != (size_t) n + n_dep + n_scr) {       // an "until" or "first" node that is not in this graph: the rule cannot be placed
         static std::atomic<int> said2{0};
         if (said2++ == 0) {
-            fprintf(stderr, "moe-cache: the GPU backend named an allocation rule for a node outside the prompt block: such blocks stay on the CPU. "
+            fprintf(stderr, "njae: the GPU backend named an allocation rule for a node outside the prompt block: such blocks stay on the CPU. "
                             "Please report this line with your llama.cpp build\n");
         }
         return nullptr;
@@ -538,10 +538,10 @@ struct shared_plan_t { bool shared; size_t cap; };
 
 shared_plan_t shared_gpu_plan(state_t & s, ggml_backend_dev_t dev) {
     static const int force = [] {
-        const char * v = getenv("MOE_CACHE_GPU_SHARED");
+        const char * v = njae_getenv("MOE_CACHE_GPU_SHARED");
         return (v && *v && strcmp(v, "auto") != 0) ? (mcenv::flag_value(v, false) ? 1 : 0) : -1;
     }();
-    static const long cap_mib = getenv("MOE_CACHE_GPU_SHARED_CAP_MIB") ? atol(getenv("MOE_CACHE_GPU_SHARED_CAP_MIB")) : 0;
+    static const long cap_mib = njae_getenv("MOE_CACHE_GPU_SHARED_CAP_MIB") ? atol(njae_getenv("MOE_CACHE_GPU_SHARED_CAP_MIB")) : 0;
     const bool shared = dev && (force >= 0 ? force == 1 : ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU);
     if (!shared) {
         return { false, 0 };
@@ -580,8 +580,8 @@ void shared_gpu_account(moe_cache_backend_ctx * c, state_t & s) {
     }
     static std::atomic<int> said{0};
     if (now > was && said++ < 4) {
-        fprintf(stderr, "moe-cache: shared-memory GPU (%s): its copy of the expert weights now holds %.0f MiB of system RAM (cap %.0f MiB); the expert cache budget goes "
-                        "from %.2f to %.2f GiB (MOE_CACHE_GPU_SHARED=0 treats the GPU as discrete)\n", ggml_backend_dev_name(s.gpu_dev), now / 1048576.0, p.cap / 1048576.0,
+        fprintf(stderr, "njae: shared-memory GPU (%s): its copy of the expert weights now holds %.0f MiB of system RAM (cap %.0f MiB); the expert cache budget goes "
+                        "from %.2f to %.2f GiB (NJAE_GPU_SHARED=0 treats the GPU as discrete)\n", ggml_backend_dev_name(s.gpu_dev), now / 1048576.0, p.cap / 1048576.0,
                 before / 1073741824.0, s.budget / 1073741824.0);
     }
 }
@@ -594,7 +594,7 @@ bool gpu_graph_supported(moe_cache_backend_ctx * c, ggml_cgraph * g) {
         if (!ggml_backend_supports_op(c->gpu, n)) {
             static std::atomic<int> said{0};
             if (said++ == 0) {
-                fprintf(stderr, "moe-cache: the GPU backend does not support %s with %s weights: such expert blocks stay on the CPU\n", ggml_op_desc(n),
+                fprintf(stderr, "njae: the GPU backend does not support %s with %s weights: such expert blocks stay on the CPU\n", ggml_op_desc(n),
                         n->src[0] ? ggml_type_name(n->src[0]->type) : "-");
             }
             c->seg_why = "the GPU backend does not support one of the block's ops";
@@ -652,7 +652,7 @@ struct vram_watch_t {
         if (first_med < 0 && ms.size() == 20) { first_med = median(ms); }
         if (!warned && first_med > 0 && ms.size() > 20 && comp_ms > 3 * first_med && fr < ((size_t) 600 << 20)) {
             warned = true;
-            fprintf(stderr, "moe-cache: WARNING: a long-prompt block took %.0f ms (3x the %.0f ms median of the first 20) with only %zu MiB of GPU memory free: "
+            fprintf(stderr, "njae: WARNING: a long-prompt block took %.0f ms (3x the %.0f ms median of the first 20) with only %zu MiB of GPU memory free: "
                     "the card is nearly full; --n-cpu-moe +4 frees about 2.8 GB (or a smaller -ub)\n", comp_ms, first_med, fr >> 20);
         }
         pending++;
@@ -668,7 +668,7 @@ struct vram_watch_t {
         std::lock_guard<std::mutex> lk(mu);
         pending = 0;
         const double worst = *std::max_element(ms.begin(), ms.end());
-        fprintf(stderr, "moe-cache: VRAM: min free %zu MiB of %zu MiB (%zu MiB free at the first block); %zu long-prompt blocks, compute median %.0f ms, worst %.0f ms\n",
+        fprintf(stderr, "njae: VRAM: min free %zu MiB of %zu MiB (%zu MiB free at the first block); %zu long-prompt blocks, compute median %.0f ms, worst %.0f ms\n",
                 min_free >> 20, total >> 20, first_free >> 20, ms.size(), median(ms), worst);
         ms.clear();
         min_free = (size_t) -1;
@@ -691,7 +691,7 @@ static bool graph_fits(const ggml_tensor * root, size_t size) {
     }
     static std::atomic<int> said{0};
     if (said++ == 0) {
-        fprintf(stderr, "moe-cache: a long-prompt block's graph would hold %zu nodes and %zu inputs but has room for %zu: it stays on the CPU "
+        fprintf(stderr, "njae: a long-prompt block's graph would hold %zu nodes and %zu inputs but has room for %zu: it stays on the CPU "
                         "(please report this line with the model name)\n", n.nodes, n.leafs, size);
     }
     return false;
@@ -725,7 +725,7 @@ static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor *
     if (out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out)) {
         static std::atomic<int> said{0};
         if (said++ == 0) {
-            fprintf(stderr, "moe-cache: the NaN / inf check of GPU prompt blocks cannot read this block's result (type %s%s): such results are used unchecked. "
+            fprintf(stderr, "njae: the NaN / inf check of GPU prompt blocks cannot read this block's result (type %s%s): such results are used unchecked. "
                             "Please report this line (shown once)\n", ggml_type_name(out->type), ggml_is_contiguous(out) ? "" : ", not in one piece");
         }
         return false;
@@ -748,9 +748,9 @@ static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor *
     }
     const bool off = mcblock::turn_gpu_blocks_off(n_bad);
     if (n_bad <= 2) {
-        fprintf(stderr, "moe-cache: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
+        fprintf(stderr, "njae: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
                         "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
-                        "(MOE_CACHE_GPU_CHECK=0 turns this check off)\n",
+                        "(NJAE_GPU_CHECK=0 turns this check off)\n",
                 ggml_backend_dev_name(gdev), (long long) blk_tokens,
                 off ? "; this was the second such block, so prompt blocks stay on the CPU for the rest of this run" : "");
     }
@@ -911,7 +911,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             static bool said = false;
             if (!said) {
                 said = true;
-                fprintf(stderr, "moe-cache: a long-prompt block (graph nodes %d-%d) stays on the CPU: a node outside it reads one of its inner results (shown once)\n", first, last);
+                fprintf(stderr, "njae: a long-prompt block (graph nodes %d-%d) stays on the CPU: a node outside it reads one of its inner results (shown once)\n", first, last);
             }
             c->seg_why = "a node outside the block reads one of its inner results";
             return false;
@@ -991,7 +991,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (scale_unknown && pack_env) {
         static std::atomic<int> said_scale{0};
         if (said_scale++ == 0) {
-            fprintf(stderr, "moe-cache: a long-prompt GPU block has an expert scale of a shape the packing does not know: it uploads whole expert tensors\n");
+            fprintf(stderr, "njae: a long-prompt GPU block has an expert scale of a shape the packing does not know: it uploads whole expert tensors\n");
         }
     }
     if (pack_env && !scale_unknown) {
@@ -1030,9 +1030,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             // LAUNCHER-1462: every token of a long block picked the same few experts: what a NaN / inf or constant input does to a router. Said, never acted
             // on here: the wrong values were made in the layer before (mc_block_check.h)
             if (ok && mcblock::same_experts_suspect(pack_ids->ne[1], pack_ids->ne[0], pack_used.size(), n_as) && s.gpu_same_experts++ == 0) {
-                fprintf(stderr, "moe-cache: warning: all %lld tokens of a prompt block picked the same %zu of %lld experts. Unless the prompt repeats one token, the values "
+                fprintf(stderr, "njae: warning: all %lld tokens of a prompt block picked the same %zu of %lld experts. Unless the prompt repeats one token, the values "
                                 "reaching this layer are broken (NaN, inf or one constant) and the answer will be wrong. If the answer is garbage, run once with "
-                                "MOE_CACHE_GPU_MIN_TOKENS=0 (prompt blocks on the CPU) and report which GPU build you use (shown once)\n",
+                                "NJAE_GPU_MIN_TOKENS=0 (prompt blocks on the CPU) and report which GPU build you use (shown once)\n",
                         (long long) pack_ids->ne[1], pack_used.size(), (long long) n_as);
             }
             // pack unless every expert is used: the whole-tensor upload also reads the experts this block does not use, which may be evicted
@@ -1041,7 +1041,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             // 191e6d4) they are read from the disk on this thread and stay mapped outside the cache's budget, so both systems pack now (audit
             // 2026-10-29). At 100 % use it is the same single copy.
             // PREFILL-638: with the keeper on (MOE_CACHE_GPU_KEEP_MIB) the block uploads whole tensors, which the keeper can hold between chunks (a packed copy is never held)
-            static const bool keeper_on = getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0;
+            static const bool keeper_on = njae_getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(njae_getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0;
             if (!mcpackrule::pack_block(ok, pack_used.size(), (size_t) n_as, keeper_on)) {
                 pack_used.clear();
             }
@@ -1050,13 +1050,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             // ENGINE-1616 (issue 4): say once that a GPU block uploaded whole expert tensors, so a garbage report shows which upload ran (the packed path says so below)
             static std::atomic<int> said_whole{0};
             if (pack_ids && said_whole++ == 0) {
-                fprintf(stderr, "moe-cache: long-prompt block for %lld tokens: uploading whole expert tensors (shown once)\n", (long long) pack_ids->ne[1]);
+                fprintf(stderr, "njae: long-prompt block for %lld tokens: uploading whole expert tensors (shown once)\n", (long long) pack_ids->ne[1]);
             }
             pack_ids = nullptr;
         } else {
             static std::atomic<int> said{0};
             if (said++ < 3) {
-                fprintf(stderr, "moe-cache: long-prompt block for %lld tokens: uploading only the %zu of %lld experts it uses\n",
+                fprintf(stderr, "njae: long-prompt block for %lld tokens: uploading only the %zu of %lld experts it uses\n",
                         (long long) pack_ids->ne[1], pack_used.size(), (long long) n_as);
             }
         }
@@ -1066,7 +1066,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // does not fit, its used experts are split into parts that fit the buffer already held: each part runs the same graph (ids of the other parts point at
     // the part's first expert and those rows are thrown away) and its rows are copied into the output. Every row comes from the same expert matrix and
     // input row as in one block. MOE_CACHE_GPU_CHUNKS=0: off (old behaviour), =N: always N parts (identity checks).
-    static const int chunks_env = mcenv::gpu_chunks_value(getenv("MOE_CACHE_GPU_CHUNKS"));
+    static const int chunks_env = mcenv::gpu_chunks_value(njae_getenv("MOE_CACHE_GPU_CHUNKS"));
     const size_t headroom = (size_t) 256 << 20;                                  // pool buffers, graph, fragmentation
     card_guard card_back{c};
     ggml_backend_dev_t gdev = s.gpu_dev;                                          // the card this block runs on (the second one only with MOE_CACHE_GPU_DEV2)
@@ -1095,7 +1095,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // LAUNCHER-1303/1236: MOE_CACHE_GPU_BLOCK_CAP_MIB=N (set by the launcher when its plan kept less than a full expert layer of room for this block at a short context):
     // the block never grows past N MiB (headroom included) on the first card; a bigger one splits (chunks below). The driver's free figure can overstate the room the plan left
     // (Windows AMD / Intel, LAUNCHER-1133), so without the cap a block could take the room the plan gave to static expert layers. 0 / unset: no cap (as before).
-    static const long block_cap_mib = getenv("MOE_CACHE_GPU_BLOCK_CAP_MIB") ? atol(getenv("MOE_CACHE_GPU_BLOCK_CAP_MIB")) : 0;
+    static const long block_cap_mib = njae_getenv("MOE_CACHE_GPU_BLOCK_CAP_MIB") ? atol(njae_getenv("MOE_CACHE_GPU_BLOCK_CAP_MIB")) : 0;
     if (block_cap_mib > 0 && gdev == s.gpu_dev) {
         gpu_free = mcshared::free_for_block(gpu_free, held, (size_t) block_cap_mib * 1048576);
     }
@@ -1118,7 +1118,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 c->galloc = ggml_gallocr_new(block_buft(c->gpu));
             } else {
                 c->alt_failed = true;
-                fprintf(stderr, "moe-cache: MOE_CACHE_GPU_DEV2: the second card could not be started: long-prompt blocks stay on the first card\n");
+                fprintf(stderr, "njae: NJAE_GPU_DEV2: the second card could not be started: long-prompt blocks stay on the first card\n");
             }
         }
         size_t f2 = 0, t2 = 0;
@@ -1143,7 +1143,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         s.gpu_alt_blocks++;
         static std::atomic<int> said_alt{0};
         if (said_alt++ < 3) {
-            fprintf(stderr, "moe-cache: long-prompt block does not fit on the first card (%.0f MiB free): running it on %s (%.0f MiB free) (MOE_CACHE_GPU_DEV2)\n",
+            fprintf(stderr, "njae: long-prompt block does not fit on the first card (%.0f MiB free): running it on %s (%.0f MiB free) (NJAE_GPU_DEV2)\n",
                     f1 / 1048576.0, ggml_backend_dev_name(s.gpu_dev2), f2 / 1048576.0);
         }
         return true;
@@ -1174,17 +1174,17 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
-        fprintf(stderr, "moe-cache: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
-                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s MOE_CACHE_GPU_DEVICE_LOCAL=0 "
+        fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s NJAE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : (!oth_known ? "the GPU's default buffer type (other programs' GPU use is not known, so the check fails safe whatever the room)"
                                                     : gpu_tot == 0 ? "the GPU's default buffer type (the card's size is not known)"
                                                                    : "the GPU's default buffer type (VRAM-only would not fit)"), f.left / 1048576.0, need / 1048576.0,
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
-                !oth_known ? ", others not known, so counted as 0 in the room above: MOE_CACHE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
+                !oth_known ? ", others not known, so counted as 0 in the room above: NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
                 f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)."
-                : !oth_known ? "Without a measured figure for other programs the default buffer is kept; MOE_CACHE_GPU_OTHERS_MIB=<MiB> lets the check run."
+                : !oth_known ? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run."
                 : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);
@@ -1239,7 +1239,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 }
                 static std::atomic<int> said_no_slice{0};      // rule 8: not silent
                 if (said_no_slice++ == 0) {
-                    fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory (%.0f MiB) even in %zu token slices of %lld tokens, split by experts or not: it splits by experts instead (shown once)\n",
+                    fprintf(stderr, "njae: a long-prompt block does not fit the free GPU memory (%.0f MiB) even in %zu token slices of %lld tokens, split by experts or not: it splits by experts instead (shown once)\n",
                             gpu_free / 1048576.0, mctok::MAX_SLICES, (long long) mctok::slice_len(full_ids->ne[1], mctok::MAX_SLICES));
                 }
             }
@@ -1314,7 +1314,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
             static std::atomic<int> said_ch{0};
             if (said_ch++ < 3) {
-                fprintf(stderr, "moe-cache: long-prompt block split into %zu parts of %zu experts to fit in GPU memory (%.0f MiB free, %.0f MiB held)\n",
+                fprintf(stderr, "njae: long-prompt block split into %zu parts of %zu experts to fit in GPU memory (%.0f MiB free, %.0f MiB held)\n",
                         n_chunk, (pack_used.size() + n_chunk - 1) / n_chunk, gpu_free / 1048576.0, held / 1048576.0);
             }
         }
@@ -1322,7 +1322,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (given_back) {
         static std::atomic<int> said_gb{0};
         if (said_gb++ < 3) {
-            fprintf(stderr, "moe-cache: GPU memory ran low during a long prompt (%.0f MiB free): released the %.0f MiB long-prompt buffer; this block now "
+            fprintf(stderr, "njae: GPU memory ran low during a long prompt (%.0f MiB free): released the %.0f MiB long-prompt buffer; this block now "
                             "runs in %zu part(s) if they fit, else on the CPU (slower, but the server keeps running)\n",
                     free_low / 1048576.0, given_back / 1048576.0, n_chunk);
         }
@@ -1334,12 +1334,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // PREFILL-1640 L3 (MOE_CACHE_GPU_MIN_EXPERT_REUSE=N, default 0 = off): when a short prompt batch touches almost all experts
     // with very few token activations per expert (e.g. 129 tok x 8 / 252 experts = 4.1), uploading whole layers over PCIe is slower
     // than running CPU experts directly. Keep it on the CPU without allocating or uploading GPU weights.
-    static const double min_reuse_env = mcprefill::parse_min_reuse(getenv("MOE_CACHE_GPU_MIN_EXPERT_REUSE"));
+    static const double min_reuse_env = mcprefill::parse_min_reuse(njae_getenv("MOE_CACHE_GPU_MIN_EXPERT_REUSE"));
     if (min_reuse_env > 0.0 && full_ids && !full_used.empty()) {
         const size_t n_up = pack_ids ? pack_used.size() : full_used.size();
         if (!mcprefill::worth_gpu_upload(full_ids->ne[1], full_ids->ne[0], n_up, min_reuse_env, n_chunk)) {
             s.gpu_low_reuse_skips++;
-            c->seg_why = "low expert reuse per upload (MOE_CACHE_GPU_MIN_EXPERT_REUSE)";
+            c->seg_why = "low expert reuse per upload (NJAE_GPU_MIN_EXPERT_REUSE)";
             c->seg_skip = true;
             ctx_free(c, ctx);           // the block's graph context (ctx_new above) is freed on this false return too, like every other one (critic eb637984 B1)
             return false;
@@ -1389,7 +1389,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             out_dst = (char *) out_stage.get();
             static std::atomic<int> said_stage{0};
             if (said_stage++ == 0) {
-                fprintf(stderr, "moe-cache: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
+                fprintf(stderr, "njae: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
                                 "copied into the output after the last part (shown once)\n");
             }
         }
@@ -1423,7 +1423,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (ok) {
             static std::atomic<int> said_c{0};
             if (said_c++ < 3) {
-                fprintf(stderr, "moe-cache: split long-prompt block: computing only the rows of each part (MOE_CACHE_GPU_COMPACT)\n");
+                fprintf(stderr, "njae: split long-prompt block: computing only the rows of each part (NJAE_GPU_COMPACT)\n");
             }
             std::vector<std::pair<int32_t, int32_t>> rows;       // (token, slot)
             std::vector<uint8_t> hostbuf;
@@ -1616,7 +1616,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             } else {
                 static std::atomic<int> said_sc{0};       // critic ec849634 #2 (R22): not silent
                 if (said_sc++ == 0) {
-                    fprintf(stderr, "moe-cache: a split long-prompt block's router-weight multiply and expert sum do not have the expected shape: they run on the CPU "
+                    fprintf(stderr, "njae: a split long-prompt block's router-weight multiply and expert sum do not have the expected shape: they run on the CPU "
                                     "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line with the model name)\n");
                 }
             }
@@ -1645,20 +1645,20 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         out_dst = (char *) out_stage.get();        // out may have moved to the sum node above: never the pointer taken before it
         static std::atomic<int> said_whole_stage{0};
         if (said_whole_stage++ == 0) {
-            fprintf(stderr, "moe-cache: a long-prompt block's output shares memory with one of its inputs: its result is written to a copy, checked, and "
+            fprintf(stderr, "njae: a long-prompt block's output shares memory with one of its inputs: its result is written to a copy, checked, and "
                             "copied into the output (shown once)\n");
         }
     }
     // idea P08 (MOE_CACHE_GPU_BUCKET=N, default off): the packed weight tensors are allocated for the part's expert count rounded up to a multiple of N, so
     // blocks that use a few more or fewer experts share one graph shape (with MOE_CACHE_GPU_TMPL); only the used experts are uploaded, the padding is never read
-    static const size_t bucket_n = getenv("MOE_CACHE_GPU_BUCKET") ? (size_t) std::max(1, atoi(getenv("MOE_CACHE_GPU_BUCKET"))) : 1;
+    static const size_t bucket_n = njae_getenv("MOE_CACHE_GPU_BUCKET") ? (size_t) std::max(1, atoi(njae_getenv("MOE_CACHE_GPU_BUCKET"))) : 1;
     // PLUGIN-1377: a part of a split block holds at least one expert slot per id slot, so every token's thrown-away rows get distinct experts (mc_split_ids.h)
     const size_t per_alloc = pack_ids ? (n_chunk > 1 ? mcsplit::min_part_slots((per_chunk + bucket_n - 1) / bucket_n * bucket_n, (size_t) pack_ids->ne[0])
                                                      : (per_chunk + bucket_n - 1) / bucket_n * bucket_n)
                                       : per_chunk;
     std::unordered_map<const ggml_tensor *, ggml_tensor *> clone;
     std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> uploads;
-    static const bool tmpl_env = mcenv::env_on("MOE_CACHE_GPU_TMPL") && !(getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0);
+    static const bool tmpl_env = mcenv::env_on("MOE_CACHE_GPU_TMPL") && !(njae_getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(njae_getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0);
     std::string tkey;
     if (tmpl_env) {      // the block's shape signature: ops, types, shapes, parameters, how the nodes read each other, and the split
         std::vector<const ggml_tensor *> exts;
@@ -1726,7 +1726,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             break;
         }
     }
-    static const size_t keep_mib = getenv("MOE_CACHE_GPU_KEEP_MIB") ? (size_t) std::max(0, atoi(getenv("MOE_CACHE_GPU_KEEP_MIB"))) : 0;
+    static const size_t keep_mib = njae_getenv("MOE_CACHE_GPU_KEEP_MIB") ? (size_t) std::max(0, atoi(njae_getenv("MOE_CACHE_GPU_KEEP_MIB"))) : 0;
     std::unordered_map<const ggml_tensor *, const ggml_tensor *> held_for;      // input clone -> source tensor whose GPU copy it sits in
     if (keep_mib > 0) {
         c->held_serial++;
@@ -1878,14 +1878,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             const uint64_t nm = s.gpu_nomem++;
             if (!c->hb_buf && (nm & (nm + 1)) == 0) {     // the 1st, 2nd, 4th, 8th ... time: the free figure over the prompt shows whether memory comes back
                 // the first sentence is read by the launcher (slow_path_note, tests/slow_path_test.py): keep it as it is; CACHE-1523's breakdown follows it
-                fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
+                fprintf(stderr, "njae: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
                                 "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model) "
                                 "[fallback %llu: weights %.0f + inputs %.0f + results %.0f MiB, %.0f MiB already held, %.0f MiB headroom]\n",
                         (extra + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0, fr / 1048576.0, need / 1048576.0, (unsigned long long) (nm + 1),
                         need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0, (chunks_env != 0 ? mchead::for_need(need) : headroom) / 1048576.0);
             }
             if (shp.shared) {
-                fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
+                fprintf(stderr, "njae: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; NJAE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
             }
             ctx_free(c, ctx);
             return seg_fail(c, "too little free GPU memory");
@@ -1896,7 +1896,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
 #ifdef _WIN32
     const bool require_full_upload = true; // decommitted pages are inaccessible
 #else
-    static const bool keeper_on = getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0;
+    static const bool keeper_on = njae_getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(njae_getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0;
     const bool require_full_upload = keeper_on;
 #endif
     if (require_full_upload) for (const auto & u : uploads) {
@@ -1918,7 +1918,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (!(nd.resident && !nd.loading) && !nd.mapped) {
                 static std::atomic<int> said_nr{0};
                 if (said_nr++ == 0) {
-                    fprintf(stderr, "moe-cache: a long-prompt block would upload whole expert tensors with experts not in RAM: it stays on the CPU\n");
+                    fprintf(stderr, "njae: a long-prompt block would upload whole expert tensors with experts not in RAM: it stays on the CPU\n");
                 }
                 c->seg_why = "a whole expert tensor upload with experts not in RAM";
                 ctx_free(c, ctx);
@@ -1932,7 +1932,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         c->gpu_retry_at = s.graphs.load() + 64;
         c->seg_why = "GPU memory could not be allocated";
         if (c->gpu_alloc_fails++ == 0) {
-            fprintf(stderr, "moe-cache: could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for 64 graphs, then the GPU is tried again\n");
+            fprintf(stderr, "njae: could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for 64 graphs, then the GPU is tried again\n");
         }
         return false;
     }
@@ -1956,7 +1956,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             pinned_note(c->rb_buf, "the long-prompt block's read-back");
             if (!c->rb_buf) {
                 c->rb_failed = true;
-                fprintf(stderr, "moe-cache: no pinned host buffer for the long-prompt block's result (%s): it is read back the plain way\n",
+                fprintf(stderr, "njae: no pinned host buffer for the long-prompt block's result (%s): it is read back the plain way\n",
                         hbt ? "allocation failed" : "the GPU device has none");
             }
         }
@@ -2175,7 +2175,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     } else if (!mcsplit::part_ids(tv.data(), (int) t->ne[0], lo, hi, per_alloc, row)) {
                         static std::atomic<int> said_dup{0};       // cannot happen (per_alloc >= ne[0] above); says so once if it ever does
                         if (said_dup++ == 0) {
-                            fprintf(stderr, "moe-cache: split long-prompt block: part has %zu expert slots for %lld ids per token, ids may repeat\n",
+                            fprintf(stderr, "njae: split long-prompt block: part has %zu expert slots for %lld ids per token, ids may repeat\n",
                                     per_alloc, (long long) t->ne[0]);
                         }
                     }
@@ -2235,13 +2235,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const auto t_c0 = std::chrono::steady_clock::now();
         // PROMPT-1406: with MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP the compute is only handed to the GPU here (ggml_backend_graph_compute would wait for it):
         // the result copy is queued behind it on the same stream, next_window() prepares the next part meanwhile, sync_result() waits for both. Default path unchanged.
-        const bool async_be = mcwin::backend_async(getenv("GGML_VK_DISABLE_ASYNC"), ggml_backend_dev_description(gdev));      // not static: with MOE_CACHE_GPU_DEV2 gdev is the first or the second card (critic 0c0c8e32)
+        const bool async_be = mcwin::backend_async(njae_getenv("GGML_VK_DISABLE_ASYNC"), ggml_backend_dev_description(gdev));      // not static: with MOE_CACHE_GPU_DEV2 gdev is the first or the second card (critic 0c0c8e32)
         const bool async_c = (stage_env || overlap_env) && mcwin::async_compute(rb != nullptr, seg_times, !stage_tensors.empty(), ch, n_chunk, async_be);
         if ((stage_env || overlap_env) && ch == 0 && !async_c && n_chunk > 1) {
             static std::atomic<int> said_nw{0};
             if (const char * why = mcwin::no_window_reason(rb != nullptr, seg_times, !stage_tensors.empty(), n_chunk, async_be)) {
                 if (said_nw++ == 0) {
-                    fprintf(stderr, "moe-cache: MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP: no overlap window for a split block (%s): the switch does nothing for it\n", why);
+                    fprintf(stderr, "njae: NJAE_GPU_STAGE / NJAE_GPU_OVERLAP: no overlap window for a split block (%s): the switch does nothing for it\n", why);
                 }
             }
         }
@@ -2347,7 +2347,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         } else {
             static std::atomic<int> said_st{0};
             if (said_st++ == 0) {
-                fprintf(stderr, "moe-cache: a split long-prompt block could not run its router-weight multiply and expert sum on the GPU: they run on the CPU "
+                fprintf(stderr, "njae: a split long-prompt block could not run its router-weight multiply and expert sum on the GPU: they run on the CPU "
                                 "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line)\n");
             }
         }
@@ -2383,7 +2383,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         s.gpu_split_blocks++;
     }
     if (gpu_sum_on() && tmpl_off && mcsum::latch_off((int) n_chunk, false, sum_offered, sum_taken) && !s.sum_latched_off.exchange(true)) {
-        fprintf(stderr, "moe-cache: GPU sum: a block that had the router-weight multiply and expert sum claimed did not take them: they stay on the CPU for the rest of this run (MOE_CACHE_GPU_SUM=0 hides this line)\n");
+        fprintf(stderr, "njae: GPU sum: a block that had the router-weight multiply and expert sum claimed did not take them: they stay on the CPU for the rest of this run (NJAE_GPU_SUM=0 hides this line)\n");
     }
     s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false), std::memory_order_relaxed);      // PATCH-127: a split block stops the claim until an unsplit one succeeds
     if (e1) {
@@ -2403,7 +2403,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         get_ms += get_ns / 1e6;
         if ((++n & 63) == 0) {
             const double tot = up_ms + comp_ms + get_ms;
-            fprintf(stderr, "moe-cache: long-prompt blocks: %llu (split %llu), upload %.0f ms (%.0f %%), compute %.0f ms (%.0f %%), read back %.0f ms\n", (unsigned long long) n,
+            fprintf(stderr, "njae: long-prompt blocks: %llu (split %llu), upload %.0f ms (%.0f %%), compute %.0f ms (%.0f %%), read back %.0f ms\n", (unsigned long long) n,
                     (unsigned long long) s.gpu_split_blocks.load(), up_ms, 100 * up_ms / tot, comp_ms, 100 * comp_ms / tot, get_ms);
         }
     }

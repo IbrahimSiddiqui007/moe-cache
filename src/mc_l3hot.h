@@ -122,7 +122,7 @@ struct hot_t {
 
 // MOE_CACHE_L3_HOT is used only with the pinned CCD split (review F25): otherwise one start line says why not
 inline const char * usable(int split_mode, int n_groups) {
-    if (split_mode != mcccd::SPLIT_PINNED) { return "MOE_CACHE_L3_HOT needs the pinned CCD split (MOE_CACHE_CCD_SPLIT unset or =pinned)"; }
+    if (split_mode != mcccd::SPLIT_PINNED) { return "NJAE_L3_HOT needs the pinned CCD split (NJAE_CCD_SPLIT unset or =pinned)"; }
     if (n_groups < 2) { return "no CCD split on this machine (fewer than two L3 groups in use)"; }
     return nullptr;
 }

@@ -227,7 +227,7 @@ mc_lib = dict(rs, arm="moe-cache", settings=dict(rs["settings"], environment=dic
 ns4 = type("A", (), dict(model=None, llama_server=None, backend=None, model_url=None, command_line=None, server_cmd=None, baseline=None, other_programs=None, cache=None))()
 rec4 = cb.build_record([dict(rs), mc_lib, dict(mc_lib), dict(rs)], ns4)
 check(rec4["software"]["plugin_file"] == "ggml-moe-cache-api3.dll" and rec4["software"]["plugin_sha256_prefix"] == rr.NR,
-      f"plugin_file comes from the moe-cache run's MOE_CACHE_LIB, hash not recorded when the file is not on this machine ({rec4['software']['plugin_file']})")
+      f"plugin_file comes from the njae run's NJAE_LIB, hash not recorded when the file is not on this machine ({rec4['software']['plugin_file']})")
 real_lib = os.path.join(tempfile.mkdtemp(), "ggml-moe-cache-api3.dll"); open(real_lib, "wb").write(b"plugin bytes")
 mc_real = dict(mc_lib, settings=dict(mc_lib["settings"], environment=dict(mc_lib["settings"]["environment"], MOE_CACHE_LIB=real_lib)))
 rec5 = cb.build_record([dict(rs), mc_real, dict(mc_real), dict(rs)], ns4)
@@ -235,7 +235,7 @@ check(rec5["software"]["plugin_file"] == "ggml-moe-cache-api3.dll" and rec5["sof
       "plugin_file and its hash come from the DLL the server ran when it exists here")
 check(rr.validate(rec4, rr.load_schema()) == [] and rr.validate(rec5, rr.load_schema()) == [], "both records still validate")
 rec6 = cb.build_record([dict(rs), dict(rs)], ns4)
-check(rec6["software"]["plugin_file"] == rr.NR, "a record without a MOE_CACHE_LIB says the plugin is not recorded (no file search)")
+check(rec6["software"]["plugin_file"] == rr.NR, "a record without a NJAE_LIB says the plugin is not recorded (no file search)")
 check("version: 12064 (51fe42c5d)" in rr._run([sys.executable, "-c", "import sys; sys.stderr.write('version: 12064 (51fe42c5d)\\n')"], both=True)
       and rr._run([sys.executable, "-c", "import sys; sys.stderr.write('x')"]) == "", "_run(both=True) keeps stderr, where llama-server prints --version")
 
@@ -265,7 +265,7 @@ no2 = cb.run_conversation(ua, "stock", 4096, 32, 42, "", "m", 30, None, 2, None,
 check("gpu_blocks" not in no2 and all(t["gpu_blocks"] is None for t in no2["turns"]), "without the plugin's counters gpu_blocks is absent, so the record says not recorded")
 out7 = tempfile.mkdtemp()
 so_log, se_log = os.path.join(out7, "o.log"), os.path.join(out7, "e.log")
-open(so_log, "w").write("moe-cache: profile x loaded (48 layers x 512 experts)\nmoe-cache: experts of 42 layers stay on the CPU and are managed by the cache\n")
+open(so_log, "w").write("njae: profile x loaded (48 layers x 512 experts)\nnjae: experts of 42 layers stay on the CPU and are managed by the cache\n")
 open(se_log, "w").write("0.12.691.866 I cmn          init: llama threadpool init, n_threads = 16\n")
 H, uh = start("H", 4096, 100.0, 10.0)
 rc = cb.main(["run", "--url", uh, "--arm", "stock", "--ctx", "4096", "--max-tokens", "16", "--max-turns", "2", "--command-line", "llama-server -m x.gguf -c 4096 --n-cpu-moe 42 -ngl 99",
@@ -566,6 +566,8 @@ _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 _seen = {}
 _ALLOW_TWICE = {('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'): 2}      # the same repo-doc read line appears twice in this file (lines 39 and 90): allowed exactly twice
 _ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
+    ('tools/njae_rename.py', 'with open(os.path.join(root, p), encoding="utf-8", newline="") as f:'),      # RELEASE-1853: the rename tool reads the repo's own tracked files (a BOM stays in the text and is written back)
+    ('tools/njae_rename.py', 'compile(open(os.path.join(root, p), encoding="utf-8").read(), p, "exec")'),
     ('bin/mcmod_record_probe.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),      # CLEANUP-1709: the record tool's code is in its include files
     ('bin/mcmod_record_build.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
     ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),

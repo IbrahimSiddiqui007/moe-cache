@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""moe_cache.py on-demand: an always-on agent endpoint that starts the model only when an agent asks for it (the way Ollama works).
+"""njae on-demand: an always-on agent endpoint that starts the model only when an agent asks for it (the way Ollama works).
 
 A small listener (standard library, a few MB of RAM) holds the agent port (default 8080). The first request that needs the model starts the
-launcher in agent mode (`moe_cache.py server MODEL --agent ...`) on a private port, waits until it is ready and passes requests through, streaming
+launcher in agent mode (`njae server MODEL --agent ...`) on a private port, waits until it is ready and passes requests through, streaming
 included. After --idle minutes (default 15) without a request the server is stopped and the RAM is free again; the next request starts it again.
-The API key check (the stable per-user key, `moe_cache.py key`) and the localhost-only CORS rule sit in front, so a web page cannot wake the model.
+The API key check (the stable per-user key, `njae key`) and the localhost-only CORS rule sit in front, so a web page cannot wake the model.
 Model listing (/v1/models, /props) is answered without starting the model, so agents can probe the endpoint for free.
 
-  moe_cache.py on-demand MODEL.gguf [launcher options] [-- llama-server args]   remember this model and its options, then listen
-  moe_cache.py on-demand                                                         listen with the remembered choice
-  moe_cache.py on-demand MODEL2.gguf [launcher options] --add                    a second model (Ollama-style: the request's "model" picks
+  njae on-demand MODEL.gguf [launcher options] [-- llama-server args]   remember this model and its options, then listen
+  njae on-demand                                                         listen with the remembered choice
+  njae on-demand MODEL2.gguf [launcher options] --add                    a second model (Ollama-style: the request's "model" picks
                                                                                  it; one runs at a time, the other is stopped first)
-  moe_cache.py on-demand --remove NAME                                           forget an added model (NAME as /v1/models lists it)
-  moe_cache.py on-demand [MODEL ...] --install-autostart                         start it at login (systemd --user unit / Windows Startup folder)
-  moe_cache.py on-demand --remove-autostart | --stop | --status
+  njae on-demand --remove NAME                                           forget an added model (NAME as /v1/models lists it)
+  njae on-demand [MODEL ...] --install-autostart                         start it at login (systemd --user unit / Windows Startup folder)
+  njae on-demand --remove-autostart | --stop | --status
 """
 import argparse, hmac, ipaddress, http.client, json, math, os, re, shutil, signal, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -147,8 +147,8 @@ def minutes_arg(s):
 
 
 def on_demand(argv):
-    ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
-                                 epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
+    ap = argparse.ArgumentParser(prog="njae on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
+                                 epilog="Any other option goes to `njae server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
                                         "--agent is always on. The choice is kept in " + CHOICE_FILE,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", help="model to serve (remembered; leave out to use the remembered one)")
@@ -186,10 +186,10 @@ def on_demand(argv):
         p = picked()
         if p:
             a.model, rest = p[0], ["--ctx", str(p[1])]
-            say(f"on-demand: no model given: using the picked one, {os.path.basename(p[0])} (context {p[1]}; moe_cache.py pick)")
+            say(f"on-demand: no model given: using the picked one, {os.path.basename(p[0])} (context {p[1]}; njae pick)")
     if a.remove:
         if not c:
-            raise SystemExit("no model chosen yet: moe_cache.py on-demand MODEL.gguf [launcher options]")
+            raise SystemExit("no model chosen yet: njae on-demand MODEL.gguf [launcher options]")
         keep = [e for e in c.get("extra") or [] if model_alias(e["model"], e.get("args", [])) != a.remove]
         if len(keep) == len(c.get("extra") or []):
             raise SystemExit(f"no added model named {a.remove} (the default {model_alias(c['model'], c.get('args', []))} is replaced, not removed: "
@@ -203,18 +203,18 @@ def on_demand(argv):
         # now on, so an agent that connects meanwhile is not refused; its request is answered once serve_forever runs
         port = a.port or (c or {}).get("port") or 8080
         if mc.port_busy(port):
-            raise SystemExit(f"port {port} is already in use (another server, or on-demand already runs: moe_cache.py on-demand --status)")
+            raise SystemExit(f"port {port} is already in use (another server, or on-demand already runs: njae on-demand --status)")
         if not a.remember_only:
             srv = Server(("127.0.0.1", port), Handler)
     if a.remember_only and not a.model:
-        raise SystemExit("--remember-only needs the model: moe_cache.py on-demand MODEL.gguf [options] --remember-only")
+        raise SystemExit("--remember-only needs the model: njae on-demand MODEL.gguf [options] --remember-only")
     if a.add and not a.model:
-        raise SystemExit("give the model to add: moe_cache.py on-demand MODEL.gguf [options] --add")
+        raise SystemExit("give the model to add: njae on-demand MODEL.gguf [options] --add")
     if a.add and not c:
-        raise SystemExit("choose the default model first: moe_cache.py on-demand MODEL.gguf [options]; then add others with --add")
+        raise SystemExit("choose the default model first: njae on-demand MODEL.gguf [options]; then add others with --add")
     if a.model or rest or extra:
         if not a.model:
-            raise SystemExit("give the model first: moe_cache.py on-demand MODEL.gguf [options]")
+            raise SystemExit("give the model first: njae on-demand MODEL.gguf [options]")
         bad = [x for x in rest if x.split("=")[0] in OWN]
         if bad:
             raise SystemExit(f"on-demand sets {', '.join(sorted(set(bad)))} itself (the agents' port is on-demand's --port)")
@@ -279,8 +279,8 @@ def on_demand(argv):
         return status(None)          # --status with nothing chosen is an answer, not an error
     elif not c:
         from moe_cache_pick import pick_missing
-        raise SystemExit("no model chosen yet: moe_cache.py on-demand MODEL.gguf [launcher options] (" +
-                         (pick_missing() or "or let moe_cache.py pick choose one") + ")")
+        raise SystemExit("no model chosen yet: njae on-demand MODEL.gguf [launcher options] (" +
+                         (pick_missing() or "or let njae pick choose one") + ")")
     elif a.port or a.idle is not None or a.idle_release is not None:
         c.update({k: v for k, v in (("port", a.port), ("idle", a.idle)) if v is not None})
         if a.idle_release is not None:
@@ -311,7 +311,7 @@ def on_demand(argv):
     d = b.bs[0]
     log(f"listening on http://127.0.0.1:{port}/v1 for {', '.join(x.alias for x in b.bs)} (context {d.ctx}); the model starts on the first request "
         f"and {idle_stops(d.idle)}" + (("; all models at once (--concurrent, prototype)" if b.concurrent else "; one model at a time") + ", the request's model name picks it" if len(b.bs) > 1 else "")
-        + ". Connect agents: moe_cache.py connect hermes|opencode --write")
+        + ". Connect agents: njae connect hermes|opencode --write")
     def bye(sig, frame):
         raise KeyboardInterrupt
     if not WINDOWS:

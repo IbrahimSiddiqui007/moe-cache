@@ -1,15 +1,15 @@
 # mcinc_tune: part of bin/moe_cache.py (autotune, dense spill -ub, n-gram and hand-over stages; CLEANUP-1697 P6), run into its globals
 def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, n_layers, say_fn=None, runner=None, size=None, avail=None, fits=None, vram_user=_VRAM_AS_GIVEN):
-    """LAUNCHER-994: returns (cmd, env, info). info is None when the tuner does not apply (silent: --exact / --stock / MOE_CACHE_NO_AUTOTUNE), else a dict for the plan:
+    """LAUNCHER-994: returns (cmd, env, info). info is None when the tuner does not apply (silent: --exact / --stock / NJAE_NO_AUTOTUNE), else a dict for the plan:
     {"state": cached|tuned|too_slow|pending|..., "lines": [...], "picked", "rows", ...}. Reads the stored pick for this model + machine + context; measures only when
     a.autotune_probe is set (a real start, not --dry-run / --plan-json / the control page's plan) and there is no stored pick or --retune was given."""
     import moe_cache_autotune as at
     say_fn = say_fn or say
     if not model or not os.path.isfile(model):
         return cmd, env, None
-    off = "--exact" if a.exact else "--stock" if a.stock else "MOE_CACHE_NO_AUTOTUNE is set" if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
+    off = "--exact" if a.exact else "--stock" if a.stock else "NJAE_NO_AUTOTUNE is set" if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
     if off:            # said, not silent: a user who looks for the tuner finds out why it is not there
-        line = f"moe-cache: auto-tune: off ({off})"
+        line = f"njae: auto-tune: off ({off})"
         say_fn(line)
         return cmd, env, {"state": "off", "lines": [line], "why": f"off ({off})"}
     locked = at.locked_dims(a, argv, os.environ, windows=machine.windows, agent=bool(a.agent), project=bool(a.project), engine=engine)
@@ -19,7 +19,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         locked.setdefault("ub", "set by the dense spill rule")
         locked.setdefault("np", "set by the dense spill rule")
     if getattr(a, "margin_locked", False):
-        locked.setdefault("np", "set by the dense spill margin option")
+        if not getattr(a, "margin_slots_kept", False):
+            locked.setdefault("np", "set by the dense spill margin option")
         locked.setdefault("ub", "kept by the dense spill margin option")
     # what else shapes the plan a pick was measured on (LAUNCHER-1041): the user's memory caps, the modes (--fast, --mtp, --approx, long-prompt, --hybrid) and the settings the
     # tuner does not touch but the speed depends on (the prompt cache size the USER asked for - the planner's own value is not keyed: on Windows it follows the free commit of the moment -,
@@ -51,11 +52,11 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     parts = at.key_parts(autotune_model_id(model), ctx, autotune_machine_sig(machine, ls), locked, a.agent, engine, limits, launcher=VERSION, build=build)
     def apply_stored(stored):
         if stored.get("state") == "too_slow":
-            info = dict(stored, state="too_slow", lines=[f"moe-cache: auto-tune: not tried again: {stored.get('why')}"], locked=locked)
+            info = dict(stored, state="too_slow", lines=[f"njae: auto-tune: not tried again: {stored.get('why')}"], locked=locked)
             say_fn(info["lines"][0])
             return cmd, env, info
         if stored.get("bad"):           # LAUNCHER-1045: this pick did not load once; the plan as it is runs until --retune measures again
-            line = (f"moe-cache: auto-tune: the stored pick {stored.get('picked')} failed to load on {stored['bad'].get('at')} ({stored['bad'].get('why', '')[:120]}) and is not used again: "
+            line = (f"njae: auto-tune: the stored pick {stored.get('picked')} failed to load on {stored['bad'].get('at')} ({stored['bad'].get('why', '')[:120]}) and is not used again: "
                     "the plan as it is runs; --retune measures again")
             say_fn(line)
             return cmd, env, dict(stored, state="bad", lines=[line], locked=locked, key=at.key_of(parts), changed=False)
@@ -64,7 +65,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         lines = at.summary_lines(stored, cached=True, skipped=skipped, locked=locked, ran=at.flag_value(new_cmd, "--n-cpu-moe", "-ncmoe"))
         lines = [lines[0]] + [l for l in lines[1:] if "picked" in l or "stays" in l or "left alone" in l or "not applied" in l or "--retune" in l]       # the table is in the control page / --plan-json
         if held:
-            lines.append("moe-cache: auto-tune: " + held)
+            lines.append("njae: auto-tune: " + held)
         for l in lines:
             say_fn(l)
         # "before": the plan as the planner made it (for the fall-back when this pick does not load); "key_parts": where the file lives (to mark it bad)
@@ -82,14 +83,14 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             cut_hold[0] = stored          # held: said and counted only once this start really measures (count_cut_try; DeepSeek ab0493e3 item 1)
             return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
-            expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
+            expired.append(f"njae: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
             say_fn(expired[-1])
             return None
         if (stored and stored.get("state") in ("tuned", "cached") and not stored.get("bad") and not stored.get("free_vram_mib")
                 and at.adds_gpu_use(cmd, at.pick_edits(stored, cmd)) and autotune_free_vram(a, machine)):
             # a result stored before the free GPU memory was recorded: a pick that adds GPU use cannot be compared with anything, and would stay unusable for good (a stored result is
             # never measured again). It counts as stale: the next real start measures again and records the figure.
-            expired.append("moe-cache: auto-tune: the stored result has no record of the free GPU memory it was measured with, and its pick puts more on the GPU: measured again at the next real start")
+            expired.append("njae: auto-tune: the stored result has no record of the free GPU memory it was measured with, and its pick puts more on the GPU: measured again at the next real start")
             say_fn(expired[-1])
             return None
         return stored
@@ -100,7 +101,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     # "bigger than the memory the server may use" (every load reads from the drive again). The old "more than 40 % of the RAM" part left the usual case (a 30B on a 32 GB machine)
     # untuned (LAUNCHER-1225 step 2); a model that fits is tuned, and the load-time gate in the tuner (at.SLOW_LOAD_S) stops after the first load when one load is too slow.
     if size and avail and float(size) > float(avail):
-        line = (f"moe-cache: auto-tune: skipped: the model ({float(size) / 1e9:.1f} GB) is bigger than the memory the server may use ({float(avail) / 1e9:.1f} GB): every load reads it "
+        line = (f"njae: auto-tune: skipped: the model ({float(size) / 1e9:.1f} GB) is bigger than the memory the server may use ({float(avail) / 1e9:.1f} GB): every load reads it "
                 f"from the drive again, so loading it up to 5 times does not fit the {at.BUDGET_S:.0f} s budget; the plan as it is runs untuned")
         if getattr(a, "autotune_probe", False):
             say_fn(line)             # a plan that only describes (--dry-run, --plan-json, the control page) shows it in plan.autotune and stays as it was
@@ -108,7 +109,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     if not getattr(a, "autotune_probe", False):
-        line = "moe-cache: auto-tune: " + ("--retune: the plans are measured again on the next real start" if a.retune else
+        line = "njae: auto-tune: " + ("--retune: the plans are measured again on the next real start" if a.retune else
                                            (expired[0].split("auto-tune: ", 1)[1] if expired else
                                             f"no stored pick for this model, machine and context yet: the first real start measures up to {at.BUDGET_S:.0f} s (--exact skips it)"))
         return cmd, env, {"state": "pending", "lines": [line], "locked": locked}      # not said: a plan that only describes stays as it was (the goldens); plan.autotune carries it
@@ -122,15 +123,15 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     elif port_busy(a.port):
         why_not = f"port {a.port} is busy"
     if why_not:
-        line = f"moe-cache: auto-tune: not measured now: {why_not}; it is tried again at the next start"
+        line = f"njae: auto-tune: not measured now: {why_not}; it is tried again at the next start"
         say_fn(line)
         if cut_hold[0]:
             return apply_stored(cut_hold[0])          # the cut pick runs as before; it is measured again at a later start
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     got, holder = at.acquire_lock(CACHE_DIR)             # LAUNCHER-1041: one tuning at a time
     if not got:
-        line = (f"moe-cache: auto-tune: another start (pid {holder}) is measuring right now: the plan as it is runs untuned this time and the pick is looked up again at the next start"
-                if holder else "moe-cache: auto-tune: the tuning lock could not be taken: the plan as it is runs untuned this time")
+        line = (f"njae: auto-tune: another start (pid {holder}) is measuring right now: the plan as it is runs untuned this time and the pick is looked up again at the next start"
+                if holder else "njae: auto-tune: the tuning lock could not be taken: the plan as it is runs untuned this time")
         say_fn(line)
         if cut_hold[0]:
             return apply_stored(cut_hold[0])
@@ -150,7 +151,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
                 at.save(CACHE_DIR, parts, dict(cut_hold[0], walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted measure cannot retry for ever
             except OSError:
                 pass
-            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
+            say_fn(f"njae: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
                    "measured again now, so the pick does not depend on how fast the first loads were")
         try:
             recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)       # critic-opus-25 N2: no tool run beside the auto-tune's timed loads
@@ -195,11 +196,11 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         lay_c = None
     cands, vetoed = never_filter(cands, getattr(a, "plan_facts", None) or {"ctx": ctx})       # LAUNCHER-1225: a setting measured as a loss in this scope is never tried
     if vetoed:
-        say_fn("moe-cache: auto-tune: not tried (measured as a loss, or changes answers without a passed quality gate; planner/never_list.json): " + ", ".join(vetoed))
+        say_fn("njae: auto-tune: not tried (measured as a loss, or changes answers without a passed quality gate; planner/never_list.json): " + ", ".join(vetoed))
     if fits is not None and len(cands) > 1:          # LAUNCHER-1042: every command that would be loaded has passed the commit check first
         ok, why = fits(cmd, env)
         if not ok:
-            line = f"moe-cache: auto-tune: skipped: the commit check does not start the plan as it is unchanged ({why[:200]}), so nothing is loaded to measure"
+            line = f"njae: auto-tune: skipped: the commit check does not start the plan as it is unchanged ({why[:200]}), so nothing is loaded to measure"
             say_fn(line)
             return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
         kept, dropped = [cands[0]], []
@@ -208,7 +209,7 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
             ok, why = fits(c_cmd, c_env)
             (kept if ok else dropped).append(c if ok else c.id)
         if dropped:
-            say_fn(f"moe-cache: auto-tune: not tried (the commit check would refuse or shrink them): {', '.join(dropped)}")
+            say_fn(f"njae: auto-tune: not tried (the commit check would refuse or shrink them): {', '.join(dropped)}")
         cands = kept
     if len(cands) < 2 and walk is None:
         res = {"rows": [{"id": "C0", "label": "the plan as it is", "status": "not measured", "edits": []}], "total_s": 0, "budget_s": at.BUDGET_S, "picked": "C0", "changed": False,
@@ -226,9 +227,9 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         c_cmd, c_env, _ = at.apply_edits(cmd, env, c.edits)
         return fits(c_cmd, c_env)
     if a.retune:       # not "first start": the stored pick is being replaced
-        say_fn(f"moe-cache: auto-tune: --retune: measuring again, trying {how_many} for at most {at.BUDGET_S:.0f} s (the stored result for this model, machine and context is replaced)")
+        say_fn(f"njae: auto-tune: --retune: measuring again, trying {how_many} for at most {at.BUDGET_S:.0f} s (the stored result for this model, machine and context is replaced)")
     else:
-        say_fn(f"moe-cache: auto-tune: first start for this model, machine and context: tuning now, once: up to {at.BUDGET_S:.0f} s before the server starts (the result is stored; "
+        say_fn(f"njae: auto-tune: first start for this model, machine and context: tuning now, once: up to {at.BUDGET_S:.0f} s before the server starts (the result is stored; "
                f"later starts skip this; --retune measures again, --exact skips it). Trying {how_many}")
     kv_f16 = [False]         # after llama.cpp's known load abort with the launcher's q8_0 KV: this and the later plans are measured with f16 KV (the start's own retry ends there too)
     def run(c, left_s, n):
@@ -246,11 +247,11 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         if not r.get("ok") and r.get("kv_abort") and not kv_f16[0] and "kv" not in locked:       # a KV type the user gave (or --exact) is never changed
             new_cmd, was = kv_retry_cmd(c_cmd)
             if was and (fits is None or fits(new_cmd, c_env)[0]):
-                say_fn(f"moe-cache: auto-tune: llama.cpp aborted at load with the {was} KV cache (known: stock llama-server on Granite 1B): the plans are measured with the f16 KV cache from here, like the start's own retry")
+                say_fn(f"njae: auto-tune: llama.cpp aborted at load with the {was} KV cache (known: stock llama-server on Granite 1B): the plans are measured with the f16 KV cache from here, like the start's own retry")
                 kv_f16[0] = True
                 r = probe(new_cmd, child_environ(c_env + key_env), left_s - (time.monotonic() - t_start), n)
         return r
-    res = at.tune(cands, run, agent=bool(a.agent), say=lambda t: say_fn("moe-cache: auto-tune:   " + t), progress=lambda t: say_fn("moe-cache: auto-tune: " + t),
+    res = at.tune(cands, run, agent=bool(a.agent), say=lambda t: say_fn("njae: auto-tune:   " + t), progress=lambda t: say_fn("njae: auto-tune: " + t),
                   walk=walk, check=walk_check, floor=_max_floor(getattr(a, "walk_floor", None), edge_floor),
                   floor_edge=edge_floor if (edge_floor is not None and (getattr(a, "walk_floor", None) is None or edge_floor > a.walk_floor)) else None,
                   conv=lay_c is not None)
@@ -276,19 +277,39 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
                 res["walk_cut_tries"] = at.walk_cut_tries(res, prev)
             at.save(CACHE_DIR, parts, res)
     except OSError as e:
-        say_fn(f"moe-cache: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)
+        say_fn(f"njae: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)
     new_cmd, new_env, skipped = at.apply_edits(cmd, env, at.pick_edits(res, cmd, getattr(a, "walk_floor", None)), locked)
-    lines = [l for l in at.summary_lines(res, locked=locked, ran=at.flag_value(new_cmd, "--n-cpu-moe", "-ncmoe")) if not l.startswith("moe-cache: auto-tune:   ")]
+    lines = [l for l in at.summary_lines(res, locked=locked, ran=at.flag_value(new_cmd, "--n-cpu-moe", "-ncmoe")) if not l.startswith("njae: auto-tune:   ")]
     for l in lines:
         say_fn(l)
     return new_cmd, new_env, dict(res, lines=lines, locked=locked, key=at.key_of(parts), key_parts=parts, before=(list(cmd), list(env)))
 
 
+PLAN_OVER_MIB = [None]               # LAUNCHER-1932: set by dense_spill_unruled_line (MiB the estimate puts this plan over the room); the spill watch's at-start check reads it
+DENSE_OVER_LOUD_GIB = 2.0            # LAUNCHER-1932: over this, the warn-only line gets a WARNING of its own: the highest over that ran without a crash on our test PC (13 runs, 1.7-2.0 GiB, Qwen3.8-27B 64k, one ~44k prompt each); the 09:22 bluescreen of 12-29 ran 2.4 GiB over (80k, 14 requests to 60k tokens). One crash, cause not proven: a rule of ours, not measured
 DENSE_SPILL_MIN_CTX = 65536          # the floor of the env override MOE_CACHE_DENSE_SPILL_RULE=1
 DENSE_SPILL_DEFAULT_CTX = 131072     # the default turns on from here (LAUNCHER-1225 items 607 + 614); below it the rule lost 49 % prompt at 64k (item 606_r)
 DENSE_SPILL_UB = 256                 # the rule's micro-batch above 128k (not measured against another there)
 DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner decision 2026-12-19): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; raw record kept outside this repository). The owner judged it by the whole-conversation time (R23) with those figures shown.
 DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
+
+
+def dense_over_note(ctx, nslots, need_gib, free_gib, over_gib, how, tail, np1_hint=True):
+    """LAUNCHER-1932 (critic-2 F4): the plain over-room line for the cases the measured line below does not cover (your own -np, under 64k, 128k and over), in the same
+    form chainkit's plan check reads ("dense model at Nk, N slots: the plan needs X GiB (...) against a GPU room of Y GiB, Z GiB over"); keeps the figure for the spill watch
+    and adds the loud line over DENSE_OVER_LOUD_GIB. Windows only (the callers check): elsewhere the driver does not page a plan into shared memory."""
+    say(f"njae: dense model at {int(ctx) // 1024}k, {nslots} slots: the plan needs {need_gib:.1f} GiB ({how}) against a GPU room of {free_gib:.1f} GiB, "
+        f"{over_gib:.1f} GiB over; part of it may end up in shared GPU memory (slower){tail}", err=True)
+    dense_over_loud(over_gib, np1_hint=np1_hint and str(nslots) != "1")
+
+
+def dense_over_loud(over_gib, np1_hint=True):
+    """LAUNCHER-1932: keep the over figure for the spill watch's at-start check; over DENSE_OVER_LOUD_GIB (judged on the printed figure, critic-2 F3) a WARNING of its own."""
+    PLAN_OVER_MIB[0] = over_gib * 1024
+    if round(over_gib, 1) > DENSE_OVER_LOUD_GIB:
+        say(f"njae: WARNING: this plan is {over_gib:.1f} GiB over the GPU room, more than the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC "
+            f"(AMD RX 9070 XT, Windows, Vulkan, Qwen3.8-27B; a plan 2.4 GiB over at 80k with 4 slots ended in a bluescreen there (bugcheck 0x133, DPC watchdog), one case). "
+            f"The plan is not changed (your settings run as given); a smaller --ctx" + (" or `-- -np 1`" if np1_hint else "") + " brings it closer to the card", err=True)      # critic-2 N3: no -np 1 advice where it is already 1
 
 
 def dense_spill_ub(ctx):
@@ -322,17 +343,18 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     everything is placed on the GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of the raw record, kept outside this repository; the iGPU
     adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it
     was measured: Windows, 64k to below 128k, a dense model the estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. The fit sentence is left out when the
-    fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). MOE_CACHE_DEBUG=1 prints why the line did not appear (L5)."""
+    fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). NJAE_DEBUG=1 prints why the line did not appear (L5)."""
+    PLAN_OVER_MIB[0] = None          # critic-2 F2: an early return leaves no figure from an earlier plan
     try:
-        if a.exact or not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+        if a.exact or not getattr(machine, "windows", False) or int(ctx or 0) >= DENSE_SPILL_DEFAULT_CTX:
             return
-        if any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in list(user_argv) + list(cmd)) or os.environ.get("LLAMA_ARG_N_PARALLEL"):
-            return
+        own_np = any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in list(user_argv) + list(cmd)) or bool(os.environ.get("LLAMA_ARG_N_PARALLEL"))
+        short = own_np or int(ctx or 0) < DENSE_SPILL_MIN_CTX          # LAUNCHER-1932 (critic-2 F4): these used to say nothing; the measured paragraph is for 64k+ with 4 slots only
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
     except Exception as e:
         if os.environ.get("MOE_CACHE_DEBUG"):
-            say(f"moe-cache: dense spill line skipped ({type(e).__name__}: {e})", err=True)
+            say(f"njae: dense spill line skipped ({type(e).__name__}: {e})", err=True)
         return
     if not fit or fit.get("fits"):
         return
@@ -350,14 +372,20 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     else:
         fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
+    if short:
+        dense_over_note(ctx, np_in(cmd), fit["need_gib"], fit["free_gib"], fit["over_gib"], f"{how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve",
+                        f" ({fitnote}; " + ("with your own -np" if own_np else "under 64k") + ": not measured on our test PC; --ctx smaller or fewer slots are yours to choose)")
+        return
+    say(f"njae: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
+    dense_over_loud(fit["over_gib"])
 
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
-DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
+DENSE_MARGIN_MAX_OVER_GIB = 2.5      # LAUNCHER-1932 (owner E-554 12-29: "build it so users can't hit that 2.4 GiB GPU hang"; plan rev 1, compact-1 PASS): the margin applies up to this far over the room (was 1.25). The 09:22 PC bluescreen plan was 2.4 GiB over; the PC screen of that plan with the margin decides before this reaches experimental
+DENSE_MARGIN_MEASURED_OVER_GIB = 1.25  # LAUNCHER-1395: the measured range (0.4 GiB placed, 1.1 GiB estimated, 64k); over it the start line says more layers stay on the CPU than were measured
 DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 27B IQ4_XS at 64k with the margin + -np 1 peaked at 16.6 GB, 3.9 GB of RAM left): not applied when the RAM left would drop under this
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
@@ -367,33 +395,38 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
     figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
     PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
-    per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, MOE_CACHE_DENSE_SPILL_RULE set,
-    your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), --agent / --project, a learned (not fresh) room. Returns (cmd, ub) when applied, else None."""
+    per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, NJAE_DENSE_SPILL_MARGIN=0, NJAE_DENSE_SPILL_RULE set,
+    your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), a learned (not fresh) room. --agent / --project (LAUNCHER-1932): their slots stay, the fit margin only. Returns (cmd, ub) when applied, else None."""
     try:
         sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
         asked = sw_m in ("1", "true", "yes", "on")
 
         def skip(why):          # critic-fable-1 M1 (R22): a switch you set that is not applied says which condition failed
             if asked:
-                say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({why})", err=True)
+                say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({why})", err=True)
             return None
         if a.exact or sw_m in ("0", "false", "no", "off") or not (DENSE_MARGIN_DEFAULT_ON or asked):
             return None
         if os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", ""):
-            return skip("MOE_CACHE_DENSE_SPILL_RULE is set: that switch decides")
+            return skip("NJAE_DENSE_SPILL_RULE is set: that switch decides")
         if not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
             return skip("only on Windows at 64k up to (not including) 128k")
-        if a.agent or a.project:
-            return skip("--agent / --project need their slots")
+        keep_slots = bool(a.agent or a.project)      # LAUNCHER-1932 (main 12-29, owner E-554): the 09:22 bluescreen run was agent mode (4 slots): --agent / --project keep their slots and get the fit margin only
         if a.gpu_margin is not None or a.ub != "auto":
             return skip("your own --gpu-margin / -ub wins")
         if not getattr(a, "room_fresh", False):
             return skip("the GPU room is a learned ceiling or was not measured at this start, not a fresh measurement")
-        names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu")
-        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "-sm=", "-mg=", "-ts=", "-dev=", "-ot=")) for x in user_argv):
-            return skip("your own -np / -ub / -fitt / --fit / -ngl / -ot / --device / --tensor-split / --split-mode / --main-gpu wins")
-        envs = [v for k, v in LLAMA_ARG_ENV.items() if any(n in ("-np", "--parallel", "-ub", "--ubatch-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fitt", "--fit-target", "--fit", "-fit", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split") for n in k)]
-        if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_DEVICE", "LLAMA_ARG_OVERRIDE_TENSOR"]):
+        names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu")
+        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--tensor-split=", "--split-mode=", "--main-gpu=", "-sm=", "-mg=", "-ts=", "-ot=")) for x in user_argv):
+            return skip("your own -np / -ub / -fitt / --fit / -ngl / -ot / --tensor-split / --split-mode / --main-gpu wins")
+        # LAUNCHER-1932 (main 12-29): --device picks the card, it does not size the plan; it keeps the margin when it names the ONE card whose room this start measured
+        # (users with an iGPU + a dGPU type it often). Another card, or several, still skip: the room was not measured there
+        udev = arg_after(list(user_argv), "--device", "-dev") or os.environ.get("LLAMA_ARG_DEVICE")
+        mdev = (getattr(a, "room_gpu", None) or (None,))[0]
+        if udev and (("," in str(udev)) or not mdev or str(udev).strip().lower() != str(mdev).strip().lower()):
+            return skip(f"your --device {udev} is not the one card whose GPU room this start measured ({mdev or 'unknown'})")
+        envs = [v for k, v in LLAMA_ARG_ENV.items() if any(n in ("-np", "--parallel", "-ub", "--ubatch-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fitt", "--fit-target", "--fit", "-fit", "-ot", "--override-tensor", "-ts", "--tensor-split") for n in k)]
+        if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_OVERRIDE_TENSOR"]):
             return skip("a LLAMA_ARG_ environment variable of yours sets one of these")
         # DEFAULTS-1613: MTP / speculative decoding on is no longer a gate (not measured with it; the draft is part of the plan the estimate counts)
         # Codex ac112b91 (2): only a command whose auto-fit the LAUNCHER owns: it carries its own -fitt, and no -ngl / --fit off (--no-auto-fit sets -ngl 99; a builder that declined -fitt adds none)
@@ -423,28 +456,32 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         except Exception:
             avail = mem_available_now()
         mbytes = sum(os.path.getsize(p) for p in model_parts(a.model)) if a.model and os.path.exists(model_parts(a.model)[0]) else 0
+        kv_frac = (fit["kv_gib"] / fit["need_gib"]) if fit.get("kv_gib") and fit.get("need_gib") else 1.0
+        kv_cpu = margin * 2**20 * min(1.0, kv_frac)      # LAUNCHER-1932 (compact-1 Q4): the KV cache of the layers the margin keeps on the CPU lives in RAM too (its share of the margin, from the GGUF estimate; forecast)
         if avail and mbytes:
-            left = (avail - mbytes - 2**30) / 2**30
+            left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
             if left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
-                    say(f"moe-cache: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
-                        f"(our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or MOE_CACHE_DENSE_SPILL_MARGIN=1 changes it", err=True)
+                    say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
+                        f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
                     return None
-                say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
+                say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
         if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
-            say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
+            say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
         return None
-    new = set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
+    new = list(cmd) if keep_slots else set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
+    a.margin_slots_kept = bool(keep_slots)      # critic-2 N1 on ebe29f1d: --agent / --project keep their slots, so -np is not the margin's and stays the tuner's / plan's own
     a.margin_locked = True          # critic-fable-1 L3: its own flag, so the auto-tune result is not filed under the 128k dense spill rule
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
-        f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
+    say(f"njae: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
+        + ("--" + ("agent" if a.agent else "project") + "'s slots stay (it serves several requests at once), and a fit margin of " if keep_slots else "-np 1 (one request at a time) and a fit margin of ") + f"{margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
+        + (f"This plan is {fit['over_gib']:.1f} GiB over, beyond the measured range (about {DENSE_MARGIN_MEASURED_OVER_GIB - 0.15:.1f} GiB over, at 64k): more layers stay on the CPU than were measured, and decode may be slower than below. " if fit["over_gib"] > DENSE_MARGIN_MEASURED_OVER_GIB else "") +
         f"On our test PC, two separate tests with different arms (not comparable with each other; both drafting off): (A) AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
         f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; (B) a later run with its own arms, Qwen3.8-27B IQ4_XS at 64k: decode +6.8 % at equal prefill (n1223np1q, forecast). Same-meaning quality check passed on our PC (27B Q3_K_XL -ngl 63 against stock: KLD 0.0011, top-1 98.56 %, 0 task flips, n1223np1q, forecast). "
-        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on " + ("because MOE_CACHE_DENSE_SPILL_MARGIN=1" if asked else "by default") + ")", err=True)
+        f"--exact, NJAE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on " + ("because NJAE_DENSE_SPILL_MARGIN=1" if asked else "by default") + ")", err=True)
     return new, ub
 
 
@@ -536,19 +573,19 @@ def ngram_decide(want, f):
 def _ngram_decide(want, f):
     """DECODE-1612: -> (on, one-line reason, say). want: True (--ngram), False (--no-ngram), None (default). f: the facts (see ngram_args). say: print the reason (on, or asked for and refused,
     or turned off by you); DEFAULTS-1703 (rule 6, main 12-25): every start says it, off included, with the reason. Order: your own choice, the scope conditions, then the default.
-    A --ngram (or MOE_CACHE_NGRAM=1) of yours is honoured on a mixture-of-experts or recurrent model too (the default there stays off: not measured), and the on line says so."""
+    A --ngram (or NJAE_NGRAM=1) of yours is honoured on a mixture-of-experts or recurrent model too (the default there stays off: not measured), and the on line says so."""
     asked = want is True or (f.get("env") or "").strip() == "1"
     off_by_you = want is False or (f.get("env") or "").strip() == "0"
     if f.get("exact"):
-        return False, "moe-cache: n-gram drafting off (--exact)", True
+        return False, "njae: n-gram drafting off (--exact)", True
     if off_by_you:
-        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", True
+        return False, f"njae: n-gram drafting off ({'--no-ngram' if want is False else 'NJAE_NGRAM=0'})", True
     if f.get("user_spec") and not f.get("stock") and not f.get("mtp_on"):
         # DEFAULTS-1703 (engine-b2-1 12-25): your own --spec-type is not "off": it runs as you gave it; the launcher adds no n-gram flags of its own
-        return False, (f"moe-cache: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it"
+        return False, (f"njae: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it"
                        + (f"; {f['user_spec'].replace('your own ', 'your ')} wins over --ngram (one speculation setting at a time)" if asked else "")), True
     if not (NGRAM_DEFAULT_ON or asked):
-        return False, "moe-cache: n-gram drafting off: off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", True
+        return False, "njae: n-gram drafting off: off by default in this build (--ngram or NJAE_NGRAM=1 turns it on)", True
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
@@ -568,26 +605,26 @@ def _ngram_decide(want, f):
     # finds a match, so text with no repeats costs little (chat / extract / rewrite 0.98-1.00x measured)
     if why:
         # DEFAULTS-1613: with the default on, a model of the measured kind (qwen3, not recurrent) that loses it says why (a default the user would have had); other models stay quiet
-        return False, f"moe-cache: n-gram drafting off: {why}", True
+        return False, f"njae: n-gram drafting off: {why}", True
     unmeasured = "a mixture-of-experts" if not f.get("dense") else ("a recurrent / hybrid" if f.get("recurrent") else "")
     if unmeasured:       # DEFAULTS-1703: your --ngram on a model kind we have not measured: on, and said so
-        return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}) because you asked for it; NOT measured on {unmeasured} model (the default there is off); "
+        return True, (f"njae: n-gram drafting on ({' '.join(NGRAM_ARGS)}) because you asked for it; NOT measured on {unmeasured} model (the default there is off); "
                       + "--no-ngram turns it off" + _ngram_tuning_note(f)), True
-    return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
-                  f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off" + _ngram_tuning_note(f)), True
+    return True, (f"njae: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
+                  f"{NGRAM_MEASURED}; --no-ngram or NJAE_NGRAM=0 turns it off" + _ngram_tuning_note(f)), True
 
 
 def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=None, machine=None, will_ngram=None):
-    """DEFAULTS-1703 (main 12-25, rule 8: a refused --ngram is a silent ignore): a --ngram (or MOE_CACHE_NGRAM=1) of yours turns the MTP DEFAULT off, with one line; with --mtp
+    """DEFAULTS-1703 (main 12-25, rule 8: a refused --ngram is a silent ignore): a --ngram (or NJAE_NGRAM=1) of yours turns the MTP DEFAULT off, with one line; with --mtp
     of yours as well the start is refused (one drafting at a time). Not under --exact or --stock, or with a --spec-type of your own (that one wins, and ngram_decide says so)."""
     env = os.environ if env is None else env
     a.ngram_blocked_why = None          # compact-1 cc2d555e N1: each plan decides afresh (no reason carried over from an earlier plan of the same a)
     asked = getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
     if not asked or getattr(a, "exact", False) or getattr(a, "stock", False) or ngram_user_spec(extra, env):
         return
-    src = "--ngram" if getattr(a, "ngram", None) is True else "MOE_CACHE_NGRAM=1"          # compact-1 3956a2ca N2: name where it came from
+    src = "--ngram" if getattr(a, "ngram", None) is True else "NJAE_NGRAM=1"          # compact-1 3956a2ca N2: name where it came from
     if getattr(a, "mtp", None) is True:
-        raise SystemExit(f"moe-cache: --mtp and {src} both asked for: llama-server runs one speculative drafting at a time. Keep one: --mtp (the default on a model with an MTP "
+        raise SystemExit(f"njae: --mtp and {src} both asked for: llama-server runs one speculative drafting at a time. Keep one: --mtp (the default on a model with an MTP "
                          "head) or --ngram (then MTP is turned off)")
     if getattr(a, "mtp", None) is None:
         # compact-1 3956a2ca F1: MTP goes off only when the n-gram drafting will really go on (a server with ngram-simple, not an embeddings server, not --cpu-only,
@@ -599,23 +636,23 @@ def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=Non
                 will_ngram = bool(ngram_args(probe, ls, model, list(extra), ctx, machine, exact=getattr(a, "exact", False), quiet=True)) if model else False
             except Exception as e:          # compact-1 a10210de N4: the failure is named, not swallowed
                 will_ngram = False
-                probe.ngram_why = f"moe-cache: n-gram drafting off: the n-gram check failed: {e or type(e).__name__}"
+                probe.ngram_why = f"njae: n-gram drafting off: the n-gram check failed: {e or type(e).__name__}"
         if not will_ngram:
             # main 12-25: MTP stays, and the n-gram line says why your --ngram did not take. compact-1 a10210de N1: the real ngram_args runs after mtp_args put MTP in the
             # command, and would say "MTP is on" (as if --no-mtp --ngram would run it); it prints the probe's reason instead (a.ngram_blocked_why), so the cause is said once, truly
             if getattr(probe, "ngram_why", "") and probe.ngram_why != "not decided":
                 a.ngram_blocked_why = probe.ngram_why
             if model and mtp_will_run(a, ls, model, extra, dense):
-                say(f"moe-cache: MTP stays on: your {src} cannot run here (the n-gram line says why)", err=True)
+                say(f"njae: MTP stays on: your {src} cannot run here (the n-gram line says why)", err=True)
             return
         would = bool(model) and mtp_will_run(a, ls, model, extra, dense)          # said only when MTP would have run (a model with a head, a server with draft-mtp)
         a.mtp = False
         if would:
-                say(f"moe-cache: MTP off because you asked for {src} (one speculative drafting at a time; --mtp instead of --ngram keeps MTP)")          # DEFAULTS-1761: doing what you asked: information
+                say(f"njae: MTP off because you asked for {src} (one speculative drafting at a time; --mtp instead of --ngram keeps MTP)")          # DEFAULTS-1761: doing what you asked: information
 
 
 def _ngram_asked(a, env=None):
-    """DEFAULTS-1761: a --ngram (or MOE_CACHE_NGRAM=1) of yours: only then is an n-gram off line a warning (stderr)."""
+    """DEFAULTS-1761: a --ngram (or NJAE_NGRAM=1) of yours: only then is an n-gram off line a warning (stderr)."""
     env = os.environ if env is None else env
     return getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
 
@@ -633,7 +670,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
             say(blocked, err=True)
         return []
     if getattr(a, "cpu_only", False):
-        a.ngram_why = "moe-cache: n-gram drafting off: --cpu-only (the n-gram stage plans GPU buffers; not set up for a CPU-only server)"
+        a.ngram_why = "njae: n-gram drafting off: --cpu-only (the n-gram stage plans GPU buffers; not set up for a CPU-only server)"
         if not quiet:
             say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1703 (compact-1 F2): every start says it; DEFAULTS-1761: a warning only when you asked for it
         return []
@@ -642,7 +679,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
         from gguf_plan import ngram_header_facts, ngram_gib_per_slot
         h = ngram_header_facts(model)
     except Exception as e:
-        a.ngram_why = f"moe-cache: n-gram drafting off: the model header could not be read ({e or type(e).__name__})"
+        a.ngram_why = f"njae: n-gram drafting off: the model header could not be read ({e or type(e).__name__})"
         if not quiet:
             say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1703 (compact-1 F2); DEFAULTS-1761
         return []
@@ -666,7 +703,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
         if f["server_has"] and not h.get("vocab"):
             # DEFAULTS-1703 (main 12-25 test): ngram_header_facts gives vocab 0 for a file it cannot read (it does not raise); checked only here, where the buffers are sized,
             # so --exact, --stock and the other reasons keep their own line
-            a.ngram_why = "moe-cache: n-gram drafting off: the model header could not be read (no vocabulary size in it)"
+            a.ngram_why = "njae: n-gram drafting off: the model header could not be read (no vocabulary size in it)"
             if not quiet:
                 say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1761
             return []
@@ -732,7 +769,7 @@ HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the end of every pa
 
 
 def handover_switch():
-    """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    """-> (asked, off): NJAE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
     if HANDOVER_FLAG_OFF[0]:        # --no-handover (DEFAULTS-1613 rule 6): the feature's own off flag wins over MOE_CACHE_HANDOVER
         return False, True
     v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
@@ -741,7 +778,7 @@ def handover_switch():
     if v in ("0", "false", "no", "off"):
         return False, True
     if v:
-        say(f"moe-cache: MOE_CACHE_HANDOVER={v}: not understood (1 or 0): ignored", err=True)
+        say(f"njae: NJAE_HANDOVER={v}: not understood (1 or 0): ignored", err=True)
     return False, False
 
 
@@ -749,7 +786,7 @@ HANDOVER_NO_PROBE_WHY = "the card could not be isolated (no device probe result)
 HANDOVER_NVIDIA_RE = re.compile(r"nvidia|geforce|quadro|tesla", re.I)
 HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request with the hand-over on, on our one test laptop (RTX 4060, "
                        "Linux, NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k: 7 of 8 starts hung with it on, 4 of them knob-screen arms; 6 of 6 answered with it off). "
-                       "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                       "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; NJAE_HANDOVER=1 turns it on anyway")
 
 
 HANDOVER_RDNA4_RE = re.compile(r"gfx12\d\d|\bRX\s*9\d{3}\b|\bR9\d{3}\b", re.I)    # RDNA4: RX 9060 / 9070 (XT), Radeon AI PRO R9700; RADV adds "(RADV GFX1201)"
@@ -758,10 +795,10 @@ HANDOVER_SCRATCH_WHY = ("in long prompts llama.cpp's flash attention copies the 
                         "llama.cpp takes that path in llama-server's default setup (several slots sharing one KV cache, flash attention) on AMD and NVIDIA cards, on Intel Xe cards whose "
                         "flash-attention kernel reads row lists, on AMD cards before RDNA4 also without shared slots, and on every card with a quantized KV cache. "
                         "It stays on only on an AMD RDNA4 card on Windows (our test PC ran 64k and 128k with it without an error, one run each; Windows probably moves what does not fit into shared memory instead of failing). "
-                        "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                        "Off until the fix is in; NJAE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v, or the draft model's -ctkd / -ctvd): llama.cpp's flash attention then converts it into a scratch buffer "
                    "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory. "
-                   "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
+                   "Off until the fix is in; NJAE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
 
 
@@ -769,7 +806,7 @@ def handover_vendor_why(a, machine=None):
     """ENGINE-1673 / ENGINE-1705 (rule 8 guards): why the hand-over default stays off on this card, or None. NVIDIA on Vulkan: 1673 (a hang). Any other Vulkan card: 1705
     (the gated scratch growth can run the card out of GPU memory; llama-server's shared-slot default sends AMD, NVIDIA and Intel Xe down that path), except an AMD RDNA4 card
     on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each, no error; that Windows pages what does not fit instead of failing is likely, not recorded).
-    machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage).
+    machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when NJAE_HANDOVER=1 asks for it (handover_stage).
     Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patches 0127 and 0128 (ENGINE-1705 fix) are in the kit and their PC A/B is done."""
     gpu = getattr(a, "ho_gpu", None)
     if gpu and str(gpu[0]).startswith("Vulkan"):
@@ -784,7 +821,7 @@ def handover_vendor_why(a, machine=None):
 
 def handover_kv_why(cmd):
     """ENGINE-1705 (rule 8 guard): the hand-over default stays off when the command quantizes the KV cache (llama.cpp's flash attention then takes the growing-scratch path on every
-    vendor), or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it."""
+    vendor), or None. Not applied when NJAE_HANDOVER=1 asks for it."""
     for flags, env_name in ((("--cache-type-k", "-ctk"), "LLAMA_ARG_CACHE_TYPE_K"), (("--cache-type-v", "-ctv"), "LLAMA_ARG_CACHE_TYPE_V"),
                             (("--spec-draft-type-k", "-ctkd", "--cache-type-k-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"),
                             (("--spec-draft-type-v", "-ctvd", "--cache-type-v-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")):
@@ -836,15 +873,15 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
 
 
 def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
-    """CACHE-1421 hand-over default, phase B (R21 F4): called once with the command the auto-tune is about to see. When MOE_CACHE_HANDOVER=1 (or HANDOVER_DEFAULT_ON) and every condition of
+    """CACHE-1421 hand-over default, phase B (R21 F4): called once with the command the auto-tune is about to see. When NJAE_HANDOVER=1 (or HANDOVER_DEFAULT_ON) and every condition of
     handover_scope_why holds, the server gets GGML_SCHED_HANDOVER=1, the cap, and llama.cpp sees only the picked card (GGML_VK_VISIBLE_DEVICES + --device from the early raw-order probe, phase A).
     Returns the command; env is changed in place. a.handover_on / a.handover_why record the outcome for the plan file."""
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with NJAE_HANDOVER=1)"
         if HANDOVER_FLAG_OFF[0]:
-            say("moe-cache: hand-over off: --no-handover", err=True)
+            say("njae: hand-over off: --no-handover", err=True)
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
@@ -856,7 +893,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
         a.handover_why = why
         kit_has = not handover_kit_why(ls) if ls else False        # DEFAULTS-1613: said where it could have run (our kit), not on every stock llama-server or all-GPU plan
         if asked or (kit_has and "no expert layers on the CPU" not in why and "not a Vulkan device" not in why):
-            say(f"moe-cache: hand-over off: {why}", err=True)
+            say(f"njae: hand-over off: {why}", err=True)
         return cmd
     pin = getattr(a, "ho_pin", None)
     prev_dev = arg_after(cmd, "--device", "-dev")
@@ -877,11 +914,11 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     a.handover_cap = cap_user or str(HANDOVER_CAP)
     a.handover_cap_user = bool(cap_user)
     card = (getattr(a, "ho_gpu", None) or ("", "the card"))[1]
-    say(f"moe-cache: hand-over ON ({'MOE_CACHE_HANDOVER=1' if asked else 'default'}): GGML_SCHED_HANDOVER=1 (the next GPU split is submitted before the CPU split runs), cap GGML_SCHED_HANDOVER_MAX_NODES={a.handover_cap}"
+    say(f"njae: hand-over ON ({'MOE_CACHE_HANDOVER=1' if asked else 'default'}): GGML_SCHED_HANDOVER=1 (the next GPU split is submitted before the CPU split runs), cap GGML_SCHED_HANDOVER_MAX_NODES={a.handover_cap}"
         + (" (yours)" if cap_user else " (our measurement: one Inkling run and one Qwen3.6 arm on our PC, no sweep)")
         + (f", llama.cpp sees only {card} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order" + (f"; it is {pin[1]} there" if pin[1] != prev_dev else "") + ")" if pin and pin[0] else "")
         + f". Measured on {HANDOVER_MEASURED}; this launcher path built, not measured. The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
-          "MOE_CACHE_HANDOVER=0 or --exact turns it off", err=True)
+          "NJAE_HANDOVER=0 or --exact turns it off", err=True)
     return new
 
 
@@ -905,5 +942,5 @@ def handover_verify(a, cmd, env, ctx, ls, machine, user_argv):
         cmd = set_cmd_flag(list(cmd), "--device", undo["device"], ("-dev",))
     a.vk_visible = None
     a.handover_on, a.handover_why = False, why
-    say(f"moe-cache: hand-over OFF after all: {why} (the final command changed after the hand-over was chosen; the card pin is undone with it)", err=True)
+    say(f"njae: hand-over OFF after all: {why} (the final command changed after the hand-over was chosen; the card pin is undone with it)", err=True)
     return cmd

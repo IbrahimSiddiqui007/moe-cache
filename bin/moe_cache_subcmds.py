@@ -16,8 +16,8 @@ def learn_default_ram():
 
 
 def learn(argv):
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py learn", description="build a warm-start profile by running a set of prompts through the model with the plugin; "
-                                 "moe-cache-server loads it automatically (same default path)")
+    ap = _mc.argparse.ArgumentParser(prog="njae learn", description="build a warm-start profile by running a set of prompts through the model with the plugin; "
+                                 "njae-server loads it automatically (same default path)")
     ap.add_argument("model"); ap.add_argument("--name", default=""); ap.add_argument("--ram", type=_mc.gb_arg, help="GB the server may use (default: what this machine can give, at most 20)"); ap.add_argument("--n-cpu-moe", default="999")
     ap.add_argument("--tokens", type=int, default=150); ap.add_argument("--prompts", default=os.path.join(_mc.HERE, "tools", "learn_prompts.txt"))
     ap.add_argument("--out"); ap.add_argument("--llama-server", default=_mc.default_llama_server()); ap.add_argument("--port", type=int, default=None)
@@ -28,7 +28,7 @@ def learn(argv):
     if not _mc.WINDOWS:
         os.umask(0o077)
     if not os.path.isfile(a.model):
-        raise SystemExit("usage: moe-cache-learn MODEL.gguf [options]")
+        raise SystemExit("usage: njae-learn MODEL.gguf [options]")
     a.ram = a.ram or _mc.learn_default_ram()
     lib = os.environ.get("MOE_CACHE_LIB") or _mc.pick_lib(a.llama_server)
     if not os.path.isfile(lib):
@@ -77,7 +77,7 @@ def learn(argv):
     finally:
         if p.poll() is None:
             if _mc.WINDOWS and not _mc.win_request_save(p.pid, out):     # terminate() is TerminateProcess there: the plugin's save at exit never runs
-                _mc.say("moe-cache: warning: the plugin did not confirm a profile save before the stop", err=True)
+                _mc.say("njae: warning: the plugin did not confirm a profile save before the stop", err=True)
             p.terminate()
             try:
                 p.wait(timeout=120)
@@ -90,7 +90,7 @@ def learn(argv):
         os.unlink(logf.name)          # LAUNCHER-005 (A3-25): kept only when something went wrong (the messages above name it)
     except OSError:
         pass
-    _mc.say(f"done: moe-cache-server will warm-start from {out} ({os.path.getsize(out)} bytes)")
+    _mc.say(f"done: njae-server will warm-start from {out} ({os.path.getsize(out)} bytes)")
     return 0
 
 
@@ -111,7 +111,7 @@ def server_model_differs(url, api_key, ident):
 
 
 def project(argv):
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py project", description="save or restore the prompt state (KV cache of slot 0) of a server started with --project NAME. "
+    ap = _mc.argparse.ArgumentParser(prog="njae project", description="save or restore the prompt state (KV cache of slot 0) of a server started with --project NAME. "
                                  "The state is only valid for the same model file and the same -c / cache type settings.")
     ap.add_argument("cmd", choices=["save", "restore", "list"]); ap.add_argument("name", nargs="?")
     ap.add_argument("--url", default="http://127.0.0.1:8080"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
@@ -125,7 +125,7 @@ def project(argv):
             _mc.say("no saved projects")
         return 0
     if not a.name or not _mc.NAME_RE.fullmatch(a.name):
-        raise SystemExit("usage: moe-cache-project save|restore NAME [--url URL] [--api-key KEY]")
+        raise SystemExit("usage: njae-project save|restore NAME [--url URL] [--api-key KEY]")
     sdir = os.path.join(d, a.name)
     if a.cmd == "restore" and os.path.isfile(os.path.join(sdir, a.name + ".bin")) and not _mc.project_id_ok(sdir, a.name):
         raise SystemExit(f"restore refused: {a.name}.bin has no record of the model it was saved with, or it differs from the server started with "
@@ -136,12 +136,12 @@ def project(argv):
             ident = open(os.path.join(sdir, "server.id"), encoding="utf-8").read().strip()
             other = _mc.server_model_differs(a.url, _mc.key_for(a.url, a.api_key, _mc.launcher_owns(a.url)), ident)
             if other:
-                _mc.say(f"moe-cache: note: saved, but the server at {a.url} runs {other}, not the model the server started with --project {a.name} recorded; "
+                _mc.say(f"njae: note: saved, but the server at {a.url} runs {other}, not the model the server started with --project {a.name} recorded; "
                     "the model identity was not recorded, so a restore will be refused", err=True)
             else:
                 _mc.write_text_atomic(os.path.join(sdir, a.name + ".bin.id"), ident + "\n")
         except OSError:
-            _mc.say("moe-cache: note: saved, but the model identity could not be recorded (is the server started with --project " + a.name + "?); a restore will be refused", err=True)
+            _mc.say("njae: note: saved, but the model identity could not be recorded (is the server started with --project " + a.name + "?); a restore will be refused", err=True)
     _mc.say(body.strip())
     if st != 200:
         raise SystemExit(f"{a.cmd} failed: HTTP {st}" if st else f"{a.cmd} failed: no server at {a.url}")
@@ -187,7 +187,7 @@ def gpu_driver(name):
 
 
 def gpu_summary(listing, ok, machine=None):
-    """moe-cache-check, MG3: when llama.cpp lists more than one device, say which ones it will use and which it leaves out (one line, nothing for one device)."""
+    """njae-check, MG3: when llama.cpp lists more than one device, say which ones it will use and which it leaves out (one line, nothing for one device)."""
     _mc.planner_path()
     import multigpu
     listed = multigpu.DEVICE_RE.findall(listing or "")
@@ -203,7 +203,7 @@ def check(argv, machine=None):
     """`check` / `doctor`. Every fact about the computer comes from `machine` and the plugin / llama-server choice from the functions the launch uses
     (plugin_lib_choice, api_fallback), so the two cannot answer differently (TOOLS-1419)."""
     machine = machine or _mc.Machine()
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py check", description="check that this machine, your llama-server and your model are ready for moe-cache. Changes nothing.")
+    ap = _mc.argparse.ArgumentParser(prog="njae check", description="check that this machine, your llama-server and your model are ready for njae. Changes nothing.")
     ap.add_argument("model", nargs="?"); ap.add_argument("--llama-server", default=_mc.default_llama_server()); ap.add_argument("--ram", type=_mc.gb_arg)
     ap.add_argument("--run", action="store_true", help="also start llama-server with the plugin and a small cache for one short request (about a minute): "
                     "proves the cache really computes on this machine")
@@ -225,7 +225,7 @@ def check(argv, machine=None):
                     dense_gb = sum(os.path.getsize(p_) for p_ in _mc.model_parts(a.model)) / 1e9
         except OSError:
             pass
-    _mc.say(f"moe-cache {_mc.version_label()} check")
+    _mc.say(f"njae {_mc.version_label()} check")
     import platform
     if sys.platform.startswith("linux"):
         ok("system", "Linux " + platform.release())
@@ -280,8 +280,8 @@ def check(argv, machine=None):
             ok("ggml version", f"matches a tested commit ({ver or 'b11669'})")
         else:
             warn("ggml version", "this llama.cpp build is not one we tested" + (f" ({ver})" if ver else "") + ": we tested " +
-                 ("b11669, b11966, b12064, b12207, b12651 and b12969 on Windows" if _mc.WINDOWS else "three llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651 and 74e7f4465 = b12969)") +
-                 ". Other builds usually work; if the plugin does not load, the lines below say so (moe_cache.py update --check shows the newest build)")
+                 ("b11669, b11966, b12064, b12207, b12651, b12969 and b13565 on Windows" if _mc.WINDOWS else "four llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651, 74e7f4465 = b12969 and 223a76a1f = b13565)") +
+                 ". Other builds usually work; if the plugin does not load, the lines below say so (njae update --check shows the newest build)")
         if not _mc.WINDOWS:
             if "libggml-base" in machine.ldd(lsp):
                 ok("shared ggml", "libggml-base is a shared library")
@@ -296,10 +296,10 @@ def check(argv, machine=None):
         elif not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
         elif os.environ.get("MOE_CACHE_LIB"):
-            fail("plugin", f"MOE_CACHE_LIB points to a file that does not exist: {lib}")
+            fail("plugin", f"NJAE_LIB points to a file that does not exist: {lib}")
         elif _mc.WINDOWS and _mc.shipped_apis() and not machine.ls_api(lsp):
             fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
-                 f"set MOE_CACHE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(_mc.shipped_apis()))} ship here)")
+                 f"set NJAE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(_mc.shipped_apis()))} ship here)")
         elif _mc.WINDOWS:
             fail("plugin", "ggml-moe-cache-api3.dll (or -api4.dll, -api2.dll) not found next to the launcher: unzip the whole kit and run from its folder")
         elif _mc.shutil.which("g++"):
@@ -328,7 +328,7 @@ def check(argv, machine=None):
                 ok("plugin loads", f"yes, via {method}" + ("" if a.run else " (loaded and listed; the cache itself first runs with the first request: "
                    "add --run to try it)"))
             else:
-                why = [l.strip() for l in probe.splitlines() if "load_backend" in l or "moe-cache:" in l][:3]
+                why = [l.strip() for l in probe.splitlines() if "load_backend" in l or "njae:" in l][:3]
                 fail("plugin loads", f"llama-server did not list the MOE_CACHE device (method tried: {method})" + ("; llama-server said: " + " | ".join(why) if why else "")
                      + ("; on Windows an empty 'failed to load' reason usually means a missing DLL dependency or a DLL built for another ggml" if _mc.WINDOWS else ""))
             devlist = machine.list_devices(lsp)
@@ -415,9 +415,9 @@ def check(argv, machine=None):
                 ok("MoE model", "has experts (expert_count found)")
             else:
                 if dense_model:
-                    info("dense model", "no expert tensors: moe-cache has nothing to cache or tune here; the launcher runs plain llama-server and llama.cpp's --fit places the layers on the GPU")
+                    info("dense model", "no expert tensors: njae has nothing to cache or tune here; the launcher runs plain llama-server and llama.cpp's --fit places the layers on the GPU")
                 else:
-                    warn("MoE model", "no expert_count in the header: this may not be a MoE model, moe-cache will not help")
+                    warn("MoE model", "no expert_count in the header: this may not be a MoE model, njae will not help")
             if not _mc.WINDOWS:
                 try:
                     os.close(os.open(a.model, os.O_RDONLY | getattr(os, "O_DIRECT", 0)))   # LAUNCHER-1234 row 25: no O_DIRECT on macOS
@@ -456,7 +456,7 @@ def check(argv, machine=None):
             if fit:
                 (ok if fit[0] else warn)("fit", fit[1])
     else:
-        _mc.say("  (give a model path to also check the model: moe-cache-check MODEL.gguf)")
+        _mc.say("  (give a model path to also check the model: njae-check MODEL.gguf)")
     if a.run:
         if not (a.model and run_load and lsp):
             fail("cache runs", "needs a model, a llama-server and a plugin that loads (see above)")
@@ -516,9 +516,9 @@ def fit_line(size_gb, lim_gb, dense=False):
     need = size_gb + _mc.STOCK_HEADROOM / 1e9
     if dense:      # AUDIT-PUBLIC 4: a dense model has no experts: the cache cannot help, a model over memory is only a layer placement question
         return (need <= lim_gb), (f"dense model ({size_gb:.1f} GB) {'fits in' if need <= lim_gb else 'is over'} the {lim_gb:.1f} GB the server may use (after the RAM cap): "
-                                  + ("llama-server runs it as it is" if need <= lim_gb else "layers that do not fit stay on the CPU (llama.cpp's --fit); moe-cache does not change this"))
+                                  + ("llama-server runs it as it is" if need <= lim_gb else "layers that do not fit stay on the CPU (llama.cpp's --fit); njae does not change this"))
     if need > lim_gb:
-        return True, f"model {size_gb:.1f} GB + {_mc.STOCK_HEADROOM / 1e9:.1f} GB headroom = {need:.1f} GB is over the {lim_gb:.1f} GB the server may use (after the RAM cap): this is where moe-cache helps most"
+        return True, f"model {size_gb:.1f} GB + {_mc.STOCK_HEADROOM / 1e9:.1f} GB headroom = {need:.1f} GB is over the {lim_gb:.1f} GB the server may use (after the RAM cap): this is where njae helps most"
     return False, f"model ({size_gb:.1f} GB) fits in {lim_gb:.1f} GB (after the RAM cap): you get about stock speed unless layers stay on the CPU; the gain is when memory is short"
 
 
@@ -573,14 +573,14 @@ def run_check(lsp, model, load, port=None):
         st, body = (_mc.http(f"http://127.0.0.1:{port}/completion", {"prompt": "The capital of France is", "n_predict": 8, "temperature": 0}, timeout=600)
                     if ready else (0, ""))
         time.sleep(1)
-        mc = [l for l in lines if "moe-cache:" in l]
+        mc = [l for l in lines if "njae:" in l]
         if p.poll() is not None:
             arch = _mc.arch_in_log(lines)
             if arch and not ready:
                 return False, _mc.unsupported_arch_message(arch, _mc.KNOWN_UNSUPPORTED_ARCH.get(arch.lower())) + "; " + _mc.exit_reason(p.returncode, ready)
             return False, _mc.exit_reason(p.returncode, ready) + (f"; last plugin line: {mc[-1]}" if mc else "")
         if not any("cache mode" in l for l in mc):
-            return False, "the server ran but the plugin's cache was not on (no 'moe-cache: cache mode' line): " + (mc[-1] if mc else "no plugin lines at all")
+            return False, "the server ran but the plugin's cache was not on (no 'njae: cache mode' line): " + (mc[-1] if mc else "no plugin lines at all")
         if st != 200:
             return False, f"the request failed (HTTP {st})"
         try:
@@ -620,7 +620,7 @@ def run_plain_child(cmd, env):
         try:
             _mc._kill_with_parent_windows(p)
         except Exception as e:
-            _mc.say(f"moe-cache: warning: could not tie the child to the launcher ({e})", err=True)
+            _mc.say(f"njae: warning: could not tie the child to the launcher ({e})", err=True)
     def forward(signum, frame):
         try:
             p.send_signal(signum)
@@ -652,11 +652,11 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
     notes = []
     if not a.eps:       # block schedule (LLaDA): llama.cpp asserts both
         if a.canvas % a.block:
-            raise SystemExit(f"moe-cache: --canvas {a.canvas} must be a multiple of --block {a.block} (llama.cpp asserts it)")
+            raise SystemExit(f"njae: --canvas {a.canvas} must be a multiple of --block {a.block} (llama.cpp asserts it)")
         if a.steps % (a.canvas // a.block):
-            raise SystemExit(f"moe-cache: --steps {a.steps} must be a multiple of the number of blocks ({a.canvas // a.block} = canvas / block; llama.cpp asserts it)")
+            raise SystemExit(f"njae: --steps {a.steps} must be a multiple of the number of blocks ({a.canvas // a.block} = canvas / block; llama.cpp asserts it)")
     if any(x in ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "--override-tensor", "-ot") for x in extra):
-        notes.append("moe-cache: WARNING: llama-diffusion-cli ignores --n-cpu-moe / --override-tensor; use --ngl 0 (the default) to keep the experts on the CPU side")
+        notes.append("njae: WARNING: llama-diffusion-cli ignores --n-cpu-moe / --override-tensor; use --ngl 0 (the default) to keep the experts on the CPU side")
     env = []
     method = "none (stock)"
     if not stock:
@@ -677,7 +677,7 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
                 lim = None
             if lim is not None:
                 env.append(("MOE_CACHE_MAX_RAM_GB", f"{lim:.3f}"))
-                notes.append(f"moe-cache: memory: the plugin may use at most {lim:.1f} GB of the whole process (available RAM now minus the reserve kept for your programs; --max-ram GB sets it by hand)")
+                notes.append(f"njae: memory: the plugin may use at most {lim:.1f} GB of the whole process (available RAM now minus the reserve kept for your programs; --max-ram GB sets it by hand)")
     cmd = [cli, "-m", a.model, "-ngl", str(a.ngl), "-ub", str(a.canvas), "-b", str(a.canvas), "-c", str(a.canvas), "-fa", "on", "-lm", "mmap",
            "-s", str(a.seed), "--temp", str(a.temp), "--diffusion-steps", str(a.steps),
            "--diffusion-algorithm", str(a.algorithm)] + (["--diffusion-eps", str(a.eps)] if a.eps else ["--diffusion-block-length", str(a.block)])
@@ -685,16 +685,16 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
         cmd += ["-p", a.prompt]
     cmd += extra
     sched = ("timestep schedule eps " + str(a.eps)) if a.eps else ("blocks of " + str(a.block))
-    notes.insert(0, f"moe-cache: diffusion: canvas {a.canvas} tokens (-ub; prompt + answer must fit), {a.steps} steps, {sched}; each step is a prefill of the "
+    notes.insert(0, f"njae: diffusion: canvas {a.canvas} tokens (-ub; prompt + answer must fit), {a.steps} steps, {sched}; each step is a prefill of the "
                     f"whole canvas, so every expert of every layer is read each step (the model is {size / 1e9:.1f} GB, memory it may use {avail / 1e9:.1f} GB)"
-                    if size and avail else f"moe-cache: diffusion: canvas {a.canvas} tokens, {a.steps} steps")
-    notes.append("moe-cache: " + ("running stock llama-diffusion-cli (the model fits in the memory it may use; --always-plugin to use the plugin anyway)" if stock and not a.stock
+                    if size and avail else f"njae: diffusion: canvas {a.canvas} tokens, {a.steps} steps")
+    notes.append("njae: " + ("running stock llama-diffusion-cli (the model fits in the memory it may use; --always-plugin to use the plugin anyway)" if stock and not a.stock
                                   else "--stock: running without the plugin, as asked" if stock else f"plugin loaded by {method}"))
     return cmd, env, notes, method
 
 
 def diffusion(argv):
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py diffusion", description="run llama-diffusion-cli (diffusion language models: LLaDA-MoE, RND1) with the expert-cache plugin")
+    ap = _mc.argparse.ArgumentParser(prog="njae diffusion", description="run llama-diffusion-cli (diffusion language models: LLaDA-MoE, RND1) with the expert-cache plugin")
     ap.add_argument("model"); ap.add_argument("-p", "--prompt"); ap.add_argument("--canvas", type=int, default=256, help="tokens per step (prompt + answer), default 256")
     ap.add_argument("--steps", type=int, default=64); ap.add_argument("--block", type=int, default=32, help="block length of the LLaDA schedule (default 32)")
     ap.add_argument("--eps", type=float, default=0.0, help="timestep schedule instead of blocks (RND1, Dream: 0.001)")
@@ -709,11 +709,11 @@ def diffusion(argv):
         i = argv.index("--"); argv, extra = argv[:i], argv[i + 1:]
     a, unknown = ap.parse_known_args(argv)
     if unknown:       # rule 8 (prefill-1 12-24): llama-diffusion-cli flags before -- get the hint, not argparse's bare error
-        ap.error(_mc.unknown_args_message(unknown, usage="moe_cache.py diffusion MODEL.gguf -p PROMPT [options]", tool="llama-diffusion-cli",
+        ap.error(_mc.unknown_args_message(unknown, usage="njae diffusion MODEL.gguf -p PROMPT [options]", tool="llama-diffusion-cli",
                                           own="options of this command such as --canvas, --steps, --ngl", options=ap._option_string_actions,
                                           tool_flags=_mc.binary_flags(a.cli) if any(str(x).startswith("-") for x in unknown) else None))
     if not os.path.isfile(a.model):
-        raise SystemExit(f"usage: moe-cache-diffusion MODEL.gguf -p PROMPT [options]  (model file not found: '{a.model}')")
+        raise SystemExit(f"usage: njae-diffusion MODEL.gguf -p PROMPT [options]  (model file not found: '{a.model}')")
     if a.stock and a.always_plugin:
         raise SystemExit("--stock runs without the plugin: it cannot go with --always-plugin")
     if a.canvas < 8 or a.block < 1 or a.steps < 1:
@@ -723,12 +723,12 @@ def diffusion(argv):
     stock, size, avail = _mc.decide(a.model, a.ram, plugin_wanted=a.always_plugin, stock_wanted=a.stock)
     lib = os.environ.get("MOE_CACHE_LIB") or _mc.pick_lib(a.cli)
     if not a.dry_run and not (os.path.isfile(a.cli) or _mc.shutil.which(a.cli)):
-        raise SystemExit(f"moe-cache: llama-diffusion-cli not found: {a.cli}. Pass --cli PATH or set LLAMA_DIFFUSION_CLI "
+        raise SystemExit(f"njae: llama-diffusion-cli not found: {a.cli}. Pass --cli PATH or set LLAMA_DIFFUSION_CLI "
                          "(official llama.cpp Windows zips do not contain it: build the diffusion example, or use a Linux package that does)")
     if not stock and not a.dry_run:
         want, have = _mc.ls_api(a.cli), _mc.lib_api(lib)
         if want and have and want != have:
-            _mc.say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {a.cli} needs build api{want}: the plugin will refuse to load; " + _mc.api_advice(want), err=True)
+            _mc.say(f"njae: WARNING: {lib} is plugin build api{have} but {a.cli} needs build api{want}: the plugin will refuse to load; " + _mc.api_advice(want), err=True)
         if not os.path.isfile(lib):
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
     cmd, env, notes, method = _mc.diffusion_plan(a, extra, a.cli, lib, stock, size, avail)
@@ -742,7 +742,7 @@ def diffusion(argv):
 
 
 def pack_cmd(argv):
-    """moe_cache.py pack MODEL.gguf: write MODEL.moepack (one block per expert; the plugin reads a missing expert with one large unbuffered read)."""
+    """njae pack MODEL.gguf: write MODEL.moepack (one block per expert; the plugin reads a missing expert with one large unbuffered read)."""
     _mc.path_first(os.path.join(_mc.HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_pack import pack_main
     return pack_main(argv)
@@ -759,17 +759,17 @@ def version_tuple(v):
 
 
 def update_advice(mine, latest_tag, ls_b, llama_tag):
-    """Lines for `update --check` (pure, tested): is a newer moe-cache out, and how far behind is this llama-server."""
+    """Lines for `update --check` (pure, tested): is a newer njae out, and how far behind is this llama-server."""
     out = []
     if latest_tag:
         if _mc.version_tuple(latest_tag) > _mc.version_tuple(mine):
-            out.append(f"moe-cache {latest_tag.lstrip('v')} is out (you have {mine}): https://github.com/IbrahimSiddiqui007/moe-cache/releases/latest")
+            out.append(f"njae {latest_tag.lstrip('v')} is out (you have {mine}): https://github.com/IbrahimSiddiqui007/moe-cache/releases/latest")
         elif _mc.version_tuple(latest_tag) == _mc.version_tuple(mine):
-            out.append(f"moe-cache {mine} is the newest release")
+            out.append(f"njae {mine} is the newest release")
         else:
-            out.append(f"moe-cache {mine} is newer than the newest release ({latest_tag.lstrip('v')}): a development copy")
+            out.append(f"njae {mine} is newer than the newest release ({latest_tag.lstrip('v')}): a development copy")
     else:
-        out.append("moe-cache: could not read the newest release (offline?)")
+        out.append("njae: could not read the newest release (offline?)")
     m = re.fullmatch(r"b(\d+)", llama_tag or "")
     if ls_b and m:
         behind = int(m.group(1)) - ls_b
@@ -781,8 +781,8 @@ def update_advice(mine, latest_tag, ls_b, llama_tag):
 
 
 def update_cmd(argv):
-    """moe_cache.py update --check: tells whether a newer moe-cache or llama.cpp release exists. Downloads and installs nothing; asks GitHub only now. --apply: bin/moe_cache_update.py."""
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py update", description="check for a newer moe-cache and llama.cpp release (nothing is downloaded or installed)")
+    """njae update --check: tells whether a newer njae or llama.cpp release exists. Downloads and installs nothing; asks GitHub only now. --apply: bin/moe_cache_update.py."""
+    ap = _mc.argparse.ArgumentParser(prog="njae update", description="check for a newer njae and llama.cpp release (nothing is downloaded or installed)")
     ap.add_argument("--check", action="store_true", help="the only mode: ask GitHub's release API once and print what is newer")
     ap.add_argument("--llama-server", default=_mc.default_llama_server())
     ap.add_argument("--apply", action="store_true", help="install the newest release with the release's own installer (only for a copy the installer put there; see bin/moe_cache_update.py)")
@@ -811,14 +811,14 @@ def update_cmd(argv):
         _mc.say(line)
     note = _mc.ls_build_note(lsp) if lsp else ""
     if note:            # critic b0985538 L4: the advice above read this build number; say where it came from
-        _mc.say(f"moe-cache: your llama-server's build number{note}")
+        _mc.say(f"njae: your llama-server's build number{note}")
     _mc.say("nothing was downloaded or installed")
     return 0
 
 
 def key_cmd(argv):
-    """moe_cache.py key: print the stable API key of agent / project servers (made on first use); the file is KEY_FILE."""
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py key", description="print the API key that agent mode and --project servers use")
+    """njae key: print the stable API key of agent / project servers (made on first use); the file is KEY_FILE."""
+    ap = _mc.argparse.ArgumentParser(prog="njae key", description="print the API key that agent mode and --project servers use")
     ap.add_argument("--path", action="store_true", help="print where the key is stored instead of the key")
     a = ap.parse_args(argv)
     print(_mc.KEY_FILE if a.path else _mc.stored_key(create=True))
@@ -826,8 +826,8 @@ def key_cmd(argv):
 
 
 def room_cmd(argv):
-    """moe_cache.py room [--reset]: what this PC has learned about the GPU's real room (planner/real_room.py): the planning ceiling after the card paged and the stored load measurements."""
-    ap = _mc.argparse.ArgumentParser(prog="moe_cache.py room", description="show (or with --reset forget) what moe-cache learned about this GPU's real memory room; MOE_CACHE_LEARN_ROOM=0 turns the learning off")
+    """njae room [--reset]: what this PC has learned about the GPU's real room (planner/real_room.py): the planning ceiling after the card paged and the stored load measurements."""
+    ap = _mc.argparse.ArgumentParser(prog="njae room", description="show (or with --reset forget) what njae learned about this GPU's real memory room; NJAE_LEARN_ROOM=0 turns the learning off")
     ap.add_argument("--reset", action="store_true", help="delete the learned ceilings and the stored load measurements")
     a = ap.parse_args(argv)
     _mc.path_first(os.path.join(_mc.HERE, "planner"))      # LAUNCHER-1906
@@ -835,7 +835,7 @@ def room_cmd(argv):
     if a.reset:
         print(f"forgot {rr.reset_learned(_mc.CACHE_DIR)} file(s) in {_mc.CACHE_DIR}")
         return 0
-    print("learning is OFF (opt-in: MOE_CACHE_REAL_ROOM=1 turns it on; MOE_CACHE_LEARN_ROOM=0 turns it off again)" if not rr.enabled() else "learning is on (opt-in MOE_CACHE_REAL_ROOM=1; MOE_CACHE_LEARN_ROOM=0 turns it off)")
+    print("learning is OFF (opt-in: NJAE_REAL_ROOM=1 turns it on; NJAE_LEARN_ROOM=0 turns it off again)" if not rr.enabled() else "learning is on (opt-in NJAE_REAL_ROOM=1; NJAE_LEARN_ROOM=0 turns it off)")
     print("\n".join(rr.learned_text(_mc.CACHE_DIR)))
     try:
         lines = rr.now_text()           # LAUNCHER-1725: the DXGI budget beside the counters' room (Windows only)

@@ -25,7 +25,7 @@ OWN = ("--port", "--agent", "--dry-run", "--plan-json", "--open")      # options
 
 
 def log(msg):
-    print(time.strftime("%Y-%m-%d %H:%M:%S") + " moe-cache on-demand: " + msg, flush=True)
+    print(time.strftime("%Y-%m-%d %H:%M:%S") + " njae on-demand: " + msg, flush=True)
 
 
 def load_choice():
@@ -345,7 +345,7 @@ PROGRESS_PATHS = ("/v1/chat/completions", "/chat/completions", "/v1/completions"
 
 
 def with_prompt_progress(path, data, enabled, parsed=None):
-    """AGENTS-061 (MOE_CACHE_PROMPT_PROGRESS=1, default off): a streaming request that does not say otherwise gets "return_progress": true, so llama-server sends a
+    """AGENTS-061 (NJAE_PROMPT_PROGRESS=1, default off): a streaming request that does not say otherwise gets "return_progress": true, so llama-server sends a
     small event after every batch of the prompt (an empty delta and a prompt_progress object) while it reads a long prompt. Without it the stream is silent until
     the first answer token and a client with a read timeout gives up on a long prompt. llama-server ignores the field when it does not know it. Returns the body."""
     if not enabled or not data or path.split("?")[0].rstrip("/") not in PROGRESS_PATHS:
@@ -857,8 +857,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dict({"status": "ok", "on_demand": pool.state}, **({"model": r.alias} if r and len(pool.bs) > 1 else {})))
         if not self.authed():
             if path == "/" and self.command == "GET" and self.local_host():   # Host check: a DNS-rebinding page cannot read the model list
-                return self.reply(200, f"moe-cache on-demand: {', '.join(b.alias for b in pool.bs)}, {pool.state}. Agents: base URL "
-                                       f"http://{self.headers.get('Host')}/v1 with the API key from `moe_cache.py key`.\n", "text/plain; charset=utf-8")
+                return self.reply(200, f"njae on-demand: {', '.join(b.alias for b in pool.bs)}, {pool.state}. Agents: base URL "
+                                       f"http://{self.headers.get('Host')}/v1 with the API key from `njae key`.\n", "text/plain; charset=utf-8")
             return self.reply(401, {"error": {"message": "Invalid API Key", "type": "authentication_error", "code": 401}})
         self.charged = 0
         if not self.server.slots.acquire(blocking=False):
@@ -972,7 +972,7 @@ def _od_limit(name, default):
     try:
         n = int(v)
     except ValueError:
-        print(f"moe-cache on-demand: {name}={v!r} is not a whole number: the default {default} is used", file=sys.stderr)
+        print(f"njae on-demand: {name}={v!r} is not a whole number: the default {default} is used", file=sys.stderr)
         return default
     return n if n > 0 else None
 

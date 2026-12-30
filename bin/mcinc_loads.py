@@ -1,10 +1,10 @@
 # mcinc_loads: part of bin/moe_cache.py (measured loads and -ub checks; CLEANUP-1697 P5), run into its globals
 def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None, fa=None, fit_probe=True):
     """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
-    (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
+    (the record is off with NJAE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
     says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
     if not load_record_on():
-        return {"miss": "the load record is off (MOE_CACHE_LOAD_RECORD=0): recorded loads are neither stored nor used"}
+        return {"miss": "the load record is off (NJAE_LOAD_RECORD=0): recorded loads are neither stored nor used"}
     if getattr(a, "vram_user", a.vram):
         return {"miss": "your --vram: the plan does not use recorded loads (they were measured against the card's own free memory, not a figure you set)"}
     try:
@@ -94,7 +94,7 @@ def api_key_stage(a, extra, lan_addr=None):
     host_open = bool(bind_host(extra)) and not lan.is_loopback_host(bind_host(extra))        # ANY non-loopback bind gets a key, --lan or not
     if not api_key and (a.agent or a.project or a.lan or host_open):
         api_key = stored_key(create=True)
-        say(f"moe-cache: this server needs an API key ({'--lan: other computers can reach it' if a.lan else bind_host_source(extra) + ' ' + bind_host(extra) + ': other computers can reach it' if host_open else 'agent mode / projects keep conversations on disk'}); it is stored in {KEY_FILE} "
+        say(f"njae: this server needs an API key ({'--lan: other computers can reach it' if a.lan else bind_host_source(extra) + ' ' + bind_host(extra) + ': other computers can reach it' if host_open else 'agent mode / projects keep conversations on disk'}); it is stored in {KEY_FILE} "
             "(`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode --write` puts it into the agent's config)")
     if a.lan:
         for line in lan.risk_lines(f"http://{lan_addr}:{a.port}", KEY_FILE if api_key == stored_key() else None):
@@ -106,7 +106,7 @@ def api_key_stage(a, extra, lan_addr=None):
         # Passed as the environment variable so a llama-server without the flag just ignores it
         key_env.append(("LLAMA_ARG_CORS_ORIGINS", "localhost"))
         # LAUNCHER-1464 (trap 14): said, not silent
-        say("moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on "
+        say("njae: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on "
             "another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it")
     return api_key, key_env
 
@@ -125,7 +125,7 @@ def agent_stage(a, extra, model):
             ck = os.environ.get("MOE_CACHE_CKPT", "8")
             extra += ["--ctx-checkpoints", ck if ck.isdigit() else "8"]
             if not os.environ.get("MOE_CACHE_CKPT", "").isdigit():
-                say("moe-cache: context checkpoints: 8 per conversation (our default from tests on our test PC, not measured on this machine; MOE_CACHE_CKPT=N or -- --ctx-checkpoints N changes it)")
+                say("njae: context checkpoints: 8 per conversation (our default from tests on our test PC, not measured on this machine; NJAE_CKPT=N or -- --ctx-checkpoints N changes it)")
         # idea S02 (MOE_CACHE_SLOT_SIMILARITY=0..1, default unset = the server's own): a request takes a busy conversation's slot only if its prompt is at least
         # this similar to what the slot holds, so a short request from another agent goes to a free slot instead of displacing a long conversation
         sps = os.environ.get("MOE_CACHE_SLOT_SIMILARITY")
@@ -151,7 +151,7 @@ def agent_stage(a, extra, model):
 
 
 def commit_check_on(a, machine):
-    """LAUNCHER-991: the whole-server commit estimate (commit_stage) is active: Windows, and neither --no-commit-check nor MOE_CACHE_COMMIT_CHECK=0. It then owns the
+    """LAUNCHER-991: the whole-server commit estimate (commit_stage) is active: Windows, and neither --no-commit-check nor NJAE_COMMIT_CHECK=0. It then owns the
     prompt-cache shrink too (the older commit_plan rule stays for --no-commit-check)."""
     return bool(machine.windows and not a.no_commit_check and os.environ.get("MOE_CACHE_COMMIT_CHECK") != "0")
 
@@ -287,7 +287,7 @@ def real_room_stage(a, g, machine, extra=None):
         luid, luid_how, luid_amb = resolve_luid(g[1], total, adapters, text)
         REAL_ROOM["luid"] = luid
         if luid_amb:
-            say(f"moe-cache: GPU room: which Windows adapter is {g[1]} could not be told ({luid_how}): the GPU counters may mix several cards, so nothing is learned for it on this start")
+            say(f"njae: GPU room: which Windows adapter is {g[1]} could not be told ({luid_how}): the GPU counters may mix several cards, so nothing is learned for it on this start")
         others = others_dedicated_mib(text, luid=luid)
         # LAUNCHER-1861 (b): a llama-server stopped seconds ago (a stop of this launcher, whose job object kills it asynchronously, or one someone else ended)
         # can still be tearing down on Windows and still hold most of the card: the one read above counts it among the other programs and the plan puts every
@@ -331,14 +331,14 @@ def real_room_stage(a, g, machine, extra=None):
                         if not live:
                             waited = time.monotonic() - t_settle
                             if waited >= 1:
-                                say(f"moe-cache: GPU room: waited {waited:.0f} s for a stopping llama-server (pid {pids}) to free "
+                                say(f"njae: GPU room: waited {waited:.0f} s for a stopping llama-server (pid {pids}) to free "
                                     f"{max(0.0, first_others - (others if others is not None else 0.0)) / 1024:.1f} GiB of the card")
                             break
                         if len(hist) >= 3 and all(h is not None for h in hist) and hist[0] - hist[-1] < 64.0:
                             # not falling by 64 MiB over the last 3 re-reads: a live server (steady or growing), not one giving the card back
                             waited = time.monotonic() - t_settle
                             if waited >= 1:
-                                say(f"moe-cache: GPU room: another llama-server (pid {pids}) holds {sum((by_pid.get(q) or 0.0) for q in live) / 1024:.1f} GiB of "
+                                say(f"njae: GPU room: another llama-server (pid {pids}) holds {sum((by_pid.get(q) or 0.0) for q in live) / 1024:.1f} GiB of "
                                     f"this card: planning with what is left")
                             break
         except Exception:
@@ -371,19 +371,19 @@ def real_room_stage(a, g, machine, extra=None):
             mv = others_moved(CACHE_DIR, g[1], others)     # LAUNCHER-1154: the other programs' use moved since the ceiling was stored: measure again, do not wait for 30 days
             if mv:
                 room_forget(CACHE_DIR, g[1])
-                say(f"moe-cache: GPU room: the other programs held {mv[0] / 1024:.1f} GiB of the card when the {ceil_ / 1024:.1f} GiB ceiling was learned ({_age_text(ci[1])} ago), they hold {mv[1] / 1024:.1f} GiB now (a move of more than {OTHERS_MOVED_MIB} MiB: "
-                    f"{const_label('OTHERS_MOVED_MIB')}): that ceiling is dropped and the room is measured again (MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+                say(f"njae: GPU room: the other programs held {mv[0] / 1024:.1f} GiB of the card when the {ceil_ / 1024:.1f} GiB ceiling was learned ({_age_text(ci[1])} ago), they hold {mv[1] / 1024:.1f} GiB now (a move of more than {OTHERS_MOVED_MIB} MiB: "
+                    f"{const_label('OTHERS_MOVED_MIB')}): that ceiling is dropped and the room is measured again (NJAE_LEARN_ROOM=0 turns the learning off)")
                 ceil_ = None
             elif pre and pre > ceil_ + NEAR_ROOM_MIB:      # critic F2: the desktop gave the room back (the counters show it now): do not plan against the stale ceiling, and forget it
                 room_forget(CACHE_DIR, g[1])
-                say(f"moe-cache: GPU room: the card has {pre / 1024:.1f} GiB of room now, more than the {ceil_ / 1024:.1f} GiB learned {_age_text(ci[1])} ago: that ceiling is dropped ({const_label('NEAR_ROOM_MIB')}; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
+                say(f"njae: GPU room: the card has {pre / 1024:.1f} GiB of room now, more than the {ceil_ / 1024:.1f} GiB learned {_age_text(ci[1])} ago: that ceiling is dropped ({const_label('NEAR_ROOM_MIB')}; NJAE_LEARN_ROOM=0 turns the learning off)")
                 ceil_ = None
         if others is None:
-            say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters, natively and through PowerShell): planning with llama-server's free figure as before")
+            say("njae: GPU room: the other programs' GPU memory use could not be read (Windows counters, natively and through PowerShell): planning with llama-server's free figure as before")
             if ceil_ and ceil_ < driver - 256:
                 a.room_gib = ceil_ / 1024
                 a.room_fresh = False          # placement-1: a learned ceiling, not a fresh measurement
-                say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room --reset` forgets it)")
+                say(f"njae: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `njae room --reset` forgets it)")
             return
         a.room_used_gib = others / 1024
         REAL_ROOM["others_mib"] = others
@@ -395,12 +395,12 @@ def real_room_stage(a, g, machine, extra=None):
                  else "llama-server's own free figure as it is" if by_driver >= driver else "the card's size minus twice that, since llama-server's figure may or may not count it already")      # LAUNCHER-1649
         room = real_room_mib(min(by_card, by_driver), 0.0)     # the reserve off the smaller term; None when implausible (< 1 GiB)
         if room is None:
-            say_once("room_implausible", f"moe-cache: GPU room: after the other programs' use and the reserve the card has under 1 GiB ({min(by_card, by_driver):.0f} MiB before the reserve), too little to plan with: the driver's own free figure ({driver:.0f} MiB) or a learned ceiling plans instead")
+            say_once("room_implausible", f"njae: GPU room: after the other programs' use and the reserve the card has under 1 GiB ({min(by_card, by_driver):.0f} MiB before the reserve), too little to plan with: the driver's own free figure ({driver:.0f} MiB) or a learned ceiling plans instead")
         try:      # LAUNCHER-1685 step 1 (compact-1 F2): the exact inputs of the room, so readings at different desktop loads can be compared; changes no plan
             psum = sum((pid_dedicated_mib(text, luid=luid) or {}).values())
-            say(f"moe-cache: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+            say(f"njae: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
                 f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room {room:.0f}" if room else
-                f"moe-cache: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+                f"njae: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
                 f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room none")
         except Exception:
             pass
@@ -426,7 +426,7 @@ def real_room_stage(a, g, machine, extra=None):
         if room is None or room >= (driver - 256 if why_ceil else driver):
             if settle_still:
                 # LAUNCHER-1861 (b): the room never replaced the driver's figure on this path, so that is what the plan uses
-                say(f"moe-cache: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
+                say(f"njae: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
                     f"planning with {driver / 1024:.2f} GiB; stop it, or start again when it has ended")
             return
         a.room_gib = room / 1024
@@ -434,22 +434,22 @@ def real_room_stage(a, g, machine, extra=None):
         a.room_fresh = not (why_ceil or why_demand)          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned one
         if settle_still:
             # LAUNCHER-1861 (b): said here, where the room figure is settled, so the line names the room the plan really uses
-            say(f"moe-cache: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
+            say(f"njae: GPU room: llama-server (pid {settle_still[0]}) still holds {settle_still[1] / 1024:.1f} GiB of this card after {ROOM_SETTLE_S:g} s: "
                 f"planning with {a.room_gib:.2f} GiB; stop it, or start again when it has ended")
         if why_ceil:
-            say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
-                f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
+            say(f"njae: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
+                f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `njae room` shows what was learned, `njae room --reset` forgets it, NJAE_LEARN_ROOM=0 turns it off)")
             if demand_txt:
                 say(demand_txt)          # the guard floor kept today's room; the line says so
             return
         if why_demand:
             # critic F6: the pre-load room line (what the desktop holds) is still said, then the demand line that lowers it
-            say(f"moe-cache: GPU room: the card's room before learning is {(REAL_ROOM.get('room_mib') or room) / 1024:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+            say(f"njae: GPU room: the card's room before learning is {(REAL_ROOM.get('room_mib') or room) / 1024:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
                 f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth)")
             say(demand_txt)             # the learned demand bracket's own line (it names today's room, the one the plan would otherwise take)
             return
         # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
-        say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+        say(f"njae: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
             f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
         if demand_txt:
             say(demand_txt)              # the guard floor kept today's room; the line says so
@@ -462,15 +462,15 @@ def gpu_memory_line(a, vram_user, machine):
     the user's --vram, nvidia-smi or the amdgpu sysfs (Linux and NVIDIA), or none (no GPU memory is read, the plan is made without one). Never raises."""
     try:
         if vram_user:
-            say(f"moe-cache: GPU memory: planning with {float(vram_user):.1f} GiB, as you gave with --vram")
+            say(f"njae: GPU memory: planning with {float(vram_user):.1f} GiB, as you gave with --vram")
             return
         pr = getattr(a, "gpu_probe", None)
         f, fsrc = pr if pr else (machine.free_vram_bytes(), machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)       # the probe gpu_stage already made
         if f:
             src = {"nvidia-smi-free": "nvidia-smi (memory.free)", "nvidia-smi": "nvidia-smi (total - used)", "amd-sysfs": "the AMD GPU's sysfs (mem_info_vram_total - used)"}.get(fsrc, "nvidia-smi or the AMD GPU's sysfs")      # LAUNCHER-1519 (R19): the source, not both
-            say(f"moe-cache: GPU memory: planning with {f / 2**30:.1f} GiB free (read now from {src}; --vram GiB sets it by hand)")
+            say(f"njae: GPU memory: planning with {f / 2**30:.1f} GiB free (read now from {src}; --vram GiB sets it by hand)")
         else:
-            say("moe-cache: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs" + ("; " + a.gpu_why if getattr(a, "gpu_why", "") else "") + "): planning without GPU memory; --vram GiB sets it by hand")
+            say("njae: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs" + ("; " + a.gpu_why if getattr(a, "gpu_why", "") else "") + "): planning without GPU memory; --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -490,13 +490,13 @@ def gpu_stage(a, ls, win, machine, extra=None):
         if g and ded is not None and ded < 2**30:
             # an integrated GPU (the Claw's Arc 140V, Ryzen APUs): Vulkan's "free" is shared system RAM, which the cache also counts;
             # plan with the dedicated carve-out only, as Linux does (planner/plan.py amd_free)
-            say(f"moe-cache: GPU {g[1]} ({g[0]}) is integrated ({ded / 2**20:.0f} MiB of its own memory): planning without dedicated VRAM")
+            say(f"njae: GPU {g[1]} ({g[0]}) is integrated ({ded / 2**20:.0f} MiB of its own memory): planning without dedicated VRAM")
             said_gpu = True
             g = None
         if g and g[2] > 0:
             a.vram = f"{g[2] / 1024:.2f}"
             a.vram_mib = g[2]          # the exact figure the list gave (L-D: the 6 GB stock-row cutoff is compared on it, not on the 2-decimal GiB text)
-            say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (llama-server --list-devices; --vram GiB to override)")
+            say(f"njae: GPU {g[1]} ({g[0]}): {a.vram} GiB free (llama-server --list-devices; --vram GiB to override)")
             said_gpu = True
             real_room_stage(a, g, machine, extra)
             if REAL_ROOM.get("device"):
@@ -544,7 +544,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
                         a.vram = f"{g[2] / 1024:.2f}"
                         a.vram_mib = g[2]          # the exact figure the list gave (L-D: the 6 GB stock-row cutoff is compared on it, not on the 2-decimal GiB text)
                         a.vram_from_list = True
-                        say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
+                        say(f"njae: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
                         said_gpu = True
                     else:
                         if g and g[2] == 0 and g[3] > 0 and not is_igpu_name(g[1]):

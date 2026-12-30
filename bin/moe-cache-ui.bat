@@ -17,6 +17,9 @@ rem only: a plain "where" also looks in the current folder (this file's), where 
 if /i [%1]==[--shortcut] goto shortcut
 if /i [%1]==["--shortcut"] goto shortcut
 
+rem RELEASE-1853: the NJAE_ names win; every MOE_CACHE_ name still works
+if defined NJAE_PYTHON set "MOE_CACHE_PYTHON=%NJAE_PYTHON%"
+if defined NJAE_LIB set "MOE_CACHE_LIB=%NJAE_LIB%"
 set "PY=%MOE_CACHE_PYTHON%"
 rem a path with a space (C:\Program Files\...) runs only quoted; quotes the user typed into the value are taken off first
 if defined PY set "PY=%PY:"=%"

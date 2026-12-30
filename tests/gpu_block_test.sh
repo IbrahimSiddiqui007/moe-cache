@@ -17,12 +17,12 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 [ $# -ge 1 ] && [ -f "$1" ] || { echo "usage: tests/gpu_block_test.sh MODEL.gguf --llama-server GPU_BUILD [--tokens N] [--ctx N]"; exit 1; }
 KEEP=$(mktemp -d); trap 'rm -rf "$KEEP"' EXIT
 # all expert layers on the CPU side (identity.sh's default --n-cpu-moe 999), the rest on the GPU: every long prompt goes through the GPU block
-IDENT_KEEP="$KEEP" IDENT_PLUGIN_ENV="MOE_CACHE_STATS=1 ${GPU_BLOCK_PLUGIN_ENV:-}" "$HERE/tests/identity.sh" "$@" --long > "$KEEP/identity.out" 2>&1
+IDENT_KEEP="$KEEP" IDENT_PLUGIN_ENV="NJAE_STATS=1 ${GPU_BLOCK_PLUGIN_ENV:-}" "$HERE/tests/identity.sh" "$@" --long > "$KEEP/identity.out" 2>&1
 RC=$?
 tail -4 "$KEEP/identity.out"
 LOG="$KEEP/plugin.log"; FAIL=0
 [ -f "$LOG" ] || { echo "FAIL: no plugin server log (identity.sh exit $RC)"; cat "$KEEP/identity.out" | tail -20; exit 2; }
-grep -E "moe-cache: (WARNING|warning|GPU block|GPU blocks|long-prompt blocks)" "$LOG" | cut -c1-300
+grep -E "njae: (WARNING|warning|GPU block|GPU blocks|long-prompt blocks)" "$LOG" | cut -c1-300
 N=$(sed -n 's/.*long-prompt blocks computed on the GPU \([0-9][0-9]*\).*/\1/p' "$LOG" | tail -1)
 if [ -z "$N" ] || [ "$N" -eq 0 ]; then echo "FAIL: no long-prompt block ran on the GPU (is this a GPU build, and are the prompts long enough?), so nothing was tested"; FAIL=1; fi
 if grep -q "returned NaN or inf" "$LOG"; then echo "FAIL: a GPU block returned NaN or inf (the safety net stepped in: the answer is right, the GPU block is broken)"; FAIL=1; fi
@@ -35,13 +35,13 @@ if [ $RC -ne 0 ]; then echo "FAIL: the tokens differ from the stock server's (id
 # MOE_CACHE_GPU_COMPACT=1 (its own return path). The tokens are printed but not judged: one block computed on the CPU instead of the GPU may round
 # differently from the stock server, which computes long prompts on the GPU too. GPU_BLOCK_SKIP_POISON=1 skips these two runs.
 if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
-  for CASE in "whole|" "split|MOE_CACHE_GPU_CHUNKS=3 MOE_CACHE_GPU_COMPACT=1"; do
+  for CASE in "whole|" "split|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1"; do
     NAME=${CASE%%|*}; EXTRA=${CASE#*|}; K=$(mktemp -d)
-    IDENT_KEEP="$K" IDENT_PLUGIN_ENV="MOE_CACHE_STATS=1 MOE_CACHE_TEST_POISON_GPU_BLOCK=1 $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
+    IDENT_KEEP="$K" IDENT_PLUGIN_ENV="NJAE_STATS=1 NJAE_TEST_POISON_GPU_BLOCK=1 $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
     PL="$K/plugin.log"; W=0; [ -f "$PL" ] && W=$(grep -c "WARNING: a long-prompt block computed on .* returned NaN or inf" "$PL")
     NP=$(sed -n 's/.*long-prompt blocks computed on the GPU \([0-9][0-9]*\) (in parts \([0-9][0-9]*\).*/\1 \2/p' "$PL" 2>/dev/null | tail -1)
     echo "poison ($NAME): $W warning(s), GPU blocks and parts: ${NP:-none}; $(grep '^identical prompts' "$K/identity.out")"
-    grep "moe-cache: GPU block check" "$PL" 2>/dev/null | cut -c1-200
+    grep "njae: GPU block check" "$PL" 2>/dev/null | cut -c1-200
     if [ "$W" -ne 1 ]; then echo "FAIL: poison ($NAME): expected exactly one NaN warning, got $W (the spoiled block was not found, or more blocks went bad)"; FAIL=1; fi
     if ! grep -q "GPU block check: 1 of " "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the stats do not say that 1 block was computed again on the CPU"; FAIL=1; fi
     if ! grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the CPU-fallback line does not name the NaN/inf reason"; FAIL=1; fi

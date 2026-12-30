@@ -8,7 +8,7 @@ One naming rule: files are `lowercase-kebab-case.md`; `README.md` and the releas
 |---|---|
 | [install](guides/install.md) | install the release on Windows 11 or Linux, first run, every install option |
 | [build from source](guides/build-from-source.md) | build llama.cpp and the plugin yourself (NVIDIA, AMD, Intel, Vulkan; the Windows DLL) |
-| [AI-agent setup](guides/ai-setup.md) | steps for a coding agent that installs moe-cache for you |
+| [AI-agent setup](guides/ai-setup.md) | steps for a coding agent that installs njae for you |
 | [coding agents](guides/agents.md) | connect Hermes, OpenCode, Claude Code and others |
 | [control page](guides/gui.md) | the browser app: models, chat, live speed, settings |
 | [LAN access](guides/lan-access.md) | use the server from another machine |

@@ -3,13 +3,13 @@
 Thank you for looking. This project is small; the rules below keep it trustworthy. The full standards (code, tests, speed work, commits, text) are kept in the maintainers' private notes; the checks listed here are what a pull request has to pass.
 
 ## The one rule
-**moe-cache must not change the generated tokens.** Any change that touches the plugin has to pass the token-identity test on at least one MoE model before it is merged:
+**njae must not change the generated tokens.** Any change that touches the plugin has to pass the token-identity test on at least one MoE model before it is merged:
 
 ```bash
 ./build.sh
 tests/identity.sh MODEL.gguf --llama-server /path/to/llama-server       # PASS = same tokens as stock
 tests/identity.sh MODEL.gguf --llama-server /path/to/llama-server --long
-MOE_CACHE_EXEC_CHECK=1 MOE_CACHE_STATS=1 tests/identity.sh MODEL.gguf ...   # executor: "mismatches 0"
+NJAE_EXEC_CHECK=1 NJAE_STATS=1 tests/identity.sh MODEL.gguf ...   # executor: "mismatches 0"
 ```
 
 Models bigger than your RAM: add `--limit GB` (hard cgroup, swap off). Never run such a model without a limit.

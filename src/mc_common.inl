@@ -76,7 +76,7 @@ std::string ggml_abi_mismatch() {
         return std::string("a GLU node has op ") + std::to_string(glu) + " (" + ggml_op_name((enum ggml_op) glu) + ")";
     }
     if (glu != GGML_OP_GLU) {
-        fprintf(stderr, "moe-cache: the running ggml numbers GLU %d (these headers: %d): using %d\n", glu, (int) GGML_OP_GLU, glu);
+        fprintf(stderr, "njae: the running ggml numbers GLU %d (these headers: %d): using %d\n", glu, (int) GGML_OP_GLU, glu);
     }
     g_op_glu = glu;
     // threadpool parameters: filled by the running ggml into a buffer larger than this plugin's struct, which must end where the plugin thinks
@@ -98,7 +98,7 @@ std::string ggml_abi_mismatch() {
 bool parse_gib(const char * name, const char * txt, size_t & out) {
     double v = 0.0;
     if (!mcargs::parse_number(txt, 0.0, 1048576.0, v)) {      // all of the text must be the number: MARGIN_GIB=512M used to read as 512 GiB
-        fprintf(stderr, "moe-cache: ignoring %s=%s (expected a number of GiB, 0 to 1048576)\n", name, txt);
+        fprintf(stderr, "njae: ignoring %s=%s (expected a number of GiB, 0 to 1048576)\n", name, txt);
         return false;
     }
     out = (size_t) (v * 1073741824.0);
@@ -244,11 +244,11 @@ bool load_usage(const char * path, usage_t & u, uint64_t * fp) {
 // process (llama.cpp's host buffers, KV, compute). It is a sizing target, not a guarantee: pages of the memory-mapped model file that the cache does not hold (Windows file views) are not counted here, so the whole server can use more. (size_t) -1 when off or unknown.
 size_t ram_cap() {
     static const size_t cap = [] {
-        const char * v = getenv("MOE_CACHE_MAX_RAM_GB");
+        const char * v = njae_getenv("MOE_CACHE_MAX_RAM_GB");
         bool typo = false;
         const size_t c = mcram::cap_of(v, plat::mem_total(), &typo);
         if (typo) {
-            fprintf(stderr, "moe-cache: MOE_CACHE_MAX_RAM_GB=%s is not a number of GB: the default cap is used\n", v);
+            fprintf(stderr, "njae: NJAE_MAX_RAM_GB=%s is not a number of GB: the default cap is used\n", v);
         }
         return c;
     }();
@@ -326,7 +326,7 @@ inline uint32_t crc32_update(uint32_t crc, const void * data, size_t n) {
 // instead of writing into pages that do not exist (a fault, or a read failing with error 998 that looks like a disk error)
 [[noreturn]] inline void commit_fatal(const char * what, size_t bytes) {
     const unsigned long e = plat::commit_error();
-    fprintf(stderr, "moe-cache: Windows refused %.1f MiB of memory for %s (error %lu%s). A larger page file, a smaller context, fewer GPU layers or a "
+    fprintf(stderr, "njae: Windows refused %.1f MiB of memory for %s (error %lu%s). A larger page file, a smaller context, fewer GPU layers or a "
             "lower --ram leaves room; stopping here instead of writing into memory that does not exist (this can happen in the middle of a conversation: the plugin has no safe way to go on once these pages cannot be written; llama.cpp without the plugin, --stock, maps the model file and does not need this memory)\n", bytes / 1048576.0, what, e,
             e == 1455 ? ": RAM + page file are full" : "");
     abort();

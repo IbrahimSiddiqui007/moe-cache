@@ -72,7 +72,7 @@ int main() {
     check(fastk3::first_perf_cpu({ 0, 1, 2 }, kinds({ 1, 1, 2 })) == 0, "list starts with a performance core: that one");
     check(fastk3::first_perf_cpu({ 2, 0, 1 }, kinds({ 1, 1, 2 })) == 0, "list starts with an efficiency core (CPU 2): the first performance core of the list (CPU 0)");
     check(fastk3::first_perf_cpu({ 3, 2 }, kinds({ 1, 1, 2, 2 })) == -1, "only efficiency cores in the list: none (then one pick, timed on an E-core, said)");
-    check(fastk3::first_perf_cpu({}, kinds({ 1 })) == -1, "an empty list (MOE_CACHE_CPU_PIN=off, not hybrid on sysfs): none");
+    check(fastk3::first_perf_cpu({}, kinds({ 1 })) == -1, "an empty list (NJAE_CPU_PIN=off, not hybrid on sysfs): none");
     check(fastk3::first_perf_cpu({ 5, 1 }, kinds({ 0, 1 })) == 1, "a CPU of unknown type is skipped");
     check(has(fastk3::kOnlyEffWords, "timed on an E-core") && has(fastk3::kOnlyEffWords, "every core"), "only efficiency cores pinned: the line says the one pick is for every core");
     const fastk3::core_kind_t now = fastk3::core_kind_now();

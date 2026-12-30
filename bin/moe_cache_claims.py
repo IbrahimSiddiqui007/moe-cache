@@ -13,7 +13,7 @@
   lint [FILES]                  README.md, docs/results/results-current.md and docs/results/benchmark-card.html: every performance number needs a `<!-- claim:ID -->` of a current claim
   replay CLAIM                  the commands that reproduce a claim; with --record NEW.json compare a new record with the claim inside a noise band
 
-A claim's status is computed, never typed: current / stale (the moe-cache version or the llama.cpp pin moved past what the claim is valid for) / superseded (a
+A claim's status is computed, never typed: current / stale (the njae version or the llama.cpp pin moved past what the claim is valid for) / superseded (a
 newer claim covers the same machine, model, setting, arm and metric) / withdrawn (written by hand, with the reason). Every number on the board is the mean of
 runs in a run file; a value that was never recorded stays `not recorded`."""
 import argparse, datetime, decimal, glob, hashlib, json, os, re, shlex, subprocess, sys
@@ -136,7 +136,7 @@ def extract_record(body):
 
 
 def board_rows(rec):
-    """[(metric label, stock mean, moe-cache mean, ratio, runs per arm, noise %, verdict)] for the record: the numbers a board row would show, with the 10 % rule."""
+    """[(metric label, stock mean, njae mean, ratio, runs per arm, noise %, verdict)] for the record: the numbers a board row would show, with the 10 % rule."""
     rows = []
     for metric, label in METRICS.items():
         a, na, sa = arm_stats(rec, "stock", metric)
@@ -168,8 +168,8 @@ def issue_comment(rec, errs, why="", number=None):
         return "\n".join(out + ["**Record check: not valid.**", "", *[f"- {cm(e, 200)}" for e in errs[:8]], "", "Run `python bin/moe_cache.py bench-record validate FILE` on your machine, "
                                  "or paste the report again as it was written. A value you could not measure must say `not recorded`."]) + "\n"
     hw, sw, m = rec.get("hardware", {}), rec.get("software", {}), rec.get("model", {})
-    head = f"**Record check: valid.** moe-cache {cm(sw.get('moe_cache_version', NR), 40)}, {cm(m.get('file', NR))}, {cm(hw.get('gpu_model', NR))}, {cm(hw.get('ram_gib', NR), 20)} GiB RAM, {cm(rec.get('conditions', {}).get('file_cache', NR), 40)} start."
-    lines = [head, "", "| metric | stock | moe-cache | ratio | runs (stock / moe-cache) | noise band | reading |", "|---|---|---|---|---|---|---|"]
+    head = f"**Record check: valid.** njae {cm(sw.get('moe_cache_version', NR), 40)}, {cm(m.get('file', NR))}, {cm(hw.get('gpu_model', NR))}, {cm(hw.get('ram_gib', NR), 20)} GiB RAM, {cm(rec.get('conditions', {}).get('file_cache', NR), 40)} start."
+    lines = [head, "", "| metric | stock | njae | ratio | runs (stock / njae) | noise band | reading |", "|---|---|---|---|---|---|---|"]
     for label, a, b, x, n, noise, v in board_rows(rec):
         mt = "decode_tps" if "decode" in label else "prompt_tps"
         lines.append(f"| {label} | {fmt(mt, a)} | {fmt(mt, b)} | {'-' if x is None else f'{x:.2f}x'} | {n[0]} / {n[1]} | {'-' if noise is None else f'{noise:.0f} %'} | {v} |")
@@ -465,9 +465,9 @@ def compute_status(claims, runs, version=None, pin=None):
         hi = vtuple(vm[1]) if vm and vm[1] != NR else None
         cur = vtuple(version)
         if hi is None:
-            out[cid] = ("stale", "validity range (moe-cache version) not recorded")
+            out[cid] = ("stale", "validity range (njae version) not recorded")
         elif cur and cur > hi:
-            out[cid] = ("stale", f"moe-cache is now {version}, the claim is valid up to {vm[1]}")
+            out[cid] = ("stale", f"njae is now {version}, the claim is valid up to {vm[1]}")
         elif vl and isnum(vl[1]) and pin and pin > vl[1]:
             out[cid] = ("stale", f"the llama.cpp pin is now b{pin}, the claim is valid up to b{vl[1]}")
         else:
@@ -533,8 +533,8 @@ def show_claim(c, runs, st):
     if first:
         h, sw, s = first["hardware"], first["software"], first["settings"]
         lines += [f"Machine: {run_parts(c['cells'][0]['run'])[1]} ({h['os']}, {h['cpu_model']}, {h['gpu_model']}). Model: {model_of(first)}. Setting: {setting_of(first)}.",
-                  f"Measured with: moe-cache {sw['moe_cache_version']}, llama.cpp b{sw['llama_build']} ({sw['llama_backend']}). Command: {s['command_line']}"]
-    lines += [f"Valid for: moe-cache {c['valid_moe_cache'][0]} to {c['valid_moe_cache'][1]}; llama.cpp b{c['valid_llama_builds'][0]} to b{c['valid_llama_builds'][1]}.", "",
+                  f"Measured with: njae {sw['moe_cache_version']}, llama.cpp b{sw['llama_build']} ({sw['llama_backend']}). Command: {s['command_line']}"]
+    lines += [f"Valid for: njae {c['valid_moe_cache'][0]} to {c['valid_moe_cache'][1]}; llama.cpp b{c['valid_llama_builds'][0]} to b{c['valid_llama_builds'][1]}.", "",
               "| Arm | Metric | Value (mean) | Runs | Spread | Against | Run |", "|---|---|---|---|---|---|---|"]
     for cell in c["cells"]:
         rec = runs[cell["run"]]
@@ -583,10 +583,10 @@ def board_text(claims, runs, version=None, pin=None):
             if k not in win or (claim_date(c), cid) > win[k][:2]:
                 win[k] = (claim_date(c), cid, cell)
     out = ["# Benchmark board: what is true now", "",
-           f"Generated by `python3 bin/moe_cache.py bench-record board`; do not edit. Computed against moe-cache {version} and the llama.cpp pin "
+           f"Generated by `python3 bin/moe_cache.py bench-record board`; do not edit. Computed against njae {version} and the llama.cpp pin "
            f"{'b' + str(pin) if pin else NR}. Every number is the mean of the runs in a run file ([runs/](runs/)) and links to the claim that publishes it ([claims/](claims/)).", "",
            "One row is a machine, model, setting and arm. The number shown is the one from the newest claim for that cell. **Status** is computed: *current* = valid for this "
-           "version and pin; *stale* = the moe-cache version or llama.cpp pin has moved past what the claim is valid for (the number may still hold, nobody has re-measured); "
+           "version and pin; *stale* = the njae version or llama.cpp pin has moved past what the claim is valid for (the number may still hold, nobody has re-measured); "
            "*superseded* = a newer claim covers the same cell. `not recorded` = nobody measured it. Change figures are against the arm named, my arithmetic from the means.", ""]
     rows = {}
     for (machine, model, setting, arm, metric), (d, cid, cell) in win.items():
@@ -842,7 +842,7 @@ def main(argv=None, prog_cmd=None):
     c.add_argument("action", choices=["add", "show", "list"]); c.add_argument("id", nargs="?")
     c.add_argument("--run", action="append", default=[], help="a run id (file name without .json); all its arms and metrics become cells"); c.add_argument("--cell", action="append", help="RUN:ARM:METRIC[:VSARM]")
     c.add_argument("--vs", help="the arm the others are compared with (e.g. v0.3.4, stock)"); c.add_argument("--title"); c.add_argument("--statement", default="")
-    c.add_argument("--valid-moe", help="MIN-MAX moe-cache versions (default: the runs' version)"); c.add_argument("--valid-llama", help="MIN-MAX llama.cpp builds (default: the runs' build)")
+    c.add_argument("--valid-moe", help="MIN-MAX njae versions (default: the runs' version)"); c.add_argument("--valid-llama", help="MIN-MAX llama.cpp builds (default: the runs' build)")
     b = sub.add_parser("board", help="write BOARD.md and JOURNAL.md"); b.add_argument("--check", action="store_true")
     l = sub.add_parser("lint", help="every performance number in README.md / the card needs a current claim marker"); l.add_argument("files", nargs="*")
     l.add_argument("--warn", action="store_true", help="print the problems, exit 0"); l.add_argument("--strict", action="store_true", help="exit 1 on a problem (default)")

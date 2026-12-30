@@ -1,14 +1,14 @@
-# How moe-cache works: expert caching for MoE models bigger than RAM
+# How njae works: expert caching for MoE models bigger than RAM
 
 Why llama.cpp slows down when a Mixture-of-Experts model does not fit in RAM, and what the plugin does about it.
 
 
-In short, moe-cache manages the CPU-side experts itself:
+In short, njae manages the CPU-side experts itself:
 
 - keeps the **hot experts in RAM** and reads the rest from your SSD with large, parallel reads (direct reads, or read-only views of the model file, the default on Windows and Linux today);
 - **sizes its cache from your real memory limit** and re-checks it as other memory grows; this lowers memory pressure but does not guarantee that the whole process or the system never runs out of memory (the cap is approximate: the limit is read from the cgroup or the Windows commit budget, `--ram` sets it);
-- **learns which experts you use** and warm-starts from that next time (`moe-cache-learn` builds a profile in a minute);
-- produces **token-identical output** to stock llama.cpp when the settings are the same (checked on every model in [RESULTS](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md); the Hunyuan test was short only). The launcher's default long-prompt mode (since v0.3.8, from 32k to 128k context) is the exception: it reads prompts with `-ub 4096`, so answers are close but not byte-identical (since 2026-12-03 the KV cache is f16 unless f16 cannot fit the card; quality in this form is not measured); `--exact` turns it off. A second exception in v0.3.10.2 on NVIDIA (CUDA), also with `--exact`, fixed in v0.4.0: when the card was nearly full and the plugin split a long-prompt block, the first token's probabilities could differ from stock; on v0.3.10.2, `MOE_CACHE_GPU_SUM=0` keeps the first token's probabilities exact ([known issues](known-issues.md#fixed-in-v040-found-in-v03102-or-later));
+- **learns which experts you use** and warm-starts from that next time (`njae-learn` builds a profile in a minute);
+- produces **token-identical output** to stock llama.cpp when the settings are the same (checked on every model in [RESULTS](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md); the Hunyuan test was short only). The launcher's default long-prompt mode (since v0.3.8, from 32k to 128k context) is the exception: it reads prompts with `-ub 4096`, so answers are close but not byte-identical (since 2026-12-03 the KV cache is f16 unless f16 cannot fit the card; quality in this form is not measured); `--exact` turns it off. A second exception in v0.3.10.2 on NVIDIA (CUDA), also with `--exact`, fixed in v0.4.0: when the card was nearly full and the plugin split a long-prompt block, the first token's probabilities could differ from stock; on v0.3.10.2, `NJAE_GPU_SUM=0` keeps the first token's probabilities exact ([known issues](known-issues.md#fixed-in-v040-found-in-v03102-or-later));
 - works with speculative decoding (MTP; it helps when the model or most of it fits: Qwen3.6 at 12 GB is faster, but it was slower on Qwen3.8-Flash-Next with an 8 GB card), split GGUF files, MXFP4 / K-quants / IQ4_XS / Q5_0, CPU-only machines and Vulkan GPUs;
 - runs long prompts on the GPU like stock llama.cpp does;
 - **expert executor** (on by default): while missing experts load from the SSD it already computes the ones in RAM, and on hybrid Intel CPUs it can use the efficiency cores too. Results are bit-identical (every output was compared byte for byte with llama.cpp's own on the test models);
@@ -24,7 +24,7 @@ The path of one operation:
    +------+------------------+
    |  GPU backend            |  attention, norms, shared layers, the experts you put on the GPU
    |  CPU backend            |  everything else
-   |  moe-cache backend  <-----+  the CPU-side expert matrix multiplications:
+   |  njae backend  <-----+  the CPU-side expert matrix multiplications:
    +-------------------------+    1. look at which experts the router picked
                                   2. make sure those experts are in RAM (read the missing ones from the SSD, in the background)
                                   3. compute the experts that are ready while the others still load (several threads, optionally efficiency cores)
@@ -32,7 +32,7 @@ The path of one operation:
                                   5. use llama.cpp's own dot-product functions, so every number is identical
 ```
 
-Each expert keeps its normal address inside one large reserved block of memory; moe-cache decides which experts have real memory behind them.
+Each expert keeps its normal address inside one large reserved block of memory; njae decides which experts have real memory behind them.
 It plugs into **ggml**, not into llama.cpp's model code, so a model that llama.cpp runs through its expert multiplication should work; the architectures that were actually tested are listed in [platforms](platforms.md), [RESULTS](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md).
 
 ## The patched llama.cpp build

@@ -21,7 +21,7 @@ inline const char * no_window_reason(bool readback_pinned, bool seg_times, bool 
     if (!have_stage_tensors) { return "this block has no packed expert weights to stage"; }
     if (!readback_pinned) { return "the pinned result read-back is off or failed, and the window needs it"; }
     if (!async_backend) { return "the GPU backend runs graphs synchronously (GGML_VK_DISABLE_ASYNC, or a device the Vulkan backend never runs asynchronously)"; }
-    if (seg_times) { return "MOE_CACHE_SEG_TIMES waits for every part's compute on purpose"; }
+    if (seg_times) { return "NJAE_SEG_TIMES waits for every part's compute on purpose"; }
     return nullptr;
 }
 

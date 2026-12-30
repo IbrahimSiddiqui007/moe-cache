@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QUALITY-970: the opt-in `--approx safe|careful|aggressive` tiers of moe-cache-server.
+"""QUALITY-970: the opt-in `--approx safe|careful|aggressive` tiers of njae-server.
 
 Off by default. A tier is a named group of switches that already exist (q8_0 KV cache, the model's own MTP draft head, --fast, --fast=2); each mode in it carries
 the quality gate it must pass (docs/reference/quality-gate.md, the thresholds are copied here and a test keeps them equal), and the models it was measured on.
@@ -85,7 +85,7 @@ TOKEN_MODES = [
                "PC, 27B 64k with the desktop on the card: q4_0 fit where q8_0 spilled (one run; speed figures follow in a later release). Off since 2026-11-20 for its quality loss (floor-corrected 30B-A3B q4/q4 KL 0.027-0.047, top-1 90-95 %); it was on from 2026-11-10; reachable with --kv-4bit; approximate"},
     # LAUNCHER-1464 (owner R22 2026-12-10, trap 7): the auto-tune's bigger -ub changes the rounding of prompt processing, so it is a token-changing default like long-prompt.
     {"id": "tune-ub", "what": "the auto-tune's -ub candidate: on the first real start a bigger micro-batch is tried and kept when faster, so later starts can use another -ub than the first",
-     "switch": "auto-tune (on by default; --exact, --stock, MOE_CACHE_NO_AUTOTUNE=1 or your own -ub keep the plan's -ub)", "status": "kept",
+     "switch": "auto-tune (on by default; --exact, --stock, NJAE_NO_AUTOTUNE=1 or your own -ub keep the plan's -ub)", "status": "kept",
      "reason": "owner 2026-12-10 (a silent default is a bug: said, not flipped): approximate, a different -ub changes the rounding; the answers were not measured against the plan's -ub"},
     {"id": "fast1", "what": "skip rarely picked experts that are not in RAM, with the q8_0 KV cache", "switch": "--fast", "status": "lost",
      "reason": "PC, 64k, a kit from before the fix that keeps the long-prompt default in approximate modes, 2026-11-09 screen: no speed win (speed figures follow in a later release); quality gate passed (KL 0.0196)"},
@@ -164,7 +164,7 @@ def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=
     off: mode ids removed from the tier (--approx-off). unverified: allow modes without a gate record for this model (--approx-unverified).
     user_fast: the level the user gave with --fast; it wins over the tier's expert mode and is reported. Raises ApproxError on a refusal."""
     if tier == "exact":
-        return dict(tier="exact", fast=None, kv=False, spec=False, modes=[], lines=["moe-cache: --approx exact: nothing approximate is switched on (the plugin only)"], gate="exact")
+        return dict(tier="exact", fast=None, kv=False, spec=False, modes=[], lines=["njae: --approx exact: nothing approximate is switched on (the plugin only)"], gate="exact")
     if tier not in TIERS:
         raise ApproxError(f"--approx {tier}: unknown tier (exact, safe, careful, aggressive)")
     recs = gate_records() if records is None else records
@@ -188,16 +188,16 @@ def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=
     fast = ("1" if "fast1" in ids else "2" if "fast2" in ids else None)
     kv = "kv8" in ids
     if fast and user_fast and user_fast != fast:
-        lines.append(f"moe-cache: --approx {tier}: your --fast={user_fast} wins over the tier's expert mode (--fast={fast}); the tier's gate no longer describes this run")
+        lines.append(f"njae: --approx {tier}: your --fast={user_fast} wins over the tier's expert mode (--fast={fast}); the tier's gate no longer describes this run")
         fast = None
     dropped = [o for o in off if o in t["modes"]]      # LAUNCHER-1770: the tier's plain text names every mode; say the ones --approx-off (or --preset max) took out
     kept = [m for m in t["modes"] if m not in dropped]
     plain = t["plain"] if not dropped else (f"answers are NOT identical to stock: of this tier only {', '.join(kept)} runs ({', '.join(dropped)} taken out by --approx-off)" if kept
              else f"nothing of this tier runs ({', '.join(dropped)} all taken out by --approx-off)")      # critic a68a5b7b N1: an empty list read 'only  runs'      # critic a184d6ea N3: the tier text named the modes taken out
-    lines.append(f"moe-cache: --approx {tier}: {plain}" + f". Gate: {t['gate']} level (docs/reference/quality-gate.md). Modes: " + "; ".join(f"{m['id']} [{m['status']}]" for m in modes))
+    lines.append(f"njae: --approx {tier}: {plain}" + f". Gate: {t['gate']} level (docs/reference/quality-gate.md). Modes: " + "; ".join(f"{m['id']} [{m['status']}]" for m in modes))
     for m in modes:
         if m["status"] == "unverified":
-            lines.append(f"moe-cache: --approx-unverified: {m['id']} has NO gate record for this model: it runs, nobody measured its quality here")
+            lines.append(f"njae: --approx-unverified: {m['id']} has NO gate record for this model: it runs, nobody measured its quality here")
     return dict(tier=tier, fast=fast, kv=kv, spec="spec-exact" in ids, modes=modes, lines=lines, gate=t["gate"])
 
 

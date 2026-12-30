@@ -287,7 +287,7 @@ inline const char * setup(const topo_t & topo, bool have_cpu_mask, int ecore_wor
                           const std::vector<int> & server_cpus = {}) {
     plan = plan_t();
     if (mcenv::is_off(cpu_pin_env)) { return "MOE_CACHE_CPU_PIN=off"; }
-    if (have_cpu_mask) { return "the threads already have a CPU mask (MOE_CACHE_CPU_MASK or the performance-core pin)"; }
+    if (have_cpu_mask) { return "the threads already have a CPU mask (NJAE_CPU_MASK or the performance-core pin)"; }
     if (ecore_workers > 0) { return "efficiency cores are in use"; }
     const topo_t t = restrict(topo, server_cpus);
     plan = make_plan(t, n);

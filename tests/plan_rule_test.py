@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MOE_CACHE_PLAN_RULE helpers and the GPU memory log parsers (no model, no GPU): the rule's reserve never falls when -ub or the context grows,
+"""NJAE_PLAN_RULE helpers and the GPU memory log parsers (no model, no GPU): the rule's reserve never falls when -ub or the context grows,
 llama-fit-params output and Windows GPU Process Memory counters are parsed, the log is off unless its switch is set."""
 import os, re, sys
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -31,7 +31,7 @@ cl = ("\\\\PC\\gpu process memory(pid_42_luid_0x0_phys_0)\\dedicated usage|10737
       "\\\\PC\\gpu process memory(pid_7_luid_0x0_phys_0)\\shared usage|99999999")
 check(gp.parse_gpu_process_counters(cl, 42) == (1024.0, 2.0) and gp.parse_gpu_process_counters("", 42) == (None, None),
       f"Windows GPU Process Memory counters parsed per process ({gp.parse_gpu_process_counters(cl, 42)})")
-check(gp.start_gpu_mem_log(1, print, False, {}) is None, "GPU memory log is off unless MOE_CACHE_GPU_MEM_LOG is set")
+check(gp.start_gpu_mem_log(1, print, False, {}) is None, "GPU memory log is off unless NJAE_GPU_MEM_LOG is set")
 os.environ.pop("MOE_CACHE_PLAN_RULE", None)
 check(not gp.plan_rule_on(), "plan rule is off by default")
 check(gp.plan_rule_active("/x/llama-fit-params") is False, "plan_rule_active: off by default even when llama-fit-params is found (LAUNCHER-1236)")
@@ -40,10 +40,10 @@ gp.PLAN_RULE_DEFAULT_ON = True
 check(gp.plan_rule_active("/x/f") is True, "plan_rule_active: default on with llama-fit-params when PLAN_RULE_DEFAULT_ON")
 check(gp.plan_rule_active(None) is False, "plan_rule_active: default on without llama-fit-params stays off")
 os.environ["MOE_CACHE_PLAN_RULE"] = "0"
-check(gp.plan_rule_active("/x/f") is False, "MOE_CACHE_PLAN_RULE=0 forces the old table even with the default on")
+check(gp.plan_rule_active("/x/f") is False, "NJAE_PLAN_RULE=0 forces the old table even with the default on")
 gp.PLAN_RULE_DEFAULT_ON = _saved_default
 os.environ["MOE_CACHE_PLAN_RULE"] = "1"
-check(gp.plan_rule_active(None) is True, "MOE_CACHE_PLAN_RULE=1 turns the rule on even without llama-fit-params")
+check(gp.plan_rule_active(None) is True, "NJAE_PLAN_RULE=1 turns the rule on even without llama-fit-params")
 os.environ.pop("MOE_CACHE_PLAN_RULE", None)
 check("2.5 %" in gp.plan_table_lines([], 8192)[-1], "plan_table_lines footer names the decode cost per layer (2.5 %)")
 
@@ -118,13 +118,13 @@ try:
     check(not _asked, f"tune: rule off by default, fit_params given -> llama-fit-params never asked ({len(_asked)} asks)")
     _stub["mib"] = 100.0; os.environ["MOE_CACHE_PLAN_RULE"] = "1"
     r_small = _tune()
-    check(_asked and all(a[0] == "/x/llama-fit-params" for a in _asked), f"tune: MOE_CACHE_PLAN_RULE=1 asks the fit_params stub ({len(_asked)} asks)")
+    check(_asked and all(a[0] == "/x/llama-fit-params" for a in _asked), f"tune: NJAE_PLAN_RULE=1 asks the fit_params stub ({len(_asked)} asks)")
     _stub["mib"] = 6000.0
     r_big = _tune()
     check(r_big["n_cpu_moe"] > r_small["n_cpu_moe"], f"tune: a 6000 MiB measured reserve puts more layers on the CPU than 100 MiB ({r_big['n_cpu_moe']} vs {r_small['n_cpu_moe']})")
     os.environ["MOE_CACHE_PLAN_RULE"] = "0"; _stub["mib"] = 6000.0
     r_zero = _tune()
-    check(not _asked and r_zero["n_cpu_moe"] == r_off["n_cpu_moe"], "tune: MOE_CACHE_PLAN_RULE=0 = the table (same answer as the default, stub not asked)")
+    check(not _asked and r_zero["n_cpu_moe"] == r_off["n_cpu_moe"], "tune: NJAE_PLAN_RULE=0 = the table (same answer as the default, stub not asked)")
     os.environ.pop("MOE_CACHE_PLAN_RULE", None)
     gp.PLAN_RULE_DEFAULT_ON = True
     r_def = _tune()

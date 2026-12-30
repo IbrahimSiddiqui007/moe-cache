@@ -176,7 +176,7 @@ if jinja2:
         check(ctf.needs_inkling_fix(rt), f"the real Inkling 2 Mini template needs the thinking-off fix ({os.path.basename(real)})")
         check_inkling(rt, "real Inkling 2 Mini template")
     else:
-        print("  skip the real Inkling 2 Mini template (no GGUF; MOE_CACHE_INKLING_GGUF names one)")
+        print("  skip the real Inkling 2 Mini template (no GGUF; NJAE_INKLING_GGUF names one)")
 
 print("reading a model and the launcher stage")
 def make_model(path, template, tool_use=None):

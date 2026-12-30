@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as t:
         typed = lp.run_case("win", base + ["--ctx", "65536", "--ub", "4096"], [], m, t)
         check(ub(d64) == "4096" and " -b 4096" in cmd(d64), f"35B shape, 64k, Vulkan, plugin: -ub 4096 -b 4096 ({ub(d64)})")
         check(cmd(d64) == cmd(typed), "the default is the same command as a typed --ub 4096 (what the PC test measured)")
-        check("MOE_CACHE_GPU_MIN_TOKENS" not in text(d64), "no plugin 64-token threshold added below 128k (it was not in the measured arm)")
+        check("MOE_CACHE_GPU_MIN_TOKENS" not in text(d64) and "NJAE_GPU_MIN_TOKENS" not in text(d64), "no plugin 64-token threshold added below 128k (it was not in the measured arm)")
         check("default for Qwen3.6-35B-A3B" in text(d64) and "forecast n=2" in text(d64) and "quality not measured" in text(d64), "the plan line names the rule, its source and that it is a forecast")
         for ctx, why in (("32768", "32k was never measured"), ("262144", "256k went over the RAM budget")):
             r = lp.run_case("win", base + ["--ctx", ctx], [], m, t)

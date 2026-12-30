@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CACHE-1523 (critic 85cef325 #1): the scaled headroom (src/mc_headroom.h) applies only with chunks on. MOE_CACHE_GPU_CHUNKS=0 is documented as the
+"""CACHE-1523 (critic 85cef325 #1): the scaled headroom (src/mc_headroom.h) applies only with chunks on. NJAE_GPU_CHUNKS=0 is documented as the
 old behaviour, so the whole-block fit and the second-card fit must keep the fixed 256 MiB headroom there. Source check of src/mc_backend.inl.
    python3 tests/headroom_wiring_test.py"""
 import os, re, sys

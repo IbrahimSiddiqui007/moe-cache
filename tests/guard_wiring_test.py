@@ -5,9 +5,9 @@ sources (src/mc_compute.inl, src/mc_state_lru.inl, src/mc_state.inl, src/mc_stat
   GPU_CATCH      gpu_segment() / hybrid_group() run outside mcguard::guarded(), or the guarded wrappers are no longer what the decode path calls,
                  or the wrapper no longer cleans up (gpu_failed_cleanup) and logs ("the GPU block threw" / "the hybrid GPU block threw")
   LRU rule       the sibling path in mc_state_lru.inl no longer asks mclru::refresh_recency_of_resident(cur_scan) before it moves a resident expert to MRU
-  idle rebalance the idle thread no longer calls rb_choose() or the switch default is no longer on (MOE_CACHE_IDLE_REBALANCE=0 turns it off)
+  idle rebalance the idle thread no longer calls rb_choose() or the switch default is no longer on (NJAE_IDLE_REBALANCE=0 turns it off)
 To prove that each check can fail, the test also applies the deletion / bypass to an in-memory copy of the source and requires the check to complain.
-What this does NOT do: run the guard against a real GPU fault (a Vulkan fault-injection run with MOE_CACHE_GPU_CATCH=2 needs a CI job with Vulkan and the plugin).
+What this does NOT do: run the guard against a real GPU fault (a Vulkan fault-injection run with NJAE_GPU_CATCH=2 needs a CI job with Vulkan and the plugin).
    python3 tests/guard_wiring_test.py"""
 import os, re, sys
 
@@ -39,7 +39,7 @@ def check_gpu_catch(compute, backend, hybrid):
         if "gpu_failed_cleanup(c, s)" not in b:
             p.append(f"{name} no longer cleans up after a throw (gpu_failed_cleanup)")
         if "MOE_CACHE_GPU_CATCH" not in b:
-            p.append(f"{name} no longer reads MOE_CACHE_GPU_CATCH")
+            p.append(f"{name} no longer reads NJAE_GPU_CATCH")
     if "mcseg::inner_nodes_private(" not in strip_comments(body(strip_comments(backend), "bool gpu_segment(")):
         p.append("gpu_segment no longer refuses a block whose inner nodes are read outside its range (CACHE-1230, mcseg::inner_nodes_private)")
     if "the GPU block threw" not in compute or "the hybrid GPU block threw" not in compute:
@@ -71,7 +71,7 @@ def check_rebalance(state, rebal):
     if not re.search(r"bool\s+rb_on\s*=\s*true;", state):
         p.append("idle rebalance is no longer on by default (rb_on)")
     if not re.search(r'rb_on = mcenv::env_flag\("MOE_CACHE_IDLE_REBALANCE", rb_on\);', state):      # LAUNCHER-1464: one boolean parse (0 / off / false / no = off)
-        p.append("MOE_CACHE_IDLE_REBALANCE=0 no longer turns it off")
+        p.append("NJAE_IDLE_REBALANCE=0 no longer turns it off")
     if "rb_choose(" not in strip_comments(rebal):
         p.append("the idle thread no longer calls rb_choose()")
     if not re.search(r"rb_stop \|\| graph_active > 0 \|\| graph_seq != seq", strip_comments(rebal)):

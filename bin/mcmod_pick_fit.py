@@ -60,7 +60,7 @@ def fit(spec, k, ctx, use, local=None):
         elif not done:
             tight.append("measured only on bigger machines than yours (" + ", ".join(sorted({CATALOGUE['machines'][r['machine']]['name'].split(':')[0] + ' ' + str(CATALOGUE['machines'][r['machine']]['vram_gib']) + ' GiB GPU' for r in e['measured']})) + "): untested on this class of machine")
     verdict = "no" if no else "tight" if tight else "fits"
-    reasons = no or tight or [("stock llama.cpp: " if stock else "through moe-cache: ") + f"model {size / 1e9:.1f} GB + KV cache {kv / 1e9:.1f} GB at context {ctx}, RAM cap {cap:.0f} GB + VRAM {vram:.0f} GiB; measured on a machine like this one"]
+    reasons = no or tight or [("stock llama.cpp: " if stock else "through njae: ") + f"model {size / 1e9:.1f} GB + KV cache {kv / 1e9:.1f} GB at context {ctx}, RAM cap {cap:.0f} GB + VRAM {vram:.0f} GiB; measured on a machine like this one"]
     return {"verdict": verdict, "reason": "; ".join(reasons), "reasons": reasons}
 
 
@@ -115,7 +115,7 @@ def recommend(spec, use, model=None):
                "fits in your RAM (stock llama.cpp); measured only with a 16 GB GPU: with less VRAM long prompts are slower"),
               ("qwen3.6-35b", True, 65536,
                f"{LAPTOP} and {PC}: measured, speed figures follow in a later release" if vram >= 6 else
-               "no GPU, 12 GB RAM: measured with moe-cache on a laptop and a Ryzen mini PC, short prompts; speed figures follow in a later release",
+               "no GPU, 12 GB RAM: measured with njae on a laptop and a Ryzen mini PC, short prompts; speed figures follow in a later release",
                "the smallest candidate (3B active): the one that still runs agents at 64k on this machine")]
     elif use == "chat":
         R += [("glm-5.3", fits("glm-5.3"), 32768, None, "fits in your RAM: the biggest candidate, stock llama.cpp"),
@@ -124,7 +124,7 @@ def recommend(spec, use, model=None):
               ("flash-next-iq3_xxs", cap >= 24 and vram >= 12 and drive_ok("flash-next-iq3_xxs"), 32768,
                f"{PC}: 193/202 tasks (the most); speed figures follow in a later release",
                "the default Flash-Next file: 3-bit, reads best and the most tasks right (top-1 agreement with IQ3_S 76.5 % against 73.3 % for Q2_0, measured 2026-11-05, record pending); "
-               "bigger than your RAM, moe-cache keeps the hot experts in RAM. Q2_0 is the smaller option (9 GB smaller, " + Q2_FAST + ")"),
+               "bigger than your RAM, njae keeps the hot experts in RAM. Q2_0 is the smaller option (9 GB smaller, " + Q2_FAST + ")"),
               ("flash-next-q2_0", cap >= 24 and vram >= 12 and drive_ok("flash-next-q2_0"), 32768,
                f"{PC}: 191/202 tasks (2026-10-28); speed figures follow in a later release",
                "the smaller option: 9 GB smaller than IQ3_XXS, " + Q2_FAST + "; " + Q2_LESS),
@@ -136,12 +136,12 @@ def recommend(spec, use, model=None):
               ("bolt", fits("bolt") and vram >= 6 and bolt_ok(), 32768, f"{PC}: measured, speed figure follows in a later release" if vram >= 12 else None,
                "fits in your RAM (stock llama.cpp)"),
               ("qwen3.6-35b", True, 32768,
-               f"{LAPTOP}: measured stock and with moe-cache at 12 GB RAM; speed figures follow in a later release" if vram >= 6 else
-               "no GPU, 12 GB RAM: measured with moe-cache; speed figures follow in a later release",
+               f"{LAPTOP}: measured stock and with njae at 12 GB RAM; speed figures follow in a later release" if vram >= 6 else
+               "no GPU, 12 GB RAM: measured with njae; speed figures follow in a later release",
                "the smallest candidate (21.7 GB, 3B active)"),
               ("flash-next-q2_0", cap >= 11 and vram >= 6 and drive_ok("flash-next-q2_0"), 16384,
                None,       # the only laptop figures were measured with --fast / --fast=2, which are off (measured as no win) and not what --apply sets
-               "a much bigger model through moe-cache; with this little RAM most experts are read from the drive, so it is slow (no speed measured in the default mode)"),
+               "a much bigger model through njae; with this little RAM most experts are read from the drive, so it is slow (no speed measured in the default mode)"),
               # never the automatic pick (the rows above always match first): offered as alternatives, or chosen with --model; untested here, so no speed is quoted
               ("gpt-oss-120b", cap >= 24 and vram >= 6 and drive_ok("gpt-oss-120b"), 32768, None,
                "OpenAI's gpt-oss-120b (63.4 GB): general chat and short answers. A reasoning model: if answers come back empty, give it room or lower its effort "
@@ -225,8 +225,8 @@ def recommend(spec, use, model=None):
         warn.append(f"VRAM is counted minus {GPU_MARGIN_GIB:.1f} GiB, as the launcher does; if this GPU also draws your screen and answers slow down sharply, "
                     "start with --gpu-margin 2")
     if hdd:
-        warn.append("the models are on a hard disk: only models that fit in RAM are suggested (moe-cache reads experts from the drive; "
-                    "moe_cache.py check times it)")
+        warn.append("the models are on a hard disk: only models that fit in RAM are suggested (njae reads experts from the drive; "
+                    "njae check times it)")
     if spec.get("avx2") is False:
         warn.append("this CPU has no AVX2: llama.cpp's CPU kernels are much slower; untested")
     if not spec.get("vram"):
@@ -243,7 +243,7 @@ def recommend(spec, use, model=None):
     if need > memory["available"] and fits(k):
         warn.append(f"model {m['size'] / 1e9:.1f} GB + KV cache {kv['bytes'] / 1e9:.1f} GB at context {ctx} ({kv['how']}) is more than RAM cap + VRAM "
                     f"({memory['available'] / 1e9:.1f} GB): a smaller context may be needed")
-    engine = "stock llama.cpp (fits in RAM)" if fits(k) else "moe-cache (bigger than the memory the server may use)"
+    engine = "stock llama.cpp (fits in RAM)" if fits(k) else "njae (bigger than the memory the server may use)"
     args = (["--agent"] if use == "agents" else []) + ["--ctx", str(ctx)]
     alts = []
     for r in R:
@@ -256,7 +256,7 @@ def recommend(spec, use, model=None):
                          "fit": fit(spec, lk, {"chat": 32768}.get(use, 65536), use, local)})
     if use == "agents" and k != "flash-next-iq3_xxs" and cap >= 24 and vram >= 12 and drive_ok("flash-next-iq3_xxs") and placeable("flash-next-iq3_xxs"):
         alts.append({"id": "flash-next-iq3_xxs", "name": MODELS["flash-next-iq3_xxs"]["name"],
-                     "why": f"the default Flash-Next file (3-bit, 193/202 tasks), moe-cache; long context measured with Q2_0 on {PC}: "
+                     "why": f"the default Flash-Next file (3-bit, 193/202 tasks), njae; long context measured with Q2_0 on {PC}: "
                             "speed figures follow in a later release (2026-10-28); Q2_0 is the smaller option (" + Q2_FAST + ")",
                      "fit": fit(spec, "flash-next-iq3_xxs", 65536, use, local)})
     if hdd_nothing:
@@ -358,7 +358,7 @@ def _backup_damaged():
         pass
     try:
         shutil.copyfile(SETTINGS_FILE, SETTINGS_FILE + ".bad")
-        mc.say(f"moe-cache: {SETTINGS_FILE} was damaged: a copy is kept as {SETTINGS_FILE}.bad")
+        mc.say(f"njae: {SETTINGS_FILE} was damaged: a copy is kept as {SETTINGS_FILE}.bad")
     except OSError:
         pass
 
@@ -379,7 +379,7 @@ class _settings_lock:
                     time.sleep(0.05)
             else:                                      # never go on without the lock: a lost update is worse than a refused one (AUD-035)
                 self.f.close()
-                raise OSError("could not lock " + SETTINGS_FILE + " (another moe-cache is writing it); try again")
+                raise OSError("could not lock " + SETTINGS_FILE + " (another njae is writing it); try again")
         else:
             import fcntl
             fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
@@ -446,8 +446,8 @@ def pick_missing():
     p = load_settings().get("pick") or {}
     if not p.get("id") or picked():
         return ""
-    return (f"you picked {p.get('name') or p['id']} ({p.get('use')}), but its file is not here yet: `moe_cache.py pick --use {p.get('use')}` "
-            "offers the download (or put the .gguf in a model folder), then `moe_cache.py pick --use " + str(p.get("use")) + " --apply` again")
+    return (f"you picked {p.get('name') or p['id']} ({p.get('use')}), but its file is not here yet: `njae pick --use {p.get('use')}` "
+            "offers the download (or put the .gguf in a model folder), then `njae pick --use " + str(p.get("use")) + " --apply` again")
 
 
 # ---- output ----
@@ -484,7 +484,7 @@ def rec_lines(r):
         left = d.get("remaining")
         out.append(f"  not on this machine: {d['size'] / 1e9:.1f} GB from {d['source']}" + (f" ({left / 1e9:.1f} GB still to fetch: the rest is already in {d['folder']})" if left is not None and d.get("own_fetch") and left < d["size"] - 1e6 else ""))
         first, *more = d["steps"]
-        out.append((f"  download (answer yes below: moe-cache fetches the files itself, resumable and sha256-checked, no hf needed; or by hand): {first}" if d.get("own_fetch")
+        out.append((f"  download (answer yes below: njae fetches the files itself, resumable and sha256-checked, no hf needed; or by hand): {first}" if d.get("own_fetch")
                     else f"  download (you run it, or answer yes below): {first}"))
         out += [f"  then: {step}" for step in more]
         if d.get("ollama"):
@@ -508,7 +508,7 @@ def ask(q, default=""):
 
 
 def pick(argv):
-    ap = argparse.ArgumentParser(prog="moe_cache.py pick", description="recommend a model for this machine and what it is for; --apply uses it")
+    ap = argparse.ArgumentParser(prog="njae pick", description="recommend a model for this machine and what it is for; --apply uses it")
     ap.add_argument("--use", choices=list(USES), help="agents (coding agents, 64k-256k context), chat, docs (long documents); asked when left out")
     ap.add_argument("--model", choices=list(MODELS), help="use this candidate instead of the recommendation (only warned about, never refused)")
     ap.add_argument("--gpu-margin", type=float, help="GiB of VRAM counted as left free (the launcher's --gpu-margin; default 0.5)")
@@ -524,7 +524,7 @@ def pick(argv):
     tty = sys.stdin.isatty() and not a.json
     use = a.use
     if not use and tty:
-        mc.say("\n".join(["moe-cache: this machine"] + ["  " + l for l in spec_lines(spec)]))
+        mc.say("\n".join(["njae: this machine"] + ["  " + l for l in spec_lines(spec)]))
         mc.say("What is it for?  1) agents / coding (Hermes, OpenCode)  2) plain chat  3) long documents")
         use = {"1": "agents", "2": "chat", "3": "docs"}.get(ask("choose 1-3 [1]: ", "1"), "agents")
     uses = [use] if use else list(USES)
@@ -534,7 +534,7 @@ def pick(argv):
         print(json.dumps({"machine": spec, "recommendations": recs, "other_local": others}, indent=1))
     else:
         if not tty:
-            mc.say("\n".join(["moe-cache: this machine"] + ["  " + l for l in spec_lines(spec)]))
+            mc.say("\n".join(["njae: this machine"] + ["  " + l for l in spec_lines(spec)]))
         for r in recs:
             mc.say("\n".join(rec_lines(r)))
         if others:
@@ -543,14 +543,14 @@ def pick(argv):
         if a.apply:
             raise SystemExit("--apply needs --use agents|chat|docs")
         if not a.json:
-            mc.say("pick one and use it: moe_cache.py pick --use agents|chat|docs --apply")
+            mc.say("pick one and use it: njae pick --use agents|chat|docs --apply")
         return 0
     r = recs[0]
     if not r["local"] and tty and r["download"] and (own_fetch(r["id"]) or shutil.which("hf")):
         d = r["download"]
         notes, refusal = download_precheck(r["id"], d["folder"], model_folders(a.models_dir))          # the same guard and words as `launch`
         for n_ in notes:
-            mc.say("moe-cache: " + n_)
+            mc.say("njae: " + n_)
         if refusal:
             raise SystemExit(refusal)
         left_ = d.get("remaining") if d.get("own_fetch") else None
@@ -575,13 +575,13 @@ def pick(argv):
                 if bad:
                     raise SystemExit("the file(s) at the catalogue path do not match the catalogue's sha256 (a file that was already there, or a download that went wrong), so they are NOT used:\n  " + "\n  ".join(bad)
                                      + "\nMove the file(s) away and run pick again (or pass --no-verify to skip the check).")
-                mc.say(f"moe-cache: sha256 of {n + len(fetched)} file(s) matches the catalogue" if n + len(fetched) else "moe-cache: no sha256 in the catalogue for this model: not verified")
+                mc.say(f"njae: sha256 of {n + len(fetched)} file(s) matches the catalogue" if n + len(fetched) else "njae: no sha256 in the catalogue for this model: not verified")
             if m_.get("link"):          # the Engram file is shard 6 as well: a hard link (same drive, no extra disk)
                 shard, target = (os.path.join(d["folder"], x) for x in m_["link"])
                 try:
                     if not os.path.exists(shard):
                         os.link(target, shard)
-                    mc.say(f"moe-cache: linked {os.path.basename(shard)} -> {os.path.basename(target)}")
+                    mc.say(f"njae: linked {os.path.basename(shard)} -> {os.path.basename(target)}")
                 except OSError as e:
                     raise SystemExit(f"the download is done, but the link failed ({e}); run: {d['steps'][1]}")
             r = recommend(dict(spec, local=find_local(model_folders(a.models_dir))), r["use"], a.model)
@@ -589,14 +589,14 @@ def pick(argv):
         mc.say("  (the hf command comes with: pip install -U huggingface_hub)")
     if r.get("nothing_fits"):          # no recommendation: nothing to use or save, and no default-yes question
         if a.apply:
-            raise SystemExit("moe-cache: nothing fits this machine well, so nothing was saved; choose a model yourself: moe_cache.py pick --use " + r["use"] + " --model NAME --apply")
+            raise SystemExit("njae: nothing fits this machine well, so nothing was saved; choose a model yourself: njae pick --use " + r["use"] + " --model NAME --apply")
         return 0
     do = a.apply or (tty and not a.json and ask("use it (the launcher and the control page start this model by default)? [Y/n] ", "y") == "y")
     if do:
         apply(r)
         if r["local"]:
-            mc.say(f"moe-cache: saved in {SETTINGS_FILE}. Start it: moe_cache.py server" + (" --agent" if r["use"] == "agents" else "")
-                   + (f" (or: moe_cache.py on-demand --install-autostart), then: moe_cache.py connect opencode --write" if r["use"] == "agents" else ""))
+            mc.say(f"njae: saved in {SETTINGS_FILE}. Start it: njae server" + (" --agent" if r["use"] == "agents" else "")
+                   + (f" (or: njae on-demand --install-autostart), then: njae connect opencode --write" if r["use"] == "agents" else ""))
         else:
-            mc.say(f"moe-cache: choice saved in {SETTINGS_FILE}; after the download run `moe_cache.py pick --use {r['use']} --apply` again to point the launcher at the file")
+            mc.say(f"njae: choice saved in {SETTINGS_FILE}; after the download run `njae pick --use {r['use']} --apply` again to point the launcher at the file")
     return 0

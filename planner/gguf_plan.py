@@ -1223,7 +1223,7 @@ def sample_gpu_mem_linux(pid=None):
 
 
 def start_gpu_mem_log(pid, say, windows, env=None, alive=None):
-    """Start the sampler thread when MOE_CACHE_GPU_MEM_LOG is set (1 or more); returns the thread or None. A line goes out whenever dedicated or shared use
+    """Start the sampler thread when NJAE_GPU_MEM_LOG is set (1 or more); returns the thread or None. A line goes out whenever dedicated or shared use
     moved 64 MiB since the last one, and one summary (peak values) when the process is gone. say(text) prints a launcher line;
     alive() says whether the process runs (the launcher passes its Popen's poll: an unwaited child is a zombie that os.kill still finds)."""
     import threading, time
@@ -1248,7 +1248,7 @@ def start_gpu_mem_log(pid, say, windows, env=None, alive=None):
             try:
                 ps = subprocess.Popen([_win_ps(), "-NoProfile", "-NonInteractive", "-Command", cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
             except OSError:
-                say("moe-cache: GPU memory log: PowerShell not found, no log")
+                say("njae: GPU memory log: PowerShell not found, no log")
                 return
         while True:
             if windows:
@@ -1271,11 +1271,11 @@ def start_gpu_mem_log(pid, say, windows, env=None, alive=None):
             peak = [max(peak[0], d or 0), max(peak[1], s_ or 0)]
             if abs((d or 0) - last[0]) >= 64 or abs((s_ or 0) - last[1]) >= 64:
                 last = [d or 0, s_ or 0]
-                say(f"moe-cache: GPU memory ({what}): dedicated {d or 0:.0f} MiB" + (f", shared {s_:.0f} MiB" if s_ is not None else ""))
+                say(f"njae: GPU memory ({what}): dedicated {d or 0:.0f} MiB" + (f", shared {s_:.0f} MiB" if s_ is not None else ""))
         if ps:
             ps.kill()
         if n:
-            say(f"moe-cache: GPU memory peak ({shown_what}, {n} samples): dedicated {peak[0]:.0f} MiB, shared {peak[1]:.0f} MiB")
+            say(f"njae: GPU memory peak ({shown_what}, {n} samples): dedicated {peak[0]:.0f} MiB, shared {peak[1]:.0f} MiB")
     th = threading.Thread(target=run, daemon=True)
     th.start()
     return th
@@ -1571,7 +1571,7 @@ PLAN_RULE_DEFAULT_ON = False   # when True the plan rule (measured compute buffe
 
 
 def plan_rule_active(fit_params=None):
-    """LAUNCHER-1236: whether the plan rule decides the reserve: MOE_CACHE_PLAN_RULE=0 forces the old table, =1 turns it on, else the default (and llama-fit-params must be found)."""
+    """LAUNCHER-1236: whether the plan rule decides the reserve: NJAE_PLAN_RULE=0 forces the old table, =1 turns it on, else the default (and llama-fit-params must be found)."""
     if os.environ.get("MOE_CACHE_PLAN_RULE") == "0":
         return False
     return plan_rule_on() or bool(PLAN_RULE_DEFAULT_ON and fit_params)
@@ -1595,7 +1595,7 @@ def parse_fit_params_compute_mib(text):
 
 
 def find_fit_params(llama_server=None):
-    """Path of llama-fit-params next to llama-server or on PATH (MOE_CACHE_FIT_PARAMS overrides); None when there is none."""
+    """Path of llama-fit-params next to llama-server or on PATH (NJAE_FIT_PARAMS overrides); None when there is none."""
     import shutil
     cands = [os.environ.get("MOE_CACHE_FIT_PARAMS")]
     if llama_server:
@@ -1904,13 +1904,13 @@ def plan_table(path, ctx=8192, free=None, kv_q8=False, reserve_gb=0.5, fit_param
 
 
 def plan_table_lines(rows, ctx):
-    out = [f"moe-cache: plan rule (MOE_CACHE_PLAN_RULE=1), context {ctx}: reserve for the GPU compute buffer by micro-batch (old = the table's value)"]
-    out.append("moe-cache:   -ub  reserve MiB  (old)  source            block MiB  GPU layers  --n-cpu-moe  decode vs most layers  prompt vs 512 (table)")
+    out = [f"njae: plan rule (NJAE_PLAN_RULE=1), context {ctx}: reserve for the GPU compute buffer by micro-batch (old = the table's value)"]
+    out.append("njae:   -ub  reserve MiB  (old)  source            block MiB  GPU layers  --n-cpu-moe  decode vs most layers  prompt vs 512 (table)")
     for r in rows:
         pg = f"{r['prompt_gain']:.2f}x" if r["prompt_gain"] else "not measured"
-        out.append(f"moe-cache:   {r['ub']:>4}  {r['reserve_mib']:>11}  {r['old_reserve_mib']:>5}  {r['source']:<16}  {r['block_mib']:>9}  {r['gpu_layers']:>10}  {r['n_cpu_moe']:>11}  "
+        out.append(f"njae:   {r['ub']:>4}  {r['reserve_mib']:>11}  {r['old_reserve_mib']:>5}  {r['source']:<16}  {r['block_mib']:>9}  {r['gpu_layers']:>10}  {r['n_cpu_moe']:>11}  "
                    f"{r['decode_pct']:>19.1f} %  {pg}")
-    out.append(f"moe-cache:   decode column: ~{DECODE_PCT_PER_LAYER} % per layer moved to the CPU (a guess, 1.5-4 %); the prompt column is the table's 6k-token figure, long prompts differ")
+    out.append(f"njae:   decode column: ~{DECODE_PCT_PER_LAYER} % per layer moved to the CPU (a guess, 1.5-4 %); the prompt column is the table's 6k-token figure, long prompts differ")
     return out
 
 
@@ -2377,13 +2377,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     <arch>.loop.count > 1) only when loop_ubs is given (loop_plan's plans at the rule's small -ub), else 0 = not counted, as before 2026-11-25: on CUDA the bias is not a
     dense buffer (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so the stock check, the OOM retry, the multi-GPU probe and fast_kv_hint keep the old plan. The
     launcher passes loop_ubs only where the bias is a dense buffer (Vulkan, PC buffer lines). loop_ubs: the micro-batches the launcher's looped-model rule runs when expert
-    layers stay on the CPU (inkling_loop_stage: (128,) by default, LOOP_UBS with MOE_CACHE_LOOP_FIT=1); None = no such rule (callers that keep the planner's -ub). With it
+    layers stay on the CPU (inkling_loop_stage: (128,) by default, LOOP_UBS with NJAE_LOOP_FIT=1); None = no such rule (callers that keep the planner's -ub). With it
     the plan is made at the -ub that will really run (loop_plan), not at a -ub the rule then replaces.
-    cut_block: below BLOCK_FULL_CTX the long-prompt block's room may be cut (LAUNCHER-1303/1236); False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the full room at every
+    cut_block: below BLOCK_FULL_CTX the long-prompt block's room may be cut (LAUNCHER-1303/1236); False (--exact, NJAE_GPU_CHUNKS=0) keeps the full room at every
     context, as before. Even when True the cut is kept only when it frees an expert layer: else the full-room plan is returned (no block_cap_mib).
     floor_ncmoe / floor_ub_max (LAUNCHER-1646, the never-slower floor): plain llama.cpp's own plan for the same machine, model and context (the --stock twin) keeps this many
     expert layers on the CPU and runs at most this -ub. With floor_ncmoe the plugin's long-prompt block gives way to expert layers: the plan keeps every GPU expert layer the
-    stock twin keeps (as far as they fit the room without the block) and the block gets the slack left (MOE_CACHE_GPU_BLOCK_CAP_MIB). floor_ub_max caps the -ub ladder.
+    stock twin keeps (as far as they fit the room without the block) and the block gets the slack left (NJAE_GPU_BLOCK_CAP_MIB). floor_ub_max caps the -ub ladder.
     llama_build: llama-server's build number (LAUNCHER-1382). For the model shapes in SCALABLE_SHAPES, plugin plans on a build >= SMALL_OUTPUTS_BUILD only: a load recorded at
     another -ub scales to this one, and with an f16 KV cache the shape's own measured table (up to 128k) replaces the Flash-Next one. None (the default): neither.
     """
@@ -2509,8 +2509,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         # LAUNCHER-1690 C: on Windows with an AMD / Intel card nothing was ever learned before (the overhead came only from exit tables), and 0 spilled a
         # 3-layer plan into shared memory: until this machine's first load is learned (at ready time), our PC's figure stands in
         gap = room_gap_first_start_mib() * MiB
-        _src = ("your MOE_CACHE_ROOM_GAP_MIB" if os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "").strip()
-                else "our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; MOE_CACHE_ROOM_GAP_MIB to change, 0 = none)")
+        _src = ("your NJAE_ROOM_GAP_MIB" if os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "").strip()
+                else "our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; NJAE_ROOM_GAP_MIB to change, 0 = none)")
         note("gpu_overhead_mib", gap / MiB, "user" if _src.startswith("your") else "constant", f"{_src}, until this machine's first load is learned")
     else:
         gap = 0.0
@@ -2796,7 +2796,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         compute_note = own[2]
         note("gpu_compute_mib", comp or 0, own[1], own[2] + (f"; {comp_miss}" if comp_miss else ""))
     elif rule:
-        note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
+        note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by NJAE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
         _af = arch_table_factor(path)          # LAUNCHER-1920 A1: the factor is said in the row, with the load that measured above the table
         _ra = table_raise_mib(ctx, ub, path)          # LAUNCHER-1920 A2
@@ -2895,7 +2895,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                                f"the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough (a forecast, not measured)")
             else:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
-                           f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
+                           f"no-layer-loss rule (NJAE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
             floor_slack = slack_mib
     # LAUNCHER-1892: the room the long-prompt block keeps at ANY count of CPU expert layers (index = --n-cpu-moe, value = MiB left after the GPU expert layers), and the size
     # under which a block is switched off (the plugin's headroom: a block there never runs on the GPU). The launcher reads it for a
@@ -2926,7 +2926,7 @@ ROOM_GAP_FIRST_START_MIB = 0        # LAUNCHER-1690 C: off until the PC test (Pa
 
 
 def room_gap_first_start_mib():
-    """LAUNCHER-1690 C: the overhead a plan on the room figure counts before this machine's first load is learned: MOE_CACHE_ROOM_GAP_MIB, else our PC's figure."""
+    """LAUNCHER-1690 C: the overhead a plan on the room figure counts before this machine's first load is learned: NJAE_ROOM_GAP_MIB, else our PC's figure."""
     v = os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "")
     try:
         f = float(v) if v.strip() else float(ROOM_GAP_FIRST_START_MIB)

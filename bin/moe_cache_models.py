@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""moe_cache.py models: the catalogue (models.json) for THIS PC. One line per model: fits / tight / no (the one fit rule, moe_cache_pick.fit), size, whether
+"""njae models: the catalogue (models.json) for THIS PC. One line per model: fits / tight / no (the one fit rule, moe_cache_pick.fit), size, whether
 it is already downloaded (and where), the measured speed with its source ("not measured" when nothing was measured on a PC like this one).
 Models that do not fit are hidden unless --all. Reads the machine like `pick`; downloads nothing. Standard library only."""
 import argparse, json, os, sys
@@ -49,7 +49,7 @@ def rows(spec, use, ctx, with_all):
 
 def lines(spec, use, ctx, rs, hidden):
     gb = pk.gb
-    out = [f"moe-cache models for this PC: RAM {gb(spec['ram_total'])} (the server may use {gb(spec['ram_cap'])}), "
+    out = [f"njae models for this PC: RAM {gb(spec['ram_total'])} (the server may use {gb(spec['ram_cap'])}), "
            + (f"GPU {spec['gpu'] or '?'} {spec['vram'] / pk.GIB:.0f} GiB" if spec.get("vram") else "no GPU with its own memory")
            + f", disk {gb(spec['disk_free'])} free ({spec['disk_kind'] or 'type unknown'})",
            f"verdicts are for {pk.USE_SHORT[use]} at context {ctx} (--use, --ctx change that); fits = measured on a PC like this one, tight = runs but outside what we measured, no = will not run"]
@@ -62,12 +62,12 @@ def lines(spec, use, ctx, rs, hidden):
             out.append(f"      note: {r['note']}")
     if hidden:
         out.append(f"({hidden} more do not fit this PC: --all lists them)")
-    out.append("pick one for a use: moe_cache.py pick --use agents|chat|docs [--model ID]; the whole catalogue: models.json, docs/reference/models.md")
+    out.append("pick one for a use: njae pick --use agents|chat|docs [--model ID]; the whole catalogue: models.json, docs/reference/models.md")
     return out
 
 
 def models(argv, spec=None):
-    ap = argparse.ArgumentParser(prog="moe_cache.py models", description="the model catalogue for this PC: fits / tight / no, size, downloaded or not")
+    ap = argparse.ArgumentParser(prog="njae models", description="the model catalogue for this PC: fits / tight / no, size, downloaded or not")
     ap.add_argument("--use", choices=list(pk.USES), default="agents", help="what the verdicts are for (default agents: coding agents)")
     ap.add_argument("--ctx", type=int, help="context in tokens (default: 65536 for agents and docs, 32768 for chat)")
     ap.add_argument("--all", action="store_true", help="also the models that do not fit this PC")

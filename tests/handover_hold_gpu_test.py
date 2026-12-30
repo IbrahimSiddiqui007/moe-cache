@@ -9,8 +9,8 @@ The hang showed at the launcher's start check, so that is what this test waits f
 Needs a Vulkan GPU, a patched llama-server (the kit's patch set, with PATCHES-moe-cache.txt beside it so the launcher accepts the hand-over) and a MoE model;
 not in CI. Reproduced on the laptop with Qwen4-35B-A3B UD-IQ3_XXS at 64k and a seeded launcher cache (--seed-cache: a copy of a cache folder whose tuned plan
 the failing runs used); a fresh cache may tune another plan and not reach the same compile. The model's pages are dropped from the page cache before each start
-(the failing runs started cold). Ordinary launch path (bin/moe_cache.py server, drafting off) plus MOE_CACHE_HANDOVER=1 (the launcher keeps the hand-over off
-on NVIDIA until this fix has its PC A/B) and MOE_CACHE_GPU_MIN_TOKENS=0 (the failing runs' state).
+(the failing runs started cold). Ordinary launch path (bin/moe_cache.py server, drafting off) plus NJAE_HANDOVER=1 (the launcher keeps the hand-over off
+on NVIDIA until this fix has its PC A/B) and NJAE_GPU_MIN_TOKENS=0 (the failing runs' state).
 
   python3 tests/handover_hold_gpu_test.py MODEL.gguf --llama-server PATCHED_LLAMA_SERVER [--seed-cache DIR] [--runs 3] [--ctx 65536] [--control]
 

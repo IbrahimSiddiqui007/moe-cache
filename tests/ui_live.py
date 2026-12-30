@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Control page with a real model (GUI1 draft, step 2; CI on Granite, Linux and Windows): starts `moe_cache.py ui`, adds the model's folder, starts the
+"""Control page with a real model (GUI1 draft, step 2; CI on Granite, Linux and Windows): starts `njae ui`, adds the model's folder, starts the
 model through the page with a RAM budget small enough that the launcher keeps the plugin, sends one request, checks that the page shows the plugin's
 live numbers, runs the quick benchmark (hit rate from the stats snapshot: SIGUSR1 on Linux, a named event on Windows), and stops it through the page.
    python3 tests/ui_live.py MODEL.gguf --llama-server PATH [--ram GB] [--ui-port 8075] [--port 8076]
-The plugin is found the launcher's way (MOE_CACHE_LIB or the build folder). Standard library only."""
+The plugin is found the launcher's way (NJAE_LIB or the build folder). Standard library only."""
 import argparse, json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,7 +55,7 @@ try:
             break
         time.sleep(1)
     check(s.get("state") == "ready", f"ready after {time.time() - t0:.0f} s ({s.get('state')}); mode: {s.get('mode')}")
-    check(s.get("mode", "").startswith("moe-cache"), "the launcher kept the plugin")
+    check(s.get("mode", "").startswith("njae"), "the launcher kept the plugin")
     if s.get("state") == "ready":
         st, r = req("/v1/chat/completions", {"messages": [{"role": "user", "content": "Count from one to twenty in words."}], "max_tokens": 48, "temperature": 0},
                     timeout=600, base=f"http://127.0.0.1:{a.port}")

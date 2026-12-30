@@ -1,0 +1,3 @@
+#!/bin/sh
+# njae-project: the new name of moe-cache-project (RELEASE-1853); the old name keeps working. Options: njae-project --help
+exec "$(dirname "$0")/moe-cache-project" "$@"

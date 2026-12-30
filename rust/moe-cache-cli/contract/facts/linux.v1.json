@@ -4,7 +4,7 @@
  "default_llama_server": "<TMP>/llama-server",
  "files": {
   "llama_server": "",
-  "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"
+  "plugin_lib": "NJAE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"
  },
  "free_vram_bytes": 7969177600,
  "gpu_total_free_bytes": [

@@ -18,7 +18,7 @@ import time
 
 
 def _view_off(v):
-    """MOE_CACHE_WIN_VIEW says off, as the plugin reads a boolean (src/mc_env.h flag_value): blank = default (on), off / false / no, or a number <= 0."""
+    """NJAE_WIN_VIEW says off, as the plugin reads a boolean (src/mc_env.h flag_value): blank = default (on), off / false / no, or a number <= 0."""
     t = (v or "").strip(" \t\n\v\f\r").lower()
     if not t:
         return False
@@ -229,7 +229,7 @@ def refusal_text(d, free, limit, ram_total=None):
     """The refusal line: how much free commit the smallest layout needs, how much there is, and what to do about it."""
     need = d["need"]
     short = max(0.0, need - free)
-    msg = f"moe-cache: not starting: this model at this context needs {need / 1e9:.1f} GB free commit (estimate, not yet measured on a real PC; the smallest layout: {parts_words(d['est'])}, plus {d['floor'] / 1e9:.1f} GB that must stay free so Windows does not kill your programs); you have {free / 1e9:.1f} GB: "
+    msg = f"njae: not starting: this model at this context needs {need / 1e9:.1f} GB free commit (estimate, not yet measured on a real PC; the smallest layout: {parts_words(d['est'])}, plus {d['floor'] / 1e9:.1f} GB that must stay free so Windows does not kill your programs); you have {free / 1e9:.1f} GB: "
     pf = ""
     if ram_total and limit:
         want = max(0.0, limit - ram_total) + short
@@ -238,7 +238,7 @@ def refusal_text(d, free, limit, ram_total=None):
 
 
 def apply_plan_text(steps):
-    return "moe-cache: free commit is tight (Windows counts GPU memory as commit; estimate not yet measured): smaller layout chosen to keep your programs alive: " + "; ".join(steps)
+    return "njae: free commit is tight (Windows counts GPU memory as commit; estimate not yet measured): smaller layout chosen to keep your programs alive: " + "; ".join(steps)
 
 
 # ---------------------------------------------------------------- reading the layout from a command
@@ -365,14 +365,14 @@ def apply_layout_to_cmd(cmd, old, new, f):
 
 
 def parse_mode(text):
-    """MOE_CACHE_COMMIT_GUARD: 'stop' (default: warn, then stop llama-server at the hard floor), 'warn' (never stops it), 'off'."""
+    """NJAE_COMMIT_GUARD: 'stop' (default: warn, then stop llama-server at the hard floor), 'warn' (never stops it), 'off'."""
     t = (text or "stop").strip().lower()
     return t if t in ("stop", "warn", "off") else "stop"
 
 
 class CommitGuard:
     """Polls free commit (Windows) or MemAvailable (Linux) while llama-server runs. probe() -> free bytes or None; say(text) prints loudly (terminal + the Monitor lifts
-    'moe-cache: WARNING' lines); stop(reason) ends llama-server cleanly. Under the soft floor: one warning, repeated every `repeat` seconds while it lasts and when it gets
+    'njae: WARNING' lines); stop(reason) ends llama-server cleanly. Under the soft floor: one warning, repeated every `repeat` seconds while it lasts and when it gets
     worse by 1 GB; back over soft + 0.5 GB: one 'recovered' line. Under the hard floor: stop (after two samples in a row, or at once under half of it, so one dip is
     not fatal but a fast fall is caught), then the guard ends. The clock and sleep are injectable (tests)."""
     def __init__(self, probe, say, stop, soft, hard=HARD_FLOOR, mode="stop", interval=2.0, repeat=30.0, label="free commit", clock=time.monotonic, loading=None, interval_loading=0.25):
@@ -395,10 +395,10 @@ class CommitGuard:
         if free < self.hard:
             self.low += 1
             if self.mode == "stop" and (self.low >= 2 or free < self.hard / 2):
-                self.stopped = (f"moe-cache: WARNING: {self.label} fell to {gb:.1f} GB (hard floor {self.hard / 1e9:.1f} GB): stopping llama-server now, before Windows starts closing your programs "
+                self.stopped = (f"njae: WARNING: {self.label} fell to {gb:.1f} GB (hard floor {self.hard / 1e9:.1f} GB): stopping llama-server now, before Windows starts closing your programs "
                                 if self.label == "free commit" else
-                                f"moe-cache: WARNING: {self.label} fell to {gb:.1f} GB (hard floor {self.hard / 1e9:.1f} GB): stopping llama-server now, before the system starts killing programs ") + \
-                    "(close big programs, or use a smaller --ctx / start again with --max-ram; MOE_CACHE_COMMIT_GUARD=warn only warns)"
+                                f"njae: WARNING: {self.label} fell to {gb:.1f} GB (hard floor {self.hard / 1e9:.1f} GB): stopping llama-server now, before the system starts killing programs ") + \
+                    "(close big programs, or use a smaller --ctx / start again with --max-ram; NJAE_COMMIT_GUARD=warn only warns)"
                 self.say(self.stopped)
                 self.stop_fn(self.stopped)
                 self.state = "hard"
@@ -409,14 +409,14 @@ class CommitGuard:
         if free < self.soft:
             worse = self.last_warn_free is not None and free < self.last_warn_free - 1e9
             if self.state != "soft" or worse or (self.last_warn is not None and now - self.last_warn >= self.repeat):
-                self.say(f"moe-cache: WARNING: {self.label} is down to {gb:.1f} GB (warning line {self.soft / 1e9:.1f} GB, llama-server is stopped under {self.hard / 1e9:.1f} GB): "
+                self.say(f"njae: WARNING: {self.label} is down to {gb:.1f} GB (warning line {self.soft / 1e9:.1f} GB, llama-server is stopped under {self.hard / 1e9:.1f} GB): "
                          "close big programs now; Windows kills programs when it runs out" if self.label == "free commit" else
-                         f"moe-cache: WARNING: {self.label} is down to {gb:.1f} GB (warning line {self.soft / 1e9:.1f} GB, llama-server is stopped under {self.hard / 1e9:.1f} GB): close big programs now")
+                         f"njae: WARNING: {self.label} is down to {gb:.1f} GB (warning line {self.soft / 1e9:.1f} GB, llama-server is stopped under {self.hard / 1e9:.1f} GB): close big programs now")
                 self.last_warn, self.last_warn_free = now, free
             self.state = "soft"
             return "soft"
         if self.state == "soft" and free >= self.soft + 0.5e9:
-            self.say(f"moe-cache: {self.label} is back to {gb:.1f} GB")
+            self.say(f"njae: {self.label} is back to {gb:.1f} GB")
             self.state, self.last_warn, self.last_warn_free = "ok", None, None
         return "hard" if self.state == "hard" else ("soft" if self.state == "soft" else "ok")
 
@@ -431,7 +431,7 @@ class CommitGuard:
             bad = bad + 1 if r is None else 0
             if bad >= 5 and not told:        # a guard that cannot read memory must not look alive
                 told = True
-                self.say(f"moe-cache: warning: the memory guard cannot read {self.label} (5 samples in a row failed): it is not protecting this run")
+                self.say(f"njae: warning: the memory guard cannot read {self.label} (5 samples in a row failed): it is not protecting this run")
             try:
                 fast = bool(self.loading and self.loading())
             except Exception:
@@ -463,7 +463,7 @@ def ram_note_state(server, avail, total):
 
 
 def ram_note_line(server, avail, total):
-    return (f"moe-cache: warning: moe-cache holds {server / 1e9:.1f} GB of RAM; other programs are likely being paged out (available {avail / 1e9:.1f} GB of {total / 1e9:.1f} GB). "
+    return (f"njae: warning: njae holds {server / 1e9:.1f} GB of RAM; other programs are likely being paged out (available {avail / 1e9:.1f} GB of {total / 1e9:.1f} GB). "
             "Close programs you do not need, or start with a smaller --ctx or --ram. This is only a note: nothing was stopped or changed")
 
 

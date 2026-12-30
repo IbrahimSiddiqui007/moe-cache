@@ -103,13 +103,13 @@ def np_in(args):
 
 
 def head_cpu_asked(a):
-    """LAUNCHER-1067: you asked for it yourself: --head-cpu or MOE_CACHE_HEAD_CPU=1 (then a plan with nothing to do says why, and the dense FFN plan moves the head whatever its size)."""
+    """LAUNCHER-1067: you asked for it yourself: --head-cpu or NJAE_HEAD_CPU=1 (then a plan with nothing to do says why, and the dense FFN plan moves the head whatever its size)."""
     return bool(getattr(a, "head_cpu", False)) or os.environ.get("MOE_CACHE_HEAD_CPU", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def head_cpu_on(a):
     """LAUNCHER-1889 (rule 6, on by default since the LAUNCHER-1067 screen; was opt-in): a dense model whose plan does not fit the GPU keeps its output head (output.weight, or a tied
-    model's token_embd copy) in host RAM, memory-mapped from the GGUF, before llama.cpp's --fit moves a layer or the launcher moves FFN weights. --no-head-cpu, MOE_CACHE_HEAD_CPU=0
+    model's token_embd copy) in host RAM, memory-mapped from the GGUF, before llama.cpp's --fit moves a layer or the launcher moves FFN weights. --no-head-cpu, NJAE_HEAD_CPU=0
     and --exact turn it off; MoE models never (an expert layer of the same size costs far less per token on the CPU)."""
     if getattr(a, "exact", False) or getattr(a, "no_head_cpu", False):
         return False
@@ -217,7 +217,7 @@ def kv_plan_type(extra, kv_q8=False):
     from gguf_plan import kv_type_of
     kv, unknown = kv_type_of(k, v)
     for t in unknown:
-        say_once(f"kv-unknown-{t}", f"moe-cache: KV cache type {t} is not in the planner's table: its memory is sized as f16 (errs high; the plan may keep fewer layers on the GPU than fit)")
+        say_once(f"kv-unknown-{t}", f"njae: KV cache type {t} is not in the planner's table: its memory is sized as f16 (errs high; the plan may keep fewer layers on the GPU than fit)")
     return kv
 
 
@@ -280,16 +280,16 @@ def lazy_table_plan(table, load_mode, by_rule, igpu, lazy_user):
         return None, None
     gb = f"{table / 1e9:.1f} GB"
     if str(lazy_user or "").lower() == "off":
-        return None, (f"moe-cache: note: --lazy-mode off: the model's {gb} per-layer embedding table is read into RAM at start (llama.cpp's default, auto, reads "
+        return None, (f"njae: note: --lazy-mode off: the model's {gb} per-layer embedding table is read into RAM at start (llama.cpp's default, auto, reads "
                       "its rows from the file when a token needs them)")
     no_mmap = str(load_mode or "auto").lower() in ("none", "mlock", "auto")
     if no_mmap and igpu:
         if by_rule:
-            return "mmap", (f"moe-cache: --load-mode mmap kept: without mmap, llama.cpp turns its lazy reads off on an integrated GPU and would read the model's {gb} "
+            return "mmap", (f"njae: --load-mode mmap kept: without mmap, llama.cpp turns its lazy reads off on an integrated GPU and would read the model's {gb} "
                             "per-layer embedding table into RAM at start")
-        return None, (f"moe-cache: note: --load-mode {load_mode or 'auto'} on an integrated GPU: llama.cpp turns its lazy reads off, so the model's {gb} per-layer "
+        return None, (f"njae: note: --load-mode {load_mode or 'auto'} on an integrated GPU: llama.cpp turns its lazy reads off, so the model's {gb} per-layer "
                       "embedding table is read into RAM at start; --load-mode mmap keeps it in the file")
-    return None, f"moe-cache: the model's {gb} per-layer embedding table stays in the file: llama.cpp reads its rows when a token needs them (lazy, not prefetched at start)"
+    return None, f"njae: the model's {gb} per-layer embedding table stays in the file: llama.cpp reads its rows when a token needs them (lazy, not prefetched at start)"
 
 
 def lazy_table_stage(cmd, extra, model, machine, ls, by_rule):
@@ -389,7 +389,7 @@ def cram_gib(v, absent=LLAMA_PROMPT_CACHE_GIB):
 
 def prompt_cache_gib(extra):
     """GiB of host RAM llama-server's prompt cache may take, read from the --cache-ram in the command (command_stage has put the launcher's own value there by then: 2048 MiB, 0 below 16 GB
-    of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to the free commit): 0 = off, -1 = unknown / large (8 GiB), no flag = llama's own default (8 GiB)."""
+    of memory, NJAE_PROMPT_CACHE_MIB, cut to the free commit): 0 = off, -1 = unknown / large (8 GiB), no flag = llama's own default (8 GiB)."""
     return cram_gib(arg_after(extra, "--cache-ram", "-cram"))
 
 
@@ -397,7 +397,7 @@ MMAP_SPIKE_ENV = "MOE_CACHE_MMAP_SPIKE"
 
 
 def mmap_spike_on():
-    """The whole-file working-set rule of load_mode_low_ram is OFF unless MOE_CACHE_MMAP_SPIKE=1 (owner R1: a default change; not measured at a 5-9 GiB spill, where `none` puts the spill
+    """The whole-file working-set rule of load_mode_low_ram is OFF unless NJAE_MMAP_SPIKE=1 (owner R1: a default change; not measured at a 5-9 GiB spill, where `none` puts the spill
     into pinned Vulkan host memory)."""
     return os.environ.get(MMAP_SPIKE_ENV, "") == "1"
 
@@ -470,7 +470,7 @@ def load_mode_low_ram(a, cmd, extra, machine, model, spill_gib=None):
     if ws_short and avail / 2**30 >= stage + 2 * margin:
         return (f"the memory-mapped load would put the whole {size / 2**30:.1f} GiB file into the working set (file-backed pages, also the part that stays in RAM) and, with the "
                 f"{cram:.1f} GiB prompt cache, leave under the {margin:.1f} GiB the machine keeps free ({avail_now / 2**30:.1f} GiB available now): --load-mode none (switched on by "
-                f"{MMAP_SPIKE_ENV}=1; not measured at this size; --exact or --load-mode after -- keeps llama.cpp's default)")
+                f"{njae_env.canonical_name(MMAP_SPIKE_ENV)}=1; not measured at this size; --exact or --load-mode after -- keeps llama.cpp's default)")
     return (f"the model file is {size / 2**30:.1f} GiB, {avail / 2**30:.1f} GiB of RAM is available to the server and a memory-mapped load would stage about {stage:.1f} GiB of it through RAM "
             f"(plus {margin:.1f} GiB the machine keeps free, twice); about {spill_gib:.1f} GiB stays in RAM: --load-mode none (the weights are read into memory as the GPU takes them; "
             "--exact or --load-mode after -- keeps llama.cpp's default)")
@@ -500,13 +500,13 @@ def cpu_placement_note(line, cpu_run=False):
     if m:
         # LAUNCHER-1222 (3): llama.cpp prints this line for two causes it does not tell apart ("usually due to missing support"): the GPU backend cannot run this model's
         # attention with these settings (it then turns flash attention off; Granite 1B on the PC's Vulkan decoded 530 tok/s after it), or the KV cache did not fit
-        return ("attn", f"moe-cache: WARNING: llama-server runs the attention over the KV cache of layer {m.group(1)} (weights on {m.group(2)}) on the CPU. Either the GPU backend "
+        return ("attn", f"njae: WARNING: llama-server runs the attention over the KV cache of layer {m.group(1)} (weights on {m.group(2)}) on the CPU. Either the GPU backend "
                         "does not support this model's attention with these settings (llama.cpp then turns flash attention off; often harmless, e.g. on a small model), or the KV "
                         "cache did not fit in GPU memory next to the model, and then decode is much slower (seen on our test PC, Qwen3.8-27B at 64k). "
                         "If the decode speed looks fine, nothing to do; if it is slow, a smaller --ctx or an 8-bit KV cache keeps it on the GPU")
     m = OFFLOADED_RE.search(text)
     if m and not cpu_run and int(m.group(1)) < int(m.group(2)):
-        return ("offload", f"moe-cache: WARNING: only {m.group(1)} of {m.group(2)} layers are on the GPU: the rest run on the CPU and decode will be slower. "
+        return ("offload", f"njae: WARNING: only {m.group(1)} of {m.group(2)} layers are on the GPU: the rest run on the CPU and decode will be slower. "
                            "Free GPU memory, use a smaller --ctx or an 8-bit KV cache")
     return None
 
@@ -606,7 +606,7 @@ def user_device_igpu_note(extra, listing):
     ig = [w for w in chosen if w in names and is_igpu_name(names[w])]
     if not ig or not real:
         return None
-    return (f"moe-cache: WARNING: your --device {want} names {', '.join(f'{w} ({names[w]})' for w in ig)}, an integrated GPU: it shares system RAM and is far slower; "
+    return (f"njae: WARNING: your --device {want} names {', '.join(f'{w} ({names[w]})' for w in ig)}, an integrated GPU: it shares system RAM and is far slower; "
             f"the discrete card here is {', '.join(f'{d[0]} ({d[1].strip()})' for d in real)}. The memory plan is sized for the discrete card. A device number copied "
             "from an earlier command of ours can point elsewhere: with the hand-over on, our command shows llama.cpp the picked card alone, which is then Vulkan0. "
             f"Leave --device out to let the launcher pick, or name {real[0][0]}")
@@ -741,7 +741,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
                 try:
                     rc, text = machine.list_devices_env(ls, ids_m)
                 except Exception as e:
-                    say(f"moe-cache: Vulkan raw device order probe ended by an error after {time.monotonic() - t_probe:.1f} s ({type(e).__name__}: {e})", err=True)      # T4
+                    say(f"njae: Vulkan raw device order probe ended by an error after {time.monotonic() - t_probe:.1f} s ({type(e).__name__}: {e})", err=True)      # T4
                     return None, None, f"the device listing failed ({type(e).__name__}: {e})"
                 found = re.findall(VK_DEV_RE, text or "", re.M)
                 if rc == 0 and len(found) == m + 1:
@@ -754,7 +754,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
         if raw and verified:
             memo[key] = raw
             vk_raw_disk_put(ls, listed, raw)
-        say(f"moe-cache: Vulkan raw device order probed in {time.monotonic() - t_probe:.1f} s" + (" (stored for the next starts)" if raw and verified else " (not verified complete: not stored)"), err=True)
+        say(f"njae: Vulkan raw device order probed in {time.monotonic() - t_probe:.1f} s" + (" (stored for the next starts)" if raw and verified else " (not verified complete: not stored)"), err=True)
     if not raw:
         return None, None, "llama-server could not list the Vulkan devices by their raw index"
     pick = []
@@ -792,10 +792,10 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
     lower (-22 % in the short-answer chat); NOT reproduced on the release code (audit 2026-11-12: decode -4 %, prompt -19 %): the user-facing text no longer claims the gain (LAUNCHER-1129). Returns the line to say when the plugin should run although the model fits in RAM, else None. --stock turns it off.
-    Stock is kept when: --stock, --cpu-only, MOE_CACHE_STOCK_WHEN_FITS=1, no plugin build that loads here (a missing MOE_CACHE_LIB counts), a dense or unreadable model,
+    Stock is kept when: --stock, --cpu-only, NJAE_STOCK_WHEN_FITS=1, no plugin build that loads here (a missing NJAE_LIB counts), a dense or unreadable model,
     or every expert fits the GPU (n_cpu_moe 0).
     NO-GPU MACHINES (owner decision 2026-11-08): deliberately NOT excluded. With no GPU (or --vram 0) the planner puts every expert layer on the CPU, so n_cpu_moe > 0 and
-    the plugin runs; only an explicit --cpu-only / --stock / MOE_CACHE_STOCK_WHEN_FITS=1 gives stock. The laptop evidence above has a GPU; the no-GPU case rides on the same
+    the plugin runs; only an explicit --cpu-only / --stock / NJAE_STOCK_WHEN_FITS=1 gives stock. The laptop evidence above has a GPU; the no-GPU case rides on the same
     default until a measurement says otherwise. Do not add a GPU requirement here without a new owner decision (tests/planner_test.py pins this)."""
     if a.stock or a.cpu_only or os.environ.get("MOE_CACHE_STOCK_WHEN_FITS") == "1":
         return None
@@ -833,7 +833,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
                       measured=measured_loads(a, ls, model, ctx, kvp, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
-        say(f"moe-cache: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
+        say(f"njae: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
         return None                                       # dense, unreadable or no planner answer: stock stays
     if ncmoe <= 0:
         return None                                       # every expert fits the GPU: nothing for the executor to do
@@ -848,17 +848,17 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         if _floor_keeps_block_on() and cut and os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() != "0":
             # LAUNCHER-1728 fix 1: the floor now lets the plugin keep the CPU layers its long-prompt block's room costs (n1224engpick above measured that plan 2x faster than plain
             # llama-server in this nearly-fits case); the floor line says which placement the plan reached
-            return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
+            return (f"njae: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                     "the plugin runs, held by the never-slower floor to llama.cpp's placement plus at most the layers its long-prompt block's room costs (the floor line says which it reached; "
                     "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode on Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, a kit from before the floor, our PC; no run of this build yet). "
-                    "--stock runs plain llama-server; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
-        return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
+                    "--stock runs plain llama-server; NJAE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
+        return (f"njae: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "
                 "prompt +1.7 %, a forecast). --stock runs plain llama-server; --no-floor gives the old rule (plain llama-server here)")
     if nearly_fits_engine(ncmoe, ncmoe_p, a) == "plugin-own":
         # LAUNCHER-1675: the floor could not hold llama.cpp's placement for the plugin; the old rule below gave the model to plain llama-server, which judged decode only
         # (more CPU layers vs the executor) and ignored the plugin's -ub and long-prompt GPU block. Measured on the PC the plugin's own plan won by 2x (n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others)
-        return (f"moe-cache: the model nearly fits the GPU: the plugin's own plan keeps {a.floor_counts[1]} expert layers on the CPU against plain llama.cpp's {a.floor_counts[0]} "
+        return (f"njae: the model nearly fits the GPU: the plugin's own plan keeps {a.floor_counts[1]} expert layers on the CPU against plain llama.cpp's {a.floor_counts[0]} "
                 "(room for its long-prompt block), and it runs: with its expert executor and long-prompt block it was faster there on our PC "
                 "(n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others). --stock runs plain llama-server; --no-floor gives the old rule")
     if ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
@@ -866,20 +866,20 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # LAUNCHER-1236 (PC, RX 9070 XT 16 GB, 35B-A3B IQ3_XXS, 64k 6-turn, b12207, n=1 = forecast): stock --n-cpu-moe 3 / -ub 2048 / f16 decoded 98.2 and read prompts at 2603 tok/s;
         # the plugin plan (6 layers on the CPU, then the long-prompt mode) 92.5 / 1859. The executor would have to run the CPU layers ncmoe_p / ncmoe times faster than stock to
         # break even on decode; the best it was ever measured is +29 % (v0.3.8 laptop band, not reproduced on the release code), so a plan that moves more layers than that runs stock
-        say(f"moe-cache: the model nearly fits the GPU: stock llama-server keeps {ncmoe} expert layers on the CPU, the plugin would keep {ncmoe_p} (room for its long-prompt block), "
+        say(f"njae: the model nearly fits the GPU: stock llama-server keeps {ncmoe} expert layers on the CPU, the plugin would keep {ncmoe_p} (room for its long-prompt block), "
             f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)"
             + (f"; the plugin's own plan won on our PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4), this one is "
                + (f"{a.floor_counts[1]} vs {a.floor_counts[0]}" if getattr(a, "floor_counts", None) and None not in a.floor_counts else "not compared with llama.cpp's plan") + ": not measured"
                if getattr(a, "floor_old_nearly", False) else ""))
         return None
-    return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
-            "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
+    return ("njae: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
+            "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (NJAE_STOCK_WHEN_FITS=1 does the same)")
 
 
 def plugin_lib_choice(ls, machine):
-    """The plugin library for this llama-server, for the launch and for `check` alike: (library, replaced). MOE_CACHE_LIB, else the build the launcher picks;
-    a MOE_CACHE_LIB built for another ggml backend API than the server uses gives way to the matching build (audit A4-01: moe-cache.bat sets it to the first
-    DLL it finds, which an older llama-server refuses to load), and then replaced = (the MOE_CACHE_LIB value, its API, the server's API), else None."""
+    """The plugin library for this llama-server, for the launch and for `check` alike: (library, replaced). NJAE_LIB, else the build the launcher picks;
+    a NJAE_LIB built for another ggml backend API than the server uses gives way to the matching build (audit A4-01: moe-cache.bat sets it to the first
+    DLL it finds, which an older llama-server refuses to load), and then replaced = (the NJAE_LIB value, its API, the server's API), else None."""
     lib = os.environ.get("MOE_CACHE_LIB")
     if not lib:
         return machine.pick_lib(ls), None

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""env_block_test (BENCH-1150): the environment block every published number carries ("measured on a working desktop"): RAM total / in use / moe-cache / the rest /
+"""env_block_test (BENCH-1150): the environment block every published number carries ("measured on a working desktop"): RAM total / in use / njae / the rest /
 five biggest programs, VRAM per process with the spill, free commit, sampled at start, peak and end. Fake probe, fake gputaskman JSON (the shape of the real
 `gtm --json`), chain's .gtm.jsonl lines, the Sampler end to end, the one-line text, and the places that print it (card lines, RESULTS section, claim show, board).
 On the real machine: gputaskman is read when installed, and the real probe's commit_free runs (Windows CI exercises the ctypes call)."""
@@ -60,10 +60,10 @@ class FakeProbe:
 # ---- 1. the snapshot from gputaskman
 s = rr.env_snapshot(FakeProbe(), {SERVER, LAUNCHER}, gtm(), 3.0)
 check(s["ram_total_gb"] == 31.2 and s["ram_used_total_gb"] == 22.0 and s["ram_moe_cache_gb"] == 9.0 and s["ram_rest_of_system_gb"] == 13.0,
-      f"RAM: total 31.2, in use 22.0, moe-cache 9.0 (the server tree's working set), rest 13.0 ({s['ram_total_gb']}, {s['ram_used_total_gb']}, {s['ram_moe_cache_gb']}, {s['ram_rest_of_system_gb']})")
+      f"RAM: total 31.2, in use 22.0, njae 9.0 (the server tree's working set), rest 13.0 ({s['ram_total_gb']}, {s['ram_used_total_gb']}, {s['ram_moe_cache_gb']}, {s['ram_rest_of_system_gb']})")
 check(s["top_programs"] == [["Claude", 0.8], ["Dia", 0.4], ["Code", 0.3], ["MsMpEng", 0.2], ["Teams", 0.1]],
       f"top programs: one program's processes added up, .exe dropped, our own server and launcher left out ({s['top_programs']})")
-check(s["vram_total_gb"] == 16.0 and s["vram_per_process"][0] == ["moe-cache", 10.9, 0.4], f"VRAM: moe-cache first with its spill ({s['vram_per_process'][0]})")
+check(s["vram_total_gb"] == 16.0 and s["vram_per_process"][0] == ["moe-cache", 10.9, 0.4], f"VRAM: njae first with its spill ({s['vram_per_process'][0]})")
 check(s["vram_per_process"][1:] == [["dwm", 1.2, 0.0], ["Claude", 0.4, 0.0], ["Dia", 0.2, NR]], f"VRAM: others by size, an inferred figure used when vram_bytes is missing, no spill figure = not recorded ({s['vram_per_process'][1:]})")
 check(s["commit_free_gb"] == 7.5 and s["source"].startswith("gputaskman"), f"commit free and the source named ({s['commit_free_gb']}, {s['source']})")
 check(not rr.validate(s, {**json.load(open(os.path.join(HERE, "..", "docs", "reference", "bench-record.schema.json")))["$defs"]["environment"], "$defs": json.load(open(os.path.join(HERE, "..", "docs", "reference", "bench-record.schema.json")))["$defs"]}),
@@ -72,7 +72,7 @@ check(not rr.validate(s, {**json.load(open(os.path.join(HERE, "..", "docs", "ref
 # ---- 2. no gputaskman: own counters, and what is not known says "not recorded"
 s2 = rr.env_snapshot(FakeProbe(), {SERVER, LAUNCHER}, None, 1.0)
 check(s2["ram_used_total_gb"] == 22.0 and s2["ram_moe_cache_gb"] == 9.0 and s2["top_programs"] == NR and s2["vram_total_gb"] == NR, f"Windows without gputaskman: totals from the counters, programs and card size 'not recorded' ({s2['top_programs']})")
-check(s2["vram_per_process"] == [["moe-cache", 10.0, NR], ["other programs", 2.0, NR]] and s2["source"] == "own counters (no gputaskman)", f"VRAM from the counters: moe-cache and the rest ({s2['vram_per_process']})")
+check(s2["vram_per_process"] == [["moe-cache", 10.0, NR], ["other programs", 2.0, NR]] and s2["source"] == "own counters (no gputaskman)", f"VRAM from the counters: njae and the rest ({s2['vram_per_process']})")
 lp = FakeProbe(); lp.os_name = "linux"
 files = {"/proc/10/status": "VmRSS:\t 2097152 kB\n", "/proc/10/comm": "firefox\n", "/proc/11/status": "VmRSS:\t 1048576 kB\n", "/proc/11/comm": "firefox\n",
          "/proc/%d/status" % SERVER: "VmRSS:\t 9437184 kB\n", "/proc/%d/comm" % SERVER: "llama-server\n"}
@@ -113,10 +113,10 @@ check(not rr.validate({"environment": b}, {"type": "object", "properties": {"env
 
 # ---- 5. the one line (the owner's example, with the figures of this fake)
 line = rr.env_line(rr.EnvTrack().block() if False else b)
-check(line == "working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: moe-cache 10.9 GB (0.4 GB spilled), desktop 1.8 GB", f"the line: {line}")
+check(line == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB (0.4 GB spilled), desktop 1.8 GB", f"the line: {line}")
 check(rr.env_line(NR) is None and rr.env_line({"ram_total_gb": NR}) is None, "no block / no total: no line (never a made-up one)")
 cut = {k: v for k, v in b.items() if k not in ("vram_per_process", "top_programs")}
-check(rr.env_line(cut) == "working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 17.5 GB", f"missing parts are left out, not guessed ({rr.env_line(cut)})")
+check(rr.env_line(cut) == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB", f"missing parts are left out, not guessed ({rr.env_line(cut)})")
 
 # ---- 6. chain's gtm_sampler.ps1 lines -> the same block, per run window
 def chain_line(t, used, tag="sample", g=None):
@@ -130,7 +130,7 @@ check(rr.env_from_lines(lines)["ram_used_total_gb"] == 30.0 and rr.env_from_line
 tf = os.path.join(tempfile.mkdtemp(), "x.gtm.jsonl"); open(tf, "w").write("\n".join(lines))
 with contextlib.redirect_stdout(io.StringIO()) as out:
     rc = rr.main(["env-from-gtm", tf, "--start", "2026-11-13T01:00:00", "--end", "2026-11-13T01:30:00", "--line"])
-check(rc == 0 and out.getvalue().startswith("working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB"), f"env-from-gtm --line prints the line ({out.getvalue().strip()[:70]})")
+check(rc == 0 and out.getvalue().startswith("working desktop (at peak): 31 GB RAM, njae 9.0 GB"), f"env-from-gtm --line prints the line ({out.getvalue().strip()[:70]})")
 
 # ---- 7. where it is printed: a real record of this repo with the block added to its runs, and the same record without
 src = sorted(glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))
@@ -153,7 +153,7 @@ check(l3.endswith("[the busiest of 2 runs]") and rr.env_of(rec3, "moe-cache")[0]
 rec4 = copy.deepcopy(rec2)
 rec4["runs"][0]["arm"] = "stock"
 l4 = rr.env_line_for(rec4, "stock")
-check("stock llama-server 9.0 GB" in l4 and "GPU: stock llama-server 10.9 GB" in l4 and "moe-cache" not in l4, f"the stock arm's line says 'stock llama-server', not moe-cache ({l4[:90]})")
+check("stock llama-server 9.0 GB" in l4 and "GPU: stock llama-server 10.9 GB" in l4 and "moe-cache" not in l4 and "njae" not in l4, f"the stock arm's line says 'stock llama-server', not njae ({l4[:90]})")
 sec1, sec0 = rr.results_section(rec2, "T", 1), rr.results_section(rec, "T", 1)
 check("Environment: working desktop (at peak)" in sec1 and "Environment: working desktop" not in sec0, "RESULTS section: an 'Environment:' line only when the block exists")
 a = rr.assemble({"hardware": rec["hardware"], "software": rec["software"], "model": rec["model"]}, rec["settings"], rec["conditions"], rec["protocol"], rec2["runs"], reproduce=rec["reproduce"])

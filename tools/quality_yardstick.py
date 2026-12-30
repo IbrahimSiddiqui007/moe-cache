@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Quality yardstick 2.0: does a mode or a quant change the answers, and how much?
 
-Runs a fixed set of greedy prompts against a running llama-server (stock or moe-cache, any OS) and saves the tokens.
+Runs a fixed set of greedy prompts against a running llama-server (stock or njae, any OS) and saves the tokens.
 Comparing two runs gives:
   flip rate      share of prompts whose greedy tokens differ from the reference run, and where the first difference is
   loops          prompts whose answer repeats a 12-token sequence 3+ times (the IQ2 failure mode: endless repetition)

@@ -2,7 +2,7 @@
 # ---- server ----
 
 SERVER_HELP = """\
---fast     DEPRECATED alias (still works; forces the mode on): approximate routing (MOE_CACHE_ROUTE=skip): a low-ranked expert that is not in RAM is skipped instead of read from the SSD;
+--fast     DEPRECATED alias (still works; forces the mode on): approximate routing (NJAE_ROUTE=skip): a low-ranked expert that is not in RAM is skipped instead of read from the SSD;
            also a q8_0 KV cache (half the KV memory; KL on its own: 0.0120 on our test PC's Vulkan GPU, 0.0045 on our test laptop's CUDA GPU).
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012 on our test laptop).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
@@ -16,76 +16,76 @@ SERVER_HELP = """\
            changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
---no-start-check  skip the start check (also --no-probe, MOE_CACHE_START_CHECK=0): after llama-server answers /health, one greedy 8-token request (a count that must continue with 41)
+--no-start-check  skip the start check (also --no-probe, NJAE_START_CHECK=0): after llama-server answers /health, one greedy 8-token request (a count that must continue with 41)
             with the real settings. A wrong answer in the long-prompt mode (-ub 4096, the launcher's choice) restarts the server once at -ub 2048 and compares: right there = the mode is broken
             on this file (the start stays at 2048, one line says so); the same wrong answer at both = the model's own answer. Garbage at both stops the start (exit 3) with what to try.
             A pass is remembered per model file, server and plugin build and settings, so a repeated start adds no request
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
---fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (MOE_CACHE_FEWER=2; opt-in, new)
+--fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (NJAE_FEWER=2; opt-in, new)
 --fast=2   stronger level for memory much smaller than the model: up to 4 low-ranked picks may be skipped (at least half are kept).
            Tested on a laptop only (not yet measured on the PC); no gain at 24 GB. Speed figures follow in a later release.
 --hybrid   opt-in, experimental: a bank of your most used experts (from the usage profile) lives in free GPU memory; the GPU computes the picks it holds
            while the CPU computes the rest at the same time (laptop test on 8 GB; speed figures follow in a later release). Not identical to stock (GPU float order, like
-           --gpu-cache); replaces --gpu-cache and keeps all experts on the CPU side. MOE_CACHE_HYBRID=MIB sets the bank size (default: all free VRAM)
+           --gpu-cache); replaces --gpu-cache and keeps all experts on the CPU side. NJAE_HYBRID=MIB sets the bank size (default: all free VRAM)
 --approx safe|careful|aggressive  DEPRECATED alias (still works; forces the modes of the tier on; the default launch enables the modes measured as a win by itself). Speed tiers that CHANGE THE ANSWERS (none is identical to stock; `exact` = off). safe: 8-bit KV cache + the model's own MTP drafting if it has the
            head (every expert is computed). careful: --fast (rarely picked experts not in RAM are skipped, about 1 token in 40-50 differs) + the same. aggressive: --fast=2 (up to 4 low-ranked experts skipped, about 1 token
            in 28 differs). Each mode has a quality gate (docs/reference/quality-gate.md, docs/reference/configuration.md) and runs only for models with a gate record, else --approx-unverified. Your own --fast wins and is reported.
            At the start a short canary (about 256 scored tokens, against the exact setting of the same model) re-measures the tier and steps it down when the KL divergence is past its gate
            (--no-approx-canary skips it; it guards, it never proves). Not with --exact or --stock. --approx-off MODE removes one mode (kv8, spec-exact, fast1, fast2)
 --profile NAME  use (and keep learning) a separate usage profile for one kind of work, e.g. coding, thinking, research; default: one shared profile
---project NAME  its own profile plus a saved prompt state (KV cache) restored at start; save it with: moe_cache.py project save NAME
+--project NAME  its own profile plus a saved prompt state (KV cache) restored at start; save it with: njae project save NAME
 --gpu-cache off|auto|MIB  (Linux, preload method only) llama.cpp's GPU expert cache (--moe-cache-mib) on top of this cache. auto = all free VRAM the tuner sees minus --gpu-margin GiB.
            Default: auto on Linux with a CUDA llama-server for a MoE model that fits in RAM (stock engine, experts on the CPU side); off everywhere else. --gpu-cache off, --exact, --stock, --hybrid, your own --n-cpu-moe / --moe-cache-mib / -ot / -md turn it off.
            Not bit-identical to CPU-computed experts (GPU float order), identical to llama.cpp's own cache. Needs llama.cpp 23b0202a1 or newer (API 3 plugin build).
 --leave-room  I use this PC while the model runs: RAM for the server = total minus max(8 GiB, 25 %) instead of max(4 GiB, 12.5 %), at least 2 GB of
            GPU memory kept free for the desktop (not with --gpu-margin), 2 CPU cores left free (not with pinned hybrid cores or your own -t), lower priority; the start-up
-           lines say which of these were applied. Smoother PC, slower model. MOE_CACHE_LEAVE_ROOM=1 turns it on for good
+           lines say which of these were applied. Smoother PC, slower model. NJAE_LEAVE_ROOM=1 turns it on for good
 --gpu-margin GiB  VRAM the tuner leaves free next to everything it places (default about 0.47 GiB = 0.5 GB; raise it if the GPU runs out of memory with a large -ub)
 --ub auto|N  micro-batch size (a bigger micro-batch reads prompts faster). auto = the largest that fits next to the KV cache of --ctx
 --ram GB   memory the cache and the layer plan are sized to (default: the cgroup limit or free RAM). A sizing hint, NOT a RAM cap: the launcher sets no
            limit on Linux (only a cgroup you set yourself is a hard limit). On Windows a job memory limit is set only for the plugin, only with --ram and
-           only with MOE_CACHE_WIN_VIEW set to an off word (0, off, false, no); the default file-view cache, the on-demand listener and stock llama-server get none (a job limit counts GPU
+           only with NJAE_WIN_VIEW set to an off word (0, off, false, no); the default file-view cache, the on-demand listener and stock llama-server get none (a job limit counts GPU
            memory too and broke Vulkan), so the server can use more RAM than --ram says
 --max-ram GB  hard cap on the whole server's memory (default: physical RAM minus max(4 GiB, 12.5 %), = 28 GiB on a 32 GiB machine; 0 = none).
-           Same rule on Linux and Windows; --ram and the free-memory logic stay below it (MOE_CACHE_MAX_RAM_GB does the same)
+           Same rule on Linux and Windows; --ram and the free-memory logic stay below it (NJAE_MAX_RAM_GB does the same)
            The cap is kept by planning (cache budget, layer plan), never by stopping a running server (owner's rule)
 --vram GiB GPU memory to plan with (default: what the GPU reports free)
 --n-cpu-moe N  layers whose experts stay on the CPU (default: chosen by the planner from free VRAM)
 --no-ecores  do not let the expert executor use efficiency cores (hybrid Intel CPUs: up to 4 are used by default)
 --always-plugin  use the plugin even where the launcher would run stock llama-server (a model that fits in the memory the server may use and whose experts
            all fit the GPU, or that only nearly fits the GPU; a model that fits but keeps expert layers on the CPU already runs the plugin)
---stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
+--stock    run stock llama-server without the plugin whatever the model's size (to compare stock and njae on the same model)
 --no-deep-checkpoints  keep llama-server's own context-checkpoint spacing (at most one per 8192 tokens) instead of up to 32 checkpoints with
-           --checkpoint-min-step 0, sized to half the RAM left beside the model ("context checkpoints:" line at start); the same as MOE_CACHE_DEEP_CKPT=0; --exact turns it off too
+           --checkpoint-min-step 0, sized to half the RAM left beside the model ("context checkpoints:" line at start); the same as NJAE_DEEP_CKPT=0; --exact turns it off too
 --cache-policy lru|classlru  the plugin's RAM expert cache eviction rule (default lru: the least recently used goes). classlru keeps experts used often as well as
-           recently (8 classes; the same as MOE_CACHE_POLICY=classlru MOE_CACHE_CLASSES=8): residency only (bit-identity check pending); opt-in until a paired PC test
+           recently (8 classes; the same as NJAE_POLICY=classlru NJAE_CLASSES=8): residency only (bit-identity check pending); opt-in until a paired PC test
            decides ("RAM expert cache:" line at start). Not with --stock or --exact
 --no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
-           the old 1 GiB stays ("context checkpoints:" line at start); the same as MOE_CACHE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a
+           the old 1 GiB stays ("context checkpoints:" line at start); the same as NJAE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a
            memory safety margin (the checkpoints grow inside the same memory limit as the expert cache), not a speed feature
 --no-floor  do not hold the plan to plain llama.cpp's own plan. By default the launcher also plans the model the way --stock would and never keeps more expert layers
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
---no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
-           +128 MiB with the card near full is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
---no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as MOE_CACHE_HANDOVER=0 and wins over MOE_CACHE_HANDOVER=1
+--no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its compute and output host buffers is read every 2 s and a move of
+           +128 MiB with the card near full is said, a rule of ours; warn only; NJAE_VRAM_WATCH=0 does the same)
+--no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as NJAE_HANDOVER=0 and wins over NJAE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
-           a slow machine, is said, and a GPU device lost; it never stops the server; MOE_CACHE_STALL_WATCH=0 does the same)
+           a slow machine, is said, and a GPU device lost; it never stops the server; NJAE_STALL_WATCH=0 does the same)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,
-           Linux systemd-inhibit; MOE_CACHE_ALLOW_SLEEP=1 does the same)
+           Linux systemd-inhibit; NJAE_ALLOW_SLEEP=1 does the same)
 --no-pin     do not pin llama-server's threads (hybrid Intel CPUs: one thread per performance core by default; faster decode on such CPUs)
 --agent    for coding agents (Hermes Agent, OpenCode, ...): context 65536 unless --ctx is given (Hermes refuses less than 64000), tool calls on (--jinja), a stable model name
            (--alias, the file name) and, once the server is ready, the base URL and config snippets for Hermes and OpenCode. Prompt reuse across
            turns is llama-server's own: each slot keeps its conversation, and models with recurrent layers (Qwen3-Next, Qwen3.5/3.6) roll back to a
            checkpoint made at the last user message and just before the end of each prompt (at most 8 per slot here; 1 GiB kept free for them and for restored conversations).
-           moe_cache.py connect hermes|opencode [--write] sets the agent up for a running server
+           njae connect hermes|opencode [--write] sets the agent up for a running server
            Warm sessions: every idle conversation of 2k+ tokens (with its checkpoints) is saved to disk 20 s after it changes,
            one file per slot, and the two longest are restored at the next start (each agent finds its own), so the agent's 5-20k-token preamble is not processed again after a restart (a session that finds the preamble cached starts with only the new tokens). --no-warm to turn it off
 --cpu-only    run on the CPU only: llama-server gets --device none and -ngl 0 (also chosen by itself when --list-devices shows no GPU)
 --no-ffn-ram  dense model bigger than the GPU: by default attention, the KV cache and most weights stay on the GPU and the FFN weights of the last layers stay in RAM (-ot), which keeps long chats usable (Qwen3-14B on an 8 GB card at 32k tokens: a plain layer split is slower there); this brings llama.cpp's --fit layer split back
---no-head-cpu  dense model bigger than the GPU: by default its output head (output.weight, or a tied model's token embedding copy) stays in host RAM, memory-mapped, before any layer or FFN weight leaves the GPU (where the launcher moves FFN weights, only when they are at least the head's size); this keeps the head on the GPU. --head-cpu moves it whenever the plan does not fit. MOE_CACHE_HEAD_CPU=0 / 1 does the same
+--no-head-cpu  dense model bigger than the GPU: by default its output head (output.weight, or a tied model's token embedding copy) stays in host RAM, memory-mapped, before any layer or FFN weight leaves the GPU (where the launcher moves FFN weights, only when they are at least the head's size); this keeps the head on the GPU. --head-cpu moves it whenever the plan does not fit. NJAE_HEAD_CPU=0 / 1 does the same
 --cpu-gpu-split [auto|FRACTION]  dense model with FFN weights in RAM (see --no-ffn-ram), CUDA or Vulkan GPU, patched llama.cpp with patch 0091: the GPU computes part of the rows of those weights while the CPU computes the rest (CUDA copies them over PCIe by DMA from page-locked RAM; Vulkan imports the host rows and reads them in place); auto follows the measured wait, a number (0.05-0.6) fixes the GPU's share. Opt-in until the PC run decides. Loads the model without mmap and without repacking (needed to page-lock or import it); laptop RTX 4060 + Qwen3-14B: no clear gain when the machine is quiet, a gain only with a busy CPU core (speed figures follow in a later release)
---no-commit-check  Windows: do not refuse a start whose estimated commit (GPU memory counts as commit on some drivers) leaves under max(6 GB, 12.5 % of the commit limit) free, and do not shrink the layout for it. The run-time guard stays (MOE_CACHE_COMMIT_GUARD=warn|off changes that)
+--no-commit-check  Windows: do not refuse a start whose estimated commit (GPU memory counts as commit on some drivers) leaves under max(6 GB, 12.5 % of the commit limit) free, and do not shrink the layout for it. The run-time guard stays (NJAE_COMMIT_GUARD=warn|off changes that)
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
@@ -94,7 +94,7 @@ SERVER_HELP = """\
            model with the head inside its file (a separate head file next to it is used too); --stock and --exact keep it off,
            and it goes off when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory, restarts once without it. One line says why it is on or off
 --ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
-           so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. ON BY DEFAULT for any dense, non-recurrent model (measured only on Qwen3-4B wholly on the GPU; the start line says what is not measured); --no-ngram, MOE_CACHE_NGRAM=0 and --exact turn it off;
+           so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. ON BY DEFAULT for any dense, non-recurrent model (measured only on Qwen3-4B wholly on the GPU; the start line says what is not measured); --no-ngram, NJAE_NGRAM=0 and --exact turn it off;
            drafting in your own --spec-type / -md / --draft* arguments wins
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next (MoE and dense) and GLM models,
            top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
@@ -106,7 +106,7 @@ SERVER_HELP = """\
            default: llama-server would apply it to every request that leaves the field out, a temperature-0 one included. The start line
            names the card's value; send it in the request (presence_penalty) or pass --presence-penalty N after -- if long answers loop
 --api-key KEY  require this key on the API (passed to llama-server; better: LLAMA_API_KEY, not visible in the process list); needed when other machines can reach the server
-MOE_CACHE_PYTHON  python with the gguf package for the planner (default: this python)"""
+NJAE_PYTHON  python with the gguf package for the planner (default: this python)"""
 
 
 DENSE_FIT_TARGET_MIB = 256     # dense models: GPU memory --fit leaves free (llama.cpp default 1024: 6.3 tok/s vs 8.2 at 256 on a 14B that spills, laptop 8 GB)
@@ -252,7 +252,7 @@ def prompt_cache_note(cram, extra, agent):
         # LAUNCHER-1462 side bug 3: without a prompt cache llama-server does not clear idle slots, and its slots share the one --ctx pool
         pool = ("; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then "
                 "drops the idle one (it prints 'failed to find a memory slot', its normal recovery)")
-    return f"moe-cache: prompt cache: {mem}; {slots}{cps}{pool}. To change it: moe-cache-server ... -- --cache-ram MiB"
+    return f"njae: prompt cache: {mem}; {slots}{cps}{pool}. To change it: njae-server ... -- --cache-ram MiB"
 
 
 def default_alias(model):
@@ -432,7 +432,7 @@ class LaunchPlan:
         return ("env " + " ".join(f"{k}={q(str(v))}" for k, v in shown) + " " if shown else "") + " ".join(q(str(c)) for c in self.cmd)
 
     def job_limit_note(self):
-        return f"moe-cache: (would set a Windows job memory limit of {self.win_limit / 1e9:.1f} GB on llama-server)" if self.win_limit else None
+        return f"njae: (would set a Windows job memory limit of {self.win_limit / 1e9:.1f} GB on llama-server)" if self.win_limit else None
 
     def dry_run_lines(self):
         """What --dry-run shows, as one list: the reasons (stdout), the job-limit note, the command, then the warnings (stderr)."""
@@ -472,9 +472,9 @@ class LaunchPlan:
 
 def server_parser():
     """The launcher's argument parser (parse_server uses it; on-demand reads its option names to resolve shortened flags the way argparse does)."""
-    ap = argparse.ArgumentParser(prog="moe_cache.py server", description="run llama-server with the expert-cache plugin",
+    ap = argparse.ArgumentParser(prog="njae server", description="run llama-server with the expert-cache plugin",
                                  epilog=SERVER_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `moe_cache.py pick --apply` chose)")
+    ap.add_argument("model", nargs="?", help="the .gguf file (leave out to use the one `njae pick --apply` chose)")
     ap.add_argument("--project"); ap.add_argument("--profile"); ap.add_argument("--ram", type=gb_arg); ap.add_argument("--vram", type=gb_arg)
     ap.add_argument("--max-ram", type=max_ram_arg)    # 0 = no cap (the help says so; gb_arg refused it)
     ap.add_argument("--ctx", type=int); ap.add_argument("--n-cpu-moe"); ap.add_argument("--port", type=port_arg, default=8080)
@@ -536,7 +536,7 @@ def server_parser():
 
 
 def parse_server(argv):
-    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `moe_cache.py server`."""
+    """-> (options, arguments for llama-server after --, the launcher's own argument list): the command line of `njae server`."""
     ap = server_parser()
     extra = []
     if "--" in argv:
@@ -600,7 +600,7 @@ def switch_conflicts(argv):
         if on in seen and off in seen:
             win = seen[-1] if rule == "last" else rule
             why = f"the last one ({win}) wins" if rule == "last" else f"{win} wins (whatever the order)"
-            out.append(f"moe-cache: both {on} and {off} given: {why}, so {what} is {'on' if win == on else 'off'}")
+            out.append(f"njae: both {on} and {off} given: {why}, so {what} is {'on' if win == on else 'off'}")
     return out
 
 
@@ -658,7 +658,7 @@ def systemd_unit(a, extra, argv, template=None):
         hi = max(1, int(gib * 0.92))
         lines += [f"MemoryHigh={min(hi, mx)}G", f"MemoryMax={mx}G"]
         notes.append(f"MemoryMax={mx}G is " + (f"--ram {a.ram} GB" if a.ram else "the launcher's memory cap for this machine") + f"; MemoryHigh={min(hi, mx)}G makes the kernel reclaim first; "
-                     "moe-cache sizes its cache below the smaller of the two")
+                     "njae sizes its cache below the smaller of the two")
     out = []
     for l in text.splitlines():
         if l.startswith("ExecStart="):
@@ -668,7 +668,7 @@ def systemd_unit(a, extra, argv, template=None):
         elif l.startswith("MemoryMax=") and len(lines) == 3:
             out.append(lines[2])
         elif l.startswith("# EDIT 1:"):
-            out.append("# Generated by moe-cache-server --print-systemd from your command line: the paths are absolute. Check the model and options.")
+            out.append("# Generated by njae-server --print-systemd from your command line: the paths are absolute. Check the model and options.")
         elif l.startswith("# EDIT 2:") and len(lines) == 3:
             out.append("# The memory the server may use in total (see the note printed with this unit). MemoryMax is the hard stop, MemoryHigh makes the kernel reclaim first")
         else:
@@ -795,7 +795,7 @@ def tie_setup_children_to_launcher_windows(k32=None):
         why = "Windows refused the job object"
     except Exception as e:
         why = f"{type(e).__name__}: {e}"
-    say(f"moe-cache: note: the launcher could not tie its setup checks to itself ({why}); if it is killed during setup, a llama-server check may run on to its own time limit", err=True)
+    say(f"njae: note: the launcher could not tie its setup checks to itself ({why}); if it is killed during setup, a llama-server check may run on to its own time limit", err=True)
     return False
 
 
@@ -813,7 +813,7 @@ def release_setup_job_windows():
         why = "Windows refused"
     except Exception as e:
         why = f"{type(e).__name__}: {e}"
-    say(f"moe-cache: note: the launcher could not release its setup job ({why}): a browser opened by --open will end with the launcher", err=True)
+    say(f"njae: note: the launcher could not release its setup job ({why}): a browser opened by --open will end with the launcher", err=True)
     return False
 
 
@@ -843,19 +843,19 @@ def server(argv):
     install_setup_sigterm(a)         # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
     if a.print_systemd:
         if not a.model:
-            raise SystemExit("--print-systemd needs the model: moe-cache-server /path/MODEL.gguf --agent --print-systemd")
+            raise SystemExit("--print-systemd needs the model: njae-server /path/MODEL.gguf --agent --print-systemd")
         try:
             unit, notes = systemd_unit(a, extra, argv)
         except OSError as e:
             raise SystemExit(f"--print-systemd: the template {SYSTEMD_TEMPLATE} cannot be read ({e})")
         sys.stdout.write(unit)
         for n in notes:
-            say("moe-cache: " + n, err=True)
+            say("njae: " + n, err=True)
         return 0
     ex_ = [str(x) for x in (extra or [])]
     for i_, x_ in enumerate(ex_):          # LAUNCHER-1521 L2 (R22): llama.cpp's -fa takes on|off|auto; a bare -fa makes llama-server refuse to start, and said nothing here before
         if x_ in ("-fa", "--flash-attn") and (i_ + 1 >= len(ex_) or ex_[i_ + 1].startswith("-")):
-            say("moe-cache: warning: your -fa has no value (on, off or auto): llama-server will refuse to start with it", err=True)
+            say("njae: warning: your -fa has no value (on, off or auto): llama-server will refuse to start with it", err=True)
             break
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
@@ -900,20 +900,20 @@ def server(argv):
         if start_check_known_bad(a, plan):         # ENGINE-1617 N4: an earlier start with this plan answered with garbage: plan it again as --ub 2048 (the launcher's own plan for 2048)
             a2, extra2, argv2 = parse_server(_with_ub_2048(argv_final))
             a2.autotune_probe = getattr(a, "autotune_probe", False)
-            say("moe-cache: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
+            say("njae: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
             plan = launch_plan(a2, extra2, argv2)
             a2._ub2048_replan = True
             a = a2
     except SystemExit:
         raise
     except Exception as e:           # never block a start by the check's own re-plan: the 4096 plan stays and the check runs as usual
-        say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
+        say(f"njae: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     try:
         if start_check_mtp_bad(a, plan):         # DEFAULTS-1613: an earlier start with this plan answered wrongly with MTP on and right without it: plan it again without MTP
             argv_m = _with_no_mtp(_with_ub_2048(argv_final) if getattr(a, "_ub2048_replan", False) else argv_final)
             a2, extra2, argv2 = parse_server(argv_m)
             a2.autotune_probe = getattr(a, "autotune_probe", False)
-            say("moe-cache: start check: an earlier start with these settings answered a plain request wrongly with MTP on and rightly without it: this start runs without MTP "
+            say("njae: start check: an earlier start with these settings answered a plain request wrongly with MTP on and rightly without it: this start runs without MTP "
                 "(a changed model file, server build or plugin is checked with MTP again; --mtp turns it on anyway)")
             plan = launch_plan(a2, extra2, argv2)
             a = a2
@@ -921,7 +921,7 @@ def server(argv):
     except SystemExit:
         raise
     except Exception as e:
-        say(f"moe-cache: start check: could not plan without MTP ({type(e).__name__}: {e}); the plan stays", err=True)
+        say(f"njae: start check: could not plan without MTP ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
     plan.a.start_check_replan = make_replan_2048(argv_final, plan)
@@ -978,6 +978,6 @@ def settle_line(engine, n1, n2):
         return None
     what = f"experts of {n2} layers stay on the CPU" if n2 else "all experts fit on the GPU"
     if engine == "plugin":
-        return (f"moe-cache: {what}" + (" and are managed by the cache" if n2 else "")
+        return (f"njae: {what}" + (" and are managed by the cache" if n2 else "")
                 + (f" (not the {n1} named above: the auto-tune's loads measured this machine)" if n1 else " (the auto-tune's loads measured this machine)"))
-    return f"moe-cache: after measuring, {what}" + (f" (the plan first said {n1})" if n1 else "")
+    return f"njae: after measuring, {what}" + (f" (the plan first said {n1})" if n1 else "")

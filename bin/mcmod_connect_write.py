@@ -1,7 +1,7 @@
 # mcmod_connect_write: part of bin/moe_cache_connect.py (agent settings writers, backups, config targets, merges; CLEANUP-1709 P1), run into its globals
 def agent_limits_line (ctx ):
     """LAUNCHER-1464 (trap 15): the limits the agent settings set, said once (they cut a long answer without the user setting anything)."""
-    return (f"moe-cache: the agent settings give the client a {agent_window (ctx )}-token window (the server's {ctx } minus 12.5 %, so it compacts before "
+    return (f"njae: the agent settings give the client a {agent_window (ctx )}-token window (the server's {ctx } minus 12.5 %, so it compacts before "
     f"llama-server refuses) and cap one answer at {agent_output (ctx )} tokens (a quarter of the context, at most 32768): a longer answer is cut; "
     "raise the client's output limit if a thinking model needs more")
 
@@ -32,7 +32,7 @@ def opencode_config_target (cfg ):
             except ValueError :
                 if '"model"'in text :
                     warn .append (f"{jc } (has comments, so it is not edited here) sets its own \"model\" and wins over {os .path .basename (cfg )}: "
-                    "change it there to moe-cache/NAME, or paste the block 'moe_cache.py connect opencode' prints")
+                    "change it there to moe-cache/NAME, or paste the block 'njae connect opencode' prints")
     if os .environ .get ("OPENCODE_CONFIG"):
         warn .append (f"OPENCODE_CONFIG={os .environ ['OPENCODE_CONFIG']} is merged after this file and wins where they differ")
     return cfg ,warn 
@@ -202,7 +202,7 @@ def write_claude_settings (cfg ,env ):
         try :
             data =json .load (open (cfg ,encoding ="utf-8-sig"))
         except ValueError :
-            raise SystemExit (f"{cfg } is not plain JSON: add the lines printed by 'moe_cache.py connect claude' by hand")
+            raise SystemExit (f"{cfg } is not plain JSON: add the lines printed by 'njae connect claude' by hand")
         if not isinstance (data ,dict ):
             raise SystemExit (f"{cfg } does not hold a JSON object")
         eol =file_eol (cfg )
@@ -260,7 +260,7 @@ QWEN_KEY_VAR ="MOE_CACHE_API_KEY"
 CODEX_BEGIN ="# >>> moe-cache (written by 'moe_cache.py connect codex'; remove this block to undo)"
 CODEX_END ="# <<< moe-cache"
 CODEX_TOP =("model","model_provider","model_context_window","web_search")
-AIDER_MARK ="# written by 'moe_cache.py connect aider'; delete this file to undo. Run: aider --config THIS_FILE"
+AIDER_MARK ="# written by 'njae connect aider'; delete this file to undo. Run: aider --config THIS_FILE"
 
 
 KEY_HINT ="<your API key: python3 bin/moe_cache.py key>"# shown in a preview instead of the key (terminal scrollback, logs, shared screens)
@@ -364,7 +364,7 @@ def connect_undo (a ):
     backup, remove what connect added where that is exact (Codex's marked block; Aider's files, which connect made). The file as it is now is kept first
     as cfg.undone so nothing is lost. Hermes keeps its own config: the .bak path is in the message connect printed."""
     if a .agent =="hermes":
-        raise SystemExit ("moe-cache: Hermes: copy config.yaml.bak (kept beside Hermes' config.yaml by connect) back over config.yaml; `hermes config path` shows where it is")
+        raise SystemExit ("njae: Hermes: copy config.yaml.bak (kept beside Hermes' config.yaml by connect) back over config.yaml; `hermes config path` shows where it is")
     n =0 
     for cfg in agent_config_paths (a .agent ,a .config ):
         real =os .path .realpath (cfg )
@@ -373,11 +373,11 @@ def connect_undo (a ):
             if os .path .isfile (real ):
                 shutil .copy2 (real ,real +".undone")
             shutil .copy2 (bak ,real )
-            _mc.say (f"moe-cache: {a .agent }: {real } is the file from before the first connect again (from {bak }); the file as it was is kept as {real }.undone")
+            _mc.say (f"njae: {a .agent }: {real } is the file from before the first connect again (from {bak }); the file as it was is kept as {real }.undone")
             n +=1 
         elif a .agent =="aider"and os .path .isfile (real ):
             os .replace (real ,real +".undone")
-            _mc.say (f"moe-cache: aider: {real } moved to {real }.undone (connect had made it)")
+            _mc.say (f"njae: aider: {real } moved to {real }.undone (connect had made it)")
             n +=1 
         elif a .agent =="codex"and os .path .isfile (real )and CODEX_BEGIN in open (real ,encoding ="utf-8").read ():
             text =open (real ,encoding ="utf-8").read ()
@@ -386,10 +386,10 @@ def connect_undo (a ):
             e =text .find (CODEX_END ,b )
             e =len (text )if e <0 else (text .find ("\n",e )+1 or len (text ))
             write_private (real ,text [:b ]+text [e :])
-            _mc.say (f"moe-cache: codex: the moe-cache block is removed from {real }; the file as it was is kept as {real }.undone (top-level model lines connect added may stay: check model_provider)")
+            _mc.say (f"njae: codex: the njae block is removed from {real }; the file as it was is kept as {real }.undone (top-level model lines connect added may stay: check model_provider)")
             n +=1 
     if not n :
-        _mc.say (f"moe-cache: {a .agent }: nothing to undo: no backup and no marked block for {', '.join (agent_config_paths (a .agent ,a .config ))}",err =True )
+        _mc.say (f"njae: {a .agent }: nothing to undo: no backup and no marked block for {', '.join (agent_config_paths (a .agent ,a .config ))}",err =True )
         return 1 
     return 0 
 
@@ -453,9 +453,9 @@ def load_json_object (cfg ,agent ,kind ="config"):
     try :
         data =json .load (open (cfg ,encoding ="utf-8-sig"))
     except ValueError :
-        raise SystemExit (f"{cfg } is not plain JSON (comments? JSON5?): nothing written; add the settings printed by 'moe_cache.py connect {agent }' by hand")
+        raise SystemExit (f"{cfg } is not plain JSON (comments? JSON5?): nothing written; add the settings printed by 'njae connect {agent }' by hand")
     if not isinstance (data ,dict ):
-        raise SystemExit (f"{cfg } is not a {kind } object: nothing written; add the settings printed by 'moe_cache.py connect {agent }' by hand")
+        raise SystemExit (f"{cfg } is not a {kind } object: nothing written; add the settings printed by 'njae connect {agent }' by hand")
     return data 
 
 
@@ -466,7 +466,7 @@ def want_dict (data ,path ,cfg ,agent ):
         nxt =cur .setdefault (k ,{})
         if not isinstance (nxt ,dict ):
             raise SystemExit (f"{cfg }: '{'.'.join (path )}' is not an object (it is a {type (nxt ).__name__ }): nothing written; "
-            f"add the settings printed by 'moe_cache.py connect {agent }' by hand")
+            f"add the settings printed by 'njae connect {agent }' by hand")
         cur =nxt 
     return cur 
 
@@ -508,11 +508,11 @@ def codex_merge (text ,top ,tab ):
         elif not skipping :
             out .append (ln )
     if skipping :
-        raise SystemExit ("config.toml has a moe-cache block without its end line: nothing written; fix or remove it")
+        raise SystemExit ("config.toml has a njae block without its end line: nothing written; fix or remove it")
     body ="\n".join (out )
     if re .search (r'^\s*\[\s*model_providers\s*\.\s*"?moe-cache"?\s*\]',body ,re .M )or re .search (r"^\s*model_providers\s*=",body ,re .M ):
         raise SystemExit ("config.toml already defines [model_providers.moe-cache] (or model_providers inline) outside our block: nothing written; "
-        "edit it by hand with the settings printed by 'moe_cache.py connect codex'")
+        "edit it by hand with the settings printed by 'njae connect codex'")
     res ,in_top =[],True 
     for ln in out :
         if ln .lstrip ().startswith ("["):
@@ -542,42 +542,42 @@ def connect_extra (a ,name ,ctx ,base ,names ):
         top ,tab =codex_blocks (base ,name ,ctx ,shown )
         if not a .write :
             _mc.say (f"  Codex CLI, {cfg }:\n"+"\n".join ("    "+l for l in (top +tab ).splitlines ()))
-            _mc.say (f"apply with: moe_cache.py connect codex --write  (merges into {cfg }; then run: codex)")
+            _mc.say (f"apply with: njae connect codex --write  (merges into {cfg }; then run: codex)")
             return 0 
         try :
             import tomllib # Python 3.11+: the old file must parse, and so must the new one
         except ImportError :
             tomllib =None 
         if tomllib is None :
-            raise SystemExit (f"moe-cache: writing {cfg } needs Python 3.11 or newer (this is {sys .version_info [0 ]}.{sys .version_info [1 ]}): the merged file is checked as TOML there, and without the "
-            "check a config Codex refuses to start with could be written. Nothing written. Add the settings printed by 'moe_cache.py connect codex' by hand, "
+            raise SystemExit (f"njae: writing {cfg } needs Python 3.11 or newer (this is {sys .version_info [0 ]}.{sys .version_info [1 ]}): the merged file is checked as TOML there, and without the "
+            "check a config Codex refuses to start with could be written. Nothing written. Add the settings printed by 'njae connect codex' by hand, "
             "or run connect with a newer Python.")
         old ,eol ="","\n"
         if os .path .isfile (cfg ):
             try :
                 raw =open (cfg ,"rb").read ().decode ("utf-8")
             except UnicodeDecodeError :
-                raise SystemExit (f"{cfg } is not UTF-8 text: nothing written; add the settings printed by 'moe_cache.py connect codex' by hand")
+                raise SystemExit (f"{cfg } is not UTF-8 text: nothing written; add the settings printed by 'njae connect codex' by hand")
             eol ="\r\n"if "\r\n"in raw else "\n"
             old =raw .replace ("\r\n","\n")
         if tomllib and old :
             try :
                 tomllib .loads (old )
             except ValueError as e :
-                raise SystemExit (f"{cfg } is not valid TOML ({e }): nothing written; add the settings printed by 'moe_cache.py connect codex' by hand")
+                raise SystemExit (f"{cfg } is not valid TOML ({e }): nothing written; add the settings printed by 'njae connect codex' by hand")
         new =codex_merge (old ,top ,tab )
         if tomllib :
             try :
                 got =tomllib .loads (new )
             except ValueError as e :
-                raise SystemExit (f"{cfg }: the merged file would not be valid TOML ({e }): nothing written; add the settings printed by 'moe_cache.py connect codex' by hand")
+                raise SystemExit (f"{cfg }: the merged file would not be valid TOML ({e }): nothing written; add the settings printed by 'njae connect codex' by hand")
             if got .get ("model_provider")!="moe-cache"or got .get ("model")!=name :
-                raise SystemExit (f"{cfg }: could not place the settings at the top level: nothing written; add the settings printed by 'moe_cache.py connect codex' by hand")
+                raise SystemExit (f"{cfg }: could not place the settings at the top level: nothing written; add the settings printed by 'njae connect codex' by hand")
         keep_first_backup (cfg )
         write_private (cfg ,new ,eol )
         _mc.say ("Codex CLI now "+done ("",cfg ,"; run: codex").lstrip ())
         if re .search (r"^\s*profile\s*=",old ,re .M ):
-            _mc.say ("moe-cache: warning: config.toml sets a 'profile': keys in that profile win over the ones just written",err =True )
+            _mc.say ("njae: warning: config.toml sets a 'profile': keys in that profile win over the ones just written",err =True )
         return 0 
     if a .agent =="pi":
         d =os .environ .get ("PI_CODING_AGENT_DIR")or os .path .join (home ,".pi","agent")
@@ -587,7 +587,7 @@ def connect_extra (a ,name ,ctx ,base ,names ):
         if not a .write :
             _mc.say (block (f"Pi, {cfg }:",{"providers":{"moe-cache":prov }}))
             _mc.say (block (f"Pi, {settings } (default model):",{"defaultProvider":"moe-cache","defaultModel":name }))
-            _mc.say ("apply with: moe_cache.py connect pi --write  (merges into both files; then run: pi)")
+            _mc.say ("apply with: njae connect pi --write  (merges into both files; then run: pi)")
             return 0 
         data ,sdata =load_json_object (cfg ,"pi","Pi models.json"),load_json_object (settings ,"pi","Pi settings")
         want_dict (data ,["providers"],cfg ,"pi")["moe-cache"]=prov 
@@ -635,7 +635,7 @@ def connect_extra (a ,name ,ctx ,base ,names ):
         if not a .write :
             _mc.say (block (f"OpenClaw, {cfg } (JSON5 file; plain JSON is written):",{"models":{"providers":{"moe-cache":prov }},
             "agents":{"defaults":{"model":{"primary":f"moe-cache/{name }"}}}}))
-            _mc.say ("apply with: moe_cache.py connect openclaw --write  (merges into that file; a file with comments or JSON5 syntax is refused, not rewritten)")
+            _mc.say ("apply with: njae connect openclaw --write  (merges into that file; a file with comments or JSON5 syntax is refused, not rewritten)")
             return 0 
         data =load_json_object (cfg ,"openclaw","OpenClaw config")
         want_dict (data ,["models","providers"],cfg ,"openclaw")["moe-cache"]=prov 
@@ -645,7 +645,7 @@ def connect_extra (a ,name ,ctx ,base ,names ):
         elif dflt .get ("model")is None or isinstance (dflt .get ("model"),str ):# the docs allow a plain string for the primary model
             dflt ["model"]={"primary":f"moe-cache/{name }"}
         else :
-            _mc.say (f"moe-cache: warning: agents.defaults.model in {cfg } is not an object, so it is left alone: choose moe-cache/{name } in OpenClaw",err =True )
+            _mc.say (f"njae: warning: agents.defaults.model in {cfg } is not an object, so it is left alone: choose moe-cache/{name } in OpenClaw",err =True )
         eol =file_eol (cfg )
         keep_first_backup (cfg )
         write_private (cfg ,json_text (data ),eol )
@@ -657,14 +657,14 @@ def connect_extra (a ,name ,ctx ,base ,names ):
         if not a .write :
             _mc.say (block (f"Qwen Code, {cfg }:",{"env":{QWEN_KEY_VAR :shown or "none"},"modelProviders":{"openai":ents },
             "security":{"auth":{"selectedType":"openai"}},"model":{"name":name }}))
-            _mc.say ("apply with: moe_cache.py connect qwen --write  (merges into that file; then run: qwen)")
+            _mc.say ("apply with: njae connect qwen --write  (merges into that file; then run: qwen)")
             return 0 
         data =load_json_object (cfg ,"qwen","Qwen Code settings")
         want_dict (data ,["env"],cfg ,"qwen")[QWEN_KEY_VAR ]=key or "none"
         mp =want_dict (data ,["modelProviders"],cfg ,"qwen")
         cur =mp .setdefault ("openai",[])
         if not isinstance (cur ,list ):
-            raise SystemExit (f"{cfg }: modelProviders.openai is not a list: nothing written; add the settings printed by 'moe_cache.py connect qwen' by hand")
+            raise SystemExit (f"{cfg }: modelProviders.openai is not a list: nothing written; add the settings printed by 'njae connect qwen' by hand")
         mp ["openai"]=[e for e in cur if not (isinstance (e ,dict )and e .get ("envKey")==QWEN_KEY_VAR )]+ents # ours replaced, the user's own kept
         want_dict (data ,["security","auth"],cfg ,"qwen")["selectedType"]="openai"
         want_dict (data ,["model"],cfg ,"qwen")["name"]=name 
@@ -682,7 +682,7 @@ def connect_extra (a ,name ,ctx ,base ,names ):
     f"model: {q ('openai/'+name )}",f"model-metadata-file: {q (meta )}"])+"\n"
     if not a .write :
         _mc.say (f"  Aider, {cfg }:\n"+"\n".join ("    "+l for l in yml .splitlines ())+"\n"+block (f"and {meta }:",entries ))
-        _mc.say (f"apply with: moe_cache.py connect aider --write  (writes those two files of its own, your .aider.conf.yml is not touched; then run: aider --config {cfg })")
+        _mc.say (f"apply with: njae connect aider --write  (writes those two files of its own, your .aider.conf.yml is not touched; then run: aider --config {cfg })")
         return 0 
     old_meta =load_json_object (meta ,"aider","Aider model metadata")
     old_meta .update (entries )

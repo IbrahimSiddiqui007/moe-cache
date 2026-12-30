@@ -24,9 +24,9 @@ inline action choose(bool process_exiting, bool lock_free, int graph_active, boo
 // plugin's own threads with no graph running gets its own line (it used to say "during a computation" though none may run).
 inline const char * leave_line(bool lock_free, int graph_active, bool on_own_thread) {
     if (on_own_thread && lock_free && graph_active <= 0) {
-        return "moe-cache: exit called on a plugin thread: threads left to the system, usage profile saved without waiting\n";
+        return "njae: exit called on a plugin thread: threads left to the system, usage profile saved without waiting\n";
     }
-    return "moe-cache: exit during a computation: threads left to the system, usage profile saved without waiting\n";
+    return "njae: exit during a computation: threads left to the system, usage profile saved without waiting\n";
 }
 
 // ENGINE-1863 (ENGINE-1852: NVIDIA driver 620.85.02's shader-compiler thread reads memory the libc exit path has freed: llama-server aborts at
@@ -57,14 +57,14 @@ inline const char * fast_exit_line(fast_path p, bool log_drain) {
         return nullptr;
     }
     if (p == fast_path::on_exit_fallback) {
-        return "moe-cache: fast exit on (on_exit fallback: libmoe-cache-exit.so is not preloaded, so it leaves with _exit after the plugin's own teardown only, "
-               "which can still be too late; an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n";
+        return "njae: fast exit on (on_exit fallback: libmoe-cache-exit.so is not preloaded, so it leaves with _exit after the plugin's own teardown only, "
+               "which can still be too late; an NVIDIA driver race can abort the process at exit; NJAE_FAST_EXIT=0 turns it off)\n";
     }
     return log_drain
-        ? "moe-cache: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, the llama.cpp log drain, then _exit; "
-          "an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n"
-        : "moe-cache: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, no llama.cpp log drain (symbols not found), then _exit; "
-          "an NVIDIA driver race can abort the process at exit; MOE_CACHE_FAST_EXIT=0 turns it off)\n";
+        ? "njae: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, the llama.cpp log drain, then _exit; "
+          "an NVIDIA driver race can abort the process at exit; NJAE_FAST_EXIT=0 turns it off)\n"
+        : "njae: fast exit on (start-main wrap (libmoe-cache-exit.so): after main returns, the plugin's teardown, no llama.cpp log drain (symbols not found), then _exit; "
+          "an NVIDIA driver race can abort the process at exit; NJAE_FAST_EXIT=0 turns it off)\n";
 }
 
 // The wrapped main leaves with _exit only when this process made the plugin state and the fast exit is wanted: LD_PRELOAD is inherited by child

@@ -8,7 +8,7 @@
         // opt-in while experimental (2026-10-30): MOE_CACHE_PACK=1 (MODEL.moepack next to the model) or =PATH. A pack found next to the model is
         // not used on its own: in CI a leftover pack silently replaced the file-view cache in a later step (tokens stayed identical, 4/4), so a user
         // who did not ask for the pack gets the tested default path
-        const char * env = getenv("MOE_CACHE_PACK");
+        const char * env = njae_getenv("MOE_CACHE_PACK");
         if (shard_paths.empty() || !mcenv::pack_value(env)) {      // TRAPS-D: off / false / no are off too (MOE_CACHE_PACK=off looked for a file "off")
             return;
         }
@@ -26,12 +26,12 @@
         FILE * f = plat::fopen_utf8(path.c_str(), "rb");
         if (!f) {
             if (named) {
-                fprintf(stderr, "moe-cache: pack %s: cannot open it; reading experts from the model file as before\n", path.c_str());
+                fprintf(stderr, "njae: pack %s: cannot open it; reading experts from the model file as before\n", path.c_str());
             }
             return;
         }
         auto refuse = [&](const std::string & why) {
-            fprintf(stderr, "moe-cache: pack %s not used: %s (reading experts from the model file; delete the pack or run moe_cache.py pack again)\n", path.c_str(), why.c_str());
+            fprintf(stderr, "njae: pack %s not used: %s (reading experts from the model file; delete the pack or run njae pack again)\n", path.c_str(), why.c_str());
             pack_layers.clear();
             pack_by_name.clear();
         };
@@ -151,10 +151,10 @@
         }
         // opt-in payload check (CACHE-695): MOE_CACHE_PACK_VERIFY=1 re-reads the whole pack once and compares each layer's CRC-32 with the one `pack --hash` stored;
         // a pack that fails or has no hash is not used, the experts come from the model file as before (never a crash, never other bytes than the model's)
-        const char * vfy = getenv("MOE_CACHE_PACK_VERIFY");
+        const char * vfy = njae_getenv("MOE_CACHE_PACK_VERIFY");
         if (mcenv::flag_value(vfy, false)) {
             if (!(rd32(28) & mcpack::HASH_FLAG)) {
-                refuse("MOE_CACHE_PACK_VERIFY=1 but the pack has no payload hash (make it again with moe_cache.py pack --hash --force)");
+                refuse("NJAE_PACK_VERIFY=1 but the pack has no payload hash (make it again with njae pack --hash --force)");
                 return;
             }
             FILE * vf = plat::fopen_utf8(path.c_str(), "rb");
@@ -172,11 +172,11 @@
             std::string why;
             if (!mcpack::verify_records(vfn, (const unsigned char *) rec.data(), n_rec, vbuf.data(), vbuf.size(), bad_layer, why)) {
                 fclose(vf);
-                refuse("layer " + std::to_string(bad_layer) + ": " + why + " (the pack file is damaged; make it again with moe_cache.py pack --hash --force)");
+                refuse("layer " + std::to_string(bad_layer) + ": " + why + " (the pack file is damaged; make it again with njae pack --hash --force)");
                 return;
             }
             fclose(vf);
-            fprintf(stderr, "moe-cache: pack %s: payload hash checked for %u layers: ok\n", path.c_str(), n_rec);
+            fprintf(stderr, "njae: pack %s: payload hash checked for %u layers: ok\n", path.c_str(), n_rec);
         }
         plat::file_t pf = plat::file_open(path.c_str(), !win_buffered, win_random);
 #ifndef _WIN32
@@ -193,8 +193,8 @@
         pack_layers = std::move(layers);
         pack_by_name = std::move(by_name);
         pack_on = true;
-        fprintf(stderr, "moe-cache: expert pack %s: %zu layers, %.1f GiB; a missing expert is read with one unbuffered read "
-                        "(file-view cache off while the pack is in use; MOE_CACHE_PACK=0 turns the pack off)\n", path.c_str(), pack_layers.size(), pack_size / 1073741824.0);
+        fprintf(stderr, "njae: expert pack %s: %zu layers, %.1f GiB; a missing expert is read with one unbuffered read "
+                        "(file-view cache off while the pack is in use; NJAE_PACK=0 turns the pack off)\n", path.c_str(), pack_layers.size(), pack_size / 1073741824.0);
     }
 
     // a tensor was registered: is it in the pack with the shape the pack was made for?
@@ -334,7 +334,7 @@
         }
         if (!ok) {
             if (pack_fallbacks++ == 0) {
-                fprintf(stderr, "moe-cache: a read from the pack failed (%s); using the model file for those experts (output stays correct; this may be slower)\n", plat::last_error().c_str());
+                fprintf(stderr, "njae: a read from the pack failed (%s); using the model file for those experts (output stays correct; this may be slower)\n", plat::last_error().c_str());
             }
             for (int i = 0; i < p.n; i++) {
                 read_job(p.j[i], fb, fb_size);

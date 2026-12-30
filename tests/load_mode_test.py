@@ -68,7 +68,7 @@ check(pcg(["--cache-ram", "0"]) == 0.0, "critic fix 4: --cache-ram 0 is OFF (0 G
 check(pcg(["--cache-ram", "-1"]) == 8.0 and pcg([]) == 8.0, "-1 (no limit) and no flag count as llama's own 8 GiB")
 check(mc.cram_gib("0", 0.0) == 0.0 and mc.cram_gib(None, 0.0) == 0.0 and mc.cram_gib("-1", 0.0) == 8.0 and mc.cram_gib("2048", 0.0) == 2.0, "one parser: load_mode_cache_none shares it (missing flag stays 0 there)")
 pcw = r(M(avail=17.4 * GIB, total=31.1 * GIB, cap=27.1 * GIB), e=E2, mod=f, sp=9.0)          # large spill: stage 4.5 + 8 = 12.5 fits, the old rule kept mmap
-check(pcw and "whole 13.5 GiB file" in pcw and "--load-mode none" in pcw and "MOE_CACHE_MMAP_SPIKE=1" in pcw and "chain" not in pcw and "guard" not in pcw and "1.2 GB" not in pcw, "large spill, 17.4 GiB available: the staging rule kept mmap; the working-set rule (opt-in) picks none, says so, no internal words, no unrecorded incident")
+check(pcw and "whole 13.5 GiB file" in pcw and "--load-mode none" in pcw and "NJAE_MMAP_SPIKE=1" in pcw and "chain" not in pcw and "guard" not in pcw and "1.2 GB" not in pcw, "large spill, 17.4 GiB available: the staging rule kept mmap; the working-set rule (opt-in) picks none, says so, no internal words, no unrecorded incident")
 check(r(M(avail=24 * GIB, total=31.1 * GIB, cap=27.1 * GIB), e=E2, mod=f, sp=9.0) is None, "24 GiB available: mmap stays")
 mw = M(avail=17.6 * GIB, total=31.1 * GIB, cap=27.1 * GIB)
 check(r(mw, e=["--cache-ram", "0"], mod=f, sp=9.0) is None and r(mw, e=E2, mod=f, sp=9.0) is not None and r(mw, e=["--cache-ram", "-1"], mod=f, sp=9.0) is not None, "--cache-ram 0 counts 0 (13.5 + 4 = 17.5 fits 17.6: mmap), 2048 and -1 count more (none)")
@@ -149,7 +149,7 @@ check(mode == "mmap" and "whole" not in say, f"command_stage, default: Windows d
 os.environ[mc.MMAP_SPIKE_ENV] = "1"
 try:
     mode, say = stage(17.4 * GIB, fits=False, over=9.0, extra=["--cache-ram", "2048"])
-    check(mode == "none" and "whole 13.5 GiB file" in say and "MOE_CACHE_MMAP_SPIKE=1" in say and "chain" not in say and "guard" not in say and mc.LOAD_NONE_BY_RULE[0] is True, f"command_stage, opt-in: -> none, the plain line, marked for the commit check ({mode})")
+    check(mode == "none" and "whole 13.5 GiB file" in say and "NJAE_MMAP_SPIKE=1" in say and "chain" not in say and "guard" not in say and mc.LOAD_NONE_BY_RULE[0] is True, f"command_stage, opt-in: -> none, the plain line, marked for the commit check ({mode})")
     mode, say = stage(20 * GIB, fits=False, over=9.0, extra=["--cache-ram", "0"])
     check(mode == "mmap", f"command_stage, opt-in, prompt cache off, 20 GiB available: mmap ({mode})")
     mode, say = stage(17.4 * GIB, fits=False, over=9.0, extra=["--cache-ram", "2048"], windows=False)

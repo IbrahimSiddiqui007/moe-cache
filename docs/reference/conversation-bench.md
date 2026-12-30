@@ -8,7 +8,7 @@ by turn. It is a measuring tool: nothing in this page is a measured result. Numb
 ## What one run does
 
 - A fixed script of user turns, built from a seed (default 42): small follow-up questions, code pastes, tool-output-like logs and a few big pastes. The same
-  seed gives the same conversation every time, so stock and moe-cache read exactly the same text. `--script FILE` plays your own JSON list of messages
+  seed gives the same conversation every time, so stock and njae read exactly the same text. `--script FILE` plays your own JSON list of messages
   instead.
 - Every turn is sent with the whole history so far (system message, all earlier turns and the model's earlier answers), `cache_prompt` on, temperature 0, a
   fixed `--max-tokens` per answer (default 256; 128 with `--legacy`), thinking off (and, when the model's chat template reads `reasoning_effort` instead of `enable_thinking`, as Inkling 2's does, `reasoning_effort` too: see "Thinking effort" below), and every user message ends with "Please answer in at least three full sentences." (see "Visible answers" below). The answer is appended and the next turn follows, until the next turn would not fit into the context (`--ctx`,
@@ -36,14 +36,14 @@ the first run and a note says so. `runs[].vram_source` says whether VRAM is the 
 
 ## Commands
 
-Linux, a server that is already running (the plugin run needs `MOE_CACHE_STATS_SIGNAL=1` and its stderr in a file if you want hits and misses):
+Linux, a server that is already running (the plugin run needs `NJAE_STATS_SIGNAL=1` and its stderr in a file if you want hits and misses):
 
 ```bash
-python3 tools/conversation_bench.py run --url http://127.0.0.1:8080 --arm moe-cache --ctx 65536 --out run1.json \
+python3 tools/conversation_bench.py run --url http://127.0.0.1:8080 --arm njae --ctx 65536 --out run1.json \
     --stats-pid $(pgrep -n llama-server) --stats-log server.err.log
 ```
 
-Both servers up at once (a model small enough for two copies): stock, moe-cache, moe-cache, stock, then the record and the tables:
+Both servers up at once (a model small enough for two copies): stock, njae, njae, stock, then the record and the tables:
 
 ```bash
 python3 tools/conversation_bench.py ab --stock-url http://127.0.0.1:8081 --plugin-url http://127.0.0.1:8082 --ctx 65536 --out-dir conv1
@@ -99,9 +99,9 @@ Outputs in `-OutDir`: one `N-kind.json` per run (every turn), `record.json`, `ta
 - Decode speed in a band is the speed of the answer at that depth. Answers that end early (the model writes an end-of-text token) can fall under 16 tokens
   and then do not count; `--ignore-eos` makes every answer exactly `--max-tokens` long, and thinking is off by default (`chat_template_kwargs {"enable_thinking": false}`, plus `"reasoning_effort"` for a template that reads only that, see "Thinking effort"; `--think` leaves it to the server).
 - The size of the history before a turn is the server's own token count (`/tokenize`); only when the server has no `/tokenize` the driver estimates it as characters divided by 3, which is cautious: the last turns can then stop a little short of the limit.
-- Texts are not compared between stock and moe-cache here (`identical_to_baseline` is "not checked"). The conversation is the same, the answers are the
+- Texts are not compared between stock and njae here (`identical_to_baseline` is "not checked"). The conversation is the same, the answers are the
   model's own, so a different answer in turn 5 changes the history after it; use the identity tests for text.
-- Hits and misses come from the plugin's own counters (`MOE_CACHE_STATS_SIGNAL=1`: SIGUSR1 on Linux, the named event `Local\moe-cache-stats-<pid>` on
+- Hits and misses come from the plugin's own counters (`NJAE_STATS_SIGNAL=1`: SIGUSR1 on Linux, the named event `Local\moe-cache-stats-<pid>` on
   Windows). If the tool cannot reach them the columns stay empty.
 - A run on a machine that is busy is not a clean run: the record carries the conditions (`--baseline`, `--other-programs`, file cache state) like every other
   record, and `docs/reference/benchmark-template.md` rules apply.
@@ -113,7 +113,7 @@ A B B A order, the plugin counters per turn and the record format. It is in `too
 
 ## Visible answers (changed 2026-11-07)
 
-The first version asked for 128 tokens with the model's thinking on. The thinking block used the answer length, so many answers were empty, and from about turn 11 the model copied its own earlier one- or two-token replies: both arms (f16 and q8_0 KV, stock and moe-cache) answered with 1-2 tokens deep in the conversation. Prompt reading was not affected (the user turns and their size are the same), but the decode speed of the deeper bands was measured over a handful of tokens and the conversation could not be used to judge meaning. The driver now defaults to thinking off, 256 tokens per answer and the answer hint on every user message; `--legacy` (`-Legacy` in `conversation_bench_pair.ps1`) restores the old settings so a run stays comparable with the v0.3.7 records, `--think`, `--no-answer-hint` and `--max-tokens` change one setting each. Every run carries `thinking`, `answer_hint` and `answer_stats` (median answer tokens, short and empty turns); when the median is under `--min-median-answer` (24 tokens) or more than a quarter of the turns have no visible answer, the log and the run say WARNING. A record made with the new defaults says "thinking off, answer hint on" in its sampler line.
+The first version asked for 128 tokens with the model's thinking on. The thinking block used the answer length, so many answers were empty, and from about turn 11 the model copied its own earlier one- or two-token replies: both arms (f16 and q8_0 KV, stock and njae) answered with 1-2 tokens deep in the conversation. Prompt reading was not affected (the user turns and their size are the same), but the decode speed of the deeper bands was measured over a handful of tokens and the conversation could not be used to judge meaning. The driver now defaults to thinking off, 256 tokens per answer and the answer hint on every user message; `--legacy` (`-Legacy` in `conversation_bench_pair.ps1`) restores the old settings so a run stays comparable with the v0.3.7 records, `--think`, `--no-answer-hint` and `--max-tokens` change one setting each. Every run carries `thinking`, `answer_hint` and `answer_stats` (median answer tokens, short and empty turns); when the median is under `--min-median-answer` (24 tokens) or more than a quarter of the turns have no visible answer, the log and the run say WARNING. A record made with the new defaults says "thinking off, answer hint on" in its sampler line.
 
 Records made before this change (n_predict 128, thinking on): the v0.3.7 conversation records of 2026-11-05 and our test PC's overnight conversation runs of 2026-11-06/07 . Their prompt numbers stand; their decode numbers per depth band rest on short answers from turn 11 on and are not to be quoted as "decode at 60k" without that caveat. They were re-measured with the new defaults on 2026-11-08 and the old figures are withdrawn.
 

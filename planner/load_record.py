@@ -9,7 +9,7 @@ What llama-server prints (checked on the laptop logs of 2026-11-13 / 2026-11-15,
     "CUDA0 compute buffer size", and a memory breakdown table at load (llama's own projection, with the device's total and free memory) and at exit
     ("| - CUDA0 (RTX 4060 Laptop GPU) | 7857 = 983 + (6668 = 5116 + 891 + 660) + 205 |": total = free + (self = model + context + compute) + unaccounted).
 The launcher raises the verbosity to 4 through the environment for its own loads (the command stays the same) and hides the extra lines from the
-terminal (bin/moe_cache.py: extra_log_line); MOE_CACHE_LOAD_RECORD=0 turns all of this off.
+terminal (bin/moe_cache.py: extra_log_line); NJAE_LOAD_RECORD=0 turns all of this off.
 
 Stored (one JSON file, <cache dir>/loads.json, newest 400 entries per kind):
   weights  [machine, build, model, mtp]                  -> non_expert_mib: the model's GPU weights minus the expert layers placed there (does not depend on the context; with MTP on llama.cpp also loads the NextN layer, so the MTP loads have their own entry)
@@ -114,8 +114,8 @@ HOST_BUF_RE = re.compile(r"\b(\w+?)_Host\s+(model|output|compute) buffer size\s*
 
 
 # LAUNCHER-1716 N1 (critic 28d12a42): said at ready when the log has no pinned host buffer line, so a reader never takes a missing line for 0 (TOOLS-1721)
-HOST_NONE_LINE = "moe-cache: pinned host buffers (llama.cpp): 0.00 MiB (none in this log's buffer lines)"
-HOST_UNKNOWN_LINE = ("moe-cache: pinned host buffers (llama.cpp): not known: llama-server printed no buffer sizes (a log level or log flags of yours, or another build); "
+HOST_NONE_LINE = "njae: pinned host buffers (llama.cpp): 0.00 MiB (none in this log's buffer lines)"
+HOST_UNKNOWN_LINE = ("njae: pinned host buffers (llama.cpp): not known: llama-server printed no buffer sizes (a log level or log flags of yours, or another build); "
                      "the GPU's shared memory may include pinned host memory")
 
 
@@ -126,7 +126,7 @@ def host_pinned_ready_line(lines, any_buffer):
 
 def host_pinned_line(lines):
     """LAUNCHER-1716: one line with the sum of llama.cpp's pinned host buffers in lines (str or bytes), by kind, or None when the log has none
-    (a log below verbosity 4 prints no buffer sizes). Text fixed for chainkit's spill tool (TOOLS-1721): "moe-cache: pinned host buffers (llama.cpp): <total> MiB (...)"."""
+    (a log below verbosity 4 prints no buffer sizes). Text fixed for chainkit's spill tool (TOOLS-1721): "njae: pinned host buffers (llama.cpp): <total> MiB (...)"."""
     by, devs = {}, []
     for ln in lines:
         if isinstance(ln, bytes):
@@ -139,7 +139,7 @@ def host_pinned_line(lines):
     if not by:
         return None
     parts = " + ".join(f"{k} {by[k]:.2f}" for k in ("compute", "output", "model") if k in by)
-    return f"moe-cache: pinned host buffers (llama.cpp): {sum(by.values()):.2f} MiB ({'/'.join(d + '_Host' for d in devs)} {parts})"
+    return f"njae: pinned host buffers (llama.cpp): {sum(by.values()):.2f} MiB ({'/'.join(d + '_Host' for d in devs)} {parts})"
 OOM_ALLOC_RE = re.compile(r"allocating " + _NUM + r" MiB on device ([0-9]+): \w+ failed")
 # Vulkan / HIP / CUDA-style out-of-memory lines that do not match OOM_ALLOC_RE (Vulkan and HIP errors, and CUDA's plain "out of memory")
 VK_OOM_RE = re.compile(r"ggml_vulkan: (?:Device memory allocation of size [0-9]+ failed|vk::Device::allocateMemory: ErrorOutOfDeviceMemory)"
@@ -181,7 +181,7 @@ def extra_log_line(line):
 
 class LineFilter:
     """Which lines to show when the launcher raised the verbosity: extra_log_line, and lines without the log prefix that continue a hidden line (the chat
-    template dump after "srv init: ... example_format:"). Plugin lines ("moe-cache: ...") and continuations of shown lines always show, and so do errors and
+    template dump after "srv init: ... example_format:"). Plugin lines ("njae: ...") and continuations of shown lines always show, and so do errors and
     raw warnings without the prefix (ERROR_LINE_RE, RAW_WARN_RE; LAUNCHER-1810)."""
     def __init__(self):
         self.last_hidden = False
@@ -192,7 +192,7 @@ class LineFilter:
         if LOG_LINE_RE.match(line):
             self.last_hidden = extra_log_line(line)
             return not self.last_hidden
-        if line.lstrip().startswith("moe-cache"):
+        if line.lstrip().startswith(("moe-cache", "njae")):
             return True
         if line.lstrip().startswith(("ggml-cpu: IQ AVX-512", "ggml-cpu: GGML_IQ_AVX512")):
             return True                      # ENGINE-1569 (R22): llama.cpp's own line for patch 0108 (on / off / not available) has no log prefix and can follow a hidden line
@@ -476,7 +476,7 @@ def fit_rule(raw, fit_then, fit_now, recipe_then=None, recipe_now=None):
 
 
 def other_build_fit_on():
-    """MOE_CACHE_OTHER_BUILD_FIT=0 turns the fit-figure rule off (today's margin stays); on by default (owner box E-176)."""
+    """NJAE_OTHER_BUILD_FIT=0 turns the fit-figure rule off (today's margin stays); on by default (owner box E-176)."""
     return os.environ.get("MOE_CACHE_OTHER_BUILD_FIT", "1") != "0"
 
 
@@ -1225,7 +1225,7 @@ class Recorder:
         ok = bool(fit and fit[0]) and store_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], run_ub, run_kv, fit)
         try:
             if c.get("say"):
-                c["say"](f"moe-cache: fit-params probe for the next kit's first start: {'stored' if ok else 'no figure'} ({secs:.1f} s, run beside the server)")
+                c["say"](f"njae: fit-params probe for the next kit's first start: {'stored' if ok else 'no figure'} ({secs:.1f} s, run beside the server)")
         except Exception:
             pass
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """TOOLS-1769 (C.2): run a model straight from its Hugging Face safetensors folder (config.json + *.safetensors) before community GGUFs exist.
 
-   moe_cache.py ingest DIR [--quant TYPE] [--cache-dir DIR] [--force] [--verify] [--dry-run] [--print-path]
-   moe_cache.py server DIR [options]        (a safetensors folder where the model file goes: it is ingested first, then started)
+   njae ingest DIR [--quant TYPE] [--cache-dir DIR] [--force] [--verify] [--dry-run] [--print-path]
+   njae server DIR [options]        (a safetensors folder where the model file goes: it is ingested first, then started)
 
 First run: detects the architecture from config.json, checks the converter knows it, checks the disk, hashes the inputs (SHA-256), converts to a
 temporary bf16 GGUF, quantizes it, hashes the result and moves it into `<cache>/models/<input sha256>/` (atomic rename; the temporary file is deleted, so
@@ -13,9 +13,9 @@ It only works for architectures the converter (llama.cpp's convert_hf_to_gguf.py
 The quant follows the model size (the start line prints the rule that picked it): up to ~80B parameters 4-bit (IQ4_XS), above that 3-bit (IQ3_XXS with the folder's importance matrix when it ships one, else Q3_K_S: llama.cpp makes IQ3_XXS only with a matrix), much larger
 2-bit (Q2_K, no importance matrix needed; where "much larger" starts is an assumption, 300B); a dense model of 20-35B parameters takes the largest of 4-bit down to
 2-bit that fits the GPU memory without spilling (3-bit when the memory is unknown); a source already packed as MXFP4 (GPT-OSS) is kept as its native MXFP4 file.
---imatrix build (MOE_CACHE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS (and a 2-bit Q2_K pick uses it too); --quant or MOE_CACHE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
-Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
-next to llama-server / in ~/llama.cpp) and llama-quantize (MOE_CACHE_QUANTIZE, or next to llama-server, or on PATH)."""
+--imatrix build (NJAE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS (and a 2-bit Q2_K pick uses it too); --quant or NJAE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
+Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (NJAE_CONVERT, or found
+next to llama-server / in ~/llama.cpp) and llama-quantize (NJAE_QUANTIZE, or next to llama-server, or on PATH)."""
 import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if sys.path[:1] != [os.path.dirname(os.path.abspath(__file__))] else None   # its own folder FIRST: its includes' loader comes from here whatever the caller's path (python -I, any cwd, a host with the cwd ahead; critic N1 on a57ac98b)
 from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1709: include files bin/mcmod_ingest_<area>.py run into these globals)
@@ -79,7 +79,7 @@ DTYPE_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16
 class Refuse(SystemExit):
     """A clear refusal: the message is the whole answer."""
     def __init__(self, msg):
-        super().__init__("moe-cache ingest: " + msg)
+        super().__init__("njae ingest: " + msg)
 
 
 QUIET = [False]          # --print-path: progress goes to stderr, stdout carries only the path

@@ -14,9 +14,9 @@ def env_from_lines(lines, start=None, end=None):
     return tr.block()
 
 
-def env_line(env, label="working desktop", server="moe-cache"):
+def env_line(env, label="working desktop", server="njae"):
     """One compact line for a published number, or None when the block is missing:
-    'working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4...), GPU: moe-cache 10.9 GB, desktop 1.8 GB'."""
+    'working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4...), GPU: njae 10.9 GB, desktop 1.8 GB'."""
     if not isinstance(env, dict) or not isinstance(env.get("ram_total_gb"), (int, float)):
         return None
     f = lambda x: f"{x:.1f} GB" if isinstance(x, (int, float)) else NR
@@ -57,11 +57,11 @@ def env_of(rec, arm=None):
 
 
 def env_line_for(rec, arm=None):
-    """The line for one arm: the stock arm's server is plain llama-server, so the line says that instead of 'moe-cache'."""
+    """The line for one arm: the stock arm's server is plain llama-server, so the line says that instead of 'njae'."""
     e, n = env_of(rec, arm)
     op = str((rec.get("conditions") or {}).get("other_programs", "")) if isinstance(rec, dict) else ""
     label = "desktop with apps closed" if op.lower().startswith("clean: yes") else "working desktop"      # the harness's clean check said no other programs: the line must not say "working desktop"
-    line = env_line(e, label=label, server="stock llama-server" if str(arm or "").lower().startswith("stock") else "moe-cache")
+    line = env_line(e, label=label, server="stock llama-server" if str(arm or "").lower().startswith("stock") else "njae")
     return line + (f" [the busiest of {n} runs]" if line and n > 1 else "") if line else None
 
 
@@ -319,7 +319,7 @@ KV_DEFAULT = "f16 (llama.cpp default: no -ctk/-ctv on the command line)"
 
 
 def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
-    """The Settings section: the full launcher command line, every MOE_CACHE_* / GGML_* / LLAMA_* variable (from `env` and from an 'env A=1 ...' prefix of the
+    """The Settings section: the full launcher command line, every NJAE_* / GGML_* / LLAMA_* variable (from `env` and from an 'env A=1 ...' prefix of the
     line), ctx / ub / b / n-cpu-moe / GPU expert layers / KV type / flags, the server log's layer counts. Every value comes from a fact: the command line, the
     server log (stderr and stdout lines together), or the model's own GGUF header (`model`, default: the -m path of the command line). `fact_sources` says which.
     A value none of them gives stays "not recorded"."""
@@ -429,7 +429,7 @@ def outputs_from(runs, baseline_arm="stock"):
         out["runs_without_text_hash"] = missing
         if len({r["arm"] for r in runs}) > 1:
             out["identical_to_baseline"] = "not recorded"
-        print(f"moe-cache record: run(s) {', '.join(missing)} are failed or have no answer-text hash"
+        print(f"njae record: run(s) {', '.join(missing)} are failed or have no answer-text hash"
               + ("; identical_to_baseline is 'not recorded' (the set cannot be compared)" if out["identical_to_baseline"] == "not recorded" else ""), file=sys.stderr)
     return out
 

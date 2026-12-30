@@ -71,7 +71,7 @@ def needs_inkling_fix(text):
     """True for a template llama.cpp handles as Inkling (its own detection, common/parsers/inkling.cpp is_inkling_template: <|message_user|> and
     <|content_image|>; that handler ignores enable_thinking) whose thinking is chosen only by a reasoning_effort level (a `set x = reasoning_effort`
     and the "Thinking effort level" line) and that has no switch of its own: enable_thinking and add_generation_prompt are not read anywhere in its code.
-    Comments do not count either way (critic d061ace4); a template already fixed by moe-cache is left alone."""
+    Comments do not count either way (critic d061ace4); a template already fixed by njae is left alone."""
     if not isinstance(text, str) or INKLING_TAG in text:
         return False
     c = _code(text)

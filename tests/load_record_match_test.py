@@ -380,7 +380,7 @@ check("--vram" in pf_row(t_off2) and "no load of this model was recorded" not in
 os.environ["MOE_CACHE_LOAD_RECORD"] = "0"
 r_off3, t_off3 = rows(mc.measured_loads(A, LS, TWIN, 32768, False, _M(), True, False, None, "room"))
 del os.environ["MOE_CACHE_LOAD_RECORD"]
-check("MOE_CACHE_LOAD_RECORD=0" in pf_row(t_off3), f"plan file: the record switched off says so ({pf_row(t_off3)})")
+check("NJAE_LOAD_RECORD=0" in pf_row(t_off3), f"plan file: the record switched off says so ({pf_row(t_off3)})")
 
 print("load record match checks: " + (f"{len(fails)} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

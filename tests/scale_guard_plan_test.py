@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ENGINE-1652: the expert-scale guard on the real launch path (critic 51fc0c3b, S1 / B1 / B2 / S2 / S3 / S5 / S7 / S8). launch_plan runs on synthetic GGUF headers
 (tests/loop_plan_test.py's Inkling facts) with per-expert `_exps.scale` tensors of shape [128], through tests/launch_plan_test.py's FakeMachine: no model, no GPU.
-Fails when the guard call in _launch_plan is removed or moved before a stage that sets MOE_CACHE_GPU_MIN_TOKENS, when a plugin start builds its load
+Fails when the guard call in _launch_plan is removed or moved before a stage that sets NJAE_GPU_MIN_TOKENS, when a plugin start builds its load
 environment without plugin_load_env, or when the start lines contradict the guard."""
 import contextlib, io, os, re, struct, sys, tempfile
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
@@ -69,8 +69,8 @@ class VK(lpt.FakeMachine):
     def nvidia_reports(self): return False
 
 
-EXL = "moe-cache: the plugin's CPU executor is off for this model"
-GUARD_PREFIXES = ("moe-cache: long-prompt GPU block off for this model", "moe-cache: the plugin's CPU executor is off for this model", "moe-cache: WARNING: your MOE_CACHE_")
+EXL = "njae: the plugin's CPU executor is off for this model"
+GUARD_PREFIXES = ("njae: long-prompt GPU block off for this model", "njae: the plugin's CPU executor is off for this model", "njae: WARNING: your NJAE_", "njae: WARNING: your MOE_CACHE_")
 
 
 def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"):
@@ -106,8 +106,8 @@ for M in (lpt.FakeMachine, VK):
         if plan.engine.startswith("stock"):
             check(v is None and not g, f"{nm} {label}: the engine went stock: no plugin variable, no line")
             continue
-        check(v == "0" and len(g) == 1, f"{nm} {label}: MOE_CACHE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
-        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "MOE_CACHE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
+        check(v == "0" and len(g) == 1, f"{nm} {label}: NJAE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "NJAE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
         check(not any("still runs" in n and "GPU block" in n for n in notes), f"{nm} {label}: no line says the block still runs")
         check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in dict(plan.env), f"{nm} {label}: S4: no block room is capped for a block that is off")
     # B2: with your -ub the long-prompt line no longer says the block still runs
@@ -115,7 +115,7 @@ for M in (lpt.FakeMachine, VK):
     check(v == "0" and not any("still runs at -ub" in n for n in notes), f"{nm} B2: -ub 512 on a scaled model: no 'still runs at -ub 512' next to the guard")
     # S8: your --no-op-offload: one line, not two
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--", "--no-op-offload"], M=M)
-    check(v == "0" and len(g) == 1 and not any("set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block" in n for n in notes),
+    check(v == "0" and len(g) == 1 and not any("set NJAE_GPU_MIN_TOKENS yourself to keep the block" in n for n in notes),
           f"{nm} S8: your --no-op-offload on a scaled model: one line, and no invitation to switch the block back on")
     # S3: --hybrid's bank is named
     v, g, notes, plan = run(PLAINSC, ["--ctx", "8192", "--hybrid"], M=M)
@@ -135,9 +135,9 @@ for M in (lpt.FakeMachine, VK):
     # E2: your MOE_CACHE_EXEC=1 / 2 is kept, with a WARNING; your 0 is kept, no warning
     for ev, warn in (("1", True), ("2", True), ("0", False), ("-1", False), ("00", False), ("off", False), ("on", True)):
         v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
-        wn = [l for l in g if "WARNING: your MOE_CACHE_EXEC" in l]
-        check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("moe-cache: WARNING")][0],
-              f"{nm} E2 MOE_CACHE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
+        wn = [l for l in g if "WARNING: your NJAE_EXEC" in l]
+        check(len(wn) == (1 if warn else 0) and v == "0" and "NJAE_EXEC=0" not in [l for l in g if not l.startswith("njae: WARNING")][0],
+              f"{nm} E2 NJAE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
     os.environ.pop("MOE_CACHE_EXEC", None)
     # E4: --fast on a scaled model: no routing env, and its line does not claim a skip
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--fast"], M=M)
@@ -165,11 +165,11 @@ _ln = [n for n in run(LOOPNS, ["--ctx", "65536", "--no-floor"])[2] if "looped mo
 check(all("per-expert scales" not in n for n in _ln), f"L2: a looped model without scales: no scale wording [{_ln[:1]}]")
 os.environ["MOE_CACHE_EXEC"] = "0"      # W3: your MOE_CACHE_EXEC=0: the note says the executor is off, not that it leaves the scaled layers
 _ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
-check(len(_ln) == 1 and "its CPU executor is off: your MOE_CACHE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
-      f"W3: packed2 + MOE_CACHE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
+check(len(_ln) == 1 and "its CPU executor is off: your NJAE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"W3: packed2 + NJAE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
 os.environ["MOE_CACHE_EXEC"] = "1"
 _ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
-check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + MOE_CACHE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + NJAE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
 os.environ.pop("MOE_CACHE_EXEC", None)
 # F1 (critic e6b7fc42, ENGINE-1652 2.1): a build whose executor applies the scales (exec_scales=applied) runs the scaled layers: the note says so
 with open(LIB, "wb") as f:
@@ -224,8 +224,8 @@ check(dict(load).get("MOE_CACHE_EXEC") == "0" and len(said) == 1 and said[0].sta
 os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
 os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your MOE_CACHE_EXEC=1" in x for x in said),
-      f"plugin_load_env: a MOE_CACHE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
+check("MOE_CACHE_EXEC" not in dict(load) and "NJAE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your NJAE_EXEC=1" in x for x in said),
+      f"plugin_load_env: a NJAE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
 os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
 said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", PLAIN)
@@ -252,7 +252,7 @@ check(mc.cpu_side_experts("0", ["-ot", "blk\\.(0|1)\\.ffn_(up|down)_exps\\.weigh
 
 # N2: the variable is read as the plugin reads it: spaces = unset (guard on), +32 = 32 (your value, with the WARNING)
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "   "})
-check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: MOE_CACHE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
+check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: NJAE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "+32"})
 check(len(g) == 2 and "WARNING" in g[1] and g[0].startswith(EXL), f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS",):

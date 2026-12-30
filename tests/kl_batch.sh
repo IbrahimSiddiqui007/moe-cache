@@ -19,13 +19,13 @@ echo "1/2 stock"; "${PRE[@]}" "$P" "${COMMON[@]}" > "$TMP/stock.txt" 2>&1
 . "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$P" "${MOE_CACHE_LIB:-$HERE/build/libggml-moe-cache.so}" "${METHOD:-auto}"
 ENVV=("${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL"); [ -n "$KL_PLUGIN_ENV" ] && ENVV+=($KL_PLUGIN_ENV)
 echo "2/2 with the plugin"; "${PRE[@]}" env "${ENVV[@]}" "$P" "${COMMON[@]}" --kl-divergence > "$TMP/plugin.txt" 2>&1
-if ! grep -qE "moe-cache: (cache mode|pass-through mode)" "$TMP/plugin.txt"; then
-  echo "FAIL: the plugin was not active in the second run"; grep "moe-cache:" "$TMP/plugin.txt" | tail -5; exit 2
+if ! grep -qE "njae: (cache mode|pass-through mode)" "$TMP/plugin.txt"; then
+  echo "FAIL: the plugin was not active in the second run"; grep "njae:" "$TMP/plugin.txt" | tail -5; exit 2
 fi
-grep "moe-cache:" "$TMP/plugin.txt" | grep -E "executor ran|hit |active:" || true
+grep "njae:" "$TMP/plugin.txt" | grep -E "executor ran|hit |active:" || true
 # executor forced on: it must really have run (it steps aside silently, e.g. on repacked weights); the line needs MOE_CACHE_STATS=1
-if [[ " $KL_PLUGIN_ENV " == *" MOE_CACHE_EXEC=2 "* ]] && ! grep -qE "moe-cache: executor ran [1-9][0-9]* expert ops itself(, checked [0-9]+, mismatches 0)?(; [0-9]+ gate\+up pairs as one pool job)?$" "$TMP/plugin.txt"; then
-  echo "FAIL: MOE_CACHE_EXEC=2 but the executor ran no expert ops or had mismatches (MOE_CACHE_STATS=1 set?)"; exit 2
+if [[ " $KL_PLUGIN_ENV " == *" MOE_CACHE_EXEC=2 "* ]] && ! grep -qE "njae: executor ran [1-9][0-9]* expert ops itself(, checked [0-9]+, mismatches 0)?(; [0-9]+ gate\+up pairs as one pool job)?$" "$TMP/plugin.txt"; then
+  echo "FAIL: NJAE_EXEC=2 but the executor ran no expert ops or had mismatches (NJAE_STATS=1 set?)"; exit 2
 fi
 grep -E "Mean +KLD|Maximum KLD|Same top p" "$TMP/plugin.txt"
 # the base logits are stored rounded (16 bits), which leaves a maximum KLD of about 1e-4 and a mean of +-1e-6 between identical runs

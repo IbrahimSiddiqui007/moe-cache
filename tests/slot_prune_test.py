@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-1429 #13: slot saves of OTHER model tags older than 30 days are deleted at start (one line per file + a total); the current tag's saves, new files, anything
-that is a symlink or points out of the folder, and a --slot-save-path outside the launcher's cache are never touched; --exact and MOE_CACHE_SLOT_SAVE_DAYS=0 turn it off."""
+that is a symlink or points out of the folder, and a --slot-save-path outside the launcher's cache are never touched; --exact and NJAE_SLOT_SAVE_DAYS=0 turn it off."""
 import importlib.util, os, sys, tempfile, time
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import atexit as _ae, shutil as _sh, tempfile as _tf
@@ -38,11 +38,11 @@ check(os.path.islink(os.path.join(D, "alias-s9.bin")), "a symlink inside the fol
 # off switches
 mk(D, "other-ccc-s0.bin", 99)
 os.environ["MOE_CACHE_SLOT_SAVE_DAYS"] = "0"
-check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None) == (0, 0) and os.path.exists(os.path.join(D, "other-ccc-s0.bin")), "MOE_CACHE_SLOT_SAVE_DAYS=0 turns it off")
+check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None) == (0, 0) and os.path.exists(os.path.join(D, "other-ccc-s0.bin")), "NJAE_SLOT_SAVE_DAYS=0 turns it off")
 os.environ["MOE_CACHE_SLOT_SAVE_DAYS"] = "100"
-check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] == 0, "MOE_CACHE_SLOT_SAVE_DAYS=100: a 99-day file stays")
+check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] == 0, "NJAE_SLOT_SAVE_DAYS=100: a 99-day file stays")
 os.environ["MOE_CACHE_SLOT_SAVE_DAYS"] = "50"
-check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] >= 1 and not os.path.exists(os.path.join(D, "other-ccc-s0.bin")), "MOE_CACHE_SLOT_SAVE_DAYS=50 changes the days")
+check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] >= 1 and not os.path.exists(os.path.join(D, "other-ccc-s0.bin")), "NJAE_SLOT_SAVE_DAYS=50 changes the days")
 del os.environ["MOE_CACHE_SLOT_SAVE_DAYS"]
 check(mc.slot_save_days() == 30, "default is 30 days")
 # wiring: only the folder the launcher chose itself, never under --exact (the launch path itself is run in slot_prune_launch_test.py)

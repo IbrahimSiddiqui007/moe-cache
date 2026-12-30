@@ -159,7 +159,7 @@ struct exec_pool_t {
 #endif
         const bool tm = pool && pool->times;
         uint64_t busy = 0, fw = 0, nch_done = 0;
-        static const int claim_n = getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
+        static const int claim_n = njae_getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(njae_getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
         int fin = 0;       // idea D10: finished chunks are counted once per worker when it runs out of chunks, not one atomic add per chunk
         if (tm && worker) {
             pool->wake_ns += exec_now_ns() - j->t_pub_ns;
@@ -332,14 +332,14 @@ struct exec_pool_t {
                 if (cat.on && !cat.join_exec()) {      // ENGINE-1873 P8: the thread into the executor's L3 way group
                     static std::atomic<int> cat_said{0};
                     if (cat_said++ == 0) {
-                        fprintf(stderr, "moe-cache: note: an executor thread could not join its L3 way group (%s); such threads keep the rest share\n", strerror(errno));
+                        fprintf(stderr, "njae: note: an executor thread could not join its L3 way group (%s); such threads keep the rest share\n", strerror(errno));
                     }
                 }
                 if (cpu >= 0 && !pinned) {      // critic 4f4648fb F1: a plan whose pin the OS refused (a CPU outside this process's limit) is said, not silent
                     static std::atomic<int> said{0};
                     if (said++ == 0) {
-                        fprintf(stderr, "moe-cache: note: an executor thread could not be pinned to CPU %d (the system refused it); such threads run unpinned, "
-                                        "the CCD plan in the line above is not fully applied (MOE_CACHE_CCD_SPLIT=0 turns the split off)\n", cpu);
+                        fprintf(stderr, "njae: note: an executor thread could not be pinned to CPU %d (the system refused it); such threads run unpinned, "
+                                        "the CCD plan in the line above is not fully applied (NJAE_CCD_SPLIT=0 turns the split off)\n", cpu);
                     }
                 }
 #if defined(_WIN32)
@@ -354,7 +354,7 @@ struct exec_pool_t {
 #endif
                 (void) pinned;
                 static const int spin_limit = [] {
-                    const char * e = getenv("MOE_CACHE_POOL_SPIN");
+                    const char * e = njae_getenv("MOE_CACHE_POOL_SPIN");
                     int v = e && *e ? atoi(e) : 40000;
                     return v < 1000 ? 1000 : (v > 2000000 ? 2000000 : v);
                 }();

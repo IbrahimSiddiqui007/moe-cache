@@ -113,7 +113,7 @@ int main() {
     const std::string err = stderr_of([&] { elig = exec_eligible(s, cg); });
     printf("    exec_eligible printed: %s", err.c_str());
     CHECK(!elig, "exec_eligible keeps the graph on llama.cpp's own path");
-    CHECK(err.find("moe-cache: executor: the weight scale of ffn_moe_gate_up-0 is not in host memory (buffer Vulkan0): graphs with it run on llama.cpp's own path") != std::string::npos,
+    CHECK(err.find("njae: executor: the weight scale of ffn_moe_gate_up-0 is not in host memory (buffer Vulkan0): graphs with it run on llama.cpp's own path") != std::string::npos,
           "exec_eligible says why, naming the node and the buffer");
     bool elig2 = true;
     const std::string err2 = stderr_of([&] { elig2 = exec_eligible(s, cg); });

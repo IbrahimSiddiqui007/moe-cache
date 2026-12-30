@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`moe_cache.py connect codex|pi|openclaw|aider|qwen`: what is printed, what --write merges, the first backup kept, malformed files refused.
+"""`njae connect codex|pi|openclaw|aider|qwen`: what is printed, what --write merges, the first backup kept, malformed files refused.
 No model, no server (server_info / server_models are replaced), temporary HOME; standard library only.
    python3 tests/connect_agents_test.py"""
 import re, contextlib, io, json, os, sys, tempfile
@@ -80,7 +80,7 @@ txt = open(cx).read()
 check(txt.count("[model_providers.moe-cache]") == 1 and "new-key" in txt and KEY not in txt and open(cx + ".bak").read() == orig, "codex: second connect replaces our block only; backup untouched")
 put(cx, '[model_providers.moe-cache]\nbase_url = "x"\n')
 rc, _, _ = run("codex", "--write")
-check(isinstance(rc, str) and "already defines" in rc and open(cx).read().startswith("[model_providers"), "codex: a hand-written moe-cache provider is refused, file untouched")
+check(isinstance(rc, str) and "already defines" in rc and open(cx).read().startswith("[model_providers"), "codex: a hand-written njae provider is refused, file untouched")
 if tomllib:
     put(cx, "model = = broken\n")
     rc, _, _ = run("codex", "--write")
