@@ -439,7 +439,13 @@ def _same(path, cache_dir):
     if t is None:
         return False
     full = t if os.path.isabs(t) else os.path.join(os.path.dirname(os.path.abspath(path)), t)
-    return os.path.normcase(os.path.realpath(full)) == os.path.normcase(os.path.realpath(cache_dir))
+    def norm(x):      # a junction reads back as \\?\C:\... (or \??\): drop that prefix on both sides before comparing
+        x = os.path.realpath(x)
+        for pre in ("\\\\?\\", "\\??\\"):
+            if x.startswith(pre):
+                x = x[len(pre):]
+        return os.path.normcase(x)
+    return norm(full) == norm(cache_dir)
 
 
 def make_link(cache_dir, out=print, windows=None, run=subprocess.run):
