@@ -549,7 +549,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
     'njae:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
-    cmd, release_awake, awake_note = keep_awake(cmd, allow_sleep)
+    cmd, release_awake, awake_note = keep_awake(cmd, allow_sleep, say)
     if awake_note:
         say(awake_note)
     rec, hide_extra = None, False

@@ -313,12 +313,13 @@ def win_request_save(pid, path, timeout=60.0, proc=None):
         pass
     return False
 
-def keep_awake(cmd, allow_sleep=False):
+def keep_awake(cmd, allow_sleep=False, say=None):
     """Keep the machine from sleeping while the server runs, without changing any power setting (idea I47: the PC slept for 7 minutes in the middle of a
     benchmark). Windows: a power request on this process (SetThreadExecutionState, ES_CONTINUOUS | ES_SYSTEM_REQUIRED; the display may still turn off);
     Linux: a helper holds `systemd-inhibit --what=sleep:idle` while the server runs (ends with the launcher, however it ends); skipped quietly when
     systemd-inhibit is missing or logind refuses. --allow-sleep / NJAE_ALLOW_SLEEP=1 turn it off. Returns (cmd, release, note); note is the
-    start-up line, or "" when nothing was done."""
+    start-up line, or "" when nothing was done. On Linux the lock is checked on a background thread (the server never waits for it): the thread says the
+    line through `say` (default: stderr) once the lock is listed; the release function carries `.done` (an Event, set when the check ended) and `.held`."""
     if allow_sleep or os.environ.get("MOE_CACHE_ALLOW_SLEEP") in ("1", "true", "yes"):
         return cmd, (lambda: None), "njae: the machine may sleep while the server runs (--allow-sleep)"
     if WINDOWS:
@@ -341,17 +342,56 @@ def keep_awake(cmd, allow_sleep=False):
         try:
             h = subprocess.Popen([inh, "--what=sleep:idle", "--who=moe-cache", "--why=llama-server is running", "--mode=block", "cat"],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if _inhibit_registered(inh, h):
-                def release():
-                    try:
-                        h.stdin.close()
-                        h.wait(timeout=5)
-                    except Exception:
-                        h.kill()
-                return cmd, release, \
-                    "njae: keeping the machine awake while the server runs (systemd-inhibit; no power setting changed; --allow-sleep to allow sleep)"
         except Exception:
-            pass
+            return cmd, (lambda: None), ""
+        out = say or (lambda m: (sys.stderr.write(m + "\n"), sys.stderr.flush()))
+        stop, done, st = threading.Event(), threading.Event(), {"held": False}
+
+        def end_helper(wait=5):
+            try:
+                h.stdin.close()
+            except Exception:
+                pass
+            try:
+                h.wait(timeout=wait)
+            except Exception:
+                h.kill()
+                try:
+                    h.wait(timeout=5)
+                except Exception:
+                    pass
+
+        def watch():
+            """LAUNCHER-1967 (rule 8): the helper can stay alive past a fixed short look and then fail or stall without taking the lock (CI quick
+            52831029949 said 'keeping the machine awake' and no lock was ever listed in 20 s). So the line is said only once the lock is listed, and a helper
+            that never registers is closed and killed. This runs beside the server: startup never waits for it."""
+            try:
+                t0, listed = time.time(), None
+                while not stop.is_set():
+                    if h.poll() is not None:
+                        return                                    # refused (logind): quiet, as before
+                    listed = _inhibit_listed(inh, h.pid)
+                    if listed or (listed is None and time.time() - t0 >= 0.3):      # an unreadable list: trust a live helper
+                        st["held"] = True
+                        if not stop.is_set():
+                            out("njae: keeping the machine awake while the server runs (systemd-inhibit; no power setting changed; --allow-sleep to allow sleep)")
+                        return
+                    if time.time() - t0 >= 3.0:
+                        if listed is False:
+                            out("njae: note: systemd-inhibit is running but its lock is not listed (a changed list format?); the machine may sleep while the server runs")
+                        end_helper(0.0)
+                        return
+                    stop.wait(0.1)
+            finally:
+                done.set()
+
+        threading.Thread(target=watch, name="njae-keep-awake", daemon=True).start()
+
+        def release():
+            stop.set()
+            end_helper()
+        release.done, release.held = done, st
+        return cmd, release, ""
     return cmd, (lambda: None), ""
 
 
@@ -369,25 +409,6 @@ def _inhibit_listed(inh, pid):
             if m and int(m.group(1)) == pid:
                 return True
     return False
-
-
-def _inhibit_registered(inh, h, limit=3.0):
-    """TEST-awake flake (LAUNCHER-1967, rule 8): the helper can stay alive past a fixed 0.3 s look and then fail or stall without ever taking the lock (CI
-    quick 52831029949: the note said 'keeping the machine awake' and no lock was ever listed in 20 s). So: the helper must have exited -> not held;
-    otherwise wait (at most `limit` s) until its lock is listed. A list that cannot be read falls back to the old rule (alive after 0.3 s). A helper that
-    never registers is killed and the launcher says nothing, as it does when logind refuses at once."""
-    t0 = time.time()
-    while True:
-        if h.poll() is not None:
-            return False
-        listed = _inhibit_listed(inh, h.pid)
-        if listed or (listed is None and time.time() - t0 >= 0.3):
-            return True
-        if time.time() - t0 >= limit:
-            h.kill()
-            h.wait()
-            return False
-        time.sleep(0.1)
 
 
 # LAUNCHER-001: plugin lines that mean a long-prompt block ran the slow way. One plain sentence per kind, the first time it shows up in the server's output.

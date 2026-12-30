@@ -107,21 +107,31 @@ if sys.platform.startswith("linux"):
         os.chmod(os.path.join(d, "systemd-inhibit"), 0o755)
     for name in ("slow-refusal", "stalled"):
         os.environ["PATH"] = os.path.join(fk, name) + os.pathsep + old_path
-        t0 = time.time()
-        c, rel, note = mc.keep_awake(cmd)
-        check(note == "" and c == cmd, f"a helper that never takes the lock ({name}): said nothing, not 'keeping awake' (took {time.time() - t0:.1f} s)")
+        lines, t0 = [], time.time()
+        c, rel, note = mc.keep_awake(cmd, say=lines.append)
+        took = time.time() - t0
+        check(c == cmd and note == "" and took < 1.0, f"a helper that never takes the lock ({name}): keep_awake returns at once, the server never waits for the check ({took:.2f} s)")
+        check(rel.done.wait(10) and not rel.held["held"], f"...the check ends without a lock ({name})")
+        want_warn = name == "stalled"
+        check(not any("keeping the machine awake" in x for x in lines) and (any("not listed" in x for x in lines) == want_warn),
+              f"...never says 'keeping awake'; a live helper whose lock is not listed says so once, a refusal is quiet ({name}: {lines})")
+        rel()
     os.environ["PATH"] = old_path
     shutil.rmtree(fk, ignore_errors=True)
 
 if lock_pids():
     print(f"  note: {len(lock_pids())} njae keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
-c, rel, note = mc.keep_awake(cmd)
+lines = []
+c, rel, note = mc.keep_awake(cmd, say=lines.append)
+done = getattr(rel, "done", None)
+if done is not None:
+    done.wait(10)                          # the check runs beside the server; here it is awaited to learn whether logind gave a lock
 if mc.WINDOWS:
     check("keeping the PC awake" in note and c == cmd, f"Windows: power request set, command unchanged ({note[:50]})")
     rel()
     check(True, "release call runs")
-elif note:
-    check(c == cmd and "keeping the machine awake" in note, "Linux: the command stays llama-server's own (not wrapped)")
+elif done is not None and rel.held["held"]:
+    check(c == cmd and any("keeping the machine awake" in x for x in lines), "Linux: the command stays llama-server's own (not wrapped)")
     me = os.getpid()
     listed_or_diag(me, "the lock is listed while the server runs (one of ours)")
     mine = own_locks(me)
