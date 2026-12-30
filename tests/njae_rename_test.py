@@ -268,5 +268,42 @@ with tempfile.TemporaryDirectory() as ap:
     check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=False) == 2 and nm.run(["--apply", "--yes"], environ={}, out=l5.append, which=wh, cache_dir=cache) == 2, "apply: no --yes and no terminal, or no --dir: refused")
     ans = []
     check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=True, ask=lambda q: ans.append(q) or "n") == 0 and ans, "apply: answering n changes nothing")
+# critic-3 on M4: njae's own folders are never walked; one failing file does not stop the run; a journal that is not ours is refused; a forged path outside the roots is refused
+with tempfile.TemporaryDirectory() as bp:
+    home_, cache_ = os.path.join(bp, "home"), os.path.join(bp, "home", ".cache", OLDW)
+    pfx_ = os.path.join(home_, "share", "pfx"); os.makedirs(os.path.join(pfx_, "versions", "k", "tools")); os.makedirs(cache_); os.makedirs(os.path.join(home_, "proj"))
+    open(os.path.join(pfx_, ".installed"), "w").write("version=1\n")
+    open(os.path.join(pfx_, "versions", "k", "tools", "x.sh"), "w").write(OLDW + " launch\n")
+    open(os.path.join(cache_, "y.sh"), "w").write(OLDW + " launch\n")
+    open(os.path.join(home_, "proj", "z.sh"), "w").write(OLDW + " launch\n")
+    shim2 = os.path.join(bp, "njae"); open(shim2, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(shim2, 0o755)
+    wh2 = lambda n: shim2 if n == "njae" else None
+    l_ = []
+    nm.run(["--dir", home_, "--apply", "--yes"], environ={}, out=l_.append, which=wh2, cache_dir=cache_)
+    check(open(os.path.join(pfx_, "versions", "k", "tools", "x.sh")).read().startswith(OLDW) and open(os.path.join(cache_, "y.sh")).read().startswith(OLDW) and open(os.path.join(home_, "proj", "z.sh")).read().startswith("njae"), "apply: --dir above njae's install prefix and cache folder edits the project only, never njae's own files")
+    lr = []
+    nm.run(["--dir", home_], environ={}, out=lr.append, which=wh2, cache_dir=cache_)
+    check("x.sh" not in "\n".join(lr) and "y.sh" not in "\n".join(lr), "report: njae's own folders are not walked either")
+    rid3 = sorted(os.listdir(os.path.join(cache_, "njae-migrate")))[-1]
+    jf = os.path.join(cache_, "njae-migrate", rid3, "journal.json")
+    import json as _j2
+    doc_ = _j2.load(open(jf)); doc_["files"][0]["file"] = os.path.join(bp, "elsewhere.sh"); open(os.path.join(bp, "elsewhere.sh"), "w").write("x\n")
+    _j2.dump(doc_, open(jf, "w")); lf = []
+    check(nm.run(["--undo", rid3], environ={}, out=lf.append, cache_dir=cache_) == 1 and "outside the folders" in "\n".join(lf) and open(os.path.join(bp, "elsewhere.sh")).read() == "x\n", "undo: a journal naming a file outside the run's folders is refused for that file")
+    os.chmod(os.path.dirname(jf), 0o777); lf = []
+    check(nm.run(["--undo", rid3], environ={}, out=lf.append, cache_dir=cache_) == 2 and "not yours alone" in "\n".join(lf), "undo: a run folder that others can write is refused")
+    os.chmod(os.path.dirname(jf), 0o700)
+    ro = os.path.join(home_, "proj2"); os.makedirs(ro); open(os.path.join(ro, "a.sh"), "w").write(OLDW + " launch\n"); open(os.path.join(ro, "b.sh"), "w").write(OLDW + " launch\n")
+    import unittest.mock as _mk
+    real_replace = os.replace
+    def flaky(a_, b_):
+        if str(b_).endswith("a.sh"):
+            raise PermissionError("locked")
+        return real_replace(a_, b_)
+    lf = []
+    with _mk.patch("os.replace", flaky):
+        rcf = nm.run(["--dir", ro, "--apply", "--yes"], environ={}, out=lf.append, which=wh2, cache_dir=cache_)
+    tf = "\n".join(lf)
+    check(rcf == 1 and "could not be written" in tf and "njae migrate --undo" in tf and open(os.path.join(ro, "b.sh")).read().startswith("njae") and open(os.path.join(ro, "a.sh")).read().startswith(OLDW), "apply: one file that cannot be written is named and skipped; the others are edited and the undo line is printed")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

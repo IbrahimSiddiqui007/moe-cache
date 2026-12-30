@@ -126,11 +126,30 @@ def read_text(path, follow=False):
     return raw.decode("utf-8", errors="replace")
 
 
-def scan_dir(root, njae):
+def _is_own(path, cache_dir):
+    """True for a folder that belongs to njae itself: the cache folder, an install prefix (has .installed) or a Windows install root (install.json beside kit). A project walk never enters them."""
+    try:
+        if cache_dir and os.path.realpath(path) == os.path.realpath(cache_dir):
+            return True
+        return os.path.isfile(os.path.join(path, ".installed")) or (os.path.isfile(os.path.join(path, "install.json")) and os.path.isdir(os.path.join(path, "kit")))
+    except OSError:
+        return False
+
+
+def walk_project(root, cache_dir=None):
+    """os.walk over a project: no symlinked folders, no SKIP_DIRS, and none of njae's own folders (see _is_own)."""
+    for d, dirs, files in os.walk(root, followlinks=False):
+        if _is_own(d, cache_dir):
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(d, x)))
+        yield d, files
+
+
+def scan_dir(root, njae, cache_dir=None):
     """Walk `root` (symlinked folders and files are not followed) -> ({path: hits}, files looked at)."""
     out, seen = {}, 0
-    for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(d, x)))
+    for d, files in walk_project(root, cache_dir):
         for fn in sorted(files):
             if not want_file(fn):
                 continue
@@ -227,6 +246,17 @@ def runs_dir(cache_dir):
     return os.path.join(cache_dir, "njae-migrate")
 
 
+def _mine(path):
+    """POSIX: owned by this user and not writable by group or others. Elsewhere (Windows: the profile folder's ACL does it) True."""
+    if not hasattr(os, "geteuid"):
+        return True
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.geteuid() and not st.st_mode & 0o022
+
+
 def apply_safe(dirs, njae, cache_dir, out):
     """Edit the SAFE words in the project folders. -> (exit code, run id). Nothing is touched when the cache folder (where the undo copies go) does not exist."""
     if not njae:
@@ -245,8 +275,7 @@ def apply_safe(dirs, njae, cache_dir, out):
         pass
     entries, skipped = [], []
     for d in dirs:
-        for root, subdirs, files in os.walk(d, followlinks=False):
-            subdirs[:] = sorted(x for x in subdirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(root, x)))
+        for root, files in walk_project(d, cache_dir):
             for fn in sorted(files):
                 if not fn.lower().endswith(SHELL_EXT):
                     continue
@@ -261,11 +290,15 @@ def apply_safe(dirs, njae, cache_dir, out):
                 try:
                     raw = open(path, "rb").read()
                     raw.decode("utf-8")
+                    st = os.stat(path)
                 except (OSError, ValueError):
                     skipped.append((path, "not UTF-8 or not readable"))
                     continue
-                if os.stat(path).st_nlink > 1:
+                if st.st_nlink > 1:
                     skipped.append((path, "a hard link: an edit would change every name of it"))
+                    continue
+                if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+                    skipped.append((path, "owned by another user: a new file would take over your ownership"))
                     continue
                 if not os.access(path, os.W_OK):
                     skipped.append((path, "not writable"))
@@ -273,71 +306,89 @@ def apply_safe(dirs, njae, cache_dir, out):
                 new = edit_text(raw.decode("utf-8"), spans).encode("utf-8")
                 idx = len(entries)
                 orig = os.path.join(rd, "%d.orig" % idx)
-                with open(orig, "wb") as f:
-                    f.write(raw)
-                os.chmod(orig, 0o600)
+                try:
+                    with open(orig, "wb") as f:
+                        f.write(raw)
+                    os.chmod(orig, 0o600)
+                except OSError as e:
+                    skipped.append((path, "could not keep a copy (%s)" % e))
+                    continue
                 entries.append({"file": os.path.abspath(path), "copy": orig, "before": hashlib.sha256(raw).hexdigest(), "after": hashlib.sha256(new).hexdigest(), "edits": len(spans), "_new": new})
     journal = os.path.join(rd, "journal.json")
+    roots = [os.path.abspath(d) for d in dirs]
 
     def save(state):
         tmp = journal + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"run": run_id, "state": state, "files": [{k: v for k, v in e.items() if k != "_new"} for e in entries]}, f, indent=1)
+            json.dump({"run": run_id, "state": state, "roots": roots, "files": [{k: v for k, v in e.items() if k != "_new"} for e in entries]}, f, indent=1)
         os.replace(tmp, journal)
         os.chmod(journal, 0o600)
     save("planned")
-    done = 0
+    done, failed = 0, 0
     for e in entries:
-        if _sha(e["file"]) != e["before"]:
-            skipped.append((e["file"], "changed while this ran"))
+        try:
+            if _sha(e["file"]) != e["before"]:
+                skipped.append((e["file"], "changed while this ran"))
+                e["after"] = e["before"]
+                continue
+            _write_like(e["file"], e["_new"], e["file"])
+            done += 1
+            out("  edited %s: %d word(s)" % (e["file"], e["edits"]))
+        except OSError as err:
+            skipped.append((e["file"], "could not be written (%s)" % err))
             e["after"] = e["before"]
-            continue
-        _write_like(e["file"], e["_new"], e["file"])
-        done += 1
-        out("  edited %s: %d word(s)" % (e["file"], e["edits"]))
-    save("applied")
+            failed += 1
+    save("applied")      # always: the files written so far can be undone even when one later file failed
     for path, why in skipped:
         out("  skipped %s: %s" % (path, why))
     if not done:
         shutil.rmtree(rd, ignore_errors=True)
         out("njae migrate: nothing to change")
         return 0, None
-    out("njae migrate: %d file(s) edited; a copy of each is in %s" % (done, rd))
+    out("njae migrate: %d file(s) edited; a copy of each is in %s (close a script that is running before you rely on it)" % (done, rd))
     out("undo: njae migrate --undo " + run_id)
-    return 0, run_id
+    return (1 if failed else 0), run_id
 
 
 def undo_run(run_id, cache_dir, out):
     """Put the files of one run back. A file whose content is neither what this run wrote nor what it found is left alone and named."""
-    journal = os.path.join(runs_dir(cache_dir), os.path.basename(run_id), "journal.json")
+    rd = os.path.join(runs_dir(cache_dir), os.path.basename(run_id))
+    journal = os.path.join(rd, "journal.json")
     try:
         with open(journal, encoding="utf-8") as f:
             doc = json.load(f)
     except (OSError, ValueError):
         out("njae migrate: no run %s here (%s)" % (run_id, journal))
         return 2
+    if not (_mine(runs_dir(cache_dir)) and _mine(rd) and _mine(journal)):
+        out("njae migrate: %s is not yours alone (another owner, or writable by others): refusing to undo from it" % rd)
+        return 2
+    roots = [os.path.abspath(r) for r in doc.get("roots", [])]
     bad = 0
     for e in doc.get("files", []):
         path = e["file"]
         try:
-            now = _sha(path)
-        except OSError:
-            out("  not restored %s: it is gone" % path)
-            bad += 1
-            continue
-        if now == e["before"]:
-            out("  already as it was: " + path)
-        elif now == e["after"]:
-            with open(e["copy"], "rb") as f:
-                data = f.read()
-            if hashlib.sha256(data).hexdigest() != e["before"]:
-                out("  not restored %s: the saved copy is damaged" % path)
+            if not any(os.path.abspath(path).startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+                out("  not restored %s: it is outside the folders this run worked in" % path)
                 bad += 1
                 continue
-            _write_like(path, data, path)
-            out("  restored " + path)
-        else:
-            out("  not restored %s: it was changed after this run (your edit is kept; the saved copy is %s)" % (path, e["copy"]))
+            now = _sha(path)
+            if now == e["before"]:
+                out("  already as it was: " + path)
+            elif now == e["after"]:
+                with open(os.path.join(rd, os.path.basename(e["copy"])), "rb") as f:
+                    data = f.read()
+                if hashlib.sha256(data).hexdigest() != e["before"]:
+                    out("  not restored %s: the saved copy is damaged" % path)
+                    bad += 1
+                    continue
+                _write_like(path, data, path)
+                out("  restored " + path)
+            else:
+                out("  not restored %s: it was changed after this run (your edit is kept; the saved copy is in %s)" % (path, rd))
+                bad += 1
+        except OSError as err:
+            out("  not restored %s: %s" % (path, err))
             bad += 1
     return 1 if bad else 0
 
@@ -454,7 +505,7 @@ def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None, ask=i
     rows = [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for p, n, o, w, c, y in own_places(home, environ, njae)]
     looked = 0
     for d in dirs:
-        found, seen = scan_dir(d, njae)
+        found, seen = scan_dir(d, njae, cache_dir)
         looked += seen
         for p, hits in found.items():
             rows += [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for n, o, w, c, y in hits]
