@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""launch_flow_test suite (20 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""launch_flow_test suite (30 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/launch_flow_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: launch_stage_test ====
@@ -1871,3 +1871,1078 @@ check(mm.profile_path(os.path.join(TMP, "missing.gguf"), "", cache, say=say) == 
 print("model id test: " + ("FAIL" if fails else "PASS"))
 sys.exit(1 if fails else 0)
 # ==== end: model_id_test ====
+# ==== case: fallback_lines_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1158: a fallback (an auto value replaced by a guess) says so in one plain line. Model-free unit checks of the Python-side ones:
+core count unreadable, implausible GPU room figure (see launch plan golden for the rest), fixed drives unreadable, paging watch giving up."""
+import os, sys, io, contextlib, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc   # noqa: E402
+import real_room as rr   # noqa: E402
+fails = 0
+def check(ok, what):
+    global fails
+    print(("ok   " if ok else "FAIL ") + what)
+    fails += 0 if ok else 1
+
+def capture(fn):
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        r = fn()
+    return r, err.getvalue()
+
+# 1. physical_cores: /proc/cpuinfo unreadable -> half the logical CPUs, said once
+real_open = open
+def no_cpuinfo(p, *a, **k):
+    if str(p) == "/proc/cpuinfo": raise OSError("none")
+    return real_open(p, *a, **k)
+mc.WINDOWS = False
+mc._SAID_ONCE.clear()
+import builtins
+builtins.open = no_cpuinfo
+try:
+    n, e1 = capture(mc.physical_cores)
+    n2, e2 = capture(mc.physical_cores)
+finally:
+    builtins.open = real_open
+check(n == max(1, (os.cpu_count() or 2) // 2) and "core count could not be read" in e1 and "assuming" in e1, f"physical_cores fallback says so ({e1.strip()[:80]})")
+check(e2 == "", "...once per run, not at every call")
+
+# 2. fixed_drives (Windows): the API raises -> C and D, said once
+import moe_cache_pick as pk   # noqa: E402
+if os.name == "nt":
+    print("skip fixed_drives check: ctypes.windll works on Windows"); d, e = ["C", "D"], "fixed drives"
+else:
+  mc.WINDOWS = True; pk.WINDOWS = True
+  mc._SAID_ONCE.clear()
+  d, e = capture(pk.fixed_drives)
+  mc.WINDOWS = False; pk.WINDOWS = False
+check(d == ["C", "D"] and "fixed drives" in e, f"fixed_drives fallback says so (got {d}, {e.strip()[:70]})")
+
+# 3. paging watch gives up after three misses without a counter, and says so
+msgs = []
+alive_n = [0]
+def alive():
+    alive_n[0] += 1
+    return alive_n[0] < 60
+rr.watch_room(1, "dev", "/nonexistent-cache", msgs.append, alive, lambda: True, sampler=lambda pid: "", sleep=lambda s: None)
+check(any("paging watch" in m and "stops" in m for m in msgs), f"watch_room: a counter that never answers is announced ({msgs[:1]})")
+
+# 4. the room figure that is not plausible (source check: the line is next to the fallback)
+src = launcher_src.read_launcher_src()
+check('say_once("room_implausible"' in src and src.index('say_once("room_implausible"') > src.index("room = real_room_mib(min(by_card, by_driver), 0.0)"), "GPU room: the implausible-figure fallback has its line")
+# 5. LAUNCHER-1158 (critic): the >64-CPU Windows case is not "could not be read"; plan.py says moe-cache:; run as a script there is ONE moe_cache module
+mc.WINDOWS = True
+orig_wc, orig_groups = mc.win_cores, getattr(mc.win_cores, "groups", 1)
+def fake_wc():
+    fake_wc.groups = 2
+    return []
+mc.win_cores = fake_wc
+mc._SAID_ONCE.clear()
+n3, e3 = capture(mc.physical_cores)
+mc.win_cores, mc.WINDOWS = orig_wc, False
+check("more than 64 logical CPUs" in e3 and "could not be read" not in e3, f"more than 64 CPUs: its own line, not 'could not be read' ({e3.strip()[:70]})")
+check('"plan.py:' not in open(os.path.join(HERE, "planner", "plan.py"), encoding="utf-8").read(), "plan.py fallback lines start with njae:")
+import tempfile, shutil, subprocess
+tmp = tempfile.mkdtemp()
+try:
+    for d in ("bin", "planner"):
+        shutil.copytree(os.path.join(HERE, d), os.path.join(tmp, d))
+    shutil.copy(os.path.join(HERE, "models.json"), tmp)
+    if os.path.isdir(os.path.join(HERE, "profiles")):
+        shutil.copytree(os.path.join(HERE, "profiles"), os.path.join(tmp, "profiles"))
+    f = os.path.join(tmp, "bin", "moe_cache.py")
+    s2 = open(f, encoding="utf-8").read()
+    tail = "            rc = exit_status(main())"          # LAUNCHER-1710: main's call sits in run_cli (the BrokenPipe/SystemExit guard)
+    assert tail in s2
+    open(f, "w", encoding="utf-8").write(s2.replace(tail, '            import moe_cache_pick as pk; print("SAME-MODULE", pk.mc is sys.modules["__main__"]); sys.exit(0)'))
+    out = subprocess.run([sys.executable, f, "--version"], capture_output=True, text=True, timeout=60)
+    check("SAME-MODULE True" in out.stdout, f"run as a script, moe_cache_pick sees the running module, not a second copy ({(out.stdout + out.stderr).strip()[-80:]})")
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+print("fallback lines: " + (f"{fails} failed" if fails else "all passed"))
+sys.exit(1 if fails else 0)
+# ==== end: fallback_lines_test ====
+# ==== case: launcher1537_rocm_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1537 (rocm-1, 2026-12-15): a HIP / ROCm build must give the launcher a GPU memory figure, so the plan puts expert layers on the GPU.
+Laptop only. The device line is BUILT from the PC's own ROCm server log (chain31 records rocm_1214: `llama_prepare_model_devices: using device ROCm1 (AMD Radeon RX 9070 XT) - 16152 MiB free`
+and `common_memory_breakdown_print: ROCm1 (RX 9070 XT) | 16304 = 16140 + ...`) in llama.cpp's --list-devices row format; no raw `--list-devices` capture of a ROCm build exists in the PC records
+(R9: the format is the one the Vulkan rows of the same build print and the one tests/hip_hint_test.py uses; a raw capture is still missing. Staged (not run) PC spec, outside this repo: the chainkit spec n1215rocmid.yaml and its generator; binary C:\\dl\\hip_b12969\\bin\\llama-server.exe (official b12969 HIP). Capture command, owner's PC yes first (R1), PC idle: `C:\\dl\\hip_b12969\\bin\\llama-server.exe --list-devices > rocm_list_devices.txt`; the file replaces LIST here. Spec pass criteria: plugin log + ROCm1 and no Vulkan device; greedy B == A and A == A2; A != A2 is inconclusive (WINDOWS-1529), never a plugin pass). Checks: Windows and Linux pick the
+discrete card (ROCm1) over the iGPU (ROCm0), the figure is the FREE column, the plan line names the source, the planner puts experts on the GPU with that figure (not all on the CPU), a missing
+figure plans on the CPU and says why."""
+import contextlib, io, os, struct, sys, tempfile, types
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(R, "planner"), os.path.join(R, "bin"), os.path.join(R, "tests")]
+import gguf_plan
+import moe_cache as mc
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+import sparsefile                       # the big fake GGUF stays sparse on Windows too
+bad = 0
+MiB = 1 << 20
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+
+LIST = ("Available devices:\n  ROCm0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n"
+        "  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)\n")
+said = []
+mc.say = lambda x, *k, **kw: said.append(x)
+
+class M(mc.Machine):
+    def __init__(self, listing, win, free=None):
+        self.l, self._w, self.f = listing, win, free
+    @property
+    def windows(self): return self._w
+    def list_devices(self, ls): return self.l
+    def nvidia_reports(self): return False
+    def win_dedicated_vram(self): return {"AMD Radeon RX 9070 XT": 16304 << 20, "AMD Radeon(TM) Graphics": 512 << 20}
+    def free_vram_bytes(self): return self.f
+    def free_vram_source(self): return None
+    def gpu_process_text(self): return ""
+
+def stage(machine, win, extra=()):
+    said.clear()
+    a = types.SimpleNamespace(vram=None, cpu_only=False)
+    mc.gpu_stage(a, "llama-server", win, machine, list(extra)) if not win else mc.gpu_stage(a, "llama-server", win, machine)
+    return a, list(said)
+
+# the row itself
+g = mc.pick_gpu_full(LIST)
+check(g == ("ROCm1", "AMD Radeon RX 9070 XT", 16152, 16304), f"pick_gpu_full: the discrete ROCm1 card, FREE 16152 MiB of 16304 (got {g})")
+check(mc.pick_gpu_full(LIST.replace("ROCm", "HIP"))[0] == "HIP1", "the older HIP prefix is read the same way")
+check(mc.cpu_only_decision(False, [], LIST) == (False, None), "a ROCm list is a GPU list: not switched to CPU-only")
+check(mc.auto_gpu_device([], LIST, False, False) is not None and "ROCm1" in mc.auto_gpu_device([], LIST, False, False)[0], f"auto device leaves the iGPU out: {mc.auto_gpu_device([], LIST, False, False)}")
+# Windows and Linux (no nvidia-smi, no sysfs figure)
+a, s = stage(M(LIST, True), True)
+check(a.vram == "15.77" and any("ROCm1" in x and "15.77 GiB free" in x and "--list-devices" in x for x in s), f"Windows: {a.vram} GiB from the list; plan line: {s[:1]}")
+a, s = stage(M(LIST, False), False)
+check(a.vram == "15.77" and any("ROCm1" in x and "read from the server's --list-devices" in x for x in s), f"Linux without sysfs: {a.vram} GiB from the list, source named: {s[:1]}")
+a, s = stage(M("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n", True), True)
+check(a.vram is None, "a ROCm row with no memory figures: no figure (plans without GPU memory, does not invent one)")
+a, s = stage(M("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n", False), False)
+check(a.vram is None and any("planning without GPU memory" in x for x in s), f"Linux, row with no memory figures: the printed reason says planning without GPU memory ({s[:1]})")
+
+# the plan uses the figure: 40 layers, ~13.7 GB experts file class (as launcher1323_1519_test): not all experts on the CPU
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); sparsefile.truncate(f, len(head) + off + 64)
+meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 40, "qwen35moe.nextn_predict_layers": 0, "qwen35moe.context_length": 262144,
+        "qwen35moe.embedding_length": 2048, "qwen35moe.attention.head_count": 16, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256,
+        "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8, "qwen35moe.expert_feed_forward_length": 512,
+        "qwen35moe.full_attention_interval": 4}
+t = [("token_embd.weight", 250 * MiB), ("output.weight", 300 * MiB)]
+for b in range(40):
+    t += [(f"blk.{b}.attn_q.weight", 12 * MiB)] + [(f"blk.{b}.ffn_{n}_exps.weight", 100 * MiB) for n in ("gate", "up", "down")]
+_tmpdir = tempfile.TemporaryDirectory()          # Codex a69f7901 (low): removed at exit, with the fake server
+p = os.path.join(_tmpdir.name, "q36.gguf"); write_gguf(p, meta, t)
+mc.CACHE_DIR = os.path.join(_tmpdir.name, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key")   # the launch below must not read this machine's own load records
+gguf_plan.free_vram_bytes = lambda: None    # nor this machine's own nvidia-smi: tune(free=None) reads it itself (a laptop's RTX 4060 gave 26 layers instead of 40; CI has no GPU)
+free = g[2] * MiB
+with_fig = gguf_plan.tune(p, ctx=65536, free=free, want_cache=True, ub=2048, plugin=False, free_source="test")
+no_fig = gguf_plan.tune(p, ctx=65536, free=0, want_cache=True, ub=2048, plugin=False, free_source="test")
+nc = lambda r: r["static_n_cpu_moe"]
+check(nc(with_fig) is not None and nc(no_fig) is not None and nc(with_fig) == 1 and nc(no_fig) == 40,
+      f"planner: with the 16152 MiB figure {nc(with_fig)} layers keep experts on the CPU; with no figure {nc(no_fig)} (all 40): the bug, now avoided")
+
+# the normal launch path (parse_server + launch_plan, Linux, no nvidia-smi / sysfs): the detected figure reaches the placement
+import launch_plan_test as lpt
+mc.say = lambda x, *k, **kw: said.append(x)
+class Rocm(lpt.FakeMachine):
+    def __init__(self, tmp, listing):
+        super().__init__(tmp); self.lst = listing
+    def nvidia_reports(self): return False
+    def free_vram_bytes(self): return None
+    def free_vram_source(self): return None
+    def gpu_total_free_bytes(self): return None
+    def list_devices(self, ls): return self.lst
+    def list_devices_stdout(self, ls): return self.lst
+fs = os.path.join(os.path.dirname(p), "ls12969"); open(fs, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\n"); os.chmod(fs, 0o755)
+def launch(listing):
+    mc._LS_BUILD.clear(); mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_RC.clear(); said.clear()
+    a_, ex_, argv_ = mc.parse_server([p, "--llama-server", fs, "--ctx", "65536", "--ram", "24"])
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pl = mc.launch_plan(a_, ex_, argv_, machine=Rocm(os.path.dirname(p), listing), quiet=True)
+    return a_, pl, list(said)
+a_, pl, s = launch(LIST)
+n = int(pl.cmd[pl.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl.cmd else None
+check(a_.vram == "15.77" and getattr(a_, "vram_from_list", False) and any("ROCm1" in x and "read from the server's --list-devices" in x for x in s), f"launch_plan: the figure {a_.vram} GiB comes from the ROCm list and its source is printed")
+check(n == 0, f"launch_plan on the ROCm list: --n-cpu-moe {n} (synthetic 40-layer header on 24 GB RAM, forecast)")
+a2, pl2, s2 = launch("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n")
+n2 = int(pl2.cmd[pl2.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl2.cmd else None
+check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and n2 in (40, 999),
+      f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} = every expert layer on the CPU (40, or the launcher's 999 for all), given on the command (Codex a69f7901: all of them, not 'missing or >= 38')")
+print("ALL PASSED" if not bad else f"{bad} FAILED"); sys.exit(1 if bad else 0)
+# ==== end: launcher1537_rocm_test ====
+# ==== case: launcher_small_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-005: the small launcher fixes of the third audit that are still open, each on its own (A3-17, 20, 21, 22, 23, 25, 26, 27, 28). No model, no server.
+   python3 tests/launcher_small_test.py"""
+import json, os, sys, tempfile, time, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp(prefix="moe-small-test-")
+os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+# A3-21: exit status of a signalled server
+if os.name != "nt":
+    check(mc.exit_status(-9) == 137 and mc.exit_status(-15) == 143 and mc.exit_status(0) == 0 and mc.exit_status(3) == 3 and mc.exit_status(None) is None,
+          "exit status: -9 -> 137, -15 -> 143, others unchanged")
+
+# A3-22 / LAUNCHER-005: MOE_CACHE_MAX_RAM_GB is read like the plugin's mcargs::parse_number (whole text, finite decimal, 0..1e9)
+check(mc.leading_number("\v20\f") == "20" and mc.leading_number(" 1.5e1 ") == "1.5e1" and mc.leading_number(".5") == ".5" and mc.leading_number("20") == "20", "max-ram number: 1.5e1, .5, 20 are numbers")
+for bad in ("GB", "", "0x10", "inf", "nan", "abc20", "20GB", "1e999", "-1", "1_0", "2e9", "\uff12\uff10", "\u0663"):
+    try:
+        mc.leading_number(bad); ok = False
+    except ValueError:
+        ok = True
+    check(ok, f"max-ram number: {bad!r} is a typo (default cap), as in the plugin")
+os.environ["MOE_CACHE_MAX_RAM_GB"] = "20"
+check(mc.mem_cap() == 20e9, "mem_cap(): NJAE_MAX_RAM_GB=20 is 20 GB")
+os.environ["MOE_CACHE_MAX_RAM_GB"] = "20GB"
+check(mc.mem_cap() != 20e9, "mem_cap(): NJAE_MAX_RAM_GB=20GB is a typo and keeps the default cap, as in the plugin")
+os.environ["MOE_CACHE_MAX_RAM_GB"] = "0.0"
+check(mc.mem_cap() is None, "mem_cap(): 0 means no cap")
+os.environ.pop("MOE_CACHE_MAX_RAM_GB")
+
+# A3-23: the folder above the kit is not searched
+for win in (False, True):
+    mc.WINDOWS = win
+    d = mc.llama_search_dirs()
+    check(mc.HERE in d and os.path.dirname(mc.HERE) not in d, f"search folders ({'Windows' if win else 'Linux'}): the kit, not the folder above it")
+mc.WINDOWS = os.name == "nt"
+
+# A3-20: job handles of ended children are closed
+class Child:
+    def __init__(self, alive): self.alive = alive
+    def poll(self): return None if self.alive else 0
+jobs, closed = [(11, Child(False)), (12, Child(True)), (13, Child(False))], []
+n = mc.prune_jobs(jobs, closed.append)
+check(n == 2 and closed == [11, 13] and [j for j, _ in jobs] == [12], "jobs: handles of ended children are closed, the running one stays")
+def boom(h): raise OSError("x")
+jobs = [(1, Child(False))]
+check(mc.prune_jobs(jobs, boom) == 1 and jobs == [], "jobs: a handle that cannot be closed is dropped without an error")
+
+# A3-26: notes are written all at once
+f = os.path.join(TMP, "server.id")
+mc.write_text_atomic(f, "abc\n")
+check(open(f).read() == "abc\n" and not [x for x in os.listdir(TMP) if x.endswith(".tmp")], "atomic note: written, no temp file left")
+try:
+    mc.write_text_atomic(os.path.join(TMP, "no-such-folder", "x"), "1")
+    ok = False
+except OSError:
+    ok = True
+check(ok and not [x for x in os.listdir(TMP) if x.endswith(".tmp")], "atomic note: a failing write raises and leaves no temp file")
+
+# A3-27: expert_count read as a key
+import launch_plan_test as lpt  # noqa: E402
+m = os.path.join(TMP, "moe.gguf"); lpt.make_synthetic_model(m)
+check(mc.header_has_experts(m), "check: a MoE header has expert_count (read as keys)")
+open(os.path.join(TMP, "dense.gguf"), "wb").write(b"GGUF" + b"\0" * 64)
+check(not mc.header_has_experts(os.path.join(TMP, "dense.gguf")) and not mc.header_has_experts(os.path.join(TMP, "missing.gguf")), "check: no experts / unreadable: False, no error")
+
+# A3-28: stale .new.bin files
+sd = os.path.join(TMP, "slots"); os.makedirs(sd)
+old, new, keep = (os.path.join(sd, n) for n in ("t-s0.new.bin", "t-s1.new.bin", "t-s0.bin"))
+for p_ in (old, new, keep):
+    open(p_, "w").write("x")
+os.utime(old, (time.time() - 600, time.time() - 600))
+check(mc.clean_stale_saves(sd, "t") == 1 and not os.path.exists(old) and os.path.exists(new) and os.path.exists(keep),
+      "stale saves: the old .new.bin goes; a recent one (a save in progress) and the real file stay")
+
+# A3-25: learn does not start with a fixed 20 GB on a small machine
+mc.mem_for_server = lambda ram: 9.3e9
+check(mc.learn_default_ram() == "9.3", "learn: default --ram is what the machine can give (9.3 GB), not 20")
+mc.mem_for_server = lambda ram: 64e9
+check(mc.learn_default_ram() == "20.0", "learn: at most 20 GB")
+mc.mem_for_server = lambda ram: None
+check(mc.learn_default_ram() == "20", "learn: unknown memory keeps 20")
+
+# A3-17: --leave-room says only what it did
+import contextlib, io  # noqa: E402
+class M(lpt.FakeMachine):
+    def physical_cores(self): return 8
+tmp2 = tempfile.mkdtemp(prefix="moe-lr-")
+for f_ in ("llama-server", "libggml-moe-cache.so"):
+    open(os.path.join(tmp2, f_), "w").close()
+mc.CACHE_DIR = os.path.join(tmp2, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key"); mc.WINDOWS = False
+mc.default_llama_server = lambda refresh=False: os.path.join(tmp2, "llama-server")
+def notes(*extra_args):
+    a, ex, argv = mc.parse_server([m, "--llama-server", os.path.join(tmp2, "llama-server"), "--leave-room", "--no-pin", "--always-plugin", "--plan-json", *extra_args])
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return [t for t, _ in mc.launch_plan(a, ex, argv, machine=M(tmp2), quiet=True).notes if "--leave-room" in t]
+n1 = notes()
+check(bool(n1) and "keeps 2 GB of GPU" not in n1[0] and "leaves 2 CPU cores free" not in n1[0], "leave-room: the first line no longer claims GPU memory and cores before they are decided")
+check(any("CPU cores left free" in t for t in n1), f"leave-room: cores are reported when -t was set ({n1})")
+def plan_env(*extra_args):
+    a, ex, argv = mc.parse_server([m, "--llama-server", os.path.join(tmp2, "llama-server"), "--no-pin", "--always-plugin", "--plan-json", *extra_args])
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return dict(mc.launch_plan(a, ex, argv, machine=M(tmp2), quiet=True).env)
+check("MOE_CACHE_SCHED_TUNING" not in plan_env(), "the scheduling tuning is gone: nothing is set by default")
+def refused(*extra_args):
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            a, ex, argv = mc.parse_server([m, "--llama-server", os.path.join(tmp2, "llama-server"), *extra_args])
+        return "--no-sched-tuning" not in (ex or []) and "--no-sched-tuning" not in (argv or [])
+    except SystemExit:
+        return True
+check(refused("--no-sched-tuning"), "WINDOWS-888: --no-sched-tuning is no longer an option of the launcher (not accepted silently)")
+n2 = notes("--", "-t", "4")
+check(not any("CPU cores left free" in t for t in n2), "leave-room: with your own -t no cores claim")
+# CACHE-181: the loading line names the size and a seconds range; a missing file still gives a line
+lf = os.path.join(tmp2, "m.gguf")
+with open(lf, "wb") as fh:
+    sparsefile.truncate(fh, 6_000_000_000)
+ll = mc.loading_line(lf)
+check("loading 6.0 GB" in ll and "about 2-12 s" in ll and "assumed 0.5-3 GB/s, not measured" in ll, f"loading line: size and range, labelled assumed ({ll})")
+check("size unknown" in mc.loading_line(os.path.join(tmp2, "none.gguf")), "loading line: missing file gives a line, no crash")
+# LAUNCHER-1758: a hard disk gets its own range; SSD / unknown keep today's text; a share or a memory-served figure is no drive figure
+lh = mc.loading_line(lf, "HDD")
+check("hard disk" in lh and "about 30-75 s" in lh and "assumed 0.08-0.2 GB/s, not measured" in lh, f"loading line: hard disk range, labelled assumed ({lh})")
+_ls = mc.loading_line(lf, "SSD")
+check("about 2-12 s" in _ls and "not known" not in _ls and "about 2-12 s" in ll and "the range assumes an SSD" in ll, "loading line: SSD keeps the range; an unknown kind says the range assumes an SSD")
+_lp = mc.loading_line(lf, None, "share")
+check("network share" in _lp and "no estimate" in _lp and " s on a cold start" not in _lp, f"loading line: a share gets no SSD range ({_lp})")
+_lm = mc.loading_line(lf, None, "memory")
+check("about 2-12 s" in _lm and "assumes an SSD" not in _lm, "loading line: a file in memory keeps the range and does not say it assumes an SSD")
+check(mc.drive_fs_class("/dev/shm/x", "tmpfs /dev/shm tmpfs rw 0 0\n")[0] == "memory" and mc.drive_fs_class("/mnt/n/x", "s:/m /mnt/n nfs4 rw 0 0\n")[0] == "share" if not mc.WINDOWS else True, "drive_fs_class: tmpfs is memory, NFS is a share")
+check(mc.drive_fs_class("R:\\x", remote="a RAM disk (memory)")[0] == "memory" and mc.drive_fs_class("D:\\x", remote="a network share")[0] == "share", "drive_fs_class: Windows RAM disk and network drive")
+if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; the Windows side is tests/drive_fs_win_test.py
+    _mt = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n/dev/sdb1 /mnt/my\\040disk ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
+    check(mc.fstype_of("/mnt/nas/models/x.gguf", _mt) == "nfs4" and mc.fstype_of("/home/a/x.gguf", _mt) == "ext4", "fstype_of: the longest mount holds the path")
+    import moe_cache_pick as _pk
+    check(_pk.mount_source("/mnt/nas/m/x.gguf", _mt) == ("server:/m", "/mnt/nas") and not _pk.mount_source("/mnt/nas/m/x.gguf", _mt)[0].startswith("/dev/"),
+          "mount_source: an NFS file is on the NFS mount (so disk_kind says unknown), not on the root drive")
+    _mt4 = "/dev/nvme0n1p2 / ext4 rw 0 0\n/home/a/.Private /home/a ecryptfs rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n"
+    check(_pk.device_for("/mnt/nas/x", _mt4) is None, "device_for: an NFS file has no drive (not the root drive)")
+    check(_pk.device_for("/home/a/x", _mt4) == "/dev/nvme0n1p2", "device_for: an ecryptfs home still resolves to the drive under it (no regression)")
+    check(_pk.device_for("/srv/x", _mt4) == "/dev/nvme0n1p2" and _pk.device_for("/dev/shm/x", "tmpfs /dev/shm tmpfs rw 0 0\n") is None, "device_for: a plain path, and memory")
+    check(_pk.mount_source("/home/a/x", _mt) == ("/dev/nvme0n1p2", "/") and _pk.mount_source("/mnt/my disk/x", _mt) == ("/dev/sdb1", "/mnt/my disk"), "mount_source: a drive path gets its own /dev source")
+    check(mc.fstype_of("/mnt/my disk/x.gguf", _mt) == "ext4", "fstype_of: a space in the mount point (\\040) is read")
+    _mt2 = "/dev/sdc1 /mnt/a\\134b ext4 rw 0 0\n/dev/sdd1 /mnt/t\\011ab xfs rw 0 0\n"
+    check(mc.fstype_of("/mnt/a\\b/x", _mt2) == "ext4" and mc.fstype_of("/mnt/t\tab/x", _mt2) == "xfs", "fstype_of: backslash and tab escapes in a mount point are read")
+    _mt3 = "systemd-1 /mnt/nas autofs rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n"
+    check(mc.fstype_of("/mnt/nas/x", _mt3) == "nfs4", "fstype_of: an automount line before the real mount: the real one wins")
+    check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: an NFS file is no drive (no read needed)")
+    check("automount" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text="systemd-1 /mnt/nas autofs rw 0 0\n") or ""), "drive_fs_problem: a mount that is still an automount point")
+    check(mc.drive_fs_problem("/home/a/x.gguf", 3.2, mounts_text=_mt) is None, "drive_fs_problem: a normal drive figure passes")
+    check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is taken as memory (assumed bar)")
+    check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")
+check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote="a network share") or ""), "drive_fs_problem: a Windows network drive")
+check("in memory" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="a RAM disk (memory)") or ""), "drive_fs_problem: a Windows RAM disk")
+# LAUNCHER-1760 / critic 2febfc85 L6: a corrupt drive-kind.json (a huge integer timestamp) is a cache miss that is rewritten, not a None for ever
+import ntpath, json as _json
+import moe_cache_pick as _pk          # also on Windows, where the Linux-only block above does not run (critic c5a14244 L1)
+_w, _sd, _cd, _dk0, _ab = mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, _pk.disk_kind, mc.os.path.abspath
+try:
+    mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, mc.os.path.abspath = True, ntpath.splitdrive, os.path.join(tmp2, "dk-cache"), (lambda p: p)      # a Windows path on Linux: abspath would add the cwd
+    os.makedirs(mc.CACHE_DIR, exist_ok=True)
+    open(os.path.join(mc.CACHE_DIR, "drive-kind.json"), "w").write('{"C": {"kind": "SSD", "t": ' + "9" * 400 + '}}')
+    _pk.disk_kind = lambda p: "HDD"
+    check(mc.cached_disk_kind("C:\\m.gguf") == "HDD", "cached_disk_kind: an OverflowError timestamp is a miss, the found kind is returned")
+    check(_json.load(open(os.path.join(mc.CACHE_DIR, "drive-kind.json")))["C"]["kind"] == "HDD", "cached_disk_kind: the corrupt entry is rewritten")
+    open(os.path.join(mc.CACHE_DIR, "drive-kind.json"), "w").write("[" * 100000)          # critic c5a14244 L2: json raises RecursionError
+    check(mc.cached_disk_kind("C:\\m.gguf") == "HDD" and _json.load(open(os.path.join(mc.CACHE_DIR, "drive-kind.json")))["C"]["kind"] == "HDD", "cached_disk_kind: a deeply nested cache file is a miss, rewritten")
+finally:
+    mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, _pk.disk_kind, mc.os.path.abspath = _w, _sd, _cd, _dk0, _ab
+# critic c5a14244 L3: a share has no block device: disk_kind says None and never looks for queue/rotational in the current folder
+if not mc.WINDOWS and os.path.isdir("/dev/shm"):
+    _qd = os.path.join(tmp2, "qcwd"); os.makedirs(os.path.join(_qd, "queue"), exist_ok=True)
+    open(os.path.join(_qd, "queue", "rotational"), "w").write("1")
+    _shm = os.path.join("/dev/shm", f"moe-dk-{os.getpid()}.gguf"); open(_shm, "w").close()
+    _cwd0, _dv0 = os.getcwd(), _pk.device_for
+    try:
+        os.chdir(_qd); _pk.device_for = lambda p, t: None
+        check(_pk.disk_kind(_shm) is None, "disk_kind: no block device (a share) gives None, not the kind of a queue/ folder in the current directory")
+    finally:
+        os.chdir(_cwd0); _pk.device_for = _dv0; os.remove(_shm)
+check(mc.drive_fs_problem("/x.gguf", None, mounts_text="") is None, "drive_fs_problem: unknown mounts and no figure give None")
+# DOCS-047: the --fast help gives the PC figure beside the laptop figure
+check("0.0120 on our test PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")
+# DOCS-058 item 19: the registry name and the listed name need not match exactly
+D = {"AMD Radeon(TM) RX 9070 XT": 16 << 30, "AMD Radeon(TM) Graphics": 512 << 20}
+check(mc.dedicated_for("AMD Radeon(TM) RX 9070 XT", D) == 16 << 30, "dedicated VRAM: exact name")
+check(mc.dedicated_for("AMD Radeon RX 9070 XT (RADV GFX1201)", D) == 16 << 30, "dedicated VRAM: listed name has no (TM) and a driver suffix")
+check(mc.dedicated_for("NVIDIA GeForce RTX 4090", D) == -1, "dedicated VRAM: unknown adapter -1")
+lst = "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+mc.win_dedicated_vram = lambda: D
+check(mc.pick_gpu_full(lst)[1] == "AMD Radeon RX 9070 XT", "the discrete card wins although the registry spells its name differently")
+check(mc.dedicated_vram_of("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", D) == 512 << 20 and mc.dedicated_vram_of("NVIDIA GeForce RTX 4090", D) is None and mc.dedicated_vram_of("x", None) is None,
+      "dedicated_vram_of: the fuzzy match, None when the adapter is not in the registry list")
+# the launcher's GPU stage (LAUNCHER-991 review): an integrated GPU listed under a name the registry spells differently is planned without VRAM, not with its shared RAM
+class _M:
+    windows = True
+    def list_devices(self, ls): return "Available devices:\n  Vulkan0: AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (16000 MiB, 15000 MiB free)\n"
+    def pick_gpu_full(self, listing): return ("Vulkan0", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15000, 16000)
+    def nvidia_reports(self): return False
+    def win_dedicated_vram(self): return {"AMD Radeon(TM) Graphics": 512 << 20}
+import types as _t
+_a = _t.SimpleNamespace(vram=None, cpu_only=False, gpu_margin=None)
+_said = []; _sv = mc.say; mc.say = lambda t, err=False: _said.append(t)
+try:
+    mc.gpu_stage(_a, "llama-server", True, _M())
+finally:
+    mc.say = _sv
+check(_a.vram is None and any("is integrated" in x for x in _said), f"gpu_stage: the iGPU under a different adapter name is recognised: planned without VRAM (a.vram {_a.vram!r})")
+# ENGINE-029 (critic BR-16): two threads asking for a plan at once load planner/plan.py once (a lock around the module cache)
+import threading
+_pd = os.path.join(TMP, "fakehere"); os.makedirs(os.path.join(_pd, "planner"))
+open(os.path.join(_pd, "planner", "plan.py"), "w").write("import time, builtins\nbuiltins._PLAN_LOADS = getattr(builtins, '_PLAN_LOADS', 0) + 1\ntime.sleep(0.3)\ndef plan_info(model, ctx=None, ram_gib=None, vram_gib=None):\n    return {'ok': 1}\n")
+_oh, _om = mc.HERE, list(mc._PLAN_MODULE)
+mc.HERE = _pd; del mc._PLAN_MODULE[:]
+try:
+    _ts = [threading.Thread(target=mc.planner_answer, args=("m", 4096)) for _ in range(6)]
+    [t_.start() for t_ in _ts]; [t_.join() for t_ in _ts]
+    import builtins
+    _loads = getattr(builtins, "_PLAN_LOADS", 0)
+finally:
+    mc.HERE = _oh; mc._PLAN_MODULE[:] = _om
+check(_loads == 1, f"ENGINE-029: six threads asking for a plan at once load plan.py once (loads {_loads})")
+# WINDOWS-023: QuickEdit off (a fake kernel32: the mode word is read, QuickEdit cleared, EXTENDED_FLAGS set)
+import ctypes
+class _K:
+    def __init__(self, mode, console=True): self.mode, self.console, self.set = mode, console, None
+    def GetStdHandle(self, n): return 7
+    def GetConsoleMode(self, h, ref):
+        if not self.console: return 0
+        ctypes.cast(ref, ctypes.POINTER(ctypes.c_uint32))[0] = self.mode; return 1
+    def SetConsoleMode(self, h, m): self.set = m; return 1
+_k = _K(0x01F7); _r = mc.win_console_no_quickedit(_k)
+check(_r is True and _k.set is not None and not _k.set & 0x0040 and _k.set & 0x0080 and (_k.set & 0x0137) == (0x01F7 & 0x0137), f"WINDOWS-023: QuickEdit is cleared and EXTENDED_FLAGS set, the other bits stay ({hex(_k.set or 0)})")
+_u = mc._QE_UNDO.pop(); _u()
+check(_k.set == 0x01F7, f"WINDOWS-023: the old console mode is put back when njae ends ({hex(_k.set or 0)})")
+_k = _K(0x01F7); os.environ["MOE_CACHE_QUICKEDIT"] = "1"
+check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: NJAE_QUICKEDIT=1 leaves the console mode alone")
+del os.environ["MOE_CACHE_QUICKEDIT"]
+_k = _K(0x0137); check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: already off: nothing written")
+_k = _K(0x01F7, console=False); check(mc.win_console_no_quickedit(_k) is False and _k.set is None, "WINDOWS-023: input is not a console (service, pipe): nothing written")
+sys.exit(1 if fails else 0)
+# ==== end: launcher_small_test ====
+# ==== case: switch_wiring_test ====
+#!/usr/bin/env python3
+"""TEST-698 (bugrows, 2026-12-13): wiring test for the off-by-default switches that had no test at all, and for the Windows crash reporter.
+Like tests/guard_wiring_test.py it reads the real sources, so it cannot run the Windows handler or a GPU fault; what it proves is that
+  1. each of these 16 switches is read through mcenv::env_on(), the plugin's one switch parser (unset, blank, 0 / off / false / no = off; LAUNCHER-1464), never through a bare
+     getenv(...) != nullptr, which would turn MOE_CACHE_X=0 ON, and that configuration.md lists it as off by default;
+  2. MOE_CACHE_TRACE_IDS (a file path: read only through plat::env_utf8, off when unset) and MOE_CACHE_FAULT_EVERY only fires for N > 0 (atoi; unset, 0 and text are off) and the injected failure sits at the read path's one job point;
+  3. the Windows crash reporter is installed only when the cache is on, passes every exception on unchanged (the vectored handler returns EXCEPTION_CONTINUE_SEARCH, the unhandled
+     filter chains the previous filter), is taken down with the state (WINDOWS-081), writes with WriteFile (no stdio in a crashing thread) and reports only the first crash;
+  4. MOE_CACHE_POLICY=classlru is read once, defaults to the plain LRU and the class lists are used only when it is on.
+Each check is proved able to fail: the same deletion is applied to an in-memory copy and must be reported.
+   python3 tests/switch_wiring_test.py"""
+import os, re, sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def read(rel):
+    return open(os.path.join(HERE, rel), encoding="utf-8").read()
+def code(t):
+    return re.sub(r"//[^\n]*", "", t)
+
+SWITCHES = ["E1_TIMES", "EXEC_FUSE_ANY", "EXEC_TIMES", "GPU_BALANCE", "GPU_ENSURE_STATS", "GPU_EVENTS", "GPU_INTERLEAVE", "GPU_OVERLAP", "GPU_RB_ROWS", "GPU_RES_FIRST",
+            "GPU_SHARE_UP", "GPU_SPLIT_ADAPT", "HYBRID_COMPACT", "TRACE", "TRACE_PROMPT", "VRAM_LINE"]
+
+def src_all():
+    out = {}
+    for d in ("src",):
+        for f in sorted(os.listdir(os.path.join(HERE, d))):
+            if f.endswith((".inl", ".h", ".cpp")):
+                out[f"{d}/{f}"] = code(read(f"{d}/{f}"))
+    return out
+
+def check_switches(srcs, doc):
+    p = []
+    for n in SWITCHES:
+        name = f"MOE_CACHE_{n}"
+        reads = [(f, m.start()) for f, t in srcs.items() for m in re.finditer(r'"%s"' % name, t)]
+        if not reads:
+            p.append(f"{name} is not read anywhere any more")
+            continue
+        for f, i in reads:
+            line = srcs[f][srcs[f].rfind("\n", 0, i) + 1: srcs[f].find("\n", i)]
+            if "env_on(" not in line and "{ \"%s\"" % name not in line:          # the table row in mc_exec.inl lists the name with its default (false)
+                p.append(f"{name} in {f} is not read through mcenv::env_on: {line.strip()[:100]}")
+        if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name.replace("MOE_CACHE_", "NJAE_"), doc):      # the doc names it NJAE_X (RELEASE-1853); the code still reads MOE_CACHE_X
+            p.append(f"{name}: docs/reference/configuration.md does not list it as off by default")
+    return p
+
+def check_fault_every(state, io):
+    p = []
+    if not re.search(r'if \(plat::env_utf8\("MOE_CACHE_TRACE_IDS", trace_path\)\)', state):
+        p.append("NJAE_TRACE_IDS is no longer read only when set (plat::env_utf8)")
+    if not re.search(r'njae_getenv\("MOE_CACHE_FAULT_EVERY"\)\)\s*\{\s*fault_every = atoi\(v\);', state):
+        p.append("NJAE_FAULT_EVERY is no longer read as fault_every = atoi(v)")
+    if "fault_every > 0 &&" not in io or "% (uint64_t) fault_every" not in io:
+        p.append("the read path no longer fires only for fault_every > 0, every Nth read")
+    return p
+
+def check_crash(state):
+    p = []
+    c = code(state)
+    if not re.search(r"if \(cache_on\) \{\s*install_crash_report\(this\);", c):
+        p.append("install_crash_report is no longer called only when the cache is on")
+    veh = re.search(r"LONG WINAPI crash_veh\(.*?\n\}", c, re.S)
+    if not veh or "crash_report(ep, true)" not in veh.group(0) or "return EXCEPTION_CONTINUE_SEARCH;" not in veh.group(0):
+        p.append("the vectored handler no longer reports (experts only) and passes the exception on")
+    flt = re.search(r"LONG WINAPI crash_filter\(.*?\n\}", c, re.S)
+    if not flt or "crash_report(ep, false)" not in flt.group(0) or "g_prev_filter(ep)" not in flt.group(0):
+        p.append("the unhandled-exception filter no longer chains the previous filter")
+    rem = re.search(r"void remove_crash_report\(\) \{.*?\n\}", c, re.S)
+    if not rem or "g_crash_state = nullptr" not in rem.group(0) or "RemoveVectoredExceptionHandler" not in rem.group(0) or "SetUnhandledExceptionFilter(g_prev_filter)" not in rem.group(0):
+        p.append("remove_crash_report no longer takes the handlers down with the state (WINDOWS-081)")
+    rep = re.search(r"bool crash_report\(.*?\n\}", c, re.S)
+    if not rep or "g_crash_said.exchange(1)" not in rep.group(0) or "WriteFile(GetStdHandle(STD_ERROR_HANDLE)" not in rep.group(0) or "njae: crash: access violation" not in rep.group(0):
+        p.append("crash_report no longer says only the first crash, with WriteFile, in the documented words")
+    if "remove_crash_report();" not in c:
+        p.append("remove_crash_report is never called")
+    return p
+
+def check_classlru(state_all):
+    p = []
+    pol, lru = state_all["src/mc_state_policy.h"], state_all["src/mc_state_lru.inl"]
+    if not re.search(r"bool\s+classlru\s*=\s*false;", pol):
+        p.append("classlru no longer defaults to false (the plain LRU)")
+    if "if (classlru) {" not in lru:
+        p.append("the class lists are no longer used only when classlru is on")
+    if not any('"MOE_CACHE_POLICY"' in t for t in state_all.values()):
+        p.append("NJAE_POLICY is not read any more")
+    return p
+
+srcs = src_all()
+doc = read("docs/reference/configuration.md")
+fails = 0
+def expect_ok(name, problems):
+    global fails
+    if problems:
+        fails += 1
+        print("FAIL:", name, problems)
+    else:
+        print("  ok  ", name)
+def expect_fail(name, problems):
+    global fails
+    if not problems:
+        fails += 1
+        print("FAIL (the check cannot fail):", name)
+    else:
+        print("  ok  ", name, "- fails when broken")
+
+expect_ok("15 switches: read through env_on and documented off", check_switches(srcs, doc))
+expect_ok("MOE_CACHE_FAULT_EVERY", check_fault_every(srcs["src/mc_state.inl"], srcs["src/mc_state_io.inl"]))
+expect_ok("Windows crash reporter", check_crash(read("src/mc_state.inl")))
+expect_ok("MOE_CACHE_POLICY=classlru", check_classlru(srcs))
+
+# the same checks on broken copies must complain
+bad = dict(srcs); bad["src/mc_backend.inl"] = srcs["src/mc_backend.inl"].replace('mcenv::env_on("MOE_CACHE_GPU_BALANCE")', 'getenv("MOE_CACHE_GPU_BALANCE") != nullptr')
+expect_fail("GPU_BALANCE read by a bare getenv", check_switches(bad, doc))
+expect_fail("a switch documented as on", check_switches(srcs, doc.replace("`NJAE_GPU_EVENTS`", "`NJAE_GPU_EVENTS_X`")))
+expect_fail("FAULT_EVERY fires for any value", check_fault_every(srcs["src/mc_state.inl"], srcs["src/mc_state_io.inl"].replace("fault_every > 0 &&", "")))
+st = read("src/mc_state.inl")
+expect_fail("crash veh swallows the exception", check_crash(st.replace("crash_report(ep, true);\n    return EXCEPTION_CONTINUE_SEARCH;", "crash_report(ep, true);\n    return EXCEPTION_CONTINUE_EXECUTION;")))
+expect_fail("crash filter drops the previous filter", check_crash(st.replace("return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;", "return EXCEPTION_CONTINUE_SEARCH;")))
+expect_fail("crash handlers stay after unload", check_crash(st.replace("RemoveVectoredExceptionHandler(g_crash_veh);", "")))
+expect_fail("crash reporter installed without the cache", check_crash(st.replace("if (cache_on) {\n            install_crash_report(this);", "if (true) {\n            install_crash_report(this);")))
+bad2 = dict(srcs); bad2["src/mc_state_policy.h"] = srcs["src/mc_state_policy.h"].replace("bool   classlru = false;", "bool   classlru = true;")
+expect_fail("classlru on by default", check_classlru(bad2))
+
+print("switch_wiring_test:", "ok" if not fails else f"{fails} failure(s)")
+sys.exit(1 if fails else 0)
+# ==== end: switch_wiring_test ====
+# ==== case: window_wiring_test ====
+#!/usr/bin/env python3
+"""PROMPT-1406: ordering in the split long-prompt block of src/mc_backend.inl (model-free, source level). With NJAE_GPU_STAGE / _OVERLAP the compute is handed over
+with graph_compute_async, the result copy is queued behind it, the next part is prepared (next_window), and only then does sync_result() wait. The blocking
+ggml_backend_graph_compute stays the path when the switches are off. The decision itself is tests/window_test.cpp."""
+import os, sys
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+b = open(os.path.join(R, "src", "mc_backend.inl"), encoding="utf-8").read()
+bad = 0
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+i = b.index("const bool async_c = ")
+body = b[i:i + 9000]
+check("(stage_env || overlap_env) && mcwin::async_compute(" in body[:300], "the async compute needs a switch AND the window decision (default path unchanged)")
+t = body.index("async_c ? ggml_backend_graph_compute_async(c->gpu, g) : ggml_backend_graph_compute(c->gpu, g)")
+check(t > 0, "one call site: async when the window exists, the blocking compute otherwise")
+# in both read-back branches: the copy is queued, then the next part is prepared, then the wait
+for name, start in (("rows branch", body.index("flush();\n            next_window(ch);")), ("whole-result branch", body.index("ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);"))):
+    seg = body[start:start + 400]
+    check(seg.index("next_window(ch)") < seg.index("sync_result()"), f"{name}: next_window(ch) runs before sync_result()")
+g = body.index("ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);")
+check(body.index("ggml_backend_graph_compute_async") < g < body.index("next_window(ch);", g) < body.index("sync_result();", g), "compute handed over, then the result copy queued, then the next part prepared, then the wait")
+check("if (!rb || seg_times) {\n            ggml_backend_synchronize(c->gpu);" in body, "no extra synchronize after the compute when the read-back is on (it is queued behind it)")
+check("no overlap window for a split block" in body, "a switch that cannot apply says so once")
+check("mcwin::backend_async(njae_getenv(\"GGML_VK_DISABLE_ASYNC\")" in b and ", async_be)" in body, "the window is off where the Vulkan backend runs graphs synchronously (GGML_VK_DISABLE_ASYNC, DG1)")
+check("static const bool async_be" not in b, "the Vulkan async answer is asked per device, not cached from the first card (NJAE_GPU_DEV2)")
+print(f"window wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
+# ==== end: window_wiring_test ====
+# ==== case: registry_env_test ====
+#!/usr/bin/env python3
+"""DOCS-031 (bugrows, 2026-12-13): moe_cache.win_registry_env, the registry lookup of LLAMA_SERVER on Windows (user environment first, then the machine's, REG_EXPAND_SZ
+expanded). llama_search_test replaces the function; this one runs the real function against a fake winreg module, so it also runs on Linux (WINDOWS is set for the test)."""
+import os, sys, types
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+
+fails = 0
+def check(c, what):
+    global fails
+    if not c:
+        fails += 1; print("FAIL:", what)
+
+STORE = {}
+class K:
+    def __init__(self, v): self.v = v
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+fake = types.ModuleType("winreg"); fake.HKEY_CURRENT_USER = "HKCU"; fake.HKEY_LOCAL_MACHINE = "HKLM"
+def OpenKey(root, sub):
+    if (root, sub) not in STORE:
+        raise OSError("no key")
+    return K(STORE[(root, sub)])
+def QueryValueEx(k, name):
+    if name not in k.v:
+        raise FileNotFoundError(name)
+    return (k.v[name], 1)
+fake.OpenKey, fake.QueryValueEx = OpenKey, QueryValueEx
+sys.modules["winreg"] = fake
+USER = ("HKCU", "Environment"); MACH = ("HKLM", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+
+mc.WINDOWS = False
+check(mc.win_registry_env("LLAMA_SERVER") == [], "off Windows: nothing")
+mc.WINDOWS = True
+os.environ["SYSTEMDRIVE_FOR_TEST"] = "C:"
+STORE[USER] = {"LLAMA_SERVER": r"%SYSTEMDRIVE_FOR_TEST%\llama\llama-server.exe"}
+STORE[MACH] = {"LLAMA_SERVER": r"D:\machine\llama-server.exe", "EMPTY": "   "}
+r = mc.win_registry_env("LLAMA_SERVER")
+check([w for w, _ in r] == ["the user environment (registry)", "the machine environment (registry)"], f"user first, then machine: {r}")
+check(r[0][1] == r"C:\llama\llama-server.exe", f"REG_EXPAND_SZ expanded from the process environment: {r[0][1]}")
+check(mc.win_registry_env("EMPTY") == [] and mc.win_registry_env("NOT_THERE") == [], "a blank value and a missing name give nothing")
+del STORE[USER]
+check(mc.win_registry_env("LLAMA_SERVER") == [("the machine environment (registry)", r"D:\machine\llama-server.exe")], "a missing user key (OSError) is skipped, the machine's still read")
+check(mc.expand_win_vars(r"%NOPE_NOT_SET%\x") == r"%NOPE_NOT_SET%\x", "an unknown %NAME% stays as it is")
+del sys.modules["winreg"]
+real_import = __builtins__.__import__ if hasattr(__builtins__, "__import__") else None
+print("registry_env_test:", "ok" if not fails else f"{fails} failure(s)")
+sys.exit(1 if fails else 0)
+# ==== end: registry_env_test ====
+# ==== case: prefill622_wiring_test ====
+#!/usr/bin/env python3
+"""PREFILL-622 (rule 8, wiring test on the REAL sources; gpu_fallback_test.cpp only simulates the loop): after a caught GPU throw
+  (1) the group loop of be_compute_run asks gpu_failed / gpu_blocks_off / gpu_retry_at BEFORE every gpu_segment_guarded call (no second try, no second log line,
+      no second throw per group),
+  (2) gpu_failed_cleanup synchronises the GPU and THEN frees every context in c->inflight and clears it (no context leaks per throw),
+  (3) every graph context of a GPU block comes from ctx_new (it is tracked in c->inflight) and is released through ctx_free / ctx_keep; the only other
+      ggml_init sites are the two documented non-block ones (the hybrid bank context, the held-upload context),
+  (4) ctx_free removes the context from inflight before freeing it (a double free after a later throw is impossible).
+The ggml_init scan covers src/mc_backend.inl and src/mc_hybrid.inl only (the layout probe in mc_common.inl:55 is not a GPU block context).
+Each check is proven able to fail by applying a deletion to an in-memory copy of the source. NOT covered: a real Vulkan fault (needs a GPU run with NJAE_GPU_CATCH=2).
+    python3 tests/prefill622_wiring_test.py"""
+import os, re, sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def read(rel):
+    return open(os.path.join(HERE, rel), encoding="utf-8").read()
+def strip_comments(t):
+    return re.sub(r"//[^\n]*", "", t)
+def body(t, header):
+    i = t.find(header)
+    if i < 0:
+        return ""
+    j = t.find("\n}\n", i)
+    return t[i:j + 3] if j > 0 else t[i:]
+
+def check(compute, backend, hybrid):
+    p = []
+    c, b, h = strip_comments(compute), strip_comments(backend), strip_comments(hybrid)
+    # (1) the loop that calls gpu_segment_guarded for each group
+    k = c.find("gpu_segment_guarded(c, s, cg, gr.first")
+    loop_head = c.rfind("for (const auto & gr : groups_found)", 0, k)
+    if k < 0 or loop_head < 0:
+        p.append("(1) the long-prompt group loop with gpu_segment_guarded(c, s, cg, gr.first ...) was not found")
+    else:
+        pre = c[loop_head:k]
+        if not re.search(r"if \(c->gpu_failed \|\| s\.gpu_blocks_off \|\| s\.graphs\.load\(\) < c->gpu_retry_at\)\s*\{[^}]*continue;", pre, re.S):
+            p.append("(1) the group loop no longer skips the GPU for the later groups after a throw (gpu_failed / gpu_blocks_off / gpu_retry_at, then continue)")
+    # (2) the cleanup
+    cl = body(c, "void gpu_failed_cleanup(")
+    m = re.search(r"for \(ggml_context \* x : c->inflight\) \{\s*ggml_free\(x\);\s*\}\s*c->inflight\.clear\(\);", cl)
+    if not m:
+        p.append("(2) gpu_failed_cleanup no longer frees every context in c->inflight and clears it")
+    elif "ggml_backend_synchronize(c->gpu)" not in cl[:m.start()]:
+        p.append("(2) gpu_failed_cleanup frees the inflight contexts without synchronising the GPU first")
+    # (3) contexts of a GPU block are tracked
+    if "c->inflight.push_back(x)" not in body(b, "ggml_context * ctx_new(") :
+        p.append("(3) ctx_new no longer tracks the context in c->inflight")
+    bad = []
+    for name, text in (("mc_backend.inl", b), ("mc_hybrid.inl", h)):
+        for mm in re.finditer(r"ggml_init\(", text):
+            line = text.count("\n", 0, mm.start()) + 1
+            ctx_line = text[text.rfind("\n", 0, mm.start()) + 1:text.find("\n", mm.start())]
+            if name == "mc_backend.inl" and "ggml_context * x = ggml_init(ip)" in ctx_line and text.rfind("ggml_context * ctx_new(", 0, mm.start()) > text.rfind("\n}\n", 0, mm.start()):
+                continue                                   # inside ctx_new itself (the last function header before this line is ctx_new)
+            if name == "mc_hybrid.inl" and "c->hb_ctx = ggml_init(ip)" in ctx_line:
+                continue                                   # the hybrid bank's own context (freed by the bank teardown)
+            if name == "mc_backend.inl" and "ggml_context * hc = ggml_init(hp)" in ctx_line:
+                continue                                   # the held-upload context (kept in c->held, freed there)
+            bad.append(f"{name}:{line}")
+    if bad:
+        p.append("(3) a new ggml_init site outside ctx_new would leak after a throw: " + ", ".join(bad))
+    # (4) ctx_free
+    cf = body(b, "void ctx_free(")
+    kf, ff = cf.find("ctx_keep(c, x)"), cf.find("ggml_free(x)")
+    if not cf or kf < 0 or ff < 0 or kf > ff:
+        p.append("(4) ctx_free must remove the context from inflight (ctx_keep) before it frees it (both calls must be there, ctx_keep first)")
+    return p
+
+def mutate(src, old, new, what, which):
+    assert old in src, what
+    t = {"compute": read("src/mc_compute.inl"), "backend": read("src/mc_backend.inl"), "hybrid": read("src/mc_hybrid.inl")}
+    t[which] = src.replace(old, new, 1)
+    return check(t["compute"], t["backend"], t["hybrid"])
+
+compute, backend, hybrid = read("src/mc_compute.inl"), read("src/mc_backend.inl"), read("src/mc_hybrid.inl")
+bad = 0
+def own(problems, n):
+    """a mutant passes only if the check it targets reports it (a problem starting with the expected "(n)"), not just any check"""
+    return any(x.startswith("(%s)" % n) for x in problems)
+
+def ok(cond, what):
+    global bad
+    print(("ok   " if cond else "FAIL ") + what)
+    bad += (not cond)
+
+probs = check(compute, backend, hybrid)
+ok(not probs, "the real sources pass every check" + ("" if not probs else ": " + "; ".join(probs)))
+ok(own(mutate(compute, "if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {", "if (false) {", "loop check", "compute"), 1), "mutant: the per-group skip removed -> (1) fails")
+ok(own(mutate(compute, "    for (ggml_context * x : c->inflight) {", "    for (ggml_context * x : std::vector<ggml_context *>()) {", "inflight free", "compute"), 2), "mutant: the inflight free removed -> (2) fails")
+ok(own(mutate(backend, "    c->inflight.push_back(x);", "    (void) x;", "ctx_new track", "backend"), 3), "mutant: ctx_new stops tracking -> (3) fails")
+ok(own(mutate(backend, "    ggml_context * x = ctx_new(c, ip);", "    ggml_context * x = ggml_init(ip);", "untracked init", "backend"), 3), "mutant: a block context made with a bare ggml_init -> (3) fails")
+ok(own(mutate(backend, "    ctx_keep(c, x);\n    ggml_free(x);", "    ggml_free(x);\n    ctx_keep(c, x);", "free order", "backend"), 4), "mutant: ctx_free frees before it untracks -> (4) fails")
+print("prefill622 wiring: " + ("all passed" if not bad else f"{bad} failed"))
+sys.exit(1 if bad else 0)
+# ==== end: prefill622_wiring_test ====
+# ==== case: mmid_tokens_wiring_test ====
+#!/usr/bin/env python3
+"""CACHE-1535: the hand-over gate (ho_host_split_ok) and the GPU block decide "GPU batch" with one rule on one count: the gate's whole condition is
+mccompact::long_mmid (the ids' ne[1], mccompact::gpu_batch), the block counts ids->ne[1] and uses gpu_batch. tests/compact_shape_test.cpp drives the
+helpers just below and at the threshold. Comments are removed before matching, so code kept only in a comment does not count."""
+import os, re, sys
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def code(*p):
+    s = open(os.path.join(R, *p), encoding="utf-8").read()
+    s = re.sub(r"/\*.*?\*/", " ", s, flags=re.S)
+    return re.sub(r"//[^\n]*", "", s)
+comp, hdr = code("src", "mc_compute.inl"), code("src", "mc_compact_shape.h")
+bad = 0
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+i = comp.index("bool ho_host_split_ok(")
+gate = comp[i:comp.index("\n}\n", i)]
+check(re.search(r"\bif \(mccompact::long_mmid\(nd, GGML_OP_MUL_MAT_ID, s\.gpu_min_tokens\)\) \{", gate) is not None,
+      "the gate's whole condition is long_mmid(nd, GGML_OP_MUL_MAT_ID, s.gpu_min_tokens) (nothing and-ed in front)")
+check(re.search(r"why = \"long batch \(at or over the GPU-block token threshold\)\";", gate) is not None, "a long batch sets the refusal reason (a threshold check)")
+check("ne[2]" not in gate.split("long_mmid")[1].split("}")[0], "the gate's loop reads no ne[2]")
+# critic d2fab972: which count reaches the decision. The block's scan takes n_tok from the gate's helper, stores exactly it in the group, and every
+# decision on a group (run, buffer release) or on the scanned node (pipe) goes through gpu_batch on that count; no other comparison with gpu_min_tokens.
+scan = comp[comp.index("struct group_t { int first; int last; int n_tok; };"):comp.index("if (exec_graph) {")]
+check(re.search(r"const int64_t n_tok = mccompact::mmid_tokens\(node\);", scan) is not None and "ids->ne[1]" not in scan.split("mmid_tokens(node)")[1].split("groups_found.push_back")[0],
+      "the GPU block's scan counts tokens with mmid_tokens(node), the gate's helper")
+pb = re.findall(r"groups_found\.push_back\(\{ i, 0, ([^}]*) \}\)", scan)
+check(pb == ["(int) n_tok"], f"the group stores exactly that count ({pb})")
+check(len(re.findall(r"mccompact::gpu_batch\(gr\.n_tok, s\.gpu_min_tokens\)", comp)) == 2 and len(re.findall(r"mccompact::gpu_batch\(n_tok, s\.gpu_min_tokens\)", comp)) == 1,
+      "the run and release decisions use gpu_batch on the stored count, the pipe decision on the scanned one")
+check(len(re.findall(r"n_tok\s*(?:>=|>|<|<=)\s*s\.gpu_min_tokens", comp)) == 0, "no other comparison of a token count with gpu_min_tokens")
+check(re.search(r"return min_tokens > 0 && n_tok >= min_tokens;", hdr) is not None, "gpu_batch is inclusive and off at 0")
+check(re.search(r"return nd && nd->src\[2\] \? nd->src\[2\]->ne\[1\] : 0;", hdr) is not None, "mmid_tokens reads src[2]->ne[1]")
+print(f"mmid tokens wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
+# ==== end: mmid_tokens_wiring_test ====
+# ==== case: tok_slice_wiring_test ====
+#!/usr/bin/env python3
+"""PREFILL-1786 (critic 9dbef843 N1): the token-slice code keeps MUL_MAT_ID's weight side (src 0, the expert weights; src 3 and 4, their scales) whole
+in BOTH places that decide it. tok_slice_test checks the helper mctok::mmid_weight_side alone, so it stays green if a later edit drops the call from one
+place. This test reads src/mc_compute.inl and fails when:
+  check   tok_slice_end() no longer skips the weight side through mctok::mmid_weight_side (a scale would be refused again: Inkling-2-Mini's blocks to the CPU)
+  copy    tok_slice_build() no longer passes the weight side through as the original tensor (a scale would be cut by the token dim it does not have)
+  helper  mc_tok_slice.h's mmid_weight_side no longer names 0, 3 and 4
+  sentinel tok_slice_end says "cannot slice" with 0 again, or gpu_segment_guarded tests end > 0 (a block that is node 0 alone would never slice)
+  alias   tok_slices_run no longer copies the inputs that share memory with the block (tok_slice_copies), no longer hands the copies to tok_slice_build,
+          tok_slice_build no longer cuts an input from its copy, or a failed run no longer puts the inputs back (PREFILL-1786 12-28: Inkling-2-Mini PPL 7.9 / 1452)
+Each check is also run on an in-memory copy with the call removed, and must complain there.
+   python3 tests/tok_slice_wiring_test.py"""
+import os, re, sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def read(rel):
+    return open(os.path.join(HERE, rel), encoding="utf-8").read()
+def strip_comments(t):
+    return re.sub(r"//[^\n]*", "", t)
+def body(t, header):
+    i = t.find(header)
+    if i < 0:
+        return ""
+    j = t.find("\n}\n", i)
+    return t[i:j + 3] if j > 0 else t[i:]
+
+def check(compute, header):
+    p = []
+    c = strip_comments(compute)
+    end, build = body(c, "static int tok_slice_end("), body(c, "static bool tok_slice_build(")
+    if not end:
+        p.append("tok_slice_end is gone")
+    elif not re.search(r"GGML_OP_MUL_MAT_ID\s*&&\s*mctok::mmid_weight_side\(k\)\)\s*\{\s*continue;", end):
+        p.append("check: tok_slice_end no longer skips MUL_MAT_ID's weight side (mctok::mmid_weight_side) before the token-dim test")
+    if not build:
+        p.append("tok_slice_build is gone")
+    elif not re.search(r"GGML_OP_MUL_MAT_ID\s*&&\s*mctok::mmid_weight_side\(k\)\)\s*\{\s*x->src\[k\]\s*=\s*n->src\[k\];", build):
+        p.append("copy: tok_slice_build no longer passes MUL_MAT_ID's weight side through as the original tensor")
+    if end and re.search(r"\breturn 0;", end):
+        p.append("sentinel: tok_slice_end returns 0 for 'cannot slice' again (0 is a real end: Inkling-2-Mini's one-node blocks never sliced)")
+    g = body(c, "bool gpu_segment_guarded(")
+    if g and ("tok_slice_reset(c, end >= 0)" not in g or ": -1;" not in g):
+        p.append("sentinel: gpu_segment_guarded no longer treats end -1 as 'cannot slice' (end >= 0, default -1)")
+    run = body(c, "static bool tok_slices_run(")
+    if not run:
+        p.append("tok_slices_run is gone")
+    else:
+        if not re.search(r"tok_slice_copies\(cg,\s*first,\s*end,", run):
+            p.append("alias: tok_slices_run no longer copies the inputs that share memory with the block (tok_slice_copies)")
+        if not re.search(r"tok_slice_build\([^;]*,\s*moved\)", run):
+            p.append("alias: tok_slices_run no longer hands the copies to tok_slice_build")
+        if not re.search(r"if \(!slices_done\)\s*\{\s*for \(const ggml_tensor \* t : moved_src\)\s*\{\s*memcpy\(t->data,", run) or "slices_done = true;" not in run:
+            p.append("alias: a failed slice run no longer puts the copied inputs back before the CPU computes the block")
+    if build and not re.search(r"moved\.find\(src\)", build):
+        p.append("alias: tok_slice_build no longer cuts an input from its copy (moved)")
+    cp = body(c, "static void tok_slice_copies(")
+    if not cp or "mctok::inputs_to_copy(" not in cp:
+        p.append("alias: tok_slice_copies no longer asks mctok::inputs_to_copy which inputs share memory with the block")
+    h = strip_comments(header)
+    if not re.search(r"inline bool mmid_weight_side\(int k\)\s*\{\s*return k == 0 \|\| k == 3 \|\| k == 4;", h):
+        p.append("helper: mmid_weight_side no longer names src 0, 3 and 4")
+    return p
+
+def main():
+    compute, header = read("src/mc_compute.inl"), read("src/mc_tok_slice.h")
+    fails = 0
+    p = check(compute, header)
+    for x in p:
+        print("FAIL", x)
+    fails += len(p)
+    if not p:
+        print("ok   tok_slice_end and tok_slice_build both keep src 0, 3 and 4 whole")
+    # each check must be able to fail
+    end_i = compute.find("static int tok_slice_end(")
+    build_i = compute.find("static bool tok_slice_build(")
+    muts = {
+        "check": compute[:end_i] + compute[end_i:].replace("GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)", "GGML_OP_MUL_MAT_ID && false", 1),
+        "copy": compute[:build_i] + compute[build_i:].replace("GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k)", "GGML_OP_MUL_MAT_ID && k == 0", 1),
+    }
+    for name, mutated in muts.items():
+        got = check(mutated, header)
+        if not any(g.startswith(name + ":") for g in got):
+            print(f"FAIL the {name} check did not notice its call removed")
+            fails += 1
+        else:
+            print(f"ok   the {name} check fails with its call removed")
+    for mut_name, a, b in (("copies dropped", "tok_slice_copies(cg, first, end, keep, moved, moved_src);", ""),
+                           ("build without copies", "tok_slice_build(tg, cg, first, end, n_tok, t0, l, moved)", "tok_slice_build(tg, cg, first, end, n_tok, t0, l, {})"),
+                           ("no restore", "memcpy(t->data, moved.at(t), ggml_nbytes(t));", "(void) t;"),
+                           ("cut ignores copies", "moved.find(src)", "moved.end()")):
+        assert a in compute, a
+        got = check(compute.replace(a, b, 1), header)
+        if not any(g.startswith("alias:") for g in got):
+            print(f"FAIL the alias check did not notice: {mut_name}")
+            fails += 1
+        else:
+            print(f"ok   the alias check fails with: {mut_name}")
+    got = check(compute[:end_i] + compute[end_i:].replace("return -1;", "return 0;", 1), header)
+    if not any(g.startswith("sentinel:") for g in got):
+        print("FAIL the sentinel check did not notice a 'return 0;'")
+        fails += 1
+    else:
+        print("ok   the sentinel check fails with 'return 0;' back")
+    got = check(compute, header.replace("k == 0 || k == 3 || k == 4", "k == 0", 1))
+    if not any(g.startswith("helper:") for g in got):
+        print("FAIL the helper check did not notice src 3 and 4 dropped")
+        fails += 1
+    else:
+        print("ok   the helper check fails with src 3 and 4 dropped")
+    print(f"tok_slice_wiring_test: {'PASS' if not fails else 'FAIL'} ({fails} failure(s))")
+    return 1 if fails else 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+# ==== end: tok_slice_wiring_test ====
+# ==== case: plugin_load_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1464 follow-up (R22: no test loaded the compiled plugin). Builds the real plugin (src/moe_cache_plugin.cpp, third_party/ggml headers) as a
+shared library and a stub ggml library made from the plugin's own undefined ggml symbols, then loads both with RTLD_NOW in a fresh process per case:
+  - the library loads: every symbol resolves and its static constructors run without a model, a GPU or a real ggml;
+  - the struct-layout check (ggml_struct_layout_mismatch) passes when ggml's accessors read the fields of the plugin's own headers, and refuses a ggml
+    whose accessor reads another slot (a stub with the device field one slot off). What this does NOT show: that a real libggml at the pin has that
+    layout (that is checked at start-up against the ggml actually loaded, and by the release smoke run, not here);
+  - only the typed stubs are called on these paths: every other ggml symbol is a counting `void * f(void)` stub (ABI-wrong if it were called), and
+    the test asserts none of them is;
+  - moe_cache_api_tag and ggml_backend_init() carry the backend API the plugin was built for;
+  - the LD_PRELOAD constructor registers the backend only when NJAE_PRELOAD is on and NJAE_DISABLE is not
+    (the TRAPS-D booleans at run time: DISABLE=false / off no longer disables, PRELOAD=off does not register);
+  - a ggml of another backend API (ggml 0.20, API 2) is refused with a line, not registered.
+Linux only (dlopen, nm); needs g++ and nm (CI has both). Model-free and GPU-free."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+HOST = r'''
+#include <dlfcn.h>
+#include <cstdio>
+#include <cstring>
+int main(int argc, char ** argv) {
+    void * stub = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
+    if (!stub) { printf("STUB_LOAD_FAIL %s\n", dlerror()); return 2; }
+    void * pl = dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL);
+    if (!pl) { printf("PLUGIN_LOAD_FAIL %s\n", dlerror()); return 3; }
+    const char * tag = (const char *) dlsym(pl, "moe_cache_api_tag");
+    auto reg_count = (int (*)(void)) dlsym(stub, "stub_registered");
+    auto last_reg = (void * (*)(void)) dlsym(stub, "stub_last_reg");
+    auto init = (void * (*)(void)) dlsym(pl, "ggml_backend_init");
+    auto generic = (int (*)(void)) dlsym(stub, "stub_generic_calls");
+    printf("TAG %s\n", tag ? tag : "(none)");
+    printf("REGISTERED %d\n", reg_count ? reg_count() : -1);
+    void * r = init ? init() : nullptr;
+    printf("INIT_API %d\n", r ? *(const int *) r : -1);
+    printf("SAME_REG %d\n", (last_reg && last_reg() == r) ? 1 : 0);
+    printf("GENERIC %d\n", generic ? generic() : -1);
+    return 0;
+}
+'''
+
+
+def main():
+    if sys.platform != "linux" or not shutil.which("g++") or not shutil.which("nm"):
+        print("plugin_load_test: skipped (needs Linux, g++ and nm)")
+        if os.environ.get("CI"):
+            print("FAIL: CI needs g++ and nm")
+            return 1
+        return 0
+    t = tempfile.mkdtemp(prefix="mc_load_")
+    try:
+        plugin = os.path.join(t, "libggml-moe-cache.so")
+        H = os.path.join(HERE, "third_party", "ggml-v3")      # the backend API 3 headers the current build uses
+        r = subprocess.run(["g++", "-std=c++17", "-O0", "-fPIC", "-shared", f"-I{H}/include", f"-I{H}/src",
+                            os.path.join(HERE, "src", "moe_cache_plugin.cpp"), "-o", plugin, "-lpthread"], capture_output=True, text=True)
+        check(r.returncode == 0, "the plugin builds as a shared library" + ("" if r.returncode == 0 else f": {r.stderr[-400:]}"))
+        if r.returncode:
+            return 1
+        und = subprocess.run(["nm", "-D", "--undefined-only", plugin], capture_output=True, text=True).stdout
+        syms = sorted({ln.split()[-1] for ln in und.splitlines() if re.match(r"ggml_|gguf_", ln.split()[-1] if ln.split() else "")})
+        check(len(syms) > 10 and "ggml_version" in syms and "ggml_backend_register" in syms, f"the plugin needs ggml ({len(syms)} symbols)")
+        # the accessors the plugin's struct-layout check calls read the real fields (as ggml does), from the same headers; the rest return 0
+        special = {"ggml_version", "ggml_backend_register", "ggml_backend_buft_get_device", "ggml_backend_get_device", "ggml_backend_dev_backend_reg"}
+        acc = ['#include "ggml-backend-impl.h"', '#include <cstdlib>',
+               'static int n_reg = 0; static void * last = nullptr;',
+               'extern "C" {',
+               'const char * ggml_version(void) { const char * v = getenv("STUB_GGML_VERSION"); return v ? v : "1.1.0"; }',
+               'void ggml_backend_register(ggml_backend_reg_t r) { n_reg++; last = r; }',
+               '#ifdef STUB_MUTANT_LAYOUT      // the device field read one slot later than the plugin\'s headers put it',
+               'ggml_backend_dev_t ggml_backend_buft_get_device(ggml_backend_buffer_type_t b) { return ((ggml_backend_dev_t *) &b->device)[1]; }',
+               '#else',
+               'ggml_backend_dev_t ggml_backend_buft_get_device(ggml_backend_buffer_type_t b) { return b->device; }',
+               '#endif',
+               'ggml_backend_dev_t ggml_backend_get_device(ggml_backend_t b) { return b->device; }',
+               'ggml_backend_reg_t ggml_backend_dev_backend_reg(ggml_backend_dev_t d) { return d->reg; }',
+               'int stub_registered(void) { return n_reg; }',
+               'void * stub_last_reg(void) { return last; }',
+               '}']
+        ac = os.path.join(t, "stub_acc.cpp")
+        open(ac, "w").write("\n".join(acc) + "\n")
+        sc = os.path.join(t, "stub_rest.c")
+        open(sc, "w").write("int n_generic = 0;\nint stub_generic_calls(void) { return n_generic; }\n" +
+                            "\n".join(f"void * {s}(void) {{ n_generic++; return 0; }}" for s in syms if s not in special) + "\n")
+        stub = os.path.join(t, "libggml_stub.so")
+        mutant = os.path.join(t, "libggml_stub_mutant.so")
+        r = subprocess.run(["gcc", "-fPIC", "-c", "-fno-builtin", sc, "-o", sc + ".o"], capture_output=True, text=True)
+        for out, extra in ((stub, []), (mutant, ["-DSTUB_MUTANT_LAYOUT"])):
+            if r.returncode == 0:
+                r = subprocess.run(["g++", "-std=c++17", "-fPIC", "-shared", *extra, f"-I{H}/include", f"-I{H}/src", ac, sc + ".o", "-o", out],
+                                   capture_output=True, text=True)
+        check(r.returncode == 0, "the stub ggml builds" + ("" if r.returncode == 0 else f": {r.stderr[-300:]}"))
+        hc = os.path.join(t, "host.cpp")
+        open(hc, "w").write(HOST)
+        host = os.path.join(t, "host")
+        r = subprocess.run(["g++", "-std=c++17", hc, "-o", host, "-ldl"], capture_output=True, text=True)
+        check(r.returncode == 0, "the loader builds")
+        m_api = re.search(r"#define\s+GGML_BACKEND_API_VERSION\s+(\d+)", open(os.path.join(H, "src", "ggml-backend-impl.h")).read())
+        api = int(m_api.group(1)) if m_api else -1
+
+        def run(env, lib=stub):
+            e = {k: v for k, v in os.environ.items() if not k.startswith("MOE_CACHE_") and k != "STUB_GGML_VERSION"}
+            e.update(env)
+            p = subprocess.run([host, lib, plugin], capture_output=True, text=True, env=e, timeout=60)
+            got = dict(ln.split(" ", 1) for ln in p.stdout.splitlines() if " " in ln)
+            return p.returncode, got, p.stderr
+
+        rc, got, err = run({})
+        check(rc == 0 and "plugin not loaded" not in err,
+              f"the plugin loads with RTLD_NOW: every symbol resolves, static constructors run, the layout check passes against its own headers [{got} {err[-300:]}]")
+        check(got.get("GENERIC") == "0", f"no untyped stub was called (only ggml_version, ggml_backend_register and the three layout accessors) [{got.get('GENERIC')}]")
+        check(got.get("TAG", "").startswith("moe-cache-api="), f"moe_cache_api_tag is exported [{got.get('TAG')}]")
+        check(got.get("INIT_API") == str(api), f"ggml_backend_init() carries backend API {api} [{got.get('INIT_API')}]")
+        check(got.get("REGISTERED") == "0", "no NJAE_PRELOAD: the constructor registers nothing")
+        rc, got, err = run({"MOE_CACHE_PRELOAD": "1"})
+        check(rc == 0 and got.get("REGISTERED") == "1" and got.get("SAME_REG") == "1", f"NJAE_PRELOAD=1: registered once, the same reg ggml_backend_init returns [{got}]")
+        for v, want in (("1", "0"), ("on", "0"), ("false", "1"), ("off", "1"), ("0", "1"), ("", "1")):
+            rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_DISABLE": v})
+            check(rc == 0 and got.get("REGISTERED") == want, f"MOE_CACHE_DISABLE={v!r}: registered {want} (TRAPS-D: off / false / blank do not disable) [{got.get('REGISTERED')}]")
+        for v in ("off", "false", "0"):
+            rc, got, err = run({"MOE_CACHE_PRELOAD": v})
+            check(rc == 0 and got.get("REGISTERED") == "0", f"MOE_CACHE_PRELOAD={v}: not registered")
+        rc, got, err = run({"MOE_CACHE_PRELOAD": "1"}, mutant)
+        check(rc == 0 and "ggml_backend_buffer_type.device" in err and "plugin not loaded" in err and got.get("GENERIC") == "0",
+              f"a ggml whose buft accessor reads another slot: the layout check refuses it with a line [{err[-220:]}]")
+        rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_DISABLE": "1"})
+        check(got.get("GENERIC") == "0", "no untyped stub was called with NJAE_DISABLE=1 either")
+        rc, got, err = run({"MOE_CACHE_PRELOAD": "1", "STUB_GGML_VERSION": "0.20.0"})
+        check(rc == 0 and got.get("REGISTERED") == "0" and "not loaded" in err, f"ggml 0.20 (backend API 2): refused with a line, not registered [{err[-200:]}]")
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+    print(f"\n{len(fails)} failed" if fails else "\nplugin load: all passed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+# ==== end: plugin_load_test ====

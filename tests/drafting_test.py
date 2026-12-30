@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""drafting_test suite (8 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""drafting_test suite (13 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/drafting_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: drafting_label_test ====
@@ -1101,3 +1101,696 @@ finally:
 print("FAILED: " + "; ".join(fails) if fails else "prefill_opt_test: all passed")
 sys.exit(1 if fails else 0)
 # ==== end: prefill_opt_test ====
+# ==== case: draft_pick_lows_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1497 lows (critic ab3a4e3b): the -hfd draft is read from the snapshot refs/main names; with explicit --spec-type the sidecar order is the server's
+(mtp, dflash, eagle3, dspark); the probe's shell crash codes 132/135/136 are crashes like 134/139. Model-free."""
+import os, sys, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc   # noqa: E402
+fails = 0
+def check(ok, what):
+    global fails
+    print(("ok   " if ok else "FAIL ") + what)
+    fails += 0 if ok else 1
+
+# L1: two snapshots, refs/main names the new one
+with tempfile.TemporaryDirectory() as d:
+    repo = os.path.join(d, "models--n--snap")
+    for snap, name in (("aaold", "Q-Q8_0.gguf"), ("zznew", "Q-Q4_K_M.gguf")):
+        os.makedirs(os.path.join(repo, "snapshots", snap)); open(os.path.join(repo, "snapshots", snap, name), "w").close()
+    os.makedirs(os.path.join(repo, "refs")); open(os.path.join(repo, "refs", "main"), "w").write("zznew\n")
+    env = {"LLAMA_CACHE": d}
+    p, k = mc.hf_draft_cached("n/snap:Q8_0", env)
+    check(p is None, f"-hfd n/snap:Q8_0: the old snapshot's Q8_0 is not the server's cached view ({p})")
+    p, k = mc.hf_draft_cached("n/snap", env)
+    check(p and p.endswith(os.path.join("zznew", "Q-Q4_K_M.gguf")), f"-hfd n/snap: the refs/main snapshot's file is sized ({p})")
+    os.remove(os.path.join(repo, "refs", "main"))
+    p, k = mc.hf_draft_cached("n/snap:Q8_0", env)
+    check(p and "aaold" in p, f"no refs/main: every snapshot is read, as before ({p})")
+    check(mc.hf_snapshot_dir(os.path.join(repo, "snapshots")).endswith("*"), "no refs/main: the wildcard folder")
+
+# L2: both sidecars cached, explicit types: the server's order
+files = ["m-Q4_K_M.gguf", "dspark-x.gguf", "dflash-x.gguf"]
+check(mc.hf_pick_draft_file(files, "", None, ["draft-dflash", "draft-dspark"])[1] == "dflash", "--spec-type draft-dflash,draft-dspark with both cached: dflash first (the server's order)")
+check(mc.hf_pick_draft_file(files, "", None, [])[1] == "dspark", "no type: dspark before dflash (inferred order unchanged)")
+
+# L4: probe exit codes
+txt = "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)\n"
+for rc in (132, 134, 135, 136, 139, -11):
+    check(mc.list_devices_crash_note("ls", rc, txt) is not None, f"probe exit {rc} after the device list: noted")
+for rc in (0, 1, -2, -9, 130, 137):
+    check(mc.list_devices_crash_note("ls", rc, txt) is None, f"probe exit {rc}: no crash note")
+print("draft pick lows: " + (f"{fails} failed" if fails else "all passed"))
+sys.exit(1 if fails else 0)
+# ==== end: draft_pick_lows_test ====
+# ==== case: mtp_cap_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1433 (critic a36c155b M2 / N3): an MTP start whose draft runs at the target's -ub (a llama-server without --spec-draft-n-ubatch, or your own --spec-type so the launcher
+adds no flag) is planned at -ub 2048 when the launcher picks the micro-batch, with the cause named; a -ub you asked for stays, with the warning. Laptop only, synthetic GGUF + a fake
+server whose --help text decides what it "has"."""
+import contextlib, io, os, sys, tempfile
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(R, "planner")); sys.path.insert(0, os.path.join(R, "bin")); sys.path.insert(0, os.path.join(R, "tests"))
+import moe_cache as mc
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+import launch_plan_test as lpt
+import struct
+
+bad = 0
+
+
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+
+
+tmp = tempfile.mkdtemp()
+mdl = os.path.join(tmp, "q36mtp.gguf")
+MiB = 1 << 20
+
+
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")
+
+
+meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 41, "qwen35moe.nextn_predict_layers": 1, "qwen35moe.context_length": 262144,
+        "qwen35moe.embedding_length": 2048, "qwen35moe.attention.head_count": 16, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256,
+        "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8, "qwen35moe.expert_feed_forward_length": 512,
+        "qwen35moe.full_attention_interval": 4}
+t = [("token_embd.weight", 250 * MiB), ("output.weight", 300 * MiB)]
+for b in range(41):
+    t += [(f"blk.{b}.attn_q.weight", 12 * MiB), (f"blk.{b}.ffn_gate_exps.weight", 100 * MiB), (f"blk.{b}.ffn_up_exps.weight", 100 * MiB), (f"blk.{b}.ffn_down_exps.weight", 100 * MiB)]
+t += [("blk.40.nextn.eh_proj.weight", 10 * MiB), ("blk.40.nextn.enorm.weight", 1 * MiB)]
+write_gguf(mdl, meta, t)
+open(os.path.join(tmp, "libggml-moe-cache.so"), "w").close()
+mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key"); mc.WINDOWS = False
+
+
+def fake_server(name, has_flag):
+    f = os.path.join(tmp, name)
+    help_ = "--spec-type draft-mtp" + (" --spec-draft-n-ubatch N" if has_flag else "")
+    open(f, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\nif [ \"$1\" = \"--help\" ]; then echo '%s'; fi\n" % help_)
+    os.chmod(f, 0o755)
+    return f
+
+
+def run(ls, args):
+    mc._LS_BUILD.clear()
+    for k in list(getattr(mc, "_HELP_CACHE", {})):
+        mc._HELP_CACHE.pop(k, None)
+    a, ex, argv = mc.parse_server([mdl, "--llama-server", ls, "--ctx", "65536", "--ram", "24", *args])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        m = lpt.FakeMachine(tmp, 16304, 15400)
+        # DEFAULTS-1613: the fake server's own --help, also through the machine (FakeMachine.run's stub help would be cached for this binary when a plan with your own MTP
+        # settings asks the machine first: mtp_layer_skipped; before MTP was a default, mtp_args always asked the real binary first)
+        m.run = lambda cmd, **kw: __import__("subprocess").run(cmd, capture_output=True, text=True, timeout=30)
+        pl = mc.launch_plan(a, ex, argv, machine=m, quiet=False)
+    return pl, out.getvalue()
+
+
+def ub_of(pl):
+    return pl.cmd[pl.cmd.index("-ub") + 1] if "-ub" in pl.cmd else None
+
+
+# 1. server WITHOUT the flag, the launcher picks -ub (long-prompt mode picks 4096 otherwise): capped at 2048, cause: the server
+pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt and "has no --spec-draft-n-ubatch" in txt, f"no flag on the server: planned at -ub 2048 (not 4096), cause named ({ub_of(pl)})")
+# 2. same server, -ub asked: stays, with the warning naming the same cause
+pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--ub", "4096"])
+check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "has no --spec-draft-n-ubatch" in txt, f"no flag, -ub 4096 asked: stays 4096 with the warning ({ub_of(pl)})")
+# 3. server WITH the flag but your own --spec-type: no flag added by the launcher, the cap names the other cause
+pl, txt = run(fake_server("ls_flag", True), ["--long-prompt", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+check("--spec-draft-n-ubatch" not in pl.cmd and ub_of(pl) == "2048" and "you gave your own MTP settings" in txt and "has no --spec-draft-n-ubatch" not in txt,
+      f"own --spec-type on a server that has the flag: capped at 2048, cause is your own flags, not the server ({ub_of(pl)})")
+# 4. own --spec-type and -ub asked: stays with the warning naming your own flags
+pl, txt = run(fake_server("ls_flag", True), ["--ub", "4096", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "you gave your own MTP settings" in txt, f"own --spec-type, -ub 4096 asked: stays with the warning naming your flags ({ub_of(pl)})")
+# 5. server with the flag, launcher's own MTP: draft at 512, no cap line
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+check("--spec-draft-n-ubatch" in pl.cmd and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"server with the flag, launcher's MTP: -ub 4096 kept, draft micro-batch added ({ub_of(pl)})")
+# 6. P1: LLAMA_ARG_SPEC_DRAFT_N_UBATCH=512 and a server WITHOUT the flag: the server ignores it and drafts at the target's -ub, so the cap fires
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "512"
+try:
+    pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "ignores it" in txt and "planned at -ub 2048 instead of 4096" in txt, f"env 512 + server without the flag: the variable is ignored (said) and -ub is capped at 2048 ({ub_of(pl)})")
+    # 7. env 512 and a server WITH the flag: planned at 512, no cap, the flag is on the command
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    i = pl.cmd.index("--spec-draft-n-ubatch") if "--spec-draft-n-ubatch" in pl.cmd else -1
+    check(i >= 0 and pl.cmd[i + 1] == "512" and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"env 512 + server with the flag: draft planned at 512, no cap ({ub_of(pl)})")
+    # 8. env + own --spec-type on a flagless server: still the cap (the reader ignores the variable there)
+    pl, txt = run(fake_server("ls_noflag", False), ["--long-prompt", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+    check(ub_of(pl) == "2048", f"env 512 + own --spec-type + server without the flag: capped at 2048 ({ub_of(pl)})")
+    check(mc.draft_ub_of(["--spec-type", "draft-mtp"], fake_server("ls_noflag", False)) is None and mc.draft_ub_of(["--spec-type", "draft-mtp"], fake_server("ls_flag", True)) == 512 and mc.draft_ub_of(["--spec-type", "draft-mtp"]) is None,
+          "draft_ub_of: the environment value only on a server that has the flag")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+# 9. P5: the cap also holds when the auto-tune is off
+os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
+try:
+    pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"NJAE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
+finally:
+    os.environ.pop("MOE_CACHE_NO_AUTOTUNE")
+# 10. P4 (critic 24d15b7c): a config.ini spec-type is your own MTP flag too: no --spec-draft-n-ubatch added, so the cap fires with the cause "your own MTP settings"
+_ini = os.path.join(tmp, "config.ini")
+open(_ini, "w").write("[*]\nspec-type = draft-mtp\n")
+_old_sys = mc.LLAMA_SYSTEM_CONFIG
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--long-prompt"])
+    check(ub_of(pl) == "2048" and "your own MTP settings" in txt, f"config.ini spec-type on a server with the flag: capped at 2048, cause is your own flags ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 11. F2 (critic 58d40489): a config.ini spec-draft-n-ubatch is the draft's real micro-batch: planned at it, so the target is not capped
+open(_ini, "w").write("[*]\nspec-type = draft-mtp\nspec-draft-n-ubatch = 512\n")
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--long-prompt"])
+    check(ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"config.ini spec-draft-n-ubatch = 512 + spec-type: the draft is planned at 512, no cap ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 12. critic dc2b260a: a draft micro-batch of 0 (variable or config.ini) names itself as the cause, not "your own MTP settings"
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "0"
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0 makes the draft run at the target's -ub: unset it, or give a number" in txt and "your own MTP settings" not in txt and "add --spec-draft-n-ubatch 512" not in txt, f"variable = 0: capped at 2048 with its own cause ({ub_of(pl)})")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 0\n")
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "spec-draft-n-ubatch = 0 in the llama.cpp config.ini makes the draft" in txt, f"config.ini = 0: capped at 2048 with its own cause ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 13. critic 6ab969f4: a 0 on the command line ("--spec-draft-n-ubatch 0", "=0", "00") and "00" in the variable name themselves
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "0"])
+check(ub_of(pl) == "2048" and "--spec-draft-n-ubatch 0 on the command line makes the draft run at the target's -ub" in txt and "your own MTP settings" not in txt, f"command-line 0: named ({ub_of(pl)})")
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch=00"])
+check(ub_of(pl) == "2048" and "on the command line makes the draft run at the target's -ub" in txt, f"command-line =00: named ({ub_of(pl)})")
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "00"
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=00 makes the draft run at the target's -ub" in txt, f"variable 00: named ({ub_of(pl)})")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+# 14. critic 54829abb F1: a draft micro-batch you set above 2048 is kept, with a warning naming the measured risk; 512 and 0 give none
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "4096"])
+check(ub_of(pl) == "4096" and "the MTP draft micro-batch is 4096 (set by you)" in txt and "--spec-draft-n-ubatch 512" in txt and "those runs also placed a different number of expert layers on the CPU" in txt, f"draft ub 4096 set by you: kept, warned ({ub_of(pl)})")
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "512"])
+check("the MTP draft micro-batch is" not in txt, "draft ub 512 set by you: no warning")
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "4096"
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check("the MTP draft micro-batch is 4096 (set by you)" in txt, "draft ub 4096 from the variable: warned")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
+sys.exit(1 if bad else 0)
+# ==== end: mtp_cap_test ====
+# ==== case: mtp_layout_autopick_test ====
+#!/usr/bin/env python3
+"""DEFAULTS-1478: MTP layout auto-pick. With MTP on, the auto-tune measures the launcher's MTP plan (C0) against the --no-mtp placement with MTP on and keeps the faster one
+by the time of a whole conversation on fixed work (R23). Fake timings (the PC's 64k figures of a record kept outside this repository); no model weights, no real server.
+   python3 tests/mtp_layout_autopick_test.py"""
+import atexit, os, shutil, sys, tempfile, types
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+import moe_cache_autotune as at  # noqa: E402
+import launch_plan_test as lpt  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+# PC 64k 6-turn means (forecast, n=2 per arm), prompt tok/s and decode tok/s: M = the launcher's MTP plan, P = the --no-mtp placement with MTP on
+Q36 = {"M": (1424.8, 73.62), "P": (1485.9, 76.42)}       # Qwen3.6-35B-A3B Q4_K_M: P faster per conversation (61.0 s vs 63.5 s)
+Q4 = {"M": (1079.5, 49.78), "P": (658.8, 53.94)}         # Qwen4-35B-A3B UD-Q4_K_M: M faster (87.3 s vs 119.9 s), although P decodes faster
+
+def row(pp, dec):
+    return {"prompt_tps": pp, "decode_tps": dec}
+
+# --- the score ---
+check(abs(at.score(row(*Q36["P"]), conv=True) - 61.0) < 0.2 and abs(at.score(row(*Q36["M"]), conv=True) - 63.5) < 0.2,
+      "conversation score reproduces the PC's fixed-work times for Qwen3.6 (61.0 / 63.5 s)")
+check(at.score(row(*Q4["M"]), conv=True) < at.score(row(*Q4["P"]), conv=True), "Qwen4: the MTP plan wins by conversation time")
+check(at.score(row(*Q4["P"])) < at.score(row(*Q4["M"])), "Qwen4: the chat score alone would have picked the slower P (why the layout pick uses the conversation score)")
+
+# --- the candidate ---
+check(at.layout_candidate(20, 20) is None and at.layout_candidate(20, 22) is None and at.layout_candidate(None, 3) is None, "no layout candidate when the plans agree, or the MTP plan has fewer CPU layers, or a value is missing")
+lc = at.layout_candidate(23, 21)
+check(lc is not None and lc.id == at.LAYOUT_ID and lc.edits == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}] and getattr(lc, "first", False),
+      "the layout candidate is an --n-cpu-moe delta (23 -> 21), run first")
+
+# --- tune(): fake runner by --n-cpu-moe ---
+def runner_for(nums, base=23, alt=21, order=None):
+    def run(c, left, n):
+        if order is not None:
+            order.append(c.id)
+        d = sum(e.get("delta", 0) for e in c.edits if e.get("flag") == "--n-cpu-moe")
+        nc = base + d
+        if nc == alt:
+            pp, dec = nums["P"]
+        elif nc == base:
+            pp, dec = nums["M"]
+        else:
+            pp, dec = nums["M"][0] * 0.9, nums["M"][1] * 0.9          # other walk steps: slower
+        return {"ok": True, "load_s": 5, "prompt_tps": pp, "decode_tps": dec, "decode_n": n}
+    return run
+
+for name, nums, want in (("Qwen3.6", Q36, at.LAYOUT_ID), ("Qwen4", Q4, "C0")):
+    for walk in (None, 23):
+        order = []
+        res = at.tune([at.Candidate("C0", "the plan as it is", []), at.layout_candidate(23, 21)], runner_for(nums, order=order), walk=walk, conv=True)
+        check(res["picked"] == want, f"{name}, walk {walk}: picked {res['picked']} (want {want}): {res['why'][:140]}")
+        check(order[:2] == ["C0", at.LAYOUT_ID], f"{name}, walk {walk}: the layout is measured right after C0 ({order[:4]})")
+        check(res.get("score", {}).get("kind") == "conversation", f"{name}, walk {walk}: the result says it was scored by the conversation")
+        if walk is not None:
+            check(res.get("walk", {}).get("steps", 0) >= 1, f"{name}: the edge walk still runs after the layout candidate ({res.get('walk')})")
+        if want == at.LAYOUT_ID:
+            check("fixed work)" in res["why"], "the why names the conversation score")
+
+# a gain under LAYOUT_MARGIN keeps the MTP plan
+tiny = {"M": (1000.0, 50.0), "P": (1000.0, 50.5)}
+res = at.tune([at.Candidate("C0", "x", []), at.layout_candidate(23, 21)], runner_for(tiny), conv=True)
+check(res["picked"] == "C0", f"a 1 % layout gain stays under the {at.LAYOUT_MARGIN * 100:.0f} % bar ({res['why'][:100]})")
+# a layout candidate that does not load: the MTP plan stays, said
+def failing(c, left, n):
+    if c.id == at.LAYOUT_ID:
+        return {"ok": False, "error": "out of GPU memory"}
+    return {"ok": True, "load_s": 5, "prompt_tps": 1000.0, "decode_tps": 50.0, "decode_n": n}
+res = at.tune([at.Candidate("C0", "x", []), at.layout_candidate(23, 21)], failing, conv=True)
+res["mtp_layout"] = {"mtp_ncmoe": 23, "nomtp_ncmoe": 21}
+check(res["picked"] == "C0" and any("could not be measured" in l for l in at.layout_lines(res)), "a layout that fails to load: the MTP plan stays and the line says why")
+
+# --- layout_lines ---
+res = at.tune([at.Candidate("C0", "x", []), at.layout_candidate(23, 21)], runner_for(Q36), conv=True)
+res["mtp_layout"] = {"mtp_ncmoe": 23, "nomtp_ncmoe": 21}
+ll = at.layout_lines(res)
+check(len(ll) == 1 and "--no-mtp placement (--n-cpu-moe 21) with MTP on" in ll[0] and "measured on this machine" in ll[0] and "--exact" in ll[0], f"the source line: {ll}")
+check(any("MTP layout" in l for l in at.summary_lines(res)), "summary_lines carries the layout line")
+check(at.layout_lines({"rows": [], "picked": "C0"}) == [], "no layout line without a layout choice")
+check(at.pick_edits(res, ["llama-server", "--n-cpu-moe", "23"]) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}], "the stored layout pick replays as its --n-cpu-moe delta")
+res["base_ncmoe"] = 23
+check(at.pick_edits(res, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}],
+      "Windows: the MTP plan's walk floor (22) does not clamp the --no-mtp layout pick (21)")
+_walk = dict(res, picked="ncmoe-2")
+_walk["rows"] = res["rows"] + [{"id": "ncmoe-2", "status": "measured", "edits": [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}]}]
+check(at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [], "a walk pick is still clamped by the floor: 21 is lifted to 23 (floor + 1), no edit (unchanged behaviour)")
+# critic 0b9234a7 F1: a stored layout pick replayed on a later plan of 22 runs at 21 (23 - 2, re-based on the MTP plan it was measured on), never 20, and the line says what runs
+_l = dict(res, base_ncmoe=23)
+check(at.pick_edits(_l, ["llama-server", "--n-cpu-moe", "22"], floor=21) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -1}], "a later plan of 22: the layout pick runs at 21, not 20")
+check("this start runs" not in " ".join(at.layout_lines(_l, ran="21")) and "this start runs --n-cpu-moe 20" in " ".join(at.layout_lines(_l, ran="20")),
+      "the layout line names the --n-cpu-moe that runs when it differs from the measured one")
+
+# --- mtp_layout_alt (plan side) ---
+A = lambda **k: types.SimpleNamespace(exact=False, cpu_only=False, **k)
+seen = []
+def retune(**kw):
+    seen.append(kw)
+    return {"n_cpu_moe": 21}
+check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True, "mtp_draft_ub": 512}, retune) == {"mtp_ncmoe": 23, "nomtp_ncmoe": 21}, "MTP on: the --no-mtp placement is planned")
+check(seen and seen[-1]["mtp"] is False and seen[-1]["mtp_draft_ub"] is None, "the alternative is planned with MTP off (same planner, same inputs)")
+check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": False}, retune) is None, "MTP off: nothing")
+check(mc.mtp_layout_alt(types.SimpleNamespace(exact=True, cpu_only=False), {"n_cpu_moe": 23}, {"mtp": True}, retune) is None, "--exact: nothing")
+check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "gpu_cache_mib": 900}, {"mtp": True}, retune) is None, "a GPU expert cache plan: nothing")
+check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 21}, {"mtp": True}, retune) is None, "same placement both ways: nothing")
+# critic d6743bfa: the --no-mtp plan reads the MTP-OFF load records (the MTP-on records count the draft: a bigger non-expert size and gap)
+REC_ON, REC_OFF = {"non_expert_mib": 3000, "gap_mib": 400, "mtp": True}, {"non_expert_mib": 2400, "gap_mib": 250, "mtp": False}
+def retune_by_record(**kw):
+    seen.append(kw)
+    return {"n_cpu_moe": 21 if kw.get("measured") is REC_OFF else 23}        # with the MTP-on record the --no-mtp plan looks as full as the MTP plan: no choice
+said = []
+_say = mc.say
+mc.say = lambda t, err=False: said.append(t)
+try:
+    got = mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True, "measured": REC_ON}, retune_by_record, remeasure=lambda: REC_OFF)
+    check(got == {"mtp_ncmoe": 23, "nomtp_ncmoe": 21} and seen[-1]["measured"] is REC_OFF, f"the --no-mtp plan is made from the MTP-off load records ({got})")
+    said.clear()
+    got = mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True, "measured": REC_ON}, retune_by_record)
+    check(got is None and any("only the MTP plan is used" in t and "--n-cpu-moe 23 vs 23" in t for t in said),
+          f"with the MTP-on records the candidate drops out, and it says why (R22): {said}")
+    a_once = A()
+    said.clear()
+    mc.mtp_layout_alt(a_once, {"n_cpu_moe": 21}, {"mtp": True}, retune)
+    mc.mtp_layout_alt(a_once, {"n_cpu_moe": 21}, {"mtp": True}, retune)
+    check(len([t for t in said if "MTP layout" in t]) == 1, "the no-choice line is said once per start")
+    said.clear()
+    mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "gpu_cache_mib": 900}, {"mtp": True}, retune)
+    check(any("GPU expert cache" in t for t in said), "a GPU-cache plan says why there is no layout choice")
+    said.clear()
+    mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": False}, retune)
+    check(not said, "MTP off: nothing said")
+finally:
+    mc.say = _say
+# critic d636ebeb FIX-1: your --ub 4096 did not fit, ub_too_big planned at 2048 (tuned["ub"]) while kw["ub"] kept 4096: the record lookup and the --no-mtp plan use 2048
+check(mc.layout_record_keys({"ub": 2048, "ub_fit": 2048}, {"ub": 4096}, "2048", ["-fa", "on"]) == ("2048", mc.fa_key(["-fa", "on"], "on")),
+      "the remeasure looks the records up at the -ub the server runs (2048), not your 4096")
+check(mc.layout_record_keys({}, {"ub": 1024}, None, [])[0] == "1024" and mc.layout_record_keys({}, {}, "512", [])[0] == "512" and mc.layout_record_keys(None, {}, None, [])[0] is None,
+      "without a final plan -ub: the planned one, else the asked one, else none")
+seen.clear()
+mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "ub": 2048, "ub_fit": 2048}, {"mtp": True, "ub": 4096}, retune)
+check(seen and seen[-1]["ub"] == 2048, f"the --no-mtp plan is made at the final -ub 2048, not the asked 4096 ({seen[-1].get('ub') if seen else None})")
+def boom(**kw):
+    raise ValueError("x")
+said = []
+_say = mc.say
+mc.say = lambda t, err=False: said.append(t)
+try:
+    check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True}, boom) is None and any("could not be planned" in t for t in said), "a planner error: the MTP plan runs, said")
+finally:
+    mc.say = _say
+
+# --- autotune_stage end to end ---
+tmp = tempfile.mkdtemp(prefix="mtp-layout-")
+atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+model = os.path.join(tmp, "m.gguf"); lpt.make_synthetic_model(model)
+ls = os.path.join(tmp, "llama-server"); open(ls, "w").close()
+saved = (mc.CACHE_DIR, mc.port_busy)
+mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.port_busy = lambda port: False
+class M(lpt.FakeMachine):
+    def physical_cores(self): return 8
+    def other_llama_servers(self): return []
+    def list_devices(self, ls): return "Available devices:\n  CUDA0: Fake GPU (8188 MiB, 7600 MiB free)\n"
+CMD = ["llama-server", "-m", "m.gguf", "--port", "8080", "-c", "65536", "-ub", "2048", "-b", "2048", "--n-cpu-moe", "23", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+def stage_run(layout, runner, argv=("--mtp",), retune=False, exact=False, walk_floor=None):
+    a = types.SimpleNamespace(exact=exact, stock=False, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True,
+                              mtp=True, mtp_layout=layout, walk_floor=walk_floor)
+    out = []
+    cmd, env, info = mc.autotune_stage(a, list(argv), list(CMD), [], [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=lambda c, e, l, n: runner(c, n))
+    return cmd, info, out
+def by_nc(nums):
+    def r(cmd, n):
+        nc = int(at.flag_value(cmd, "--n-cpu-moe"))
+        pp, dec = nums["P"] if nc == 21 else nums["M"] if nc == 23 else (nums["M"][0] * 0.9, nums["M"][1] * 0.9)
+        return {"ok": True, "load_s": 5, "prompt_tps": pp, "decode_tps": dec, "decode_n": n}
+    return r
+try:
+    lay = {"mtp_ncmoe": 23, "nomtp_ncmoe": 21}
+    cmd, info, out = stage_run(lay, by_nc(Q36))
+    check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Qwen3.6 numbers: the --no-mtp placement runs ({at.flag_value(cmd, '--n-cpu-moe')}, {info.get('picked')})")
+    check(info.get("mtp_layout") == lay and any(l.startswith("njae: MTP layout:") for l in out), "the stored result carries the layout and the start prints its source")
+    check(info["key_parts"]["limits"].get("mtp_layout") == "1", "a layout tune has its own store key")
+    cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"})
+    check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21" and any(l.startswith("njae: MTP layout:") for l in out2),
+          "the next start replays the stored layout without measuring, and prints the source again")
+    cmd, info, out = stage_run(lay, by_nc(Q36), retune=True, walk_floor=22)
+    check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Windows-style walk floor 22: the measured --no-mtp layout still runs at 21 ({at.flag_value(cmd, '--n-cpu-moe')})")
+    cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"}, walk_floor=22)
+    check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21", f"... and is replayed at 21 at the next start ({at.flag_value(cmd2, '--n-cpu-moe')})")
+    # critic 0b9234a7 F1 end to end: a layout tune WITHOUT a walk (the walk floor blocks it) stores base_ncmoe; replayed on a later plan of 22 it runs at 21 and says 21
+    cmd, info, out = stage_run(lay, by_nc(Q36), retune=True, walk_floor=23)
+    check(info.get("picked") == at.LAYOUT_ID and info.get("base_ncmoe") == 23 and not info.get("walk", {}).get("steps"), f"a tune with no walk step stores base_ncmoe 23 ({info.get('base_ncmoe')}, walk {info.get('walk')})")
+    _cmd22 = [t if t != "23" else "22" for t in CMD]
+    a22 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True,
+                                mtp=True, mtp_layout=lay, walk_floor=21)
+    o22 = []
+    c22, e22, i22 = mc.autotune_stage(a22, ["--mtp"], _cmd22, [], [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: o22.append(t), runner=lambda c, e, l, n: {"ok": False})
+    lay_line = [l for l in o22 if l.startswith("njae: MTP layout:")]
+    check(i22.get("state") == "cached" and at.flag_value(c22, "--n-cpu-moe") == "21" and lay_line and "--n-cpu-moe 21" in lay_line[0] and "this start runs" not in lay_line[0],
+          f"replayed on a later plan of 22 (floor 21): runs at 21 and the line says 21 ({at.flag_value(c22, '--n-cpu-moe')}; {lay_line[:1]})")
+    # NO_AUTOTUNE: the tuner is off, nothing of the layout runs (critic F6)
+    os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
+    try:
+        cmd, info, out = stage_run(lay, by_nc(Q36), retune=True)
+        check(info.get("state") == "off" and at.flag_value(cmd, "--n-cpu-moe") == "23" and not any("MTP layout" in l for l in out), "NJAE_NO_AUTOTUNE=1: the tuner is off, the MTP plan runs")
+    finally:
+        os.environ.pop("MOE_CACHE_NO_AUTOTUNE", None)
+    # an older store (no layout choice: the key has no mtp_layout) still loads (critic F6)
+    shutil.rmtree(os.path.join(mc.CACHE_DIR, "autotune"), ignore_errors=True)
+    stage_run(None, by_nc(Q36))
+    cmd, info, out = stage_run(None, lambda c, n: {"ok": False, "error": "must not be called"})
+    check(info.get("state") == "cached" and "mtp_layout" not in info["key_parts"]["limits"], "a start with no layout choice keeps the old key: a store from before this change is still read")
+    cmd, info, out = stage_run(lay, by_nc(Q4), retune=True)
+    check(at.flag_value(cmd, "--n-cpu-moe") == "23" and info.get("picked") == "C0", f"Qwen4 numbers: the MTP plan stays ({at.flag_value(cmd, '--n-cpu-moe')}, {info.get('picked')})")
+    cmd, info, out = stage_run(lay, by_nc(Q36), argv=("--mtp", "--n-cpu-moe", "23"), retune=True)
+    check(not any(r["id"] == at.LAYOUT_ID for r in info.get("rows", [])) and "mtp_layout" not in info, "your own --n-cpu-moe: no layout candidate")
+    cmd, info, out = stage_run(lay, by_nc(Q36), exact=True)
+    check(info.get("state") == "off" and at.flag_value(cmd, "--n-cpu-moe") == "23", "--exact: the tuner is off, the MTP plan runs")
+    cmd, info, out = stage_run(None, by_nc(Q36), retune=True)
+    check(not any(r["id"] == at.LAYOUT_ID for r in info.get("rows", [])) and not any("MTP layout" in l for l in out), "no layout from the plan: the tune is as before")
+finally:
+    mc.CACHE_DIR, mc.port_busy = saved
+
+print(f"\n{len(fails)} failed" if fails else "\nall passed")
+sys.exit(1 if fails else 0)
+# ==== end: mtp_layout_autopick_test ====
+# ==== case: mtp_weights_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1491: with MTP drafting off the header estimate of the model's GPU weights leaves out the MTP head's block (this llama.cpp does not load it then): the PC
+measured 805 MiB non-expert weights on Qwen3.6-35B-A3B Q4_K_M against the header's 1330 (525 MiB over, 6 expert layers at 256k). Synthetic header: 2 main blocks + 1 MTP
+block (blk.2.nextn.*), the same plan with MTP on counts it, off does not; a model with no MTP block is unchanged."""
+import os, struct, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(R, "planner"))
+import gguf_plan
+bad = 0
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")      # sparse: the sizes are only in the header
+MiB = 1 << 20
+T = tempfile.mkdtemp()
+meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 3, "qwen35moe.nextn_predict_layers": 1}
+base = [("token_embd.weight", 100 * MiB), ("output.weight", 50 * MiB), ("blk.0.attn_q.weight", 40 * MiB), ("blk.0.ffn_gate_exps.weight", 300 * MiB),
+        ("blk.1.attn_q.weight", 40 * MiB), ("blk.1.ffn_gate_exps.weight", 300 * MiB)]
+mtp = [("blk.2.nextn.eh_proj.weight", 10 * MiB), ("blk.2.attn_q.weight", 40 * MiB), ("blk.2.shared_exp.weight", 25 * MiB), ("blk.2.ffn_gate_exps.weight", 300 * MiB)]
+pm, pn = os.path.join(T, "with_mtp.gguf"), os.path.join(T, "no_mtp.gguf")
+write_gguf(pm, meta, base + mtp); write_gguf(pn, dict(meta, **{"qwen35moe.nextn_predict_layers": 0, "qwen35moe.block_count": 2}), base)
+lm, ln = gguf_plan.model_layout(pm), gguf_plan.model_layout(pn)
+check(lm["mtp_blocks"] == 1 and lm["mtp_other_bytes"] == 75 * MiB, f"layout: the MTP block's non-expert tensors are counted apart ({lm['mtp_other_bytes'] / MiB} MiB)")
+check(ln["mtp_blocks"] == 0 and ln["mtp_other_bytes"] == 0, "layout: a model with no MTP block has none")
+on = gguf_plan.gpu_fixed_weights_bytes(lm)
+off = gguf_plan.gpu_fixed_weights_bytes(lm, skip_mtp=True)
+check(on - off == 75 * MiB and off == gguf_plan.gpu_fixed_weights_bytes(ln), f"skip_mtp drops exactly the head's block ({(on - off) / MiB} MiB), the rest equals the same model without the head")
+check(gguf_plan.gpu_fixed_weights_bytes(ln, skip_mtp=True) == gguf_plan.gpu_fixed_weights_bytes(ln), "no head: skip_mtp changes nothing")
+kw = dict(free=12 * 2**30, want_cache=False)
+p_off = gguf_plan.tune(pm, 65536, mtp=False, **kw); p_on = gguf_plan.tune(pm, 65536, mtp=True, **kw)
+w = lambda t: next(i for i in t["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
+check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of weights, MTP on with {w(p_on)} (75 MiB more)")
+# critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
+import ast, io, contextlib, shutil
+src = launcher_src.read_launcher_src()
+want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_pick_draft_file", "hf_snapshot_dir", "hf_draft_cached", "draft_repo_missing_line", "spec_type_values", "resolve_draft_model", "mtp_in_args"}
+# CLEANUP-812 part 1: the draft-model helpers moved to bin/moe_cache_draft.py and read every launcher name as _mc.NAME; the ones that stayed come from
+# bin/moe_cache.py (not its thin wrappers), and _mc below is a stand-in that reads the same namespace at call time (the test changes LLAMA_SYSTEM_CONFIG in it)
+dsrc = open(os.path.join(R, "bin", "moe_cache_draft.py"), encoding="utf-8").read()
+stay = {"llama_config_ini_paths", "parse_llama_ini", "hf_cache_base", "hf_snapshot_dir"}
+fns = [n for n in ast.parse(src).body if (isinstance(n, ast.FunctionDef) and n.name in want & stay) or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_SPEC_OPT_KEYS")]
+fns += [n for n in ast.parse(dsrc).body if isinstance(n, ast.FunctionDef) and n.name in want - stay]
+assert {n.name for n in fns if isinstance(n, ast.FunctionDef)} == want, "a helper this test runs is in neither file"
+import glob as _glob, re as _re
+ns = {"os": os, "re": _re, "sys": sys, "glob": _glob, "LLAMA_SYSTEM_CONFIG": "/nonexistent/config.ini", "_MTP_NOTE_SHOWN": set()}
+class _StandInMc:          # what the moved code reads as _mc.NAME, looked up in ns when it is read
+    def __getattr__(self, k):
+        return ns[k]
+ns["_mc"] = _StandInMc()
+sys.path.insert(0, os.path.join(R, "planner")); exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
+HOMEDIR = os.path.join(T, "home"); os.makedirs(HOMEDIR, exist_ok=True)      # hermetic: no real config.ini, no real env
+# critic fda6e34e L5: every home / config variable of both platforms points into the temp folder (no real environment, same result on Windows and Linux)
+BASEENV = {"HOME": HOMEDIR, "USERPROFILE": HOMEDIR, "APPDATA": os.path.join(HOMEDIR, "appdata"), "XDG_CONFIG_HOME": os.path.join(HOMEDIR, ".config")}
+f = lambda a, e=None: ns["mtp_in_args"](a, dict(BASEENV) if e is None else {**BASEENV, **e})
+check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a --spec-type value, in a list, or after '='")
+check(not f(["-m", "/models/draft-mtp-test.gguf"]) and not f(["--alias", "draft-mtp"]), "a model path or another argument that merely contains the text is not MTP (critic 6404c994)")
+check(f([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and not f([], {"LLAMA_ARG_SPEC_TYPE": "ngram-simple"}) and f(["--spec-type", "ngram-simple"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and f(["--spec_type", "draft-mtp"]) and f(["--spec_type=ngram-simple,draft-mtp"]) and not f(["--spec-type", "ngram-simple"], {}), "LLAMA_ARG_SPEC_TYPE and the command line add up (the same append handler: env draft-mtp + CLI ngram-simple keeps MTP); --spec_type too")
+check(all('"draft-mtp" in extra' not in x and '"draft-mtp" in cmd' not in x for x in (src, dsrc)), "no exact-token MTP test is left in the launcher (bin/moe_cache.py, bin/moe_cache_draft.py)")
+import multigpu
+cards = [{"free_mib": 12000}]
+m_off = multigpu.plan(pm, 65536, [12000 * MiB], mtp=False)
+# an older llama-server loads the head whatever MTP says: the estimate keeps it
+w_old = next(i for i in gguf_plan.tune(pm, 65536, mtp=False, mtp_head_loaded=True, free=12 * 2**30, want_cache=False)["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
+calls = []
+chk = lambda lay, m, h: gguf_plan.skip_mtp_head(lay, m, h)
+check(chk(ln, False, lambda: calls.append(1) or True) and calls == [], "a model with no MTP head never asks whether the build loads it (no extra llama-server --help)")
+check(not chk(lm, False, lambda: calls.append(1) or True) and calls == [1], "a model with a head and MTP off asks once")
+check(w_old == w(p_on), f"mtp_head_loaded: an old build keeps the head's block in the weights estimate ({w_old} MiB, same as MTP on)")
+m_on = multigpu.plan(pm, 65536, [12000 * MiB], mtp=True)
+check(m_off is not None and m_on is not None and "skip_mtp=gguf_plan.skip_mtp_head(lay, mtp, mtp_head_loaded)" in open(os.path.join(R, "planner", "multigpu.py"), encoding="utf-8").read(), "multigpu plan counts the MTP head only when MTP is asked, like tune()")
+# critic 0c0c8e32: a local draft GGUF with the MTP head switches MTP on when no --spec-type is given (llama-server's own inference)
+dm = os.path.join(T, "draft_mtp.gguf"); dn = os.path.join(T, "draft_plain.gguf")
+write_gguf(dm, meta, base[:2] + [("blk.2.nextn.eh_proj.weight", 10 * MiB)])
+write_gguf(dn, meta, base[:2])
+check(gguf_plan.draft_gguf_is_mtp(dm) and not gguf_plan.draft_gguf_is_mtp(dn) and not gguf_plan.draft_gguf_is_mtp(os.path.join(T, "missing.gguf")), "draft_gguf_is_mtp: the last block's nextn.eh_proj.weight marks an MTP draft")
+sys.path.insert(0, os.path.join(R, "bin"))
+check(f(["-md", dm]) and f(["--spec-draft-model=" + dm]) and not f(["-md", dn]) and not f(["-md", dm, "--spec-type", "ngram-simple"]), "mtp_in_args: a local MTP draft file counts when no --spec-type is given; an explicit --spec-type wins")
+# critic 86226883 M2: config.ini presets (default / * sections and keys before a section; other sections and other keys do not count), and the cached file of -hfd
+cfg = ns["llama_config_ini_paths"](BASEENV)[-1]; cfgdir = os.path.dirname(cfg); os.makedirs(cfgdir, exist_ok=True)
+open(cfg, "w").write("spec-type = draft-mtp  ; comment\n[other-model]\nspec-type = draft-mtp\n")
+check(f([]), "config.ini: a key before any section counts")
+open(cfg, "w").write("[other-model]\nspec-type = draft-mtp\n[*]\nctx-size = 4096\n")
+check(not f([]), "config.ini: a named section and other keys do not count")
+open(cfg, "w").write("[*]\nspec-type = ngram-simple, draft-mtp\n")
+check(f([]) and f(["--spec-type", "ngram-simple"]), "config.ini: [*] spec-type adds up with the command line")
+ns["LLAMA_SYSTEM_CONFIG"] = cfg; os.remove(cfg)
+open(os.path.join(HOMEDIR, "sys.ini"), "w").write("[default]\nLLAMA_ARG_SPEC_TYPE=draft-mtp\n"); ns["LLAMA_SYSTEM_CONFIG"] = os.path.join(HOMEDIR, "sys.ini")
+check(f([]), "config.ini: the system file counts too")
+ns["LLAMA_SYSTEM_CONFIG"] = "/nonexistent/config.ini"
+hubdir = ns["hf_cache_base"](BASEENV)
+snap = os.path.join(hubdir, "models--acme--drafty", "snapshots", "abc"); os.makedirs(snap)
+shutil.copy(dm, os.path.join(snap, "drafty-Q4_K_M.gguf"))
+err = io.StringIO()
+check(f(["-hfd", "acme/drafty:Q4_K_M"]) and not f(["-hfd", "acme/drafty:Q8_0"]) and f(["--hf-repo-draft=acme/drafty"]), "-hfd: the downloaded file is read for the MTP head")
+with contextlib.redirect_stderr(err):
+    r = f(["-hfd", "acme/other"])
+check(not r and "not downloaded yet" in err.getvalue(), "-hfd not downloaded: one line says the plan cannot know")
+# critic fda6e34e L1: a draft model given only by the environment or by config.ini is read too (the server applies config, then env, then the command line)
+open(cfg, "w").write("")
+check(f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dm}) and not f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}) and f([], {"LLAMA_ARG_SPEC_DRAFT_HF_REPO": "acme/drafty"}), "L1: LLAMA_ARG_SPEC_DRAFT_MODEL / _HF_REPO from the environment are read")
+check(not f(["-md", dn], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dm}) and f(["-md", dm], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}), "L1: the command line replaces the environment's draft model")
+open(cfg, "w").write("[*]\nmd = " + dm + "\n")
+check(f([]) and not f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}), "L1: a draft model from config.ini counts; the environment replaces it")
+open(cfg, "w").write("spec-draft-hf = acme/drafty\n")
+check(f([]), "L1: a draft repo from config.ini counts")
+# L2: -md beside -hfd names the file inside that repo: only that file is read, not every GGUF the repo has
+shutil.copy(dn, os.path.join(snap, "drafty-plain.gguf"))
+open(cfg, "w").write("")
+check(not f(["-hfd", "acme/drafty", "-md", "drafty-plain.gguf"]) and f(["-hfd", "acme/drafty", "-md", "drafty-Q4_K_M.gguf"]), "L2: -md with -hfd reads only the named file of the repo")
+# L3: a comment starts at the first ; or # (no blank needed), a repeated key keeps its last value, the same key twice in one section is not counted twice
+open(cfg, "w").write("spec-type = draft-mtp;c\n")
+check(f([]), "L3: 'draft-mtp;c' is draft-mtp (comment cut without a blank)")
+open(cfg, "w").write("spec-type = draft-mtp\nspec-type = ngram-simple\n")
+check(not f([]), "L3: a repeated key keeps its last value")
+open(cfg, "w").write("[default]\nspec-type = draft-mtp\n[default]\nctx-size = 8\n")
+check(not f([]), "L3: a repeated [default] header starts the section again")
+# L4: on Windows the server's HF cache lives under USERPROFILE, not HOME (a Git Bash HOME differs)
+other = os.path.join(T, "githome")
+want_home = "USERPROFILE" if os.name == "nt" else "HOME"
+check(ns["hf_cache_base"]({**BASEENV, want_home: other}).startswith(other), f"L4: the HF cache default follows {want_home} on this OS")
+shutil.rmtree(T, ignore_errors=True)
+print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)
+# ==== end: mtp_weights_test ====
+# ==== case: prompt_offload_launcher_test ====
+#!/usr/bin/env python3
+"""The launcher's opt-in plugin env stages (bin/mcinc_argenv.py). PROMPT-1362: the hybrid stage (prompt_offload_stage), opt-in through NJAE_PROMPT_OFFLOAD,
+only on the fits-in-RAM plugin path. CACHE-1874: --cache-policy (cache_policy_stage), opt-in classlru with 8 classes for the plugin's RAM expert cache; the
+default adds nothing; --stock and --exact ignore it with a line; your own NJAE_POLICY / NJAE_CLASSES win."""
+import contextlib, io, os, sys, types
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+
+fails = 0
+def check(c, what):
+    global fails
+    if not c:
+        fails += 1
+        print("FAIL:", what)
+
+A = lambda **kw: types.SimpleNamespace(**{"exact": False, "hybrid": False, "fast": None, "partial_offload": True, **kw})
+for k in ("MOE_CACHE_PROMPT_OFFLOAD", "GGML_OP_OFFLOAD_MIN_BATCH"):
+    os.environ.pop(k, None)
+
+a = A(); env = mc.prompt_offload_stage(a, [], False)
+check(a.prompt_offload is False and env == [], "unset: off, nothing added")
+
+os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
+a = A(); env = mc.prompt_offload_stage(a, [("MOE_CACHE_SIZE_GIB", "auto")], False)
+check(a.prompt_offload is True, "on for the fits-in-RAM plugin path")
+check(("MOE_CACHE_PROMPT_OFFLOAD", "1") in env and ("GGML_OP_OFFLOAD_MIN_BATCH", str(mc.STOCK_OFFLOAD_MIN_BATCH)) in env, "env: the switch and stock's short-batch threshold")
+check(("MOE_CACHE_SIZE_GIB", "auto") in env, "other env kept")
+
+os.environ["GGML_OP_OFFLOAD_MIN_BATCH"] = "128"
+a = A(); env = mc.prompt_offload_stage(a, [], False)
+check(not any(k == "GGML_OP_OFFLOAD_MIN_BATCH" for k, _ in env), "your own GGML_OP_OFFLOAD_MIN_BATCH wins (not added)")
+os.environ.pop("GGML_OP_OFFLOAD_MIN_BATCH")
+
+for kw, stock, label in (({}, True, "stock"), ({"exact": True}, False, "--exact"), ({"partial_offload": False}, False, "not the fits-in-RAM path"),
+                         ({"hybrid": True}, False, "--hybrid"), ({"fast": "kv"}, False, "--fast")):
+    a = A(**kw); env = mc.prompt_offload_stage(a, [("MOE_CACHE_PROMPT_OFFLOAD", "1")], stock)
+    check(a.prompt_offload is False and env == [("MOE_CACHE_PROMPT_OFFLOAD", "0")], f"{label}: off, and the server is told so (no inherited 1)")
+a = A(); env = mc.prompt_offload_stage(a, [], False, "on")
+check(a.prompt_offload is False, "GPU expert cache: off")
+a = A(); env = mc.prompt_offload_stage(a, [("MOE_CACHE_PROMPT_OFFLOAD", "1")], False, "auto")
+check(a.prompt_offload is False and env == [("MOE_CACHE_PROMPT_OFFLOAD", "0")], "--gpu-cache auto on the plugin path: off, and the server is told so")
+a = A(partial_offload=False, always_plugin=True); env = mc.prompt_offload_stage(a, [], False)
+check(a.prompt_offload is False, "--always-plugin on a fits-in-RAM model (not the partial-offload path): off")
+
+os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "0"
+a = A(); env = mc.prompt_offload_stage(a, [], False)
+check(a.prompt_offload is False and env == [], "explicit 0: off")
+os.environ.pop("MOE_CACHE_PROMPT_OFFLOAD")
+
+# CACHE-1874: --cache-policy
+def run(a, env, stock):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        pol = mc.cache_policy_stage(a, env, stock)
+    return pol, out.getvalue()
+
+AC = lambda **kw: types.SimpleNamespace(**{"exact": False, "cache_policy": None, **kw})
+for k in ("MOE_CACHE_POLICY", "MOE_CACHE_CLASSES"):
+    os.environ.pop(k, None)
+
+for cp in (None, "lru"):
+    env = [("MOE_CACHE_SIZE_GIB", "auto")]
+    pol, text = run(AC(cache_policy=cp), env, False)
+    check(pol == "lru" and env == [("MOE_CACHE_SIZE_GIB", "auto")] and text == "", f"--cache-policy {cp}: plain LRU, nothing added, nothing said")
+
+env = [("MOE_CACHE_SIZE_GIB", "auto")]
+pol, text = run(AC(cache_policy="classlru"), env, False)
+check(pol == "classlru", "classlru: on")
+check(("MOE_CACHE_POLICY", "classlru") in env and ("MOE_CACHE_CLASSES", "8") in env, "classlru: the plugin is told classlru with 8 classes")
+check(("MOE_CACHE_SIZE_GIB", "auto") in env, "other env kept")
+check(text.count("\n") == 1 and "RAM expert cache: classlru, 8 classes" in text and "residency only" in text and "replay forecast" in text, "one start line naming the policy, its gain labelled a forecast")
+
+env = [("MOE_CACHE_POLICY", "lru")]
+run(AC(cache_policy="classlru"), env, False)
+check(env.count(("MOE_CACHE_POLICY", "classlru")) == 1 and ("MOE_CACHE_POLICY", "lru") not in env, "an earlier NJAE_POLICY entry is replaced, not doubled")
+
+for kw, stock, label in (({}, True, "--stock"), ({"exact": True}, False, "--exact")):
+    env = []
+    pol, text = run(AC(cache_policy="classlru", **kw), env, stock)
+    check(pol == "lru" and env == [] and "ignored" in text, f"{label}: ignored with a line, nothing added")
+
+os.environ["MOE_CACHE_CLASSES"] = "4"
+env = []
+pol, text = run(AC(cache_policy="classlru"), env, False)
+check(("MOE_CACHE_CLASSES", "4") in env and "your NJAE_CLASSES" in text, "your NJAE_CLASSES wins")
+os.environ.pop("MOE_CACHE_CLASSES")
+
+os.environ["MOE_CACHE_POLICY"] = "lru"
+env = []
+pol, text = run(AC(cache_policy="classlru"), env, False)
+check(pol == "lru" and env == [] and "your NJAE_POLICY=lru wins" in text, "your NJAE_POLICY wins")
+os.environ["MOE_CACHE_POLICY"] = "classlru"
+env = []
+pol, text = run(AC(cache_policy="classlru"), env, False)
+check(pol == "classlru" and env == [] and "your NJAE_POLICY=classlru kept" in text and "ignored" not in text, "your own NJAE_POLICY=classlru: kept, not 'ignored'")
+os.environ.pop("MOE_CACHE_POLICY")
+
+# the flag is parsed, defaults to None (plain LRU), and has a help line; the stage is called on the launch path
+src = {f: open(os.path.join(HERE, "bin", f)).read() for f in ("mcinc_planobj.py", "mcinc_launch_body.py")}
+check('"--cache-policy", dest="cache_policy", choices=["lru", "classlru"], default=None' in src["mcinc_planobj.py"], "argparse: --cache-policy lru|classlru, default None")
+check("--cache-policy lru|classlru" in src["mcinc_planobj.py"], "help line")
+check("cache_policy_stage(a, env," in src["mcinc_launch_body.py"], "the launch path calls the stage")
+
+print("prompt_offload_launcher_test:", "ok" if not fails else f"{fails} failure(s)")
+sys.exit(1 if fails else 0)
+# ==== end: prompt_offload_launcher_test ====

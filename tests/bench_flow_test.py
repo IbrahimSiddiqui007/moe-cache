@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench_flow_test suite (8 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""bench_flow_test suite (15 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/bench_flow_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: conversation_bench_answers_test ====
@@ -1120,3 +1120,570 @@ import shutil; shutil.rmtree(tmp, ignore_errors=True)
 print("FAILED: " + "; ".join(fails) if fails else "expert_mix_test: all passed")
 sys.exit(1 if fails else 0)
 # ==== end: expert_mix_test ====
+# ==== case: bench_key_lookup_test ====
+#!/usr/bin/env python3
+"""TOOLS-1779: a bench whose API-key lookup fails must say so and stop (it used to send requests with no key: a silent 401 against an --agent server, PC 12-26 item 060).
+   python3 tests/bench_key_lookup_test.py"""
+import os, sys, types
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tools")); sys.path.insert(0, os.path.join(HERE, "bin"))
+import conversation_bench as cb  # noqa: E402
+import agent_bench as ab  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+def exits(fn, *a):
+    try:
+        fn(*a)
+    except SystemExit as e:
+        return str(e.code)
+    return None
+
+check(cb._key("http://127.0.0.1:1", "given") == "given", "a given key is used as it is")
+real = ab._key_for
+ab._key_for = lambda url: (_ for _ in ()).throw(ImportError("No module named moe_cache"))
+m = exits(cb._key, "http://127.0.0.1:1", "")
+check(m is not None and "ImportError" in m and "--api-key" in m and "above" not in m and "any text works" in m, "conversation_bench._key: a failed lookup stops with the exception and --api-key (got %r)" % m)
+ab._key_for = lambda url: "k-from-launcher"
+check(cb._key("http://127.0.0.1:1", "") == "k-from-launcher", "conversation_bench._key: a working lookup still returns the key")
+ab._key_for = real
+saved = sys.modules.pop("moe_cache", None)
+fake = types.ModuleType("moe_cache")
+def boom(url): raise RuntimeError("record file unreadable")
+fake.launcher_owns = boom
+sys.modules["moe_cache"] = fake
+m = exits(ab._key_for, "http://127.0.0.1:1")
+check(m is not None and "RuntimeError" in m and "--api-key" in m, "agent_bench._key_for: launcher_owns failing stops with the exception (got %r)" % m)
+fake.launcher_owns = lambda url: False
+check(ab._key_for("http://127.0.0.1:1") == "", "agent_bench._key_for: a server the launcher does not own gets no key, no stop")
+# F1: a launcher-owned server that does not answer the key check, or has no stored key: one line says no key was sent
+import io, contextlib, socket
+fake.launcher_owns = lambda url: True
+s0 = socket.socket(); s0.bind(("127.0.0.1", 0)); dead = s0.getsockname()[1]      # bound and never listening, kept open during the check: the OS refuses the connection and no other program can take the port
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    k = ab._key_for(f"http://127.0.0.1:{dead}")
+s0.close()
+check(k == "" and "no API key is sent" in buf.getvalue() and "did not answer" in buf.getvalue(), "agent_bench._key_for: an owned server that does not answer says no key was sent (got %r)" % buf.getvalue())
+if saved is not None:
+    sys.modules["moe_cache"] = saved
+print("bench key lookup test: " + ("FAIL" if fails else "PASS"))
+sys.exit(1 if fails else 0)
+# ==== end: bench_key_lookup_test ====
+# ==== case: bench_orphan_test ====
+#!/usr/bin/env python3
+"""bench-report starts `njae server` for every run. When the control page cancels "Share my numbers" it sends SIGTERM to bench-report alone
+(Python dies without running its finally), so on Linux each server it started must carry the parent-death signal (SERVER-1465: set by _own_group_child, which also gives it its own session), or the launcher and llama-server stay
+running on the benchmark port. Fake process, no server.
+   python3 tests/bench_orphan_test.py"""
+import io, os, sys, types
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bin"))
+import moe_cache_bench as mb  # noqa: E402
+
+seen = []
+class FakeProc:
+    def __init__(self, cmd, **kw):
+        seen.append(kw)
+        self.stdout = io.BytesIO(b"")
+        self.pid = 0
+    def poll(self): return 1
+    def wait(self, timeout=None): return 1
+    def terminate(self): pass
+    def kill(self): pass
+mb.subprocess.Popen = FakeProc
+mb.mc.healthy = lambda port, key=None: False
+mb.mc.port_busy = lambda port: False
+a = types.SimpleNamespace(llama_server="x", ctx=2048, ram=None, extra=[], load_timeout=5, prompt_tokens=100, tokens=8, scenario="chat")
+res = mb.run_one("m.gguf", "stock", a, 9)
+# SERVER-1465: the bench's servers now start through _own_group_child (own session + PR_SET_PDEATHSIG); check the hook and that it really sets both
+fails = 0
+linux = sys.platform.startswith("linux")
+ok = bool(seen) and (not linux or seen[0].get("preexec_fn") == mb.mc._own_group_child)
+print(("  ok   " if ok else "  FAIL ") + "the server bench-report starts gets the launcher's child hook (_own_group_child on Linux)")
+fails += not ok
+if linux:
+    calls = []
+    real_setsid, real_prctl = mb.mc.os.setsid, mb.mc._PRCTL
+    mb.mc.os.setsid = lambda: calls.append("setsid")
+    mb.mc._PRCTL = lambda opt, sig: calls.append(("prctl", opt, sig))
+    try:
+        mb.mc._own_group_child()          # run in this process with both calls faked (the real ones would detach the test)
+    finally:
+        mb.mc.os.setsid, mb.mc._PRCTL = real_setsid, real_prctl
+    ok = calls == ["setsid", ("prctl", 1, mb.mc.signal.SIGTERM)]
+    print(("  ok   " if ok else "  FAIL ") + "that hook puts it in its own session and sets the parent-death signal (prctl PR_SET_PDEATHSIG, SIGTERM): " + repr(calls))
+    fails += not ok
+sys.exit(1 if fails else 0)
+# ==== end: bench_orphan_test ====
+# ==== case: depth_facts_test ====
+#!/usr/bin/env python3
+"""DENSE-DEPTHQ: tools/depth_facts.py without a server: the document is deterministic per seed, sized to the target, every answer is in it exactly where the
+question says, look-alike names differ, corrections come after the entry they replace, and parse / score / compare follow the written bar.
+   python3 tests/depth_facts_test.py"""
+import os, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tools"))
+import depth_facts as D            # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+t1, q1 = D.make(1, 20000); t1b, q1b = D.make(1, 20000); t2, q2 = D.make(2, 20000)
+check(t1 == t1b and q1 == q1b and t1 != t2, "the document is the same for a seed and differs between seeds")
+check(abs(len(t1) // 4 - 20000) <= 400, f"sized to the target within 2 % ({len(t1) // 4} of 20000 estimated tokens)")
+check(len(q1) == 24 and [q["kind"] for q in q1].count("direct") == 12 and [q["kind"] for q in q1].count("corrected") == 6, "24 questions: 12 direct, 6 corrected, 6 reverse")
+for q in q1:
+    if q["kind"] == "direct":
+        who = q["q"].split("assigned to ")[1].rstrip("?")
+        ok = f"vault code assigned to {who} is {q['answer']}." in t1
+    elif q["kind"] == "corrected":
+        who = q["q"].split("vault code of ")[1].rstrip("?")
+        ok = t1.index(f"vault code of {who} was changed to {q['answer']}") > t1.index(f"vault code assigned to {who} is")
+    else:
+        code = q["q"].split("vault code ")[1].split("?")[0]
+        ok = f"vault code assigned to {q['answer']} is {code}." in t1
+    if not ok:
+        check(False, f"answer present and ordered: {q}")
+check(not fails, "every answer is in the document (corrections after the entry they replace)")
+names = [l.split("assigned to ")[1].split(" is ")[0] for l in t1.splitlines() if "vault code assigned to" in l]
+check(len(names) == len(set(names)), f"no two registry entries share a name ({len(names)} entries, look-alikes included)")
+txt = "Q1: 123456\nQ2: wrong\n**Q3**: Kalomi Neru\nQ1: " + q1[0]["answer"]
+ans = D.parse(txt, 24)
+check(ans.get(1) == q1[0]["answer"] and ans.get(3) == "Kalomi Neru" and 4 not in ans, "parse: Q<n> lines, bold numbers, the last line for a number wins")
+sc = D.score(q1, {1: q1[0]["answer"], 2: "000000"})
+check(sc[0] is True and sc[1] is False and sc[2] is None, "score: right / wrong / missing")
+rev = next(i for i, q in enumerate(q1) if q["kind"] == "reverse")
+check(D.score(q1, {rev + 1: q1[rev]["answer"].upper()})[rev] is True, "score: a reverse answer matches the name case-blind")
+def run(label, correct, missing=0, loop=False, qs=q1):
+    sc_ = [True] * correct + [False] * (24 - correct - missing) + [None] * missing
+    return {"label": label, "gen": D.GEN, "tokens": 65536, "questions": 24, "model": "m.gguf", "build": "b1", "n_ctx": 70000,
+            "seeds": [{"seed": 1, "questions": qs, "score": sc_, "correct": correct, "missing": missing, "loop": loop, "answers": {}, "prompt_sha256": "p1"}]}
+ref = run("q8_0", 22)
+_, v = D.compare(ref, [run("a", 21), run("b", 20), run("c", 22, loop=True), run("d", 22, missing=1), run("e", 23, qs=q2)])
+check(v == {"a": "PASS", "b": "FAIL", "c": "FAIL", "d": "FAIL", "e": "FAIL"}, f"compare: the bar (>= ref - 1, no loop, no extra missing, same questions) ({v})")
+# critic 7d636f2a high 3: mismatched runs are refused, empty answers never pass, a weak reference never gives PASS
+def run2(label, correct, missing=0, **kw):
+    r = run(label, correct, missing); r.update(dict({"gen": D.GEN, "tokens": 65536, "questions": 24, "model": "m.gguf", "build": "b1", "n_ctx": 70000}, **kw)); return r
+ref2 = run2("q8_0", 22)
+_, v = D.compare(ref2, [run2("same", 22), run2("depth", 22, tokens=8192), run2("model", 22, model="other.gguf"), run2("build", 22, build="b2"), run2("gen", 22, gen=1)])
+check(v == {"same": "PASS", "depth": "MISMATCH", "model": "MISMATCH", "build": "MISMATCH", "gen": "MISMATCH"}, f"compare: another depth, model, build or generator is refused ({v})")
+empty_ref, empty_arm = run2("q8_0", 0, missing=24), run2("empty", 0, missing=24)
+lines, v = D.compare(empty_ref, [empty_arm])
+check(v == {"empty": "FAIL"} and any("WEAK REFERENCE" in x for x in lines) and "same answer as ref 0/24" in lines[-1], f"compare: two empty answer sets FAIL, never agree ({v})")
+_, v = D.compare(run2("q8_0", 10), [run2("a", 10)])
+check(v == {"a": "WEAK"}, f"compare: a reference under half right gives WEAK, not PASS ({v})")
+r1, r2 = run2("q8_0", 22), run2("a", 22)
+r1["seeds"][0]["prompt_tokens"], r2["seeds"][0]["prompt_tokens"] = 65000, 33000
+_, v = D.compare(r1, [r2])
+check(v == {"a": "MISMATCH"}, f"compare: a seed with another prompt size is MISMATCH, as documented ({v})")
+# critic b16e4ae9: identity fields that are missing or empty never compare equal; the rendered prompt is compared; the parser stays on its line
+_, v = D.compare(run2("q8_0", 22, build=""), [run2("a", 22, build="")])
+check(v == {"a": "MISMATCH"}, f"compare: an empty build in both runs is MISMATCH (not recorded), not equal ({v})")
+_, v = D.compare(run2("q8_0", 22, model=None), [run2("a", 22, model=None)])
+check(v == {"a": "MISMATCH"}, f"compare: a model recorded in neither run is MISMATCH ({v})")
+r1, r2 = run2("q8_0", 22), run2("a", 22); r2["seeds"][0]["prompt_sha256"] = "p2"
+_, v = D.compare(r1, [r2])
+check(v == {"a": "MISMATCH"}, f"compare: another rendered prompt is MISMATCH ({v})")
+pa = D.parse("Q1:\nQ2: 123\nQ3: ...\nQ4: 456", 24)
+check(pa == {2: "123", 4: "456"}, f"parse: an empty Q1 does not swallow the Q2 line, and a punctuation-only Q3 is no answer ({pa})")
+e1, e2 = run2("q8_0", 22), run2("a", 22)
+e1["seeds"][0]["answers"], e2["seeds"][0]["answers"] = {"1": ""}, {"1": ""}
+lines, _ = D.compare(e1, [e2])
+check("same answer as ref 0/24" in lines[-1], f"compare: two empty answers never agree ({lines[-1][:80]})")
+import json as _j, tempfile as _tf, contextlib as _cl, io as _io
+with _tf.TemporaryDirectory() as _d:
+    fr, fa, fb = (os.path.join(_d, x) for x in ("r.json", "a.json", "b.json"))
+    _j.dump(run2("q8_0", 22), open(fr, "w")); _j.dump(run2("a", 22), open(fa, "w")); _j.dump(run2("b", 15), open(fb, "w"))
+    codes = []
+    for arms in ([fa], [fa, fb]):
+        sys.argv = ["depth_facts.py", "compare", fr] + arms
+        with _cl.redirect_stdout(_io.StringIO()):
+            codes.append(D.main())
+    check(codes == [0, 1], f"compare CLI: exit 0 only when every arm passes ({codes})")
+    # critic c355c01f high 2: two arms with one label: refused (a later PASS hid the earlier FAIL)
+    fa2 = os.path.join(_d, "a2.json"); _j.dump(run2("a", 15), open(fa2, "w"))
+    sys.argv = ["depth_facts.py", "compare", fr, fa2, fa]
+    out = _io.StringIO()
+    with _cl.redirect_stdout(out):
+        dcode = D.main()
+    check(dcode == 2 and "same label" in out.getvalue(), f"compare CLI: two arms named 'a' (15/24 then 22/24) are refused, exit {dcode}")
+pz = D.parse("Q1: ___\nQ2: 123\nQ2: ...", 24)
+check(pz == {}, f"parse: underscores only is no answer, and a later empty Q2 line wins over the earlier 123 (critic c355c01f low) ({pz})")
+# critic 7d636f2a med 4: questions across the whole document
+for seed in (1, 2, 3):
+    _, qs = D.make(seed, 20000)
+    deep = max(q["depth"] for q in qs); shallow = min(q["depth"] for q in qs)
+    kinds_deep = {q["kind"] for q in qs if q["depth"] > 0.66}
+    check(deep > 0.9 and shallow < 0.1 and kinds_deep == {"direct", "corrected", "reverse"},
+          f"seed {seed}: questions from {shallow:.2f} to {deep:.2f} of the document, every kind in the last third ({sorted(kinds_deep)})")
+print("depth facts checks", "FAILED: %d" % len(fails) if fails else "passed")
+sys.exit(1 if fails else 0)
+# ==== end: depth_facts_test ====
+# ==== case: hard_tasks_test ====
+#!/usr/bin/env python3
+"""MODELS-1141: tools/hard_tasks_run.py against a fake llama-server: right answers pass, wrong / missing answers fail, thinking tokens are counted up to </think>, a looping answer is flagged,
+the cap is sent (and not sent when 0), a stop=limit answer counts as a cap hit; tools/hard_tasks.json is well formed (27 tasks, unique ids, every check kind known).
+   python3 tests/hard_tasks_test.py"""
+import http.server, json, os, subprocess, sys, tempfile, threading
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TASKS = json.load(open(os.path.join(HERE, "tools", "hard_tasks.json"), encoding="utf-8"))
+fails = 0
+
+
+def chk(name, cond):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + name)
+    fails += 0 if cond else 1
+
+
+BY_PROMPT = {t["prompt"]: t for t in TASKS}
+SEEN = []
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def send(self, obj):
+        b = json.dumps(obj).encode(); self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self): self.send({"model_path": "fake.gguf", "build_info": "fake"})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/apply-template": return self.send({"prompt": body["messages"][0]["content"]})
+        if self.path == "/tokenize": return self.send({"tokens": list(range(len(body["content"].split())))})
+        SEEN.append(body["n_predict"]); t = BY_PROMPT[body["prompt"]]; i = TASKS.index(t); ans = t["check"]["answer"]
+        if i == 0: text, toks, stop = "word " * 40 + "</think>\n\nANSWER: " + ans, list(range(46)), "eos"                      # right, 40 thinking tokens
+        elif i == 1: text, toks, stop = "hmm </think>\n\nANSWER: 000", list(range(5)), "eos"                              # wrong
+        elif i == 2: text, toks, stop = "no answer line </think> done", list(range(5)), "eos"                              # no ANSWER line
+        elif i == 3: text, toks, stop = "loop " * 50, [1, 2, 3] * 30, "limit"                                              # loops, never leaves thinking, cap hit
+        else: text, toks, stop = "ok </think>\n\nANSWER: " + ans, list(range(6)), "eos"
+        self.send({"content": text, "tokens": toks, "stop_type": stop})
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{srv.server_port}"; out = os.path.join(tempfile.mkdtemp(), "run.json")
+r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "tools", "hard_tasks_run.py"), "run", "--url", url, "--out", out, "--label", "fake", "--cap", "0", "--workers", "3"], capture_output=True, text=True)
+chk("the runner exits 0", r.returncode == 0)
+items = json.load(open(out))["items"]
+chk("one item per task, in order", [x["id"] for x in items] == [t["id"] for t in TASKS])
+chk("a right answer passes", items[0]["pass"] and items[4]["pass"] and all(x["pass"] for x in items[4:]))
+chk("a wrong answer fails", not items[1]["pass"] and items[1]["answer"] == "000")
+chk("no ANSWER line fails with answer None", not items[2]["pass"] and items[2]["answer"] is None)
+chk("thinking tokens are counted up to </think>", items[0]["think_tokens"] == 40 and items[1]["think_tokens"] == 1)
+chk("a looping answer is flagged and a clean one is not", items[3]["loop"] and not items[0]["loop"])
+chk("stop=limit is a cap hit and all its tokens are thinking", items[3]["cap_hit"] and items[3]["think_tokens"] == items[3]["n_tokens"] and not items[0]["cap_hit"])
+chk("cap 0 sends n_predict -1", set(SEEN) == {-1})
+SEEN.clear()
+r2 = subprocess.run([sys.executable, "-I", os.path.join(HERE, "tools", "hard_tasks_run.py"), "run", "--url", url, "--out", out, "--cap", "512", "--only", TASKS[0]["id"]], capture_output=True, text=True)
+chk("a cap of 512 is sent as n_predict 512", r2.returncode == 0 and SEEN == [512])
+s = subprocess.run([sys.executable, "-I", os.path.join(HERE, "tools", "hard_tasks_run.py"), "summary", out], capture_output=True, text=True)
+chk("summary prints pass count and thinking tokens", "1/1 pass" in s.stdout and "thinking tokens" in s.stdout)
+sys.path.insert(0, os.path.join(HERE, "tools")); import hard_tasks_run as HR
+chk("thinking never closed: a draft ANSWER inside it is no answer; --no-think: the plain text is the answer", HR.final_answer("draft ANSWER: 5") is None and HR.final_answer("x</think>ANSWER: 5") == "5" and HR.final_answer("ANSWER: 5", False) == "5" and HR.think_tokens("", "ANSWER: 5", 9, "", False) == 0)
+chk("a summary of a run with no finished items does not crash", "no finished items" in HR.summary_text({"label": "x", "items": [None]}))
+ids = [t["id"] for t in TASKS]
+chk("the task file: 27 tasks, unique ids, known check kinds, an ANSWER instruction in every prompt", len(TASKS) == 27 and len(set(ids)) == 27 and all(t["check"]["kind"] in ("int", "word", "exact") and "ANSWER:" in t["prompt"] and t["why_hard"] for t in TASKS))
+print("hard_tasks_test: " + ("FAIL" if fails else "PASS"))
+sys.exit(1 if fails else 0)
+# ==== end: hard_tasks_test ====
+# ==== case: stage0_records_test ====
+#!/usr/bin/env python3
+"""Stage 0 of the IQ3_XXS speed plan: the benchmark record fills what the server command line, the server log (stdout and stderr), the model file and the kit
+already say, and keeps "not recorded" only where the fact is truly absent. No model, no server, no GPU (a tiny GGUF header is written here).
+   python3 tests/stage0_records_test.py"""
+import json, os, re, signal, struct, sys, tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+sys.path.insert(0, os.path.join(HERE, "tools"))
+import moe_cache_record as rr  # noqa: E402
+import conversation_bench as cb  # noqa: E402
+
+NR = rr.NR
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+tmp = tempfile.mkdtemp(prefix="stage0-")
+
+# ---- a tiny GGUF: block_count, optional file_type, one expert tensor of a given ggml type
+def s_(x):
+    b = x.encode(); return struct.pack("<Q", len(b)) + b
+def kv_u32(k, v): return s_(k) + struct.pack("<II", 4, v)
+def kv_str(k, v): return s_(k) + struct.pack("<I", 8) + s_(v)
+def write_gguf(name, block_count, ftype, ggml_type):
+    kvs = [kv_str("general.architecture", "qwen3moe"), kv_u32("qwen3moe.block_count", block_count), kv_u32("qwen3moe.expert_count", 8)]
+    if ftype is not None:
+        kvs.append(kv_u32("general.file_type", ftype))
+    t = s_("blk.0.ffn_up_exps.weight") + struct.pack("<I", 3) + struct.pack("<3Q", 128, 4, 8) + struct.pack("<IQ", ggml_type, 0)
+    h = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs)) + b"".join(kvs) + t
+    p = os.path.join(tmp, name)
+    with open(p, "wb") as f:
+        f.write(h + b"\0" * (4096 + 4096))
+    return p
+
+# ---- 1. the server logs of v0.3.7 night 11-06 (llama.cpp b12064 prints almost nothing at the default verbosity)
+stock_err = ["0.00.091.602 I srv  llama_server: initializing ...", "0.12.691.866 I cmn          init: llama threadpool init, n_threads = 16",
+             "0.14.119.499 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 65536, kv_unified = 'true'"]
+mc_out = ["njae: profile C:\\x.usage loaded (48 layers x 512 experts)", "njae: experts of 42 layers stay on the CPU and are managed by the cache; plugin loaded by path"]
+lg = rr.parse_llama_log(stock_err + mc_out)
+check(lg["threads"] == 16 and lg["plugin_layers"] == 48 and lg["plugin_cpu_expert_layers"] == 42, f"log: threads 16 from the threadpool line, 48 layers and 42 CPU expert layers from the plugin ({lg['threads']}, {lg['plugin_layers']}, {lg['plugin_cpu_expert_layers']})")
+lg2 = rr.parse_llama_log(["njae: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own 300 ns, the plugin's AVX-VNNI 250 ns per 2048-weight dot (median of 31, alternating): the plugin's is used",
+                          "njae: active: load=GGML_BACKEND_PATH cache=on iq3_xxs_kernel=on(executor) multi_col=on(2-8 tokens: IQ3_XXS)"])
+check(lg2["plugin_iq3_xxs_kernel"] == "on" and lg2["plugin_iq3_pick_ns"] == {"llama": 300, "plugin": 250}, f"log: the plugin's IQ3_XXS pick is kept (ENGINE-1739 N3): {lg2['plugin_iq3_xxs_kernel']} {lg2['plugin_iq3_pick_ns']}")
+check(rr.parse_llama_log(["nothing"])["plugin_iq3_xxs_kernel"] is None, "log: no pick line, no kernel fact (old logs)")
+check(rr.parse_llama_log([])["threads"] is None, "an empty log gives no threads")
+
+cmd_stock = r"llama-server -m D:\models\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf -ngl 99 --n-cpu-moe 42 -c 65536 -fa on --load-mode mmap --port 8099 -ub 2048 -b 2048 --cache-ram 2048"
+st = rr.settings_from(cmd_stock, env={}, log_lines=stock_err)
+check(st["threads"] == 16 and st["fact_sources"]["threads"].startswith("server log"), "threads come from the server log when the command line has no -t")
+check(st["kv_type_k"].startswith("f16") and st["kv_type_v"].startswith("f16") and "default" in st["fact_sources"]["kv_type_k"], "no -ctk / -ctv on a real command line: the llama.cpp default f16, and the record says it is the default")
+check(st["n_layer"] == NR and st["gpu_expert_layers"] == NR, "stock log without layer facts and no model file here: n_layer and GPU expert layers stay 'not recorded'")
+st2 = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc_out)
+check(st2["n_layer"] == 48 and st2["gpu_expert_layers"] == 6 and st2["fact_sources"]["gpu_expert_layers"].startswith("n_layer - n_cpu_moe"), "with the plugin's layer line: n_layer 48, GPU expert layers 48 - 42 = 6")
+g_iq3 = write_gguf("m-iq3.gguf", 48, 23, 18)
+st3 = rr.settings_from(cmd_stock, env={}, log_lines=stock_err, model=g_iq3)
+check(st3["n_layer"] == 48 and st3["gpu_expert_layers"] == 6 and "GGUF header" in st3["fact_sources"]["n_layer"], "stock arm: n_layer from the model's own GGUF block_count (the log has none)")
+# TOOLS-1683: the plugin's "(16 layers x 512 experts)" line counts cached layers; the model's own header (48 blocks) wins when the file is here
+mc16 = [l.replace("(48 layers", "(16 layers") for l in mc_out]
+st3b = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16, model=g_iq3)
+check(st3b["n_layer"] == 48 and st3b["gpu_expert_layers"] == 6 and "GGUF header" in st3b["fact_sources"]["n_layer"], f"TOOLS-1683: a plugin line saying 16 layers does not beat the header's 48 ({st3b['n_layer']}, {st3b['fact_sources']['n_layer']})")
+st3c = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16)
+check(st3c["n_layer"] == 16 and "may be the cached layers" in st3c["fact_sources"]["n_layer"], "TOOLS-1683: with no model file the plugin line is still used, and its source says it may be the cached layers")
+check("may be wrong" in st3c["fact_sources"].get("gpu_expert_layers", "") or st3c["gpu_expert_layers"] == "not recorded", "TOOLS-1683 (critic L1): a gpu_expert_layers computed from the plugin line's n_layer carries its own caveat")
+_orig_mm = sys.modules.get("moe_cache_model")
+_bad = type(sys)("moe_cache_model")
+sys.modules["moe_cache_model"] = _bad      # no identity(): the header read raises AttributeError
+st3d = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16, model=g_iq3)
+if _orig_mm is not None:
+    sys.modules["moe_cache_model"] = _orig_mm
+else:
+    del sys.modules["moe_cache_model"]
+check("GGUF header not read: AttributeError" in st3d["fact_sources"]["n_layer"], "TOOLS-1683 (critic L2): a failed header read says why instead of looking like a missing file")
+st4 = rr.settings_from(cmd_stock.replace("-ub 2048", "-ub 2048 -ctk q8_0 -ctv q4_0 -t 8"), env={}, log_lines=stock_err)
+check(st4["kv_type_k"] == "q8_0" and st4["kv_type_v"] == "q4_0" and st4["threads"] == 8 and "kv_type_k" not in st4.get("fact_sources", {}), "explicit -ctk / -ctv / -t win over the defaults and the log")
+st5 = rr.settings_from("", env={}, log_lines=[])
+check(st5["kv_type_k"] == NR and st5["threads"] == NR and st5["n_layer"] == NR, "no command line and no log: everything stays 'not recorded' (nothing guessed)")
+check(rr.parse_cmdline(r'llama-server -m "C:\my models\x.gguf" -c 8')["model"] == r"C:\my models\x.gguf", "the -m path is read, also with spaces in quotes")
+
+# ---- 2. model quant for every file, Q2_0 included
+check(rr._file_quant(g_iq3) == "IQ3_XXS", "file_type 23 names IQ3_XXS")
+g_q2 = write_gguf("m-q2.gguf", 48, None, 42)
+check(rr._file_quant(g_q2) == "Q2_0", "a Q2_0 file has no file_type name: the type of its expert tensors names it (Q2_0)")
+check(rr._file_quant(os.path.join(tmp, "nope.gguf")) is None, "an unreadable file gives no quant (not recorded)")
+env = rr.collect_environment(g_q2, None, listing="", version_line="version: 12064 (51fe42c5d)", backend="Vulkan")
+check(env["model"]["quant"] == "Q2_0", f"software/model section: quant {env['model']['quant']}")
+
+# ---- 3. kit commit without git: REVISION, else README_WINDOWS.txt
+kit = os.path.join(tmp, "kit"); os.makedirs(kit)
+check(rr.git_commit(kit) is None, "a folder with neither git nor a revision file: no commit")
+open(os.path.join(kit, "README_WINDOWS.txt"), "w").write("njae v0.3.7 for Windows (x64), built from commit f928d1c. Experimental.\r\n")
+check(rr.git_commit(kit) == "f928d1c", "kit README_WINDOWS.txt names the commit it was built from")
+open(os.path.join(kit, "REVISION"), "w").write("0123abc\n")
+check(rr.git_commit(kit) == "0123abc", "a REVISION file wins over the README line")
+env2 = rr.collect_environment(None, None, listing="", version_line="", backend="Vulkan", root=kit)
+check(env2["software"]["moe_cache_commit"] == "0123abc", "collect_environment records the kit's commit (root = the kit folder)")
+mk = open(os.path.join(HERE, "tools", "make_windows_kit.sh")).read()
+check('> "$K/REVISION"' in mk, "make_windows_kit.sh writes the REVISION file into the kit")
+
+# ---- 4. disk reads, stock arm on Windows
+check(cb.parse_drive_raw("123456789012\r\n") == 123456789012 and cb.parse_drive_raw("") is None and cb.parse_drive_raw("error") is None, "the drive raw counter text is read (a number or nothing)")
+check(cb.model_drive(r"llama-server -m D:\models\x.gguf -c 8") == "D" and cb.model_drive(r'env A=1 llama-server -m "e:/m/x.gguf"') == "E" and cb.model_drive("llama-server -m /m/x.gguf") is None, "the model's drive letter comes from -m")
+f = cb.disk_read_facts([], True, 100, 5_000_000_100, 10, 90_000_000_010, "D")
+check(f["disk_read_gb"] == 90.0 and "PhysicalDisk" in f["disk_read_source"] and "D:" in f["disk_read_source"] and f["disk_read_process_gb"] == 5.0, "Windows stock arm: the model drive's counter is the disk read, the process counter is kept next to it")
+f = cb.disk_read_facts([], True, 100, 5_000_000_100, None, None, "D")
+check("disk_read_gb" not in f and f["disk_read_process_gb"] == 5.0 and "lower bound" in f["disk_read_process_source"], "Windows without the drive counter: the process counter, labelled as a lower bound with mmap")
+f = cb.disk_read_facts([2.0, 2.0], True, 100, 5_000_000_100, 10, 90_000_000_010, "D")
+check(f["logical_expert_gb"] == 4.0 and f["disk_read_gb"] == 90.0, "logical expert bytes stay separate from physical reads")
+f = cb.disk_read_facts([], False, 0, 3_000_000_000, None, None, None)
+check(f["disk_read_gb"] == 3.0 and "/proc" in f["disk_read_source"], "Linux: /proc/<pid>/io")
+check(cb.disk_read_facts([], True, None, None, None, None, "D") == {}, "nothing readable: no field (the record says not recorded)")
+b = cb.proc_read_bytes(os.getpid())
+check(b is None or b >= 0, "proc_read_bytes reads this process (a non-negative integer, or None where the OS refuses)")
+if os.name != "nt":
+    check(isinstance(b, int), "Linux: /proc/<pid>/io is readable for our own process")
+
+# ---- 5. the plugin's stats line carries the new counters (source check: the C++ side needs ggml headers and a model to run)
+snap = open(os.path.join(HERE, "src", "mc_state_io.inl")).read()
+check(all(k in snap for k in ('\\"gpu_up_saved\\":', '\\"ns_ssd_wait\\":', '\\"n_ssd_wait\\":')), "moe-cache-stats prints gpu_up_saved, ns_ssd_wait and n_ssd_wait")
+cnt = open(os.path.join(HERE, "src", "mc_state_counters.h")).read()
+check("std::atomic<uint64_t>" in cnt and re.search(r"ns_ssd_wait\{0\}", cnt) and re.search(r"n_ssd_wait\{0\}", cnt), "the SSD-wait counters are plain atomics")
+be = open(os.path.join(HERE, "src", "mc_backend.inl")).read()
+body = be[be.index("static bool wait_experts("):]
+body = body[:body.index("\n}\n")]
+check("ns_ssd_wait +=" in body and "lock_guard" not in body and "mutex" not in body and "unique_lock" not in body, "wait_experts counts the wait without a lock")
+check(body.index("steady_clock::now()") > body.index("if (__atomic_load_n(f"), "the clock is read only after the flag was seen set (a flag already clear costs one atomic load, as before)")
+
+
+
+# TOOLS-1683 (critic 3450e722 L2): the real Windows launcher line, `env A=1 ... llama-server -m D:\...` and the PowerShell form, still gives the model path (the header read keys on it)
+for _line in (r"env MOE_CACHE_X=1 GGML_Y=2 llama-server.exe -m D:\models\m.gguf -ngl 99 --n-cpu-moe 42 -c 65536",
+              r'$env:MOE_CACHE_X="1"; & llama-server.exe -m "D:\my models\m.gguf" -ngl 99 --n-cpu-moe 42'):
+    _pm = rr.parse_cmdline(_line)["model"]
+    check(_pm is not None and _pm.endswith("m.gguf") and _pm.startswith("D:\\"), f"TOOLS-1683 (critic L2): model path parsed from a Windows command line: {_pm!r}")
+print("stage 0 records test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
+sys.exit(1 if fails else 0)
+# ==== end: stage0_records_test ====
+# ==== case: cache_line_1653_test ====
+#!/usr/bin/env python3
+"""ENGINE-1639 / rule 8: with --n-cpu-moe 0 and an -ot placement the launcher must not say "the cache has nothing to manage" (the plugin's own log says cache=on for the
+CPU-side expert tensors). The text names the tensors, layers and size, counted PER TENSOR NAME with the same helper as the RAM-for-weights figure (planner/gguf_plan.py
+cpu_override_bytes); the old sentence stays only when there is no -ot rule. The size is checked against an INDEPENDENT parser of the GGUF header (tensor offsets) on the
+real Inkling-2-Mini file when it is on this machine (skipped otherwise). Model-free part runs everywhere."""
+import os, re, struct, sys
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bin"))
+import moe_cache as mc
+bad = 0
+def check(name, ok):
+    global bad
+    print(("PASS " if ok else "FAIL ") + name)
+    bad += (not ok)
+
+cmd = ["llama-server", "-m", "x.gguf", "-ot", r"blk\.(3|4|5)\.ffn_(up|down|gate)_exps\.weight=CPU"]
+t = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf")
+check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t and "the experts placed on the CPU side by -ot are managed by the cache" in t and "your -ot rule" in t)
+t_own = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf", own=True)
+check("the launcher's own rule is named as such, not as yours", "the launcher's own -ot rule" in t_own and "your" not in t_own)
+src = launcher_src.read_launcher_src()
+seg = src[src.index('    elif ncmoe == "0":\n        if any(x in'):][:900]
+check("no -ot keeps the old sentence", "the cache has nothing to manage for this model/context" in seg and "ot_cpu_managed_text" in seg)
+
+def header_sizes(path):
+    """independent of the launcher: tensor name -> bytes from the gaps between the tensor data offsets"""
+    f = open(path, "rb")
+    u32 = lambda: struct.unpack("<I", f.read(4))[0]
+    u64 = lambda: struct.unpack("<Q", f.read(8))[0]
+    def s():
+        return f.read(u64()).decode()
+    assert f.read(4) == b"GGUF"; u32(); nt = u64(); nkv = u64()
+    def val(t):
+        if t in (0, 1, 7): f.read(1)
+        elif t in (2, 3): f.read(2)
+        elif t in (4, 5, 6): f.read(4)
+        elif t in (10, 11, 12): f.read(8)
+        elif t == 8: s()
+        elif t == 9:
+            et = u32(); n = u64()
+            for _ in range(n): val(et)
+    for _ in range(nkv):
+        s(); val(u32())
+    ts = []
+    for _ in range(nt):
+        name = s(); nd = u32(); [u64() for _ in range(nd)]; u32(); ts.append((u64(), name))
+    ts.sort()
+    return {ts[i][1]: (ts[i + 1][0] - ts[i][0]) for i in range(len(ts) - 1)}
+
+MODEL = os.environ.get("INKLING_MINI_GGUF", "/home/ibrum/models/inkling2/Inkling-2-Mini-UD-IQ4_XS.gguf")
+if os.path.exists(MODEL):
+    sizes = header_sizes(MODEL)
+    def indep(layers, types):
+        rx = re.compile(r"blk\.(\d+)\.ffn_(%s)_exps\.weight$" % types)
+        return sum(v for k, v in sizes.items() if (m := rx.match(k)) and int(m.group(1)) in layers) / 2**30
+    cases = [("tester rule (layers 0-13, 18-23, all expert tensor types)", list(range(14)) + list(range(18, 24)), "gate_up|gate|up|down"),
+             ("layers 0-19, all types", list(range(20)), "gate_up|gate|up|down"),
+             ("layers 0-19, ffn_down_exps ONLY (3.56 GiB really on the CPU, not 10.68)", list(range(20)), "down")]
+    for label, layers, types in cases:
+        rule = r"blk\.(%s)\.ffn_(%s)_exps\.weight=CPU" % ("|".join(map(str, layers)), types)
+        text = mc.ot_cpu_managed_text(["llama-server", "-m", MODEL, "-ot", rule], MODEL)
+        m = re.search(r"([0-9.]+) GiB\)", text)
+        want = indep(set(layers), types)
+        check(f"{label}: line {m.group(1) if m else None} GiB vs header {want:.2f} GiB", bool(m) and abs(float(m.group(1)) - want) < 0.006)
+else:
+    print("SKIP the real-file check (", MODEL, "not on this machine)")
+sys.exit(1 if bad else 0)
+# ==== end: cache_line_1653_test ====
+# ==== case: bugrows_test ====
+#!/usr/bin/env python3
+"""bugrows (2026-12-13, R22): tests for the parked rows that turned out to be bugs.
+MODELS-731  the picker / control page no longer say "fits in RAM" for a dense file that does not fit the GPU (part of the layers then run on the CPU: measured 16.9 against 35 tok/s)
+DECODE-816  closes the launcher half: a dense plan never gets GGML_OP_OFFLOAD_MIN_BATCH=512 (llama.cpp's own 32 stays), so the dense spill rule's -ub 256 still reaches the op offload
+DOCS-002    docs/reference/launch_plan.md lists every setting the plan file writes
+DOCS-742    the README row for the plugin on models that fit in RAM carries the start-up time
+BENCH-1294  benchmarks/README.md documents the resolved_plan column (the chainkit side is tested outside this repository)"""
+import os, re, sys, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc            # noqa: E402
+import moe_cache_pick as pk       # noqa: E402
+
+fails = 0
+def check(c, what):
+    global fails
+    if not c:
+        fails += 1; print("FAIL:", what)
+    else:
+        print("  ok  ", what)
+GIB = 1 << 30
+
+# MODELS-731
+k, w = pk.dense_fit_words(16.5e9, 30e9, 16 * GIB, kv=1e9)
+check(k == "spill" and "not in" in w and "slower" in w and "28.8" in w and "35.0" in w and "forecast" in w, f"16.5 GB dense on a 16 GiB card, 30 GB RAM -> spill, with the measurement: {k}")
+check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
+check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, None, vram_free=True)[0] == "ram", "no GPU known (None, or a total of 0 from the picker): fits in RAM, no spill claim")
+k0, w0 = pk.dense_fit_words(16.5e9, 30e9, 0, vram_free=True)
+check(k0 == "spill" and "no free GPU memory right now" in w0 and "llama.cpp's --fit" in w0 and "few or no layers on the GPU" in w0 and "forecast, not measured" in w0 and "part of the layers" not in w0 and "the plan keeps" not in w0 and "smaller quant" not in w0,
+      f"LAUNCHER-1514 N2/C1: a GPU with 0 bytes free (free memory read) -> spill, with its own words (all layers, no 'smaller quant'): {k0}")
+# C3: the control page's verdict at 0 bytes free reaches the spill line
+import moe_cache_ui as ui_mod
+_si = ui_mod.system_info
+ui_mod.system_info = lambda *a, **k: {"vram_free": 0}
+_out = {"reasons": []}
+try:
+    ui_mod.dense_verdict(_out, "x.gguf", 16.5e9, 30e9, False, None, 8192, None)
+finally:
+    ui_mod.system_info = _si
+check(_out.get("kind") == "dense" and "no free GPU memory right now: llama.cpp's --fit places the layers" in str(_out.get("verdict")), f"LAUNCHER-1514 C3: dense_verdict with 0 free VRAM says spill ({_out.get('verdict')})")
+check(pk.dense_fit_words(30e9, 20e9, 12 * GIB)[0] == "split" and pk.dense_fit_words(60e9, 20e9, 8 * GIB)[0] == "drive", "bigger than RAM: split / drive as before")
+ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
+check('elif key == "spill":' in ui_src and 'key in ("spill", "split", "drive")' in ui_src, "the control page's dense verdict has a spill branch and says layers on the CPU are slow")
+
+# DECODE-816 (launcher half)
+a = types.SimpleNamespace(stock=True, api_stock=None, loop_min_batch=None)
+os.environ.pop("GGML_OP_OFFLOAD_MIN_BATCH", None)
+env, _ = mc.stock_env_stage(a, [], True, "7", 20e9, 40e9, "plugin", dense=True)
+env_moe, _ = mc.stock_env_stage(a, [], True, "7", 20e9, 40e9, "plugin", dense=False)
+check(not any(n == "GGML_OP_OFFLOAD_MIN_BATCH" for n, _ in env) and ("GGML_OP_OFFLOAD_MIN_BATCH", "512") in env_moe, "dense stock plan (CPU layers): no GGML_OP_OFFLOAD_MIN_BATCH, a MoE one gets 512; so llama.cpp's own 32 is below the spill rule's -ub 256")
+check(mc.DENSE_SPILL_UB == 256 and mc.DENSE_SPILL_UB > 32 and mc.STOCK_OFFLOAD_MIN_BATCH == 512, "constants: -ub 256 > llama.cpp's op-offload minimum 32; 512 is set only for MoE stock runs with CPU expert layers")
+
+# DOCS-002
+import moe_cache_planfile as pf
+src = open(os.path.join(HERE, "bin", "moe_cache_planfile.py"), encoding="utf-8").read()
+doc = open(os.path.join(HERE, "docs", "reference", "launch_plan.md"), encoding="utf-8").read()
+names = sorted(set(re.findall(r'_row\("([a-z_]+)"', src)))
+miss = [n for n in names if f"| `{n}` |" not in doc]
+check(not miss, f"launch_plan.md lists all {len(names)} settings of the plan file (missing: {miss})")
+check(all(f"`{s}`" in doc for s in pf.SOURCES), "launch_plan.md explains every source word")
+
+# DOCS-742
+readme = open(os.path.join(HERE, "docs", "reference", "known-issues.md"), encoding="utf-8").read()    # DOCS-1546: the Known issues table moved out of the README
+check(re.search(r"Start-up through the launcher is slower.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "known-issues.md: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
+import csv
+check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8"))), "benchmarks/reference.csv has the resolved_plan column")
+
+# BENCH-1294
+bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
+check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
+
+# DECODE-817 (long-prompt default excludes dense models)
+src = launcher_src.read_launcher_src()
+m = re.search(r"a\.long_prompt = a\.lp_explicit or \(ax\.default_on\(\"long-prompt\"\)[^\n]*", src)
+check(m is not None and " not dense " in m.group(0), "DECODE-817: the long-prompt default is off for dense models (moe_cache.py, 'not dense' in the long_prompt default line)")
+
+print("bugrows_test:", "ok" if not fails else f"{fails} failure(s)")
+sys.exit(1 if fails else 0)
+# ==== end: bugrows_test ====
