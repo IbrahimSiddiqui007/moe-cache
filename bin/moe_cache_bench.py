@@ -153,7 +153,7 @@ def arm_argv(model, mode, a, port, extra=()):
     """The launcher arguments of one arm's server (after `moe_cache.py`; stock: --stock, njae: --always-plugin). a.extra comes last: the --cache-ram pin
     (cache_ram_pin) sits there after "--". Tests run them through moe_cache.parse_server, so a llama-server flag given as a launcher flag cannot hide again."""
     return (["server", model, "--llama-server", a.llama_server, "--port", str(port), "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + list(BENCH_FAIR_ARGS)
-            + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra))
+            + ([] if mode == "default" else ["--stock" if mode == "stock" else "--always-plugin"]) + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra))
 
 
 def launcher_plan(model, ls, ram, ctx, extra, limit_gb=None):
@@ -278,12 +278,13 @@ def _log_facts(lines):
     return {"lines": [l for l in lines if re.search(r"n_layer\s*=|offloaded \d+/\d+|buffer size\s*=|\bn_threads\s*=", l)][:60]}      # TOOLS-1642 item 13: n_threads too (the record's threads)
 
 
-def run_one(model, mode, a, port):
-    """One server start through `njae server` (stock: --stock, njae: --always-plugin), one long prompt and one greedy answer.
+def run_one(model, mode, a, port, tee=None):
+    """One server start through `njae server` (stock: --stock, njae: --always-plugin, "default": neither, the launcher's own pick: bench-pack), one long prompt and one greedy answer.
+    tee: a file the server's whole output is also written to (bench-pack zips it).
     {'mode', 'decode', 'prefill', 'prompt_tokens', 'ttft_s', 'text', 'plugin_active', 'hit_rate', 'gb_read', 'load_s', 'error'}."""
     import moe_cache_ui as ui
     t0 = time.time()
-    p, lines, smp = _launch(model, mode, a, port)
+    p, lines, smp = _launch(model, mode, a, port, tee=tee)
     res = {"mode": mode, "error": ""}
     try:
         res["error"] = _wait_ready(p, lines, port, t0, a.load_timeout) or ""

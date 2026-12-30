@@ -410,6 +410,22 @@ jobs:
           if ($md -notmatch "Checks: tokens (IDENTICAL|SAME TEXTS[^;]*|not judged[^;]*|DIFFERENT); answers readable yes; plugin active yes") { throw "bench-report: the answers were not readable or the plugin was not active" }
           if ($md -notmatch "\*\*Backend\*\* \| \*\*CPU only\*\*") { throw "bench-report: backend line wrong for the CPU release" }
           if ($md -match [regex]::Escape($env:USERNAME) -or $md -match [regex]::Escape($env:USERPROFILE)) { throw "bench-report: user name or home folder in the report" }
+          # LAUNCHER-1941: bench-pack for real (a default arm and an exact arm, A X X A, Granite, tokens 16): the spec is checked, the zip is written with its four server logs, no user name or home folder inside.
+          # Speeds and identity are NOT asserted (a CI runner is noisy; the unit cases cover VOID and IDENTICAL).
+          $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
+          Set-Content -Path "$env:RUNNER_TEMP\pack.json" -Value '{"label": "ci", "tokens": 16, "prompt_tokens": 300, "ctx": 2048, "arms": [{"name": "A"}, {"name": "X", "exact": true}]}'
+          Push-Location $k
+          python bin\moe_cache.py bench-pack "$env:RUNNER_TEMP\pack.json" --model "$env:GITHUB_WORKSPACE\granite.gguf" --out "$env:RUNNER_TEMP\pack out" --check
+          if ($LASTEXITCODE -ne 0) { throw "bench-pack --check exit $LASTEXITCODE" }
+          python bin\moe_cache.py bench-pack "$env:RUNNER_TEMP\pack.json" --model "$env:GITHUB_WORKSPACE\granite.gguf" --out "$env:RUNNER_TEMP\pack out" 2>&1 | Tee-Object $env:RUNNER_TEMP\bench_pack.txt
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { throw "bench-pack exit $rc" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem "$env:RUNNER_TEMP\pack out\*.zip" | Select-Object -First 1).FullName)
+          if ($z.Entries.Count -ne 8) { throw "bench-pack: the zip holds $($z.Entries.Count) files, expected results, report, machine, spec and four server logs" }
+          foreach ($e in $z.Entries) { $sr = New-Object IO.StreamReader($e.Open()); $t = $sr.ReadToEnd(); $sr.Close(); if ($t -match [regex]::Escape($env:USERNAME) -or $t -match [regex]::Escape($env:USERPROFILE)) { throw "bench-pack: user name or home folder in $($e.FullName)" } }
+          $z.Dispose()
 
       - name: jinja2 for tests/chat_template_fix_test.py (pinned like quick.yml; renders the real Qwen3.8 template, AGENTS-992)
         run: python -m pip install --retries 8 --timeout 60 --quiet jinja2==3.1.6
