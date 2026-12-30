@@ -2988,7 +2988,7 @@ def _cmd_value(cmd, *names):
 def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
     """LAUNCHER-1954 (--gpu-plan): the planned GPU memory of one final llama-server command, in GiB per part, from the GGUF header and the command alone (no server runs):
     weights (every tensor the command leaves on the GPU: the file minus the host-side token embedding, minus the tensors its -ot / --cpu-moe / --n-cpu-moe rules send to the CPU), kv (kv_bytes at the command's -c, KV types, -np, -ub), compute (the compute-buffer table at -c and -ub, which errs high where it was not measured), pinned
-    (the plugin's host reserve, MOE_CACHE_HOST_RESERVE_MIB: host memory, NOT counted in the GPU total) and others (the other programs' dedicated GPU memory, when it was read).
+    (the plugin's host reserve setting: host memory, NOT counted in the GPU total) and others (the other programs' dedicated GPU memory, when it was read).
     -> dict(weights, kv, compute, pinned, others, total, free, ...) with None for a part that cannot be sized, or None when the model cannot be read. The same sizing as the planner's
     own fit, so the lines say what the plan assumed, not what a load will measure (a load's real figures come from llama-server's log)."""
     GiB = 2**30
