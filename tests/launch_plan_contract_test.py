@@ -549,6 +549,165 @@ def gpu_probe_check(out_dir):
     return 0
 
 
+LISTING_EXTRA = {
+    "blank_then_dev": "Available devices:\n\n   \n  CUDA0: X (100 MiB, 50 MiB free)\n",
+    "no_mem_line": "Available devices:\n  Vulkan0: Some GPU  \r\n",
+    "no_mem_after_bad": "Available devices:\n  ROCm1: Card (4 MiB, 8 MiB free)\n  Vulkan2: Other\n",
+    "metal": "Available devices:\n  Metal: Apple M3 Max (98304 MiB, 98000 MiB free)",
+    "two_on_line": "  CUDA0: A (1 MiB, 1 MiB free) (2 MiB, 2 MiB free)\n",
+    "lazy_name": "  CUDA0: A (B) (3 MiB, 2 MiB free)\n",
+    "tie_free": "  CUDA0: A (8 MiB, 5 MiB free)\n  CUDA1: B (9 MiB, 5 MiB free)\n",
+    "arc": "  SYCL0: Intel(R) Arc(TM) Graphics (8000 MiB, 7000 MiB free)\n  SYCL1: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 1000 MiB free)\n",
+    "no_indent": "CUDA0: A (1 MiB, 1 MiB free)\n",
+    "tab_indent": "\tCUDA0: A (1 MiB, 1 MiB free)",
+    "unknown_backend": "Available devices:\n  OpenCL0: A (1 MiB, 1 MiB free)\n",
+    "cuda_no_digit": "  CUDA: A (5 MiB, 4 MiB free)\n",
+    "empty": "",
+    "header_only": "Available devices:\n",
+    "big_numbers": "  CUDA0: A (9999999999999999999 MiB, 9 MiB free)\n",
+    "leading_zeros": "  CUDA0: A (0008 MiB, 007 MiB free)\n",
+    "radeon_890m": "  Vulkan0: AMD Radeon 890M Graphics (30000 MiB, 29000 MiB free)\n  Vulkan1: AMD Radeon RX 7600 (8176 MiB, 8000 MiB free)\n",
+    "graphics_paren": "  Vulkan0: Foo Graphics (RADV X) (20 MiB, 19 MiB free)\n  Vulkan1: Bar (10 MiB, 9 MiB free)\n",
+    "case_insensitive": "  Vulkan0: amd RADEON graphics (90 MiB, 90 MiB free)\n  Vulkan1: dGPU (10 MiB, 1 MiB free)\n",
+    "crlf_rows": "Available devices:\r\n  CUDA0: A (10 MiB, 9 MiB free)\r\n  CUDA1: B (20 MiB, 19 MiB free)\r\n",
+    "space_in_backend": "  CUDA 0: A (10 MiB, 9 MiB free)\n  HIP7: B (5 MiB, 5 MiB free)\n",
+    "warning_row": "Available devices:\nwarning: no usable GPU found\n",
+}
+IGPU_NAMES = ["AMD Radeon(TM) Graphics", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", "AMD Radeon RX 9070 XT (RADV GFX1201)", "AMD Radeon 780M", "Radeon  8060S",
+              "Radeon 8050S", "Radeon 8070S", "Radeon\t890M Graphics", "Intel(R) UHD Graphics 770", "Iris Xe", "Intel(R) Graphics", "Intel(R) Arc(TM) Graphics",
+              "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) Pro A60", "Arc  B580 Graphics", "XArc A770 Graphics", "_Arc A770 Graphics", "1Arc A770 Graphics",
+              "Arc(tm) b580 Graphics", "Arc A7 Graphics", "GRAPHICS (x)", "Graphics (x) y", "Graphics ()", "Graphics(x)", "foo graphics", "Graphics (a\nb)",
+              "Graphics\n", "Graphics\n\n", "Graphics (x)\n", "NVIDIA GeForce RTX 4060", "radeon(tm) graphics", "Radeon(TM)Graphics", "Radeon 123m", "Radeon 12M",
+              "Arc Pro  B50 Graphics", "Arc Pro B5 Graphics", "Graphics ) (", "x Graphics (y) (z)", ""]
+DEDICATED = [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060": 8}), ("AMD Radeon(TM) RX 7600", {"AMD Radeon RX 7600": 8, "AMD Radeon RX 7600 XT": 16}),
+             ("amd radeon rx 7600 (radv navi33)", {"AMD Radeon RX 7600": 8}), ("Short", {"Short": 1, "Shortish name": 2}), ("Shrt", {"Shrt x": 3}),
+             ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16}), ("A  B   C  D E", {"a b c d e f": 4}), ("X", {}), ("Name (C) Corp", {"name corp": 5})]
+CRASH_TEXTS = {
+    "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",
+    "crlf_blank": "Available devices:  \r\n\r\n \t\r\n  CUDA0: X (1 MiB, 1 MiB free)\r\n",
+    "warning_first": "Available devices:\nwarning: x\n  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "warning_indented": "Available devices:\n  warning: foo 5 MiB\n",
+    "no_header": "  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "header_mid_line": "x Available devices:\n  CUDA0: X (1 MiB, 1 MiB free)\n",
+    "no_mib": "Available devices:\n  CUDA0: X\n",
+    "colon_late": "Available devices:\n  a:b: X 12 MiB\n",
+    "colon_no_space": "Available devices:\n  CUDA0:X 12 MiB\n",
+    "mib_glued": "Available devices:\n  CUDA0: 12MiB\n",
+    "second_header": "Available devices:\n\nAvailable devices:\n  Vulkan0: Y (2 MiB, 1 MiB free)\n",
+}
+CRASH_RCS = [0, 1, -11, -6, -7, -4, -8, -2, -9, 132, 134, 135, 136, 139, 0xC0000005, -1073741819, 0xC000013A, -1073741510, 0x80000003, 2**31, -(1 << 21), -65, 255]
+LS_FAKE = """#!/bin/sh
+PATH=/usr/bin:/bin
+d=$(dirname "$0")
+[ "$1" = "--list-devices" ] || exit 2
+[ -n "$ZES_ENABLE_SYSMAN" ] && echo "ZES_ENABLE_SYSMAN=$ZES_ENABLE_SYSMAN"
+echo "cwd=$(basename "$(pwd)")"
+[ -f "$d/out" ] && cat "$d/out"
+[ -f "$d/err" ] && cat "$d/err" >&2
+[ -f "$d/sig" ] && kill -s "$(cat "$d/sig")" $$
+exit $(cat "$d/rc" 2>/dev/null || echo 0)
+"""
+LS_RUNS = {
+    "ok": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n"},
+    "stderr_too": {"out": "Available devices:\n", "err": "  Vulkan0: V (100 MiB, 90 MiB free)\nggml_vulkan: warning\n"},
+    "fail_rc": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n", "rc": "3"},
+    "segv_after_list": {"out": "Available devices:\n  CUDA0: G (8188 MiB, 7600 MiB free)\n", "sig": "SEGV"},
+    "segv_no_list": {"out": "loading\n", "sig": "SEGV"},
+    "abort_rc_134": {"out": "Available devices:\n  Vulkan0: G (8188 MiB, 7600 MiB free)\n", "rc": "134"},
+    "crlf_out": {"out": "Available devices:\r\n  CUDA0: G (1 MiB, 1 MiB free)\r\n"},
+    "bad_utf8": {"out": b"Available devices:\n  CUDA0: G\xff (1 MiB, 1 MiB free)\n"},
+    "sycl_lib": {"out": "Available devices:\n  SYCL0: Arc (16000 MiB, 15000 MiB free)\n", "libggml-SYCL.so": ""},
+    "missing": None,
+}
+
+
+def listing_probe_check(out_dir):
+    """The --list-devices readers (bin/mcinc_sysinfo.py pick_gpu_full, pick_gpu, cpu_only_decision, dedicated_for, list_devices_crash_note, sycl_sysman_env,
+    list_devices with its memo, bin/mcinc_draftwrap.py is_igpu_name) over the C1d corpus (rust/moe-cache-cli/contract/llama_texts/corpus.v1.json), extra
+    listings, names and exit codes, and a fake llama-server; Python's answers in out_dir/listing/oracle.json for the Rust readers' parity test."""
+    import importlib.util, stat
+    base = os.path.join(out_dir, "listing")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_listing_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.WINDOWS = False
+    corpus = json.load(open(os.path.join(CONTRACT, "llama_texts", "corpus.v1.json"), encoding="utf-8"))
+    texts = [(x["id"], x["text"]) for x in corpus["list_devices"]] + list(LISTING_EXTRA.items())
+    out = {"listings": [], "igpu": [], "dedicated": [], "crash": [], "sycl": [], "runs": []}
+    for k, text in texts:
+        out["listings"].append({"id": k, "text": text, **{fn: _probe_result(c) for fn, c in [
+            ("pick_gpu_full", lambda: m.pick_gpu_full(text)), ("pick_gpu", lambda: m.pick_gpu(text)),
+            ("cpu_only", lambda: m.cpu_only_decision(False, [], text)), ("cpu_only_forced", lambda: m.cpu_only_decision(True, [], text)),
+            ("cpu_only_device", lambda: m.cpu_only_decision(True, ["--device=none"], text)), ("cpu_only_dev", lambda: m.cpu_only_decision(False, ["-dev", "x"], text)),
+            ("cpu_only_vram", lambda: m.cpu_only_decision(False, [], text, True))]}})
+    for nm in IGPU_NAMES:
+        out["igpu"].append({"name": nm, "is_igpu": _probe_result(lambda: m.is_igpu_name(nm))})
+    for nm, ded in DEDICATED:
+        out["dedicated"].append({"name": nm, "ded": ded, "value": _probe_result(lambda: m.dedicated_for(nm, ded))})
+    for k, text in CRASH_TEXTS.items():
+        for rc in CRASH_RCS:
+            out["crash"].append({"text": k, "body": text, "rc": rc, "note": _probe_result(lambda: m.list_devices_crash_note("/opt/llama/llama-server", rc, text))})
+    sy = os.path.join(base, "sycl")
+    for files, listing, user in [((), None, False), (("libggml-sycl.so",), None, False), (("GGML-SYCL.DLL",), None, False), ((), "  SYCL0: x\n", False),
+                                 ((), "SYCL0: x\n", False), ((), " SYCL12: x", False), (("libggml-sycl.so",), None, True), ((), "\n\tSYCL: y\n", False)]:
+        d = os.path.join(sy, str(len(out["sycl"])))
+        os.makedirs(d, exist_ok=True)
+        for f in files:
+            open(os.path.join(d, f), "w").close()
+        old = os.environ.pop("ZES_ENABLE_SYSMAN", None)
+        if user:
+            os.environ["ZES_ENABLE_SYSMAN"] = "0"
+        try:
+            v = _probe_result(lambda: m.sycl_sysman_env(os.path.join(d, "llama-server"), listing))
+        finally:
+            os.environ.pop("ZES_ENABLE_SYSMAN", None)
+            if old is not None:
+                os.environ["ZES_ENABLE_SYSMAN"] = old
+        out["sycl"].append({"dir": os.path.relpath(d, base), "listing": listing, "user_set": user, "env": v})
+    old_zes = os.environ.pop("ZES_ENABLE_SYSMAN", None)
+    try:
+        for name, files in LS_RUNS.items():
+            d = os.path.join(base, "runs", name)
+            os.makedirs(d, exist_ok=True)
+            ls = os.path.join(d, "llama-server")
+            if files is not None:
+                with open(ls, "w", encoding="utf-8") as f:
+                    f.write(LS_FAKE)
+                os.chmod(ls, os.stat(ls).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                for fn, v in files.items():
+                    with open(os.path.join(d, fn), "wb" if isinstance(v, bytes) else "w", **({} if isinstance(v, bytes) else {"encoding": "utf-8", "newline": ""})) as f:
+                        f.write(v)
+            said = []
+            m.say = lambda msg, err=True: said.append([msg, err])
+            r = {"name": name, "ls": os.path.relpath(ls, base)}
+            r["first"] = _probe_result(lambda: m.list_devices(ls))
+            if files is not None:
+                with open(os.path.join(d, "out"), "a", encoding="utf-8") as f:
+                    f.write("changed\n")
+            r["cached"] = _probe_result(lambda: m.list_devices(ls))
+            r["fresh"] = _probe_result(lambda: m.list_devices(ls, ttl=0))
+            r["rc"] = m._LIST_DEVICES_RC.get(ls)
+            st = m._LIST_DEVICES_STDOUT.get(ls)
+            r["stdout"] = st[1] if st else None
+            r["said"] = said
+            out["runs"].append(r)
+            if files is not None and "out" in files:      # back as it was: the Rust test runs the same three calls on the same script
+                with open(os.path.join(d, "out"), "wb" if isinstance(files["out"], bytes) else "w",
+                          **({} if isinstance(files["out"], bytes) else {"encoding": "utf-8", "newline": ""})) as f:
+                    f.write(files["out"])
+            elif files is not None:
+                os.remove(os.path.join(d, "out"))
+    finally:
+        if old_zes is not None:
+            os.environ["ZES_ENABLE_SYSMAN"] = old_zes
+    with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=0, ensure_ascii=True)
+    print(f"  listing cases: {len(texts)} listings ({len(corpus['list_devices'])} from the C1d corpus), {len(out['igpu'])} names, {len(out['crash'])} exit codes,"
+          f" {len(out['runs'])} runs of a fake llama-server through the launcher's device readers; written to {base}")
+    return 0
+
+
 def _probe_result(call):
     import struct
     try:
@@ -613,6 +772,7 @@ def reader_check(out_dir, models):
             gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
         bad += probe_check(d)
         bad += gpu_probe_check(d)
+        bad += listing_probe_check(d)
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:

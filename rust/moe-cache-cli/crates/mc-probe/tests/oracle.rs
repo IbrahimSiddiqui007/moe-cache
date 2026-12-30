@@ -128,3 +128,89 @@ fn gpu_probes_match_python() {
     println!("{} gpu cases, {} differences from the planner's GPU memory probes", cases.len(), bad.len());
     assert!(bad.is_empty(), "{} gpu probe differences (each listed above)", bad.len());
 }
+
+fn opt_tuple4(g: Option<(String, String, i128, i128)>) -> Value {
+    g.map_or(Value::Null, |g| json!([g.0, g.1, int(g.2), int(g.3)]))
+}
+
+#[test]
+fn listing_matches_python() {
+    let Ok(dir) = std::env::var("MC_GGUF") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
+        eprintln!("listing_matches_python: skipped (no MC_GGUF)");
+        return;
+    };
+    let base = format!("{}/listing", dir.trim_end_matches('/'));
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{base}/oracle.json")).expect("no listing/oracle.json")).expect("not JSON");
+    let mut bad = Vec::new();
+    let mut n = 0;
+    let mut cmp = |what: String, got: Value, want: &Value| {
+        n += 1;
+        if got != *want {
+            bad.push(format!("{what}: rust {got} python {want}"));
+        }
+    };
+    for c in o["listings"].as_array().expect("listings") {
+        let id = c["id"].as_str().unwrap();
+        let text = c["text"].as_str().unwrap();
+        let co = |r: (bool, Option<&str>)| json!({ "ok": [r.0, r.1] });
+        cmp(format!("{id} pick_gpu_full"), json!({ "ok": opt_tuple4(pick_gpu_full(text, &[])) }), &c["pick_gpu_full"]);
+        cmp(format!("{id} pick_gpu"), json!({ "ok": pick_gpu(text, &[]).map(|g| json!([g.0, g.1, int(g.2)])) }), &c["pick_gpu"]);
+        cmp(format!("{id} cpu_only"), co(cpu_only_decision(false, &[], text, false)), &c["cpu_only"]);
+        cmp(format!("{id} cpu_only_forced"), co(cpu_only_decision(true, &[], text, false)), &c["cpu_only_forced"]);
+        cmp(format!("{id} cpu_only_device"), co(cpu_only_decision(true, &["--device=none"], text, false)), &c["cpu_only_device"]);
+        cmp(format!("{id} cpu_only_dev"), co(cpu_only_decision(false, &["-dev", "x"], text, false)), &c["cpu_only_dev"]);
+        cmp(format!("{id} cpu_only_vram"), co(cpu_only_decision(false, &[], text, true)), &c["cpu_only_vram"]);
+    }
+    for c in o["igpu"].as_array().expect("igpu") {
+        let nm = c["name"].as_str().unwrap();
+        cmp(format!("is_igpu_name {nm:?}"), json!({ "ok": is_igpu_name(nm) }), &c["is_igpu"]);
+    }
+    for c in o["dedicated"].as_array().expect("dedicated") {
+        let nm = c["name"].as_str().unwrap();
+        let ded: Vec<(String, i128)> = c["ded"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_i64().unwrap() as i128)).collect();
+        cmp(format!("dedicated_for {nm:?}"), json!({ "ok": int(dedicated_for(nm, &ded)) }), &c["value"]);
+    }
+    for c in o["crash"].as_array().expect("crash") {
+        let k = c["text"].as_str().unwrap();
+        let rc = c["rc"].as_i64().expect("rc");
+        let text = c["body"].as_str().expect("body");
+        cmp(format!("crash_note {k} {rc}"), json!({ "ok": list_devices_crash_note("/opt/llama/llama-server", rc, text) }), &c["note"]);
+    }
+    for c in o["sycl"].as_array().expect("sycl") {
+        let ls = format!("{base}/{}/llama-server", c["dir"].as_str().unwrap());
+        let env = sycl_sysman_env(&ls, c["listing"].as_str(), c["user_set"].as_bool().unwrap());
+        cmp(format!("sycl_sysman_env {}", c["dir"]), json!({ "ok": env.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>() }), &c["env"]);
+    }
+    for c in o["runs"].as_array().expect("runs") {
+        let name = c["name"].as_str().unwrap();
+        let ls = format!("{base}/{}", c["ls"].as_str().unwrap());
+        let out_file = format!("{base}/runs/{name}/out");
+        let before = fs::read(&out_file).ok();
+        let mut ld = ListDevices::default();
+        let mut said = Vec::new();
+        cmp(format!("{name} first"), json!({ "ok": ld.list(&ls, 60.0, false, &mut said) }), &c["first"]);
+        if fs::metadata(format!("{base}/runs/{name}")).is_ok() && fs::metadata(&ls).is_ok() {
+            let mut b = before.clone().unwrap_or_default();
+            b.extend_from_slice(b"changed\n");
+            fs::write(&out_file, b).unwrap();
+        }
+        cmp(format!("{name} cached"), json!({ "ok": ld.list(&ls, 60.0, false, &mut said) }), &c["cached"]);
+        cmp(format!("{name} fresh"), json!({ "ok": ld.list(&ls, 0.0, false, &mut said) }), &c["fresh"]);
+        match &before {
+            Some(b) => fs::write(&out_file, b).unwrap(),
+            None => {
+                let _ = fs::remove_file(&out_file);
+            }
+        }
+        cmp(format!("{name} rc"), json!(ld.rc.get(&ls)), &c["rc"]);
+        cmp(format!("{name} stdout"), json!(ld.stdout.get(&ls).map(|s| s.1.clone())), &c["stdout"]);
+        cmp(format!("{name} said"), json!(said.iter().map(|m| json!([m, true])).collect::<Vec<_>>()), &c["said"]);
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{n} device-list checks, {} differences from the launcher's readers", bad.len());
+    assert!(n > 0, "listing/oracle.json gave no checks");
+    assert!(bad.is_empty(), "{} device-list differences (each listed above)", bad.len());
+}

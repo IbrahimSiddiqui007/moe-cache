@@ -14,6 +14,9 @@
 //! GPU memory (planner/gguf_plan.py): the same nvidia-smi queries and amdgpu sysfs files, parity-tested on a fake nvidia-smi and generated
 //! /sys/class/drm trees. Owed there: float() of Unicode digits or spaces; invalid UTF-8 in nvidia-smi's output is replaced by the Rust rules
 //! (the same as Python's for the usual cases); after the 5 s limit Rust returns at once where Python also waits for a grandchild holding the pipe.
+//! The device list (bin/mcinc_sysinfo.py, bin/mcinc_draftwrap.py): parity on the C1d corpus (contract/llama_texts) and a fake llama-server.
+//! Owed there: \d and the case-insensitive names fold ASCII only (Python takes Unicode digits, and folds letters such as U+017F and U+212A); a MiB
+//! figure past i128 saturates; \b and \w use Rust's alphanumeric class.
 
 use mc_gguf::{Error, Result, py_int_value, py_isspace, py_repr};
 use std::path::{Path, PathBuf};
@@ -342,9 +345,19 @@ pub fn py_float(s: &str) -> Option<f64> {
 /// subprocess.run([prog, *args], capture_output=True, text=True, errors="replace", timeout=5): (returncode, stdout with universal newlines);
 /// None where Python raises (the program cannot be started, or the time limit passed: the child is killed).
 pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i32, String)> {
+    run_capture(prog, args, None, &[], 5).map(|(rc, out, _)| (rc, out))
+}
+
+/// The same with a working folder, extra environment and a time limit in seconds: (returncode, stdout, stderr), each with universal newlines.
+pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> Option<(i32, String, String)> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(prog).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut cmd = Command::new(prog);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).envs(env.iter().copied());
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let mut child = cmd.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
     let ot = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); b });
@@ -353,7 +366,7 @@ pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i32, String)> 
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(5) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(timeout_s) => std::thread::sleep(std::time::Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -362,13 +375,13 @@ pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i32, String)> 
         }
     };
     let b = ot.join().ok()?;
-    let _ = et.join();
+    let e = et.join().ok()?;
     #[cfg(unix)]
     let rc = { use std::os::unix::process::ExitStatusExt; status.code().unwrap_or_else(|| -status.signal().unwrap_or(1)) };
     #[cfg(not(unix))]
     let rc = status.code().unwrap_or(1);
-    let s = String::from_utf8_lossy(&b).into_owned();
-    Some((rc, s.replace("\r\n", "\n").replace('\r', "\n")))
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").replace('\r', "\n");
+    Some((rc, text(&b), text(&e)))
 }
 
 /// One GPU row of nvidia-smi's shared query (MiB, as nvidia-smi gives them).
@@ -490,6 +503,387 @@ pub fn free_vram_bytes(r: &Root, smi: &std::ffi::OsStr) -> (Option<Num>, FreeSou
     match amd_best(r) {
         Some((_, f)) => (Some(Num::Int(f)), Some("amd-sysfs")),
         None => (None, None),
+    }
+}
+
+// ---- The device list of llama-server (bin/mcinc_sysinfo.py pick_gpu_full, pick_gpu, cpu_only_decision, dedicated_for, list_devices_crash_note,
+// sycl_sysman_env, list_devices; bin/mcinc_draftwrap.py is_igpu_name). The regular expressions are matched by hand, with Python's rules for them
+// (^ and $ per line, \s as str.isspace, . not matching \n, the lazy and greedy choices); case-insensitive parts fold ASCII letters only.
+
+const BACKENDS: [&str; 6] = ["CUDA", "Vulkan", "ROCm", "HIP", "SYCL", "Metal"];
+
+fn line_starts(s: &str) -> Vec<usize> {
+    std::iter::once(0).chain(s.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i < s.len() || i == 0).collect()
+}
+
+fn line_end(s: &str, i: usize) -> usize {
+    s[i..].find('\n').map_or(s.len(), |k| i + k)
+}
+
+fn spaces_at(s: &str, i: usize) -> usize {
+    s[i..].chars().take_while(|&c| py_isspace(c)).map(char::len_utf8).sum()
+}
+
+fn digits_at(s: &str, i: usize) -> usize {
+    s[i..].bytes().take_while(u8::is_ascii_digit).count()
+}
+
+/// `^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): ` at line start i: (device, where the text after ": " starts).
+fn device_head(s: &str, i: usize) -> Option<(&str, usize)> {
+    let ws = spaces_at(s, i);
+    if ws == 0 {
+        return None;
+    }
+    let j = i + ws;
+    let b = BACKENDS.iter().find(|b| s[j..].starts_with(**b))?;
+    let k = j + b.len() + digits_at(s, j + b.len());
+    s[k..].starts_with(": ").then(|| (&s[j..k], k + 2))
+}
+
+/// ` \((\d+) MiB, (\d+) MiB free\)` at p: (total, free, end).
+fn mib_tail(s: &str, p: usize) -> Option<(&str, &str, usize)> {
+    if !s[p..].starts_with(" (") {
+        return None;
+    }
+    let a = p + 2;
+    let n1 = digits_at(s, a);
+    if n1 == 0 || !s[a + n1..].starts_with(" MiB, ") {
+        return None;
+    }
+    let b = a + n1 + 6;
+    let n2 = digits_at(s, b);
+    if n2 == 0 || !s[b + n2..].starts_with(" MiB free)") {
+        return None;
+    }
+    Some((&s[a..a + n1], &s[b..b + n2], b + n2 + 10))
+}
+
+/// re.findall of the device-row pattern: (device, name, total MiB, free MiB) as text.
+fn device_rows(s: &str) -> Vec<(&str, &str, &str, &str)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for i in line_starts(s) {
+        if i < pos {
+            continue;
+        }
+        let Some((dev, n0)) = device_head(s, i) else { continue };
+        let end = line_end(s, n0);
+        let mut e = n0;
+        for c in s[n0..end].chars() {
+            e += c.len_utf8();
+            if let Some((tot, free, m_end)) = mib_tail(s, e) {
+                out.push((dev, &s[n0..e], tot, free));
+                pos = m_end;
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn big(t: &str) -> i128 {
+    py_int_value(t).unwrap_or(i128::MAX)
+}
+
+/// pick_gpu_full: (device, name, free MiB, total MiB) of the GPU llama.cpp will use; None without a GPU. `ded` is win_dedicated_vram (empty off Windows).
+pub fn pick_gpu_full(listing: &str, ded: &[(String, i128)]) -> Option<(String, String, i128, i128)> {
+    let devs: Vec<_> = device_rows(listing).into_iter().filter(|d| big(d.3) <= big(d.2)).collect();
+    if devs.is_empty() {
+        for i in line_starts(listing) {
+            if let Some((dev, n0)) = device_head(listing, i) {
+                let end = line_end(listing, n0);
+                if end > n0 {
+                    return Some((dev.to_string(), py_strip(&listing[n0..end]).to_string(), 0, 0));
+                }
+            }
+        }
+        return None;
+    }
+    let key = |d: &(&str, &str, &str, &str)| (!is_igpu_name(py_strip(d.1)), dedicated_for(py_strip(d.1), ded), big(d.3));
+    let mut best = devs[0];
+    for d in &devs[1..] {
+        if key(d) > key(&best) {
+            best = *d;
+        }
+    }
+    Some((best.0.to_string(), py_strip(best.1).to_string(), big(best.3), big(best.2)))
+}
+
+/// pick_gpu: (device, name, free MiB).
+pub fn pick_gpu(listing: &str, ded: &[(String, i128)]) -> Option<(String, String, i128)> {
+    pick_gpu_full(listing, ded).map(|g| (g.0, g.1, g.2))
+}
+
+fn ci_at(s: &str, i: usize, pat: &str) -> bool {
+    s.len() >= i + pat.len() && s.is_char_boundary(i) && s.is_char_boundary(i + pat.len()) && s[i..i + pat.len()].eq_ignore_ascii_case(pat)
+}
+
+fn ci_finds<'a>(s: &'a str, pat: &'a str) -> impl Iterator<Item = usize> + 'a {
+    (0..s.len()).filter(move |&i| ci_at(s, i, pat))
+}
+
+/// IGPU_NAME_RE.search
+fn igpu_re(n: &str) -> bool {
+    for p in ci_finds(n, "radeon") {
+        let a = p + 6;
+        if ci_at(n, a, " graphics") || (ci_at(n, a, "(tm)") && ci_at(n, a + 4, " graphics")) {
+            return true;
+        }
+        let w = spaces_at(n, a);
+        if w > 0 {
+            let d = a + w;
+            if digits_at(n, d) >= 3 && ci_at(n, d + 3, "m") {
+                return true;
+            }
+            if ci_at(n, d, "80") && (ci_at(n, d + 2, "5") || ci_at(n, d + 2, "6")) && ci_at(n, d + 3, "0s") {
+                return true;
+            }
+        }
+    }
+    if ci_finds(n, "uhd graphics").next().is_some() || ci_finds(n, "iris").next().is_some() || ci_finds(n, "intel(r) graphics").next().is_some() {
+        return true;
+    }
+    ci_finds(n, "graphics").any(|p| {
+        let rest = &n[p + 8..];
+        let body = rest.strip_suffix('\n').unwrap_or(rest);
+        body.is_empty() || (body.starts_with(" (") && body.ends_with(')') && body.len() >= 3 && !body.contains('\n'))
+    })
+}
+
+/// ARC_NAME_RE.search: `\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}`
+fn arc_re(n: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let model = |m: usize| (ci_at(n, m, "a") || ci_at(n, m, "b")) && digits_at(n, m + 1) >= 2;
+    ci_finds(n, "arc").any(|p| {
+        if n[..p].chars().next_back().is_some_and(word) {
+            return false;
+        }
+        let mut starts = vec![p + 3];
+        if ci_at(n, p + 3, "(tm)") {
+            starts.push(p + 7);
+        }
+        starts.into_iter().any(|a| {
+            let w = spaces_at(n, a);
+            if w == 0 {
+                return false;
+            }
+            let b = a + w;
+            if model(b) {
+                return true;
+            }
+            if !ci_at(n, b, "pro") {
+                return false;
+            }
+            let w2 = spaces_at(n, b + 3);
+            w2 > 0 && model(b + 3 + w2)
+        })
+    })
+}
+
+/// is_igpu_name: an integrated GPU by its name (a discrete Intel Arc with a model number is a card).
+pub fn is_igpu_name(name: &str) -> bool {
+    !arc_re(name) && igpu_re(name)
+}
+
+fn ded_norm(t: &str) -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while i < t.len() {
+        if let Some(k) = ["(r)", "(tm)", "(c)"].iter().find(|k| ci_at(t, i, k)) {
+            i += k.len();
+            continue;
+        }
+        let c = t[i..].chars().next().unwrap();
+        i += c.len_utf8();
+        if !matches!(c, '\u{ae}' | '\u{2122}' | '\u{a9}') {
+            s.push(c);
+        }
+    }
+    py_split(&s).join(" ").to_lowercase()
+}
+
+/// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes} (exact name first, then a name contained in
+/// the other after dropping trademark signs and extra blanks, at least 8 letters, the largest match); -1 = not found.
+pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
+    if let Some((_, v)) = ded.iter().find(|(k, _)| k == name) {
+        return *v;
+    }
+    let n = ded_norm(name);
+    ded.iter()
+        .filter(|(k, _)| {
+            let nk = ded_norm(k);
+            nk.chars().count() >= 8 && n.chars().count() >= 8 && (n.contains(&nk) || nk.contains(&n))
+        })
+        .map(|(_, v)| *v)
+        .max()
+        .unwrap_or(-1)
+}
+
+/// cpu_only_decision: (cpu_only, why).
+pub fn cpu_only_decision(forced: bool, extra: &[&str], listing: &str, vram_given: bool) -> (bool, Option<&'static str>) {
+    if extra.iter().any(|x| *x == "--device" || *x == "-dev" || x.starts_with("--device=")) {
+        return (false, None);
+    }
+    if forced {
+        return (true, Some("--cpu-only"));
+    }
+    if vram_given || listing.is_empty() || !listing.contains("Available devices") {
+        return (false, None);
+    }
+    if pick_gpu(listing, &[]).is_none() {
+        return (true, Some("llama-server lists no GPU device"));
+    }
+    (false, None)
+}
+
+/// The device-list header followed by a device row with a MiB figure (`^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB`, re.M).
+fn listed_devices(s: &str) -> bool {
+    let tabs = |i: usize| s[i..].bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+    let newline = |i: usize| -> Option<usize> {
+        let j = i + tabs(i);
+        let j = if s[j..].starts_with('\r') { j + 1 } else { j };
+        s[j..].starts_with('\n').then_some(j + 1)
+    };
+    line_starts(s).into_iter().any(|i| {
+        if !s[i..].starts_with("Available devices:") {
+            return false;
+        }
+        let Some(mut j) = newline(i + 18) else { return false };
+        while let Some(k) = newline(j) {
+            j = k;
+        }
+        let t = tabs(j);
+        if t == 0 {
+            return false;
+        }
+        let a = j + t;
+        let w = a + s[a..].chars().take_while(|&c| !py_isspace(c)).map(char::len_utf8).sum::<usize>();
+        if !(w >= a + 2 && s[..w].ends_with(':') && s[w..].starts_with(' ')) {
+            return false;
+        }
+        let rest = &s[w + 1..line_end(s, w)];
+        rest.match_indices(" MiB").any(|(q, _)| q > 0 && rest.as_bytes()[q - 1].is_ascii_digit())
+    })
+}
+
+/// os.path.basename (POSIX)
+fn py_basename(p: &str) -> &str {
+    &p[p.rfind('/').map_or(0, |i| i + 1)..]
+}
+
+/// list_devices_crash_note: the one line saying the device probe listed the devices and then crashed while exiting; None when it ended normally or listed none.
+pub fn list_devices_crash_note(ls: &str, rc: i64, text: &str) -> Option<String> {
+    let u = rc & 0xFFFF_FFFF;
+    if u == 0xC000_013A {
+        return None;
+    }
+    let crashed = [-11, -6, -7, -4, -8, 132, 134, 135, 136, 139].contains(&rc) || (u >= 0xC000_0000 && (rc > 0 || rc < -(1 << 20)));
+    if !crashed || !listed_devices(text) {
+        return None;
+    }
+    let code = if -64 < rc && rc < 0 { format!("signal {}", -rc) } else if u >= 0x8000_0000 { format!("exit code 0x{u:08X}") } else { format!("exit code {rc}") };
+    Some(format!("njae: note: `{} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used for the plan's device choice (the Linux GPU-memory fallback is stricter and ignores a list from a probe that did not exit with 0); the crash is after it, in the graphics driver or llama.cpp's shutdown (known with the NVIDIA Vulkan driver), not in this start. A crash report from your system for that probe is this one", py_basename(ls)))
+}
+
+/// os.path.abspath (POSIX)
+fn py_abspath(p: &str) -> String {
+    let full = if p.starts_with('/') { p.to_string() } else { format!("{}/{p}", std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()) };
+    let mut parts: Vec<&str> = Vec::new();
+    for c in full.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    let lead = if full.starts_with("//") && !full.starts_with("///") { "//" } else { "/" };
+    format!("{lead}{}", parts.join("/"))
+}
+
+/// sycl_sysman_env: [("ZES_ENABLE_SYSMAN", "1")] when llama-server uses a SYCL device (a SYCL row in `listing`, or the ggml-sycl library beside it); empty
+/// when the user set the variable (`user_set`).
+pub fn sycl_sysman_env(ls: &str, listing: Option<&str>, user_set: bool) -> Vec<(&'static str, &'static str)> {
+    if user_set {
+        return vec![];
+    }
+    if let Some(l) = listing {
+        let row = line_starts(l).into_iter().any(|i| {
+            let w = spaces_at(l, i);
+            w > 0 && l[i + w..].starts_with("SYCL") && l[i + w + 4 + digits_at(l, i + w + 4)..].starts_with(':')
+        });
+        if row {
+            return vec![("ZES_ENABLE_SYSMAN", "1")];
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(py_dirname(&py_abspath(ls))) else { return vec![] };
+    let found = rd.flatten().any(|e| matches!(e.file_name().to_string_lossy().to_lowercase().as_str(), "libggml-sycl.so" | "ggml-sycl.dll"));
+    if found { vec![("ZES_ENABLE_SYSMAN", "1")] } else { vec![] }
+}
+
+/// resolve_program: a name with a slash made absolute, a bare name looked up on PATH (an executable file); None when not found.
+pub fn resolve_program(server: &str) -> Option<String> {
+    if server.contains('/') {
+        return Some(py_abspath(server));
+    }
+    let path = std::env::var("PATH").ok()?;
+    path.split(':').map(|d| if d.is_empty() { ".".to_string() } else { d.to_string() }).map(|d| format!("{d}/{server}")).find(|p| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file())
+        }
+    })
+}
+
+/// The memo and the facts of list_devices (Python's module dicts _LIST_DEVICES_CACHE, _LIST_DEVICES_STDOUT, _LIST_DEVICES_RC, _LIST_DEVICES_CRASH_SHOWN).
+#[derive(Debug, Default)]
+pub struct ListDevices {
+    cache: std::collections::HashMap<String, (f64, String)>,
+    pub stdout: std::collections::HashMap<String, (String, String)>,
+    pub rc: std::collections::HashMap<String, i64>,
+    shown: std::collections::HashSet<String>,
+}
+
+impl ListDevices {
+    /// list_devices: the device-list text (stdout then stderr) of this llama-server, kept for `ttl` seconds; "" when it cannot run, or failed without
+    /// listing its devices. A crash after a complete list keeps the list and says so once (the line is pushed to `say`).
+    pub fn list(&mut self, ls: &str, ttl: f64, zes_user_set: bool, say: &mut Vec<String>) -> String {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        if ttl <= 0.0 {
+            smi_forget();
+        }
+        if let Some((t0, text)) = self.cache.get(ls) {
+            if now - t0 < ttl {
+                return text.clone();
+            }
+        }
+        let resolved = resolve_program(ls);
+        let prog = resolved.clone().unwrap_or_else(|| ls.to_string());
+        let cwd = py_dirname(&resolved.unwrap_or_else(|| py_abspath(ls))).to_string();
+        let env = sycl_sysman_env(ls, None, zes_user_set);
+        let Some((rc, out, err)) = run_capture(std::ffi::OsStr::new(&prog), &["--list-devices"], Some(Path::new(&cwd)), &env, 60) else { return String::new() };
+        let text = format!("{out}{err}");
+        self.stdout.insert(ls.to_string(), (text.clone(), out));
+        self.rc.insert(ls.to_string(), rc as i64);
+        let note = list_devices_crash_note(ls, rc as i64, &text);
+        if !text.is_empty() && rc != 0 && note.is_none() {
+            return String::new();
+        }
+        if !text.is_empty() {
+            self.cache.insert(ls.to_string(), (now, text.clone()));
+            if let Some(n) = note {
+                if self.shown.insert(ls.to_string()) {
+                    say.push(n);
+                }
+            }
+        }
+        text
     }
 }
 

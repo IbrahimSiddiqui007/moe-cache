@@ -1,0 +1,302 @@
+{
+ "what": "llama-server --list-devices output the launcher's device readers are compared on (contract C1d). Each text says where it came from: hand-written ones copy what the tests use; real captures name the machine, the llama.cpp pin and the backend.",
+ "list_devices": [
+  {
+   "id": "hw000",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "#!/bin/sh\necho 'Available devices:'\necho '  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)'\nexit 3\n"
+  },
+  {
+   "id": "hw001",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "#!/bin/sh\nif [ \"$1\" = --list-devices ]; then printf 'Available devices:\\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\\n'; printf '  note: odd driver line\\n' >&2; fi\nexit 0\n"
+  },
+  {
+   "id": "hw002",
+   "source": "hand-written in tests/multi_gpu_launch_test.py",
+   "text": "Available devices:\n  CUDA0: A (8000 MiB, 7000 MiB free)\n  Vulkan0: A (8000 MiB, 7000 MiB free)\n  Vulkan1: B (4000 MiB, 3900 MiB free)\n"
+  },
+  {
+   "id": "hw003",
+   "source": "hand-written in tests/autotune_test.py",
+   "text": "Available devices:\n  CUDA0: Fake GPU (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw004",
+   "source": "hand-written in tests/sycl_sysman_test.py",
+   "text": "Available devices:\n  CUDA0: GPU (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw005",
+   "source": "hand-written in tests/dense_kv_fit_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n  CUDA1: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n"
+  },
+  {
+   "id": "hw006",
+   "source": "hand-written in tests/never_list_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw007",
+   "source": "hand-written in tests/vk_pipeline_cache_env_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7900 MiB free)\n"
+  },
+  {
+   "id": "hw008",
+   "source": "hand-written in tests/loop_plan_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (7806 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw009",
+   "source": "hand-written in tests/planner_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7000 MiB free)\n"
+  },
+  {
+   "id": "hw010",
+   "source": "hand-written in tests/cpu_only_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw011",
+   "source": "hand-written in tests/floor_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 5080 (16303 MiB, 15400 MiB free)\n"
+  },
+  {
+   "id": "hw012",
+   "source": "hand-written in tests/multi_gpu_launch_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA RTX A (8188 MiB, 7000 MiB free)\n  CUDA1: NVIDIA RTX B (12288 MiB, 11000 MiB free)\n"
+  },
+  {
+   "id": "hw013",
+   "source": "hand-written in tests/kv_keys_test.py",
+   "text": "Available devices:\n  CUDA0: NVIDIA RTX A (8188 MiB, 7600 MiB free)\n  CUDA1: NVIDIA RTX B (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw014",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon RX 7600 (8176 MiB, 8000 MiB free)\n"
+  },
+  {
+   "id": "hw015",
+   "source": "hand-written in tests/hip_hint_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon RX 7900 XT (20464 MiB, 20000 MiB free)\n"
+  },
+  {
+   "id": "hw016",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 5722 MiB free)\n"
+  },
+  {
+   "id": "hw017",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n"
+  },
+  {
+   "id": "hw018",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n"
+  },
+  {
+   "id": "hw019",
+   "source": "hand-written in tests/launcher1537_rocm_test.py",
+   "text": "Available devices:\n  ROCm0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)\n"
+  },
+  {
+   "id": "hw020",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n  GPUOpenCL0: Some Accelerator\n"
+  },
+  {
+   "id": "hw021",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  ROCm1: AMD Radeon RX 9070 XT (4096 MiB, 8192 MiB free)\n"
+  },
+  {
+   "id": "hw022",
+   "source": "hand-written in tests/sycl_sysman_test.py",
+   "text": "Available devices:\n  SYCL0: Intel(R) Arc(TM) A770 (16225 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw023",
+   "source": "hand-written in tests/launcher_small_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw024",
+   "source": "hand-written in tests/launcher_small_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (16000 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw025",
+   "source": "hand-written in tests/handover_default_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23000 MiB free)\n"
+  },
+  {
+   "id": "hw026",
+   "source": "hand-written in tests/dense_spill_margin_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, "
+  },
+  {
+   "id": "hw027",
+   "source": "hand-written in tests/room_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 11000 MiB free)\n"
+  },
+  {
+   "id": "hw028",
+   "source": "hand-written in tests/room_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 12000 MiB free)\n"
+  },
+  {
+   "id": "hw029",
+   "source": "hand-written in tests/dense_kv_fit_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw030",
+   "source": "hand-written in tests/handover_default_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw031",
+   "source": "hand-written in tests/launch_plan_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n"
+  },
+  {
+   "id": "hw032",
+   "source": "hand-written in tests/real_room_demand_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15400 MiB free)\n"
+  },
+  {
+   "id": "hw033",
+   "source": "hand-written in tests/loop_plan_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15419 MiB free)\n"
+  },
+  {
+   "id": "hw034",
+   "source": "hand-written in tests/real_room_demand_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15420 MiB free)\n"
+  },
+  {
+   "id": "hw035",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n  Vulkan1: AMD Radeon RX 7600\n"
+  },
+  {
+   "id": "hw036",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n  Vulkan1: AMD Radeon RX 7600 (8176 MiB, 8000 MiB free)\n"
+  },
+  {
+   "id": "hw037",
+   "source": "hand-written in tests/lazy_table_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (RADV GFX1201) (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw038",
+   "source": "hand-written in tests/lazy_table_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) 8060S Graphics (RADV STRIX_HALO) (98304 MiB, 96000 MiB free)\n"
+  },
+  {
+   "id": "hw039",
+   "source": "hand-written in tests/bench_record_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15890 MiB free)\n"
+  },
+  {
+   "id": "hw040",
+   "source": "hand-written in tests/planner_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24000 MiB, 20000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15600 MiB free)\n"
+  },
+  {
+   "id": "hw041",
+   "source": "hand-written in tests/dense_kv_fit_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw042",
+   "source": "hand-written in tests/user_device_igpu_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24576 MiB, 24000 MiB free)\n"
+  },
+  {
+   "id": "hw043",
+   "source": "hand-written in tests/user_device_igpu_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24576 MiB, 24000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw044",
+   "source": "hand-written in tests/handover_default_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw045",
+   "source": "hand-written in tests/multi_gpu_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan2: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw046",
+   "source": "hand-written in tests/dense_kv_fit_test.py",
+   "text": "Available devices:\n  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n"
+  },
+  {
+   "id": "hw047",
+   "source": "hand-written in tests/handover_default_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: Intel(R) Graphics (RPL-P) (23775 MiB, 15580 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7818 MiB free)\n"
+  },
+  {
+   "id": "hw048",
+   "source": "hand-written in tests/draft_pick_lows_test.py",
+   "text": "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)\n"
+  },
+  {
+   "id": "hw049",
+   "source": "hand-written in tests/vk_pipeline_cache_env_test.py",
+   "text": "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7900 MiB free)\n"
+  },
+  {
+   "id": "hw050",
+   "source": "hand-written in tests/launcher_fixes_1213_test.py",
+   "text": "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7001 MiB free)\n"
+  },
+  {
+   "id": "hw051",
+   "source": "hand-written in tests/handover_default_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n"
+  },
+  {
+   "id": "hw052",
+   "source": "hand-written in tests/multi_gpu_launch_test.py",
+   "text": "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4090 (16304 MiB, 3000 MiB free)\n  Vulkan1: NVIDIA GeForce GTX 1650 (8176 MiB, 6000 MiB free)\n"
+  },
+  {
+   "id": "hw053",
+   "source": "hand-written in tests/launch_plan_test.py",
+   "text": "Available devices:\n  Vulkan0: New GPU (16304 MiB, 15000 MiB free)\n"
+  },
+  {
+   "id": "hw054",
+   "source": "hand-written in tests/launch_plan_test.py",
+   "text": "Available devices:\n  Vulkan0: Old GPU (8188 MiB, 2000 MiB free)\n"
+  },
+  {
+   "id": "hw055",
+   "source": "hand-written in tests/dense_kv_fit_test.py",
+   "text": "Available devices:\n  Vulkan0: Other Card (8000 MiB, 100 MiB free)\n"
+  },
+  {
+   "id": "hw056",
+   "source": "hand-written in tests/bench_record_test.py",
+   "text": "ggml_vulkan: Found 1 devices:\nAvailable devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15890 MiB free)\n  CPU: Ryzen (32000 MiB, 20000 MiB free)\n"
+  },
+  {
+   "id": "hw057",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "import os, signal\nprint('Available devices:')\nprint('  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)', flush=True)\nos.kill(os.getpid(), signal.SIGSEGV)\n"
+  },
+  {
+   "id": "hw058",
+   "source": "hand-written in tests/launcher1323_1519_test.py",
+   "text": "import os, signal, sys\nif sys.argv[1:2] == ['--list-devices']:\n    print('Available devices:')\n    print('  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)', flush=True)\n    os.kill(os.getpid(), signal.SIGSEGV)\n"
+  }
+ ],
+ "help": [],
+ "version": []
+}
