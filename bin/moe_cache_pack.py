@@ -240,6 +240,21 @@ def pack_main(argv):
     gib = total / 2 ** 30
     if a.verify:
         return verify(files, layers, lay, header, out)
+    part, prog = out + ".partial", out + ".partial.progress"
+    src_reals = {os.path.normcase(os.path.realpath(p)) for p in files}
+    for cand in (out, part, prog):
+        cand_real = os.path.normcase(os.path.realpath(cand))
+        same_as_src = cand_real in src_reals
+        if not same_as_src and os.path.exists(cand):
+            for sp in files:
+                try:
+                    if os.path.samefile(cand, sp):
+                        same_as_src = True
+                        break
+                except OSError:
+                    pass
+        if same_as_src:
+            raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
     if os.path.exists(out) and not a.force:
         with open(out, "rb") as f:
             got = f.read(len(header))
@@ -252,7 +267,6 @@ def pack_main(argv):
         raise SystemExit(f"njae pack: {out} exists but belongs to another file or is damaged; delete it or use --force")
     out_dir = os.path.dirname(os.path.abspath(out))
     free = shutil.disk_usage(out_dir).free
-    part, prog = out + ".partial", out + ".partial.progress"
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if free + have < total + (1 << 30):
         raise SystemExit(f"njae pack: needs {gib:.1f} GiB (+1 GiB spare) in {out_dir}, only {free / 2 ** 30:.1f} GiB free")
