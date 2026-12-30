@@ -10,6 +10,7 @@
 #include <vector>
 #include "fast_iq3.h"
 #include "fast_q2_0.h"
+#include "fast_q4_k.h"
 
 using fastk::block_iq3_xxs;
 using fastk::block_q8_K;
@@ -146,6 +147,72 @@ static void bench(const char * name, ONE one, MULTI multi, const raw_t & d, int 
 static void q2_perm(int n, float * s, const void * x, const void * y) { fastk::vec_dot_q2_0_perm_avx2(n, s, 0, x, 0, y, 0, 1); }
 static void q2_ys(int n, float * s, const void * x, const void * y) { fastk::vec_dot_q2_0_ys_avx2(n, s, 0, x, 0, y, 0, 1); }
 
+static raw_t raw_q4k(int rows, int nb, std::mt19937 & rng) {
+    raw_t r;
+    std::uniform_int_distribution<int> byte(0, 255);
+    std::uniform_real_distribution<float> sc(-0.08f, 0.08f);
+    std::vector<fastk4::block_q4_K> w((size_t) rows * nb);
+    for (auto & b : w) {
+        b.d = to_half(sc(rng));
+        b.dmin = to_half(sc(rng));
+        for (auto & s : b.scales) s = (uint8_t) byte(rng);
+        for (auto & q : b.qs) q = (uint8_t) byte(rng);
+    }
+    r.rowb = sizeof(fastk4::block_q4_K) * nb;
+    r.w.assign((const uint8_t *) w.data(), (const uint8_t *) (w.data() + w.size()));
+    for (int k = 0; k < 8; k++) {
+        std::vector<fastk4::block_q8_K> col((size_t) nb);
+        for (auto & b : col) {
+            b.d = sc(rng) * 0.5f;
+            for (int j = 0; j < 256; j++) b.qs[j] = (int8_t) (byte(rng) - 128);
+            for (int g = 0; g < 16; g++) {
+                int16_t s = 0;
+                for (int j = 0; j < 16; j++) s += (int16_t) b.qs[g * 16 + j];
+                b.bsums[g] = s;
+            }
+        }
+        r.y.emplace_back((const uint8_t *) col.data(), (const uint8_t *) (col.data() + nb));
+    }
+    return r;
+}
+
+__attribute__((target("f16c"))) static int check_q4k_scalar(const raw_t & d, int rows, int nb) {
+    int bad = 0;
+    const int n = nb * 256;
+    for (int r = 0; r < rows; r++) {
+        const auto * x = (const fastk4::block_q4_K *) (d.w.data() + (size_t) r * d.rowb);
+        const auto * y = (const fastk4::block_q8_K *) d.y[0].data();
+        double ref = 0.0;
+        for (int i = 0; i < nb; i++) {
+            const double dx = (double) _cvtsh_ss(x[i].d);
+            const double dm = (double) _cvtsh_ss(x[i].dmin);
+            int32_t sc[8], mn[8];
+            fastk4::unpack_scales_mins(x[i].scales, sc, mn);
+            double sum_q = 0.0, sum_m = 0.0;
+            for (int c = 0; c < 4; c++) {
+                for (int l = 0; l < 32; l++) {
+                    const uint8_t q = x[i].qs[32 * c + l];
+                    sum_q += (double) sc[2 * c]     * (double) (q & 0x0F) * (double) y[i].qs[64 * c + l];
+                    sum_q += (double) sc[2 * c + 1] * (double) (q >> 4)   * (double) y[i].qs[64 * c + 32 + l];
+                }
+                sum_m += (double) mn[2 * c]     * (double) ((int32_t) y[i].bsums[4 * c]     + (int32_t) y[i].bsums[4 * c + 1]);
+                sum_m += (double) mn[2 * c + 1] * (double) ((int32_t) y[i].bsums[4 * c + 2] + (int32_t) y[i].bsums[4 * c + 3]);
+            }
+            ref += dx * (double) y[i].d * sum_q - dm * (double) y[i].d * sum_m;
+        }
+        float got = 0.0f;
+        fastk4::dot_q4_k_avx2(n, &got, x, y);
+        const double err = std::abs((double) got - ref);
+        const double tol = 1e-4 * std::max(1.0, std::abs(ref));
+        if (err > tol) {
+            if (bad < 5) fprintf(stderr, "q4_k scalar row %d: ref=%.9g got=%.9g err=%.3g\n", r, ref, (double) got, err);
+            bad++;
+        }
+    }
+    printf("q4_k scalar: %d rows, %d differ\n", rows, bad);
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     bool vnni = false;
     if (!fastk3::usable(vnni, true)) {
@@ -175,6 +242,15 @@ int main(int argc, char ** argv) {
     if (do_bench) {
         bench("q2_0 perm", q2_perm, fastk::multi_q2_0_perm_avx2, raw_q2(256, 2048, false, rng), 256, 2048);
         bench("q2_0 ys", q2_ys, fastk::multi_q2_0_ys_avx2, raw_q2(256, 2048, true, rng), 256, 2048);
+    }
+    {   // Q4_K: 2048-wide rows (nb = 8 superblocks of 256)
+        const int rows = 64, nb = 8, n = nb * 256;
+        const raw_t d = raw_q4k(rows, nb, rng);
+        bad += check_q4k_scalar(d, rows, nb);
+        bad += check("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, d, rows, n);
+        if (do_bench) {
+            bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, nb, rng), 256, n);
+        }
     }
     printf("multi_col_kernel: %s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;

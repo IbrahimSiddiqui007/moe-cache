@@ -734,6 +734,13 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     } else if (dot == q2_0_ys_dot && multi_col_enabled()) {
         mdot = q2_0_ys_multi;    // Q2_0 column-sum kernel: 1.31x at 2 columns on the desk; the permuted kernel's multi form gained nothing (1.02x) and is not used
     }
+    if (!mdot && w->type == GGML_TYPE_Q4_K && multi_col_enabled() && mcenv::env_on("MOE_CACHE_MULTI_COL_Q4K")) {
+        static const bool q4k_avx2_ok = [] { bool vnni = false; return fastk3::usable(vnni, true); }();
+        if (q4k_avx2_ok) {
+            dot  = fastk4::vec_dot_q4_k_avx2;
+            mdot = fastk4::multi_q4_k_avx2;
+        }
+    }
 #endif
     const uint64_t eb0 = etimes ? exec_now_ns() : 0;
     if (etimes) {
