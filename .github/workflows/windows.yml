@@ -434,7 +434,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "win_cores: no CPU cores found (pwsh fails a step only on its last command)" }
           python tests/picker_test.py   # model picker: fake machines, no download
           if ($LASTEXITCODE -ne 0) { throw "model picker test failed" }
-          python tests/windows_run_test.py --case connect_agents_test
+          python tests/connect_agents_test.py
           if ($LASTEXITCODE -ne 0) { throw "connect_agents test failed" }
           python tests/windows_run_test.py --case connect_check_test
           if ($LASTEXITCODE -ne 0) { throw "connect_check test failed" }
