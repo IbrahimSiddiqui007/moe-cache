@@ -510,7 +510,7 @@ def main():
         return launch(sys.argv[2:]) or 0
     if sys.argv[1:2] == ["migrate"]:     # LAUNCHER-1946: report-only: the old names in what njae set up and in a project (bin/njae_migrate.py; imported here only, so an import problem cannot fail another command)
         from njae_migrate import run as migrate_run
-        return migrate_run(sys.argv[2:]) or 0
+        return migrate_run(sys.argv[2:], cache_dir=CACHE_DIR) or 0
     if sys.argv[1:2] == ["bench-report"]:     # R2-1: stock vs moe-cache on this machine, a report to paste into a GitHub issue
         from moe_cache_bench import bench_report
         return bench_report(sys.argv[2:]) or 0

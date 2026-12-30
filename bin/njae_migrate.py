@@ -22,6 +22,8 @@ Standard library only, Python 3.8 and up.
   njae migrate                      the places njae set up on this machine
   njae migrate --dir PROJECT        also scripts, .env files, compose and unit files under PROJECT (more than one --dir is fine)
   njae migrate --json               the same as one JSON document
+  njae migrate --dir PROJECT --apply [--yes]   replace the SAFE words only, in the scripts of PROJECT; a copy of each file is kept in the cache folder
+  njae migrate --undo RUN           put the files of that run back (a file you changed since is left alone)
   njae migrate --no-notice          stop the once-a-day "the old name is now njae" line (the one thing this command writes: a marker in the cache folder)"""
 DOC = DOC.replace("@OLD@", OLD).replace("@OLDE@", OLDE)
 NEW = "njae"
@@ -60,7 +62,7 @@ def have_njae_command(which=shutil.which):
     return p if ("command written by" in head or "NJAE_PYTHON" in head or "njae_entry" in head or "moe_cache_entry" in head) else None
 
 
-def scan_text(text, shell=False, njae=False):
+def scan_text(text, shell=False, njae=False, spans=None):
     """The hits in one file's text: [(line number, old, new, class, why)]. Pure: it reads nothing and writes nothing."""
     hits = []
     cont, heredocs, herestr = False, [], False      # a continued line (the previous one ends in a backslash or a PowerShell backtick); the end words of the here-documents still to come, in order; inside a PowerShell here-string
@@ -92,6 +94,8 @@ def scan_text(text, shell=False, njae=False):
                 hits.append((n, old, new_name(old), CHECK, "inside quotes, a here-document or a continued line: it may be text, an argument or a file's content"))
             elif shell and njae and POS_RE.search(before):
                 hits.append((n, old, new_name(old), SAFE, "the first word of a command; the old name keeps working"))
+                if spans is not None:
+                    spans.append((n, m.start(), m.end(), new_name(old)))
             elif not shell:
                 hits.append((n, old, new_name(old), CHECK, "not a shell script: the file may run somewhere that has no njae command (a container, a CI job)"))
             elif not njae:
@@ -181,6 +185,163 @@ def own_places(home, environ, njae):
     return rows
 
 
+# ---- --apply and --undo (LAUNCHER-1948): only the SAFE words of a project given with --dir, with a copy of every file and an undo ----
+import hashlib
+import tempfile
+import time
+
+
+def _sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _write_like(path, data, like):
+    """Replace `path` by `data` atomically, keeping the mode (+x) of `like`; the temp file sits beside it, so the replace never crosses a disk."""
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".njae-migrate-", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(like, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def edit_text(text, spans):
+    """`text` with each (line, start, end, new) span replaced, right to left on a line; the line endings are kept exactly (a .bat keeps its CRLF)."""
+    lines = text.splitlines(True)
+    for n, a, b, new in sorted(spans, key=lambda x: (x[0], -x[1])):
+        lines[n - 1] = lines[n - 1][:a] + new + lines[n - 1][b:]
+    return "".join(lines)
+
+
+def runs_dir(cache_dir):
+    return os.path.join(cache_dir, "njae-migrate")
+
+
+def apply_safe(dirs, njae, cache_dir, out):
+    """Edit the SAFE words in the project folders. -> (exit code, run id). Nothing is touched when the cache folder (where the undo copies go) does not exist."""
+    if not njae:
+        out("njae migrate: no njae command on this machine, so no word is SAFE: nothing to apply (run `njae update --apply` first)")
+        return 2, None
+    if not os.path.isdir(cache_dir):
+        out("njae migrate: there is no cache folder yet to keep the undo copies in (it is made the first time njae runs a model: `njae launch`). Nothing was changed.")
+        return 2, None
+    run_id = time.strftime("%Y%m%d-%H%M%S") + "-%d-%s" % (os.getpid(), os.urandom(2).hex())
+    rd = os.path.join(runs_dir(cache_dir), run_id)
+    os.makedirs(rd, mode=0o700)
+    try:
+        os.chmod(rd, 0o700)
+        os.chmod(runs_dir(cache_dir), 0o700)
+    except OSError:
+        pass
+    entries, skipped = [], []
+    for d in dirs:
+        for root, subdirs, files in os.walk(d, followlinks=False):
+            subdirs[:] = sorted(x for x in subdirs if x not in SKIP_DIRS and not os.path.islink(os.path.join(root, x)))
+            for fn in sorted(files):
+                if not fn.lower().endswith(SHELL_EXT):
+                    continue
+                path = os.path.join(root, fn)
+                text = read_text(path)
+                if text is None:
+                    continue
+                spans = []
+                scan_text(text, shell=True, njae=True, spans=spans)
+                if not spans:
+                    continue
+                try:
+                    raw = open(path, "rb").read()
+                    raw.decode("utf-8")
+                except (OSError, ValueError):
+                    skipped.append((path, "not UTF-8 or not readable"))
+                    continue
+                if os.stat(path).st_nlink > 1:
+                    skipped.append((path, "a hard link: an edit would change every name of it"))
+                    continue
+                if not os.access(path, os.W_OK):
+                    skipped.append((path, "not writable"))
+                    continue
+                new = edit_text(raw.decode("utf-8"), spans).encode("utf-8")
+                idx = len(entries)
+                orig = os.path.join(rd, "%d.orig" % idx)
+                with open(orig, "wb") as f:
+                    f.write(raw)
+                os.chmod(orig, 0o600)
+                entries.append({"file": os.path.abspath(path), "copy": orig, "before": hashlib.sha256(raw).hexdigest(), "after": hashlib.sha256(new).hexdigest(), "edits": len(spans), "_new": new})
+    journal = os.path.join(rd, "journal.json")
+
+    def save(state):
+        tmp = journal + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"run": run_id, "state": state, "files": [{k: v for k, v in e.items() if k != "_new"} for e in entries]}, f, indent=1)
+        os.replace(tmp, journal)
+        os.chmod(journal, 0o600)
+    save("planned")
+    done = 0
+    for e in entries:
+        if _sha(e["file"]) != e["before"]:
+            skipped.append((e["file"], "changed while this ran"))
+            e["after"] = e["before"]
+            continue
+        _write_like(e["file"], e["_new"], e["file"])
+        done += 1
+        out("  edited %s: %d word(s)" % (e["file"], e["edits"]))
+    save("applied")
+    for path, why in skipped:
+        out("  skipped %s: %s" % (path, why))
+    if not done:
+        shutil.rmtree(rd, ignore_errors=True)
+        out("njae migrate: nothing to change")
+        return 0, None
+    out("njae migrate: %d file(s) edited; a copy of each is in %s" % (done, rd))
+    out("undo: njae migrate --undo " + run_id)
+    return 0, run_id
+
+
+def undo_run(run_id, cache_dir, out):
+    """Put the files of one run back. A file whose content is neither what this run wrote nor what it found is left alone and named."""
+    journal = os.path.join(runs_dir(cache_dir), os.path.basename(run_id), "journal.json")
+    try:
+        with open(journal, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        out("njae migrate: no run %s here (%s)" % (run_id, journal))
+        return 2
+    bad = 0
+    for e in doc.get("files", []):
+        path = e["file"]
+        try:
+            now = _sha(path)
+        except OSError:
+            out("  not restored %s: it is gone" % path)
+            bad += 1
+            continue
+        if now == e["before"]:
+            out("  already as it was: " + path)
+        elif now == e["after"]:
+            with open(e["copy"], "rb") as f:
+                data = f.read()
+            if hashlib.sha256(data).hexdigest() != e["before"]:
+                out("  not restored %s: the saved copy is damaged" % path)
+                bad += 1
+                continue
+            _write_like(path, data, path)
+            out("  restored " + path)
+        else:
+            out("  not restored %s: it was changed after this run (your edit is kept; the saved copy is %s)" % (path, e["copy"]))
+            bad += 1
+    return 1 if bad else 0
+
+
 # ---- the once-a-day notice (LAUNCHER-1947) ----
 NOTICE_FILE = "njae-notice"
 NOTICE_COMMANDS = ("launch", "models", "pick", "doctor", "check", "room", "update", "learn", "connect", "bench-report")      # commands a person reads; never key, server, on-demand, ui or --json output a script parses
@@ -238,18 +399,27 @@ def silence_notice(cache_dir, out=print):
     return 0
 
 
-def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None):
+def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None, ask=input, tty=None):
     environ = os.environ if environ is None else environ
-    dirs, as_json, i = [], False, 0
+    if cache_dir is None:
+        cache_dir = os.path.join(environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), OLD)
+    dirs, as_json, i, apply_, yes, undo = [], False, 0, False, False, None
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
             out(DOC.strip())
             return 0
         if a == "--no-notice":
-            return silence_notice(cache_dir if cache_dir is not None else os.path.join(environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), OLD), out)
+            return silence_notice(cache_dir, out)
         if a == "--json":
             as_json = True
+        elif a == "--apply":
+            apply_ = True
+        elif a in ("--yes", "-y"):
+            yes = True
+        elif a == "--undo" and i + 1 < len(argv):
+            i += 1
+            undo = argv[i]
         elif a == "--dir" and i + 1 < len(argv):
             i += 1
             dirs.append(argv[i])
@@ -263,8 +433,24 @@ def run(argv, environ=None, out=print, which=shutil.which, cache_dir=None):
         if not os.path.isdir(d):
             out("njae migrate: %s is not a folder" % d)
             return 2
+    if undo:
+        return undo_run(undo, cache_dir, out)
     home = os.path.expanduser("~")
     njae = have_njae_command(which)
+    if apply_:
+        if not dirs:
+            out("njae migrate: --apply works on a project folder only: add --dir PROJECT (what njae set up on this machine is never edited)")
+            return 2
+        if not yes:
+            if not (sys.stdin.isatty() if tty is None else tty):
+                out("njae migrate: no terminal to ask on: add --yes to go ahead. Nothing was changed.")
+                return 2
+            out("njae migrate: --apply replaces only the SAFE words (a command at the start of a command in a .sh .bash .zsh .ps1 .bat .cmd file) and keeps a copy of every file to undo with.")
+            if ask("go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+                out("nothing was changed")
+                return 0
+        rc, _rid = apply_safe(dirs, njae, cache_dir, out)
+        return rc
     rows = [{"file": p, "line": n, "old": o, "new": w, "class": c, "why": y} for p, n, o, w, c, y in own_places(home, environ, njae)]
     looked = 0
     for d in dirs:

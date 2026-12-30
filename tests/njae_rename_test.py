@@ -221,5 +221,52 @@ with tempfile.TemporaryDirectory() as cd_:
     check(nm.run(["--no-notice"], cache_dir=cdir, out=out_.append) == 0 and open(os.path.join(cdir, "njae-notice")).read().strip() == "off" and not note(["launch"], now=_t.time() + 99 * 3600)[0], "notice: `njae migrate --no-notice` remembers off for good")
     out_ = []
     check(nm.run(["--no-notice"], cache_dir=os.path.join(cd_, "none"), out=out_.append) == 0 and not os.path.exists(os.path.join(cd_, "none")) and "NJAE_NO_NOTICE=1" in out_[0], "notice: --no-notice with no cache folder creates nothing and names the environment switch")
+# ---- LAUNCHER-1948: --apply changes only the SAFE words, keeps a copy of every file, and --undo puts them back
+with tempfile.TemporaryDirectory() as ap:
+    proj, cache = os.path.join(ap, "proj"), os.path.join(ap, "cache")
+    os.makedirs(proj); os.makedirs(cache)
+    shim_ = os.path.join(ap, "njae"); open(shim_, "w").write("#!/bin/sh\n# " + OLDW + " command written by install.sh\n"); os.chmod(shim_, 0o755)
+    wh = lambda n: shim_ if n == "njae" else None
+    def put(name, data, mode=None):
+        pth = os.path.join(proj, name); open(pth, "wb").write(data)
+        if mode: os.chmod(pth, mode)
+        return pth
+    run_sh = put("run.sh", ("#!/bin/sh\n" + OLDW + " launch m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\n").encode(), 0o755)
+    bat = put("go.bat", ("@echo off\r\ncall " + OLDW + " launch\r\necho " + OLDW + " done\r\n").encode())
+    env_f = put(".env", (OLDE + "SIZE_GIB=8\n" + OLDW + " launch\n").encode())
+    badu = put("latin.sh", b"\xe9 " + OLDW.encode() + b" launch\n")
+    hl_a = put("hl.sh", (OLDW + " launch\n").encode()); os.link(hl_a, os.path.join(proj, "hl2.sh"))
+    orig = {k: open(k, "rb").read() for k in (run_sh, bat, env_f, badu, hl_a)}
+    lines = []
+    rc = nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lines.append, which=wh, cache_dir=cache)
+    txt = "\n".join(lines)
+    check(rc == 0 and open(run_sh).read() == "#!/bin/sh\nnjae launch m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\n", "apply: only the command word at the start of a command changed (the text word and the env name did not)")
+    check(os.stat(run_sh).st_mode & 0o777 == 0o755, "apply: the +x bit is kept")
+    check(open(bat, "rb").read() == b"@echo off\r\ncall njae launch\r\necho " + OLDW.encode() + b" done\r\n", "apply: a .bat keeps its CRLF line endings")
+    check(open(env_f, "rb").read() == orig[env_f] and open(badu, "rb").read() == orig[badu], "apply: a .env and a file that is not UTF-8 are not touched")
+    check(open(hl_a, "rb").read() == orig[hl_a] and "hard link" in txt, "apply: a hard-linked file is skipped and named")
+    import re as _re2
+    m_ = _re2.search(r"njae migrate --undo (\S+)", txt)
+    rid = m_.group(1) if m_ else ""
+    rdir = os.path.join(cache, "njae-migrate", rid)
+    check(bool(rid) and os.path.isfile(os.path.join(rdir, "journal.json")) and os.stat(os.path.join(rdir, "0.orig")).st_mode & 0o077 == 0, "apply: the run has a journal and a private copy of each file in the cache folder")
+    check(not [f for f in os.listdir(proj) if f.endswith((".bak", ".bak-njae", ".orig"))], "apply: no backup file is left beside the project's files")
+    lines2 = []
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lines2.append, which=wh, cache_dir=cache) == 0 and "nothing to change" in "\n".join(lines2), "apply: a second run finds nothing left to change")
+    lines3 = []
+    check(nm.run(["--undo", rid], environ={}, out=lines3.append, cache_dir=cache) == 0 and open(run_sh, "rb").read() == orig[run_sh] and open(bat, "rb").read() == orig[bat] and os.stat(run_sh).st_mode & 0o777 == 0o755, "undo: the files are byte-identical again, the mode too")
+    nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=lambda x: None, which=wh, cache_dir=cache)
+    rid2 = sorted(os.listdir(os.path.join(cache, "njae-migrate")))[-1]
+    open(run_sh, "a").write("# my own edit\n")
+    lines4 = []
+    rc4 = nm.run(["--undo", rid2], environ={}, out=lines4.append, cache_dir=cache)
+    check(rc4 == 1 and open(run_sh).read().endswith("# my own edit\n") and "changed after this run" in "\n".join(lines4) and open(bat, "rb").read() == orig[bat], "undo: a file you changed since is left alone and named; the others are restored")
+    check(nm.run(["--undo", "nope"], environ={}, out=lines4.append, cache_dir=cache) == 2, "undo: an unknown run exits 2")
+    l5 = []
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=l5.append, which=lambda n: None, cache_dir=cache) == 2, "apply: with no njae command on this machine nothing is applied")
+    check(nm.run(["--dir", proj, "--apply", "--yes"], environ={}, out=l5.append, which=wh, cache_dir=os.path.join(ap, "none")) == 2 and not os.path.exists(os.path.join(ap, "none")), "apply: with no cache folder it refuses and creates nothing")
+    check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=False) == 2 and nm.run(["--apply", "--yes"], environ={}, out=l5.append, which=wh, cache_dir=cache) == 2, "apply: no --yes and no terminal, or no --dir: refused")
+    ans = []
+    check(nm.run(["--dir", proj, "--apply"], environ={}, out=l5.append, which=wh, cache_dir=cache, tty=True, ask=lambda q: ans.append(q) or "n") == 0 and ans, "apply: answering n changes nothing")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
