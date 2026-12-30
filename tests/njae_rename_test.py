@@ -366,6 +366,15 @@ with tempfile.TemporaryDirectory() as lk:
             check(nm._same("/u/njae", b_pre + "/u/moe-cache", real=lambda x: x), "link: the prefix %r on the %s side still matches the plain path" % (pre, "link" if a_pre else "folder"))
         nm.link_target = lambda p, _t=pre + "/u/other": _t
         check(not nm._same("/u/njae", "/u/moe-cache", real=lambda x: x), "link: the prefix %r with a different path does not match" % pre)
+    # agy 29960530: ntpath.realpath prepends a drive letter to a string that still carries the NT prefix, so the prefix goes off BEFORE realpath; and the UNC form
+    # \\?\UNC\srv\share (what a junction on a share reads back as) is the plain \\srv\share
+    _drive = lambda x: ("C:" + x) if x.startswith(("\\\\?\\", "\\??\\")) else x
+    for pre in ("\\\\?\\", "\\??\\"):
+        nm.link_target = lambda p, _t=pre + "/u/moe-cache": _t
+        check(nm._same("/u/njae", "/u/moe-cache", real=_drive), "link: a realpath that puts a drive in front of a prefixed path (ntpath) still matches: the prefix goes first (%r)" % pre)
+        nm.link_target = lambda p, _t=pre + "UNC\\srv\\share\\moe-cache": _t
+        check(nm._same("/u/njae", "\\\\srv\\share\\moe-cache", real=lambda x: x), "link: %rUNC\\... is the plain \\\\srv\\... path" % pre)
+        check(not nm._same("/u/njae", "\\\\srv\\share\\other", real=lambda x: x), "link: %rUNC\\... with another share folder does not match" % pre)
     nm.link_target = _orig_link_target      # put the module's own function back (the loop shadowed it with lambdas)
     check(nm.link_target is _orig_link_target, "link: the module's own link_target is restored after the prefix checks")
     calls = []
