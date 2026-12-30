@@ -38,7 +38,7 @@ ENV_RE = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_([A-Z0-9_]+)")
 # a command starts a line, or follows one of these (an assignment prefix, sudo and call count as part of the start)
 POS_RE = re.compile(r"(?:^|[;&|(`]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?:@?(?:call|start|sudo|exec|nohup|env(?:\s+\w+=\S+)*)\s+)*$", re.I)
 
-HEREDOC_RE = re.compile(r"<<-?\s*[\\'\"]?([A-Za-z_]\w*)")
+HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*[\\'\"]?([A-Za-z_]\w*)")
 SAFE, CHECK, STAYS = "SAFE", "CHECK", "STAYS"
 
 
@@ -63,17 +63,18 @@ def have_njae_command(which=shutil.which):
 def scan_text(text, shell=False, njae=False):
     """The hits in one file's text: [(line number, old, new, class, why)]. Pure: it reads nothing and writes nothing."""
     hits = []
-    cont, heredoc = False, None       # a continued line (the previous one ends in a backslash or a PowerShell backtick); the end word of a here-document we are inside
+    cont, heredocs, herestr = False, [], False      # a continued line (the previous one ends in a backslash or a PowerShell backtick); the end words of the here-documents still to come, in order; inside a PowerShell here-string
     for n, line in enumerate(text.splitlines(), 1):
-        was_cont, was_here = cont, heredoc is not None
+        was_cont, was_here = cont, bool(heredocs) or herestr
         cont = line.rstrip().endswith(("\\", "`"))
-        if heredoc is not None:
-            if line.strip() == heredoc:
-                heredoc = None
+        if herestr:
+            herestr = not line.startswith(("'@", '"@'))
+        elif heredocs:
+            if line.strip() == heredocs[0]:
+                heredocs.pop(0)
         else:
-            hm = HEREDOC_RE.search(line)
-            if hm:
-                heredoc = hm.group(1)
+            heredocs.extend(HEREDOC_RE.findall(line))
+            herestr = line.rstrip().endswith(("@'", '@"'))
         if OLD not in line and "MOE_CACHE_" not in line and "moe_cache.py" not in line:
             continue
         for m in ENV_RE.finditer(line):

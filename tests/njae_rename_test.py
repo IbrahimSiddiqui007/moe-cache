@@ -141,6 +141,12 @@ def tree_hash(root):
     return h.hexdigest()
 f1 = ('echo "run; ' + OLDW + ' server"\n' + OLDW + ' launch a \\\n  ' + OLDW + '\ncat <<EOF\n' + OLDW + ' server\nEOF\n' + OLDW + '.conf\ncat ' + OLDW + '.conf\n' + OLDW + ' launch\n')
 f1h = {n: c for n, o, w, c, y in nm.scan_text(f1, shell=True, njae=True)}
+f2 = OLDW + " a <<A 3<<B\n" + OLDW + " first\nA\n" + OLDW + " second\nB\n" + OLDW + " after\n"
+f2h = {n: c for n, o, w, c, y in nm.scan_text(f2, shell=True, njae=True)}
+check(f2h.get(2) == "CHECK" and f2h.get(4) == "CHECK" and f2h.get(6) == "SAFE", "migrate: two here-documents on one line: both bodies are CHECK, the line after is SAFE (critic F2)")
+f3 = "$s = @'\n" + OLDW + " server\n'@\n" + OLDW + " launch\n"
+f3h = {n: c for n, o, w, c, y in nm.scan_text(f3, shell=True, njae=True)}
+check(f3h.get(2) == "CHECK" and f3h.get(4) == "SAFE", "migrate: a PowerShell here-string body is CHECK (critic F2)")
 check(f1h.get(1) == "CHECK" and f1h.get(3) == "CHECK" and f1h.get(5) == "CHECK" and 7 not in f1h and 8 not in f1h and f1h.get(9) == "SAFE" and f1h.get(2) == "SAFE",
       "migrate: inside quotes, a continued line and a here-document are CHECK; a file name (.conf) is no hit; a real command stays SAFE (critic F1)")
 with tempfile.TemporaryDirectory() as tmp:
