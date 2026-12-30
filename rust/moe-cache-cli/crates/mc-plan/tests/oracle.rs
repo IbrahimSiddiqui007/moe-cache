@@ -253,7 +253,7 @@ fn tables_equal_pythons() {
     let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
     let o = fuzz_full(&dir);
     let t = &o["tables"];
-    let rows = |tb: &[(i128, &[(i128, i128)])]| json!(tb.iter().map(|(k, r)| json!([int(*k), r.iter().map(|(u, v)| json!([int(*u), int(*v)])).collect::<Vec<_>>()])).collect::<Vec<_>>()));
+    let rows = |tb: &[(i128, &[(i128, i128)])]| json!(tb.iter().map(|(k, r)| json!([int(*k), r.iter().map(|(u, v)| json!([int(*u), int(*v)])).collect::<Vec<_>>()])).collect::<Vec<_>>());
     let sh = |s: &Shape| json!([s.0, int(s.1), int(s.2), int(s.3), int(s.4)]);
     let mine = json!({
         "compute_mib": rows(tables::COMPUTE_MIB), "compute_mib_not_picked": rows(tables::COMPUTE_MIB_NOT_PICKED), "table_raise_mib": rows(tables::TABLE_RAISE_MIB),
