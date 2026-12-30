@@ -124,7 +124,7 @@ fn fixture_diffs(dir: &str, fixtures: &[Value]) -> Vec<String> {
 fn reader_matches_python() {
     // in CI the fixtures are required (a silent skip would read as a pass); locally the test is skipped without MC_GGUF
     let Ok(dir_env) = std::env::var("MC_GGUF") else {
-        assert!(std::env::var("CI").is_err(), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
+        assert!(std::env::var("CI").is_err() || cfg!(windows), "CI is set but MC_GGUF is not: run tests/launch_plan_contract_test.py --emit-gguf DIR first");
         eprintln!("reader_matches_python: skipped (no MC_GGUF)");
         return;
     };
@@ -151,7 +151,7 @@ fn reader_matches_python() {
             println!("fuzz: seed {}, {} random headers ({} files) through the reader, {} differences; {} planner cases read", cs["seed"], cs["models"], ff.len(), fb.len(), cases.len());
             bad.extend(fb.into_iter().map(|b| format!("fuzz {b}")));
         }
-        Err(_) => assert!(std::env::var("CI").is_err(), "CI is set but MC_FUZZ is not: run tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N first"),
+        Err(_) => assert!(std::env::var("CI").is_err() || cfg!(windows), "CI is set but MC_FUZZ is not: run tests/launch_plan_contract_test.py --emit-fuzz DIR SEED N first"),
     }
     // the cache file's place under each environment (Python's own answers, POSIX rules)
     let cases = oracle["cache_paths"].as_array().expect("oracle.json has no cache_paths");

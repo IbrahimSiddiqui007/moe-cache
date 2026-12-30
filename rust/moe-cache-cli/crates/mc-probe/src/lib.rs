@@ -1,4 +1,4 @@
-//! Linux machine probes: a port of the launcher's readers of /proc and /sys (bin/mcinc_sysinfo.py `mem_total` and `physical_cores`,
+//! Machine probes, Linux and Windows. Linux: a port of the launcher's readers of /proc and /sys (bin/mcinc_sysinfo.py `mem_total` and `physical_cores`,
 //! bin/mcinc_net.py `_mem_for_server` and `cgroup_mem_limit`, bin/mcinc_planobj.py `Machine.has_cpu_atom` / `has_cpu_core` / `cpu_atom_count` /
 //! `perf_core_mask` / `dense_core_mask`, `parse_cpus`). Python is the source of truth: its text-mode line rules (universal newlines), str.split and
 //! str.strip whitespace, int() and the errors each function lets through are kept, so the parity test (tests/oracle.rs, on the trees of
@@ -25,6 +25,11 @@
 //! absolute); nvidia-smi's output decoded with the locale encoding as Python does (Rust reads UTF-8); the --help and --version texts of the corpus
 //! (stored, not compared). Not ported yet: mem_available_now, the CommitLimit probe, list_devices_env, hip_missing_hint, nvidia_reports and the Vulkan
 //! cache cap.
+//! Also not ported yet: win_gpu_stats (its 30 s adapter cache, utilisation only after a first good collect, the card count of non-software adapters),
+//! gpu_stats, amd_sysfs, win_memory_status / parse_memory_status. Not compared yet: the PDH values and statuses (only the instance names), values past
+//! u64 (compared as floats), registry binary values over 16 bytes (saturate here; Python's int grows), lone UTF-16 surrogates (Python keeps them, Rust
+//! replaces them). The Windows calls are declared here (extern "system") instead of with the windows-sys crate: a new crate's lock entries need a
+//! local cargo, which this port does not use; every declaration names its DLL.
 //! Windows GPU: the DXGI adapters, the registry's adapter memory and driver versions and the PDH adapter counters are compared on a Windows runner
 //! against Python's (budget and usage only present or not: they move, and usage is per process); the per-process PDH counters list other processes
 //! there, so only their reading is run. Owed: Python's \d (eng_<digits>) takes other scripts' digits, LUID parts past 128 bits saturate, a registry
@@ -954,7 +959,8 @@ pub fn parse_core_records(buf: &[u8], groups: &mut std::collections::BTreeSet<u1
                 cores.push((eff, (0..64).filter(|i| mask >> i & 1 == 1).collect()));
             }
         }
-        off += size;
+        let Some(next) = off.checked_add(size) else { break };
+        off = next;
     }
     cores
 }
@@ -967,7 +973,7 @@ pub fn hybrid_masks(cores: &[(u8, Vec<u32>)]) -> Option<(u128, Vec<u32>)> {
         return None;
     }
     let top = *classes.iter().next_back()?;
-    let pmask = cores.iter().filter(|(e, c)| *e == top && !c.is_empty()).map(|(_, c)| 1u128 << c[0]).sum();
+    let pmask = cores.iter().filter(|(e, c)| *e == top && !c.is_empty()).map(|(_, c)| 1u128.checked_shl(c[0]).unwrap_or(0)).sum();      // CPUs are < 64 (one group's mask)
     let mut ecpus: Vec<u32> = cores.iter().filter(|(e, _)| *e != top).flat_map(|(_, c)| c.iter().copied()).collect();
     ecpus.sort_unstable();
     Some((pmask, ecpus))
@@ -1050,6 +1056,26 @@ pub fn win_cores() -> (Vec<(u8, Vec<u32>)>, usize) {
 // ---- Windows GPU readings (bin/moe_cache_hw.py luid_key, parse_gpu_engine, parse_adapter_memory, pick_adapter, merge_gpu, dxgi_adapters, _WinCounters;
 // planner/win_counters.py as_text, pdh_read; bin/mcinc_sysinfo.py win_dedicated_vram, win_driver_version). The parsers are pure and tested on every OS; DXGI,
 // PDH and the registry are read only on Windows.
+
+/// Python's repr() of bytes: b'...' (double quotes when only a single quote is inside), \\, \t, \n, \r and the quote escaped, other bytes outside
+/// 32-126 as \xhh.
+pub fn py_bytes_repr(b: &[u8]) -> String {
+    let q = if b.contains(&b'\'') && !b.contains(&b'"') { '"' } else { '\'' };
+    let mut o = format!("b{q}");
+    for &c in b {
+        match c {
+            b'\\' => o.push_str("\\\\"),
+            b'\t' => o.push_str("\\t"),
+            b'\n' => o.push_str("\\n"),
+            b'\r' => o.push_str("\\r"),
+            _ if c as char == q => { o.push('\\'); o.push(q); }
+            32..=126 => o.push(c as char),
+            _ => o.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    o.push(q);
+    o
+}
 
 /// An adapter LUID as (high, low), as Python's luid_key gives it (u128 here: Python's ints have no limit; a LUID is two 32-bit parts).
 pub type Luid = (u128, u128);
@@ -1342,6 +1368,7 @@ fn guid(t: &str) -> winapi::Guid {
 #[cfg(windows)]
 unsafe fn com<F: Copy>(obj: *mut std::ffi::c_void, index: usize) -> F {
     // SAFETY: obj is a live COM object; its first word points to its vtable, which has more than `index` entries for the interfaces used here
+    const { assert!(std::mem::size_of::<F>() == std::mem::size_of::<usize>()) };      // F is a function pointer
     unsafe {
         let vtbl = *(obj as *const *const usize);
         std::mem::transmute_copy(&*vtbl.add(index))
@@ -1481,7 +1508,8 @@ enum RegVal {
     Str(String),
     Int(u64),
     Bytes(Vec<u8>),
-    Other,
+    List(Vec<String>),
+    NoneValue,
 }
 
 #[cfg(windows)]
@@ -1498,12 +1526,17 @@ fn reg_value(key: isize, name: &str) -> Option<RegVal> {
         return None;
     }
     buf.truncate(len as usize);
+    // as CPython's winreg converts them: a DWORD / QWORD from its bytes (0 when empty), a string to its first NUL, a multi-string as its list up to the
+    // first empty item, any other kind (binary, big-endian DWORD, link, resource lists) as bytes, or None when it is empty
+    let wide16 = |b: &[u8]| b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
+    let le = |b: &[u8], n: usize| { let mut a = [0u8; 8]; a[..b.len().min(n)].copy_from_slice(&b[..b.len().min(n)]); u64::from_le_bytes(a) };
     Some(match kind {
-        1 | 2 => RegVal::Str(from_wide(&buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())),
-        4 if buf.len() >= 4 => RegVal::Int(u32::from_le_bytes(buf[..4].try_into().unwrap()) as u64),
-        11 if buf.len() >= 8 => RegVal::Int(u64::from_le_bytes(buf[..8].try_into().unwrap())),
-        3 => RegVal::Bytes(buf),
-        _ => RegVal::Other,
+        1 | 2 => RegVal::Str(from_wide(&wide16(&buf))),
+        4 => RegVal::Int(le(&buf, 4)),
+        11 => RegVal::Int(le(&buf, 8)),
+        7 => RegVal::List(wide16(&buf).split(|c| *c == 0).take_while(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()),
+        _ if buf.is_empty() => RegVal::NoneValue,
+        _ => RegVal::Bytes(buf),
     })
 }
 
@@ -1549,11 +1582,15 @@ fn display_keys(mut f: impl FnMut(isize) -> bool) {
 
 #[cfg(windows)]
 fn reg_text(v: RegVal) -> Option<String> {
-    match v {
-        RegVal::Str(s) => Some(s.trim_matches(|c| mc_gguf::py_isspace(c)).to_string()),
-        RegVal::Int(i) => Some(i.to_string()),
-        _ => None,
-    }
+    // str(value).strip() as Python's readers do: a list or bytes value gives its repr, an empty one "None"
+    let s = match v {
+        RegVal::Str(s) => s,
+        RegVal::Int(i) => i.to_string(),
+        RegVal::Bytes(b) => py_bytes_repr(&b),
+        RegVal::List(l) => format!("[{}]", l.iter().map(|x| mc_gguf::py_repr(x)).collect::<Vec<_>>().join(", ")),
+        RegVal::NoneValue => "None".to_string(),
+    };
+    Some(s.trim_matches(|c| mc_gguf::py_isspace(c)).to_string())
 }
 
 /// win_dedicated_vram: [(adapter name, dedicated VRAM bytes)] from the registry, in Python's dict order (a repeated name keeps its first place, last value).
@@ -1565,7 +1602,7 @@ pub fn win_dedicated_vram() -> Vec<(String, i128)> {
         let mem = match reg_value(d, "HardwareInformation.qwMemorySize") {
             Some(RegVal::Int(i)) => i as i128,
             Some(RegVal::Bytes(b)) => b.iter().rev().fold(0i128, |acc, x| acc.saturating_mul(256).saturating_add(*x as i128)),
-            Some(_) => return false,                       // bytes(str) raises a TypeError in Python: the read ends with what it has
+            Some(_) => return false,                       // bytes() of a str, a list or None raises a TypeError in Python: the read ends with what it has
             None => return true,
         };
         match out.iter_mut().find(|(n, _)| *n == name) {

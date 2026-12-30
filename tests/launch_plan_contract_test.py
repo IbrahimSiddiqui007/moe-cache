@@ -417,7 +417,7 @@ def probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
-    return 0 if len(res) == len(probe_cases()) > 0 else 1
+    return 0 if res and any(r["mem_total"].get("ok") for r in res) else 1        # some tree must give a reading, or the cases test nothing
 
 
 SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
@@ -872,7 +872,10 @@ def _win_gpu_cases():
              [["\\GPU Process Memory(*)\\Dedicated Usage", [["pid_1_luid_0x0_0x1_phys_0", 1e16], ["pid_2_luid_0x0_0x1_phys_0", 123456789.0], ["p3", 0.0001], ["p4", 1e-05], ["p5", -0.0]]],
               ["\\GPU Adapter Memory(*)\\Dedicated Usage", [["luid_0x0_0x1_phys_0", 1.5e300], ["x", float("nan")], ["y", float("inf")], ["z", -float("inf")]]]],
              [["a(b)c(d)e", [["I", 2.5]]], ["(x", [["I", 1e15]]], [")y", [["I", 0.1]]], ["p(q", [["I", 1 / 3]]]]]
-    floats = [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
+    import struct
+    step = lambda x, k: struct.unpack("<d", struct.pack("<q", struct.unpack("<q", struct.pack("<d", x))[0] + k))[0]       # the k-th float after x (positive x)
+    edges = [step(e, k) for e in (1e-4, 1e16) for k in (-1, 0, 1)]
+    floats = edges + [10 ** rnd.uniform(-4, 16) * rnd.choice([1, -1]) for _ in range(100)] + [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
               float("inf"), -float("inf"), float("nan"), 12345.678, -987654321.0, 1e22, 1e21, 123456789012345680.0]
     import struct
     for _ in range(200):
@@ -884,6 +887,8 @@ def _win_gpu_cases():
 def win_gpu_check(base, hw, wc):
     """The Windows GPU parsers through _win_gpu_cases, in base/gpu.json; -> number of problems with the cases themselves."""
     luids, eng, mem, picks, merges, texts, floats = _win_gpu_cases()
+    import random
+    br = random.Random(20261232)
     pr = _probe_result
     items = lambda d: [[k[0], k[1], v] for k, v in d.items()]
     out = {"luid": [[x, pr(lambda: hw.luid_key(x))] for x in luids],
@@ -892,7 +897,8 @@ def win_gpu_check(base, hw, wc):
            "pick": [[x, pr(lambda: hw.pick_adapter(x))] for x in picks],
            "merge": [[list(x), pr(lambda: hw.merge_gpu(*x))] for x in merges],
            "as_text": [[x, pr(lambda: wc.as_text([(p, [tuple(i) for i in its]) for p, its in x]))] for x in texts],
-           "float_repr": [[struct_hex(f), repr(f)] for f in floats]}
+           "float_repr": [[struct_hex(f), repr(f)] for f in floats],
+           "bytes_repr": [[b.hex(), repr(b)] for b in [b"", b"'", b'"', b"'\"", b"a\\b\t\n\r", bytes(range(256))] + [bytes(br.getrandbits(8) for _ in range(br.randint(0, 40))) for _ in range(40)]]}
     # input floats go as "h:<hex bits>": JSON has no nan or inf, and a decimal float read back may differ in its last bit
     def bits(x):
         if isinstance(x, float):
@@ -902,7 +908,7 @@ def win_gpu_check(base, hw, wc):
         if isinstance(x, dict):
             return {k: bits(y) for k, y in x.items()}
         return x
-    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k != "float_repr" else v for k, v in out.items()}
+    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k not in ("float_repr", "bytes_repr") else v for k, v in out.items()}
     with open(os.path.join(base, "gpu.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=0)
     n = sum(len(v) for v in out.values())
@@ -958,6 +964,23 @@ def win_check(out_dir):
         return mod
     hw, wc = load("moe_cache_hw_copy", ["bin", "moe_cache_hw.py"]), load("win_counters_copy", ["planner", "win_counters.py"])
     bad = win_gpu_check(base, hw, wc)
+    phys = []
+    saved = (m.WINDOWS, m.win_cores, m.say, os.cpu_count)
+    try:
+        for cores, groups, cpu in [([], 1, 16), ([], 2, 128), ([], 1, None), ([], 3, 0), ([], 1, 1), ([[1, [0, 1]], [0, [2]]], 1, 4), ([[0, [0]]], 2, 8)]:
+            said = []
+            def fake(cores=cores):
+                return [tuple(c) for c in cores]
+            fake.groups = groups
+            m.WINDOWS, m.win_cores, os.cpu_count = True, fake, (lambda cpu=cpu: cpu)
+            m.say = lambda msg, err=True: said.append([msg, err])
+            m._SAID_ONCE.clear()
+            phys.append({"cores": cores, "groups": groups, "cpu_count": cpu, "out": _probe_result(m.physical_cores), "said": said})
+    finally:
+        m.WINDOWS, m.win_cores, m.say, os.cpu_count = saved
+        m._SAID_ONCE.clear()
+    with open(os.path.join(base, "physical.json"), "w", encoding="utf-8") as f:
+        json.dump({"probe": "bin/mcinc_sysinfo.py physical_cores, Windows branch", "cases": phys}, f, indent=0)
     if m.WINDOWS:
         said = []
         m.say = lambda msg, err=True: said.append([msg, err])

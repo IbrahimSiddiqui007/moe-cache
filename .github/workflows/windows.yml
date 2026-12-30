@@ -694,15 +694,10 @@ jobs:
           name: windows-logs
           path: logs
 
-  # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
-  # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
-  # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
-  # RELEASE-1853 (critic-3): a real upgrade of an installed v0.3.10.6 to this branch's code, with an existing agent config (and on Windows an existing Startup link).
-  # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
-  # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
   rust-windows:
     # The Rust launcher's crates on real Windows: cargo test, and the Windows memory, commit and core probes against the Python launcher's on the same runner.
-    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip, the Windows ones run.
+    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip on Windows; CI stays set,
+    # so a missing MC_WIN fails the Windows tests instead of skipping them.
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -722,7 +717,6 @@ jobs:
         env:
           MC_WIN: ${{ runner.temp }}\mc_win
         run: |
-          Remove-Item Env:CI -ErrorAction SilentlyContinue
           cargo --version
           cargo test --workspace --locked
       - name: The live-readings probe (the Rust Windows readers as JSON, for a check against the Python launcher on a real GPU; not part of the kit)
@@ -740,6 +734,12 @@ jobs:
           path: rust/moe-cache-cli/target/release/examples/live.exe
           if-no-files-found: error
 
+  # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
+  # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that
+  # commit in the artifact `tested-sha`, which tools/release_gate.sh compares with the tag's commit.
+  # RELEASE-1853 (critic-3): a real upgrade of an installed v0.3.10.6 to this branch's code, with an existing agent config (and on Windows an existing Startup link).
+  # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
+  # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
   upgrade-linux:
     runs-on: ubuntu-24.04
     steps:
