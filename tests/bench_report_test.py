@@ -365,5 +365,84 @@ for src, want in ((r"\\NAS\share\q.gguf", "q.gguf"), (r"model=\\NAS\my share\sub
     got = _sc(src)
     check(got == want and "NAS" not in got and "zed" not in got, f"scrub: {src!r} -> {want!r} (got {got!r})")
 
+# 5. bench-pack (LAUNCHER-1941): a whitelisted spec, the arms through the launcher's own start, one zip; fakes for the servers
+import zipfile
+import moe_cache_bench_pack as bp  # noqa: E402
+spec_ok, errs_ok = bp.parse_spec('{"arms": [{"name": "A"}, {"name": "B", "engine": "stock", "exact": true, "ctx": 4096, "ram_gb": 12.5}], "label": "my box 1", "pairs": 1}')
+check(not errs_ok and spec_ok["scenario"] == "answer" and spec_ok["tokens"] == 128 and spec_ok["arms"][0] == {"name": "A", "engine": "default", "exact": False}, f"pack spec: defaults filled ({errs_ok})")
+bad_specs = {"an unknown top key": '{"arms": [{"name": "A"}], "cmd": "x"}', "an unknown arm key": '{"arms": [{"name": "A", "flags": "--host 0.0.0.0"}]}',
+             "a name with a space and a semicolon": '{"arms": [{"name": "A; ls"}]}', "a string where a number goes": '{"arms": [{"name": "A", "ctx": "4096"}]}',
+             "a bool as a number": '{"arms": [{"name": "A", "ctx": true}]}', "a context out of range": '{"arms": [{"name": "A", "ctx": 100}]}',
+             "a repeated key": '{"arms": [{"name": "A", "name": "B"}]}', "NaN": '{"arms": [{"name": "A", "ram_gb": NaN}]}', "a list on top": '[1]',
+             "no arms": '{"label": "x"}', "an empty arms list": '{"arms": []}', "seven arms": '{"arms": [' + ",".join('{"name": "A%d"}' % i for i in range(7)) + ']}',
+             "the same arm name twice": '{"arms": [{"name": "A"}, {"name": "A"}]}', "an engine of our own invention": '{"arms": [{"name": "A", "engine": "plugin"}]}',
+             "a path in the label": '{"arms": [{"name": "A"}], "label": "C:/Users/x"}', "ram of zero": '{"arms": [{"name": "A", "ram_gb": 0}]}',
+             "a scenario that is not ours": '{"arms": [{"name": "A"}], "scenario": "bash"}', "an arm without a name": '{"arms": [{"engine": "stock"}]}', "not JSON": '{arms'}
+for why, text in bad_specs.items():
+    sp_, er_ = bp.parse_spec(text)
+    check(sp_ is None and bool(er_), f"pack spec refused: {why} ({(er_ or ['accepted'])[0][:70]})")
+big = os.path.join(tmp, "big.json")
+open(big, "w").write('{"arms": [{"name": "A"}]}' + " " * 20000)
+check(bp.load_spec(big)[0] is None and "limit" in bp.load_spec(big)[1][0] and bp.load_spec(os.path.join(tmp, "nope.json"))[0] is None, "pack spec: a file over 16 KiB or a missing file is refused")
+two, _ = bp.parse_spec('{"arms": [{"name": "A"}, {"name": "B"}, {"name": "C"}], "pairs": 2}')
+check(bp.run_order(spec_ok["arms"], 1) == ["A", "B", "B", "A"] and bp.run_order(two["arms"], 2) == ["A", "B", "C", "C", "B", "A"] * 2, "pack order: A B B A, mirrored per pair")
+ar_x = bp.arm_args(spec_ok, spec_ok["arms"][1], "llama-server", 32.0)
+ar_d = bp.arm_args(spec_ok, spec_ok["arms"][0], "llama-server", 32.0)
+check(ar_x.extra == list(mb.BENCH_EXACT_ARGS) and ar_x.ram == "12.5" and ar_x.ctx == 4096 and ar_d.extra == [] and ar_d.ram is None and ar_d.ctx == 8192, "pack arm: exact adds only our constant flags; ram and ctx from the spec")
+av_d, av_s = mb.arm_argv(model, "default", ar_d, 8099), mb.arm_argv(model, "stock", ar_d, 8099)
+check("--stock" not in av_d and "--always-plugin" not in av_d and "--no-mtp" in av_d and "--no-ngram" in av_d and "--stock" in av_s and "--no-mtp" in av_s, "pack arm: the default arm adds neither --stock nor --always-plugin; drafting is off on both")
+PLAN_OPEN, PLAN_LOCAL, PLAN_NONE = "srv -m x --host 0.0.0.0 --port 8099", "srv -m x --host 127.0.0.1", "srv -m x"
+check(bool(bp.listen_problem(PLAN_OPEN)) and not bp.listen_problem(PLAN_LOCAL) and not bp.listen_problem(PLAN_NONE), "pack: a plan with a --host beyond this computer is refused")
+os.environ["LLAMA_ARG_HOST"] = "0.0.0.0"
+try:
+    check("LLAMA_ARG_HOST" in bp.listen_problem(PLAN_NONE), "pack: LLAMA_ARG_HOST beyond this computer in the environment is refused")
+finally:
+    del os.environ["LLAMA_ARG_HOST"]
+rn = lambda arm, dec, pre, text="t", exact=False, ctx=8192, err="": {"arm": arm, "mode": "default", "ctx": ctx, "exact": exact, "decode": dec, "prefill": pre, "text": text, "error": err, "plugin_active": True}
+sm = bp.summarize_arms(spec_ok, [rn("A", 10.0, 100.0), rn("B", 20.0, 200.0, "x", True, 4096), rn("B", 20.2, 199.0, "x", True, 4096), rn("A", 10.2, 101.0)])
+check(not sm["arms"]["A"]["void"] and not sm["arms"]["B"]["void"] and sm["arms"]["B"]["decode"] == 20.1 and sm["identity"] == {"4096": "IDENTICAL (2 runs, 1 arm(s))"}, f"pack summary: tight runs are ok, the exact arm is IDENTICAL ({sm['identity']})")
+sm = bp.summarize_arms(spec_ok, [rn("A", 10.0, 100.0), rn("B", 20.0, 200.0, "x", True, 4096), rn("B", 20.2, 199.0, "y", True, 4096), rn("A", 11.0, 100.0)])
+check("decode runs" in sm["arms"]["A"]["void"] and sm["identity"]["4096"].startswith("DIFFERENT"), f"pack summary: A vs A2 over 5 % is VOID, different exact tokens are DIFFERENT ({sm['arms']['A']['void']})")
+sm = bp.summarize_arms(spec_ok, [rn("A", 10.0, 100.0), rn("B", 20.0, 200.0, "x", True, 4096), rn("B", 20.2, 199.0, err="OOM"), rn("A", 10.0, 100.0)])
+check("good runs" in sm["arms"]["B"]["void"] and sm["identity"]["4096"].startswith("not checked"), "pack summary: a failed run voids its arm; one exact run is not an identity check")
+
+PK = {"calls": [], "line": PLAN_LOCAL, "void": False}
+def pk_run(model_, mode, a, port, tee=None):
+    PK["calls"].append((mode, a.ctx, list(a.extra)))
+    open(tee, "w", encoding="utf-8").write(f"loading {model_}\nuser {user} ran this under {os.path.expanduser('~')}/x\nserver listening on 127.0.0.1:{port}\n")
+    return {"mode": mode, "decode": 30.0 if PK["void"] and len(PK["calls"]) == 4 else 20.0, "prefill": 200.0, "prompt_tokens": 2000, "ttft_s": 1.0, "text": "same words",
+            "plugin_active": mode == "default", "load_s": 3.0, "error": ""}
+pk_saved = (mb.doctor_facts, mb.launcher_plan, mb.run_one, mb.server_info, mb.mc.port_busy)
+mb.doctor_facts = lambda m, ls, ram: (False, {"RAM": "32 GB"}, [])
+mb.launcher_plan = lambda m, ls, ram, ctx, extra, limit=None: ("plugin", PK["line"])
+mb.run_one, mb.server_info, mb.mc.port_busy = pk_run, (lambda ls: (dev("Vulkan0"), "version: 1 (abc)")), (lambda p: False)
+specf = os.path.join(tmp, "spec.json")
+open(specf, "w").write('{"label": "box 1", "arms": [{"name": "A"}, {"name": "B", "exact": true}, {"name": "C", "exact": true, "engine": "stock"}], "tokens": 16, "prompt_tokens": 300}')
+try:
+    outp = os.path.join(tmp, "pack out")
+    check(bp.bench_pack([specf, "--model", model, "--out", outp, "--check"]) == 0 and not PK["calls"] and not os.path.exists(outp), "pack --check: nothing runs, nothing is written")
+    check(bp.bench_pack([specf, "--model", model, "--out", outp]) == 0 and [c[0] for c in PK["calls"]] == ["default", "default", "stock", "stock", "default", "default"]
+          and PK["calls"][1][2] == ["--exact", "--no-long-prompt"] and PK["calls"][0][2] == [], f"pack runs the arms A B C C B A through run_one ({PK['calls']})")
+    zs = [x for x in os.listdir(outp) if x.endswith(".zip")]
+    z = zipfile.ZipFile(os.path.join(outp, zs[0])) if len(zs) == 1 else None
+    names_ = sorted(z.namelist()) if z else []
+    check(names_ == sorted(["results.json", "report.md", "machine.json", "spec.json"] + [f"logs/0{i}-{n}.log" for i, n in enumerate("ABCCBA", 1)]), f"pack zip: results, report, machine facts, spec and six server logs ({names_})")
+    alltxt = "\n".join(z.read(n).decode("utf-8") for n in names_) if z else ""
+    check(user not in alltxt and "<name>" in alltxt and os.path.expanduser("~") not in alltxt and model_dir not in alltxt and "Flash-Next-Q2_0.gguf" in alltxt, "pack zip: user name, home and model folder are scrubbed; the file name stays")
+    res = json.loads(z.read("results.json")) if z else {}
+    check(res.get("summary", {}).get("identity") == {"8192": "IDENTICAL (4 runs, 2 arm(s))"} and "Vulkan" in res.get("backend", "") and "127.0.0.1 only" in res.get("machine", {}).get("listen", ""), f"pack results: exact arms IDENTICAL across engines, backend, listen ({res.get('summary', {}).get('identity')})")
+    PK["calls"].clear(); PK["void"] = True
+    check(bp.bench_pack([specf, "--model", model, "--out", outp + "2"]) == 0, "pack: a void arm still writes the zip")
+    z2 = zipfile.ZipFile(os.path.join(outp + "2", [x for x in os.listdir(outp + "2") if x.endswith(".zip")][0]))
+    check("VOID" in z2.read("report.md").decode("utf-8") and "is VOID" in z2.read("results.json").decode("utf-8"), "pack report: a spread over 5 % says VOID")
+    PK["calls"].clear(); PK["void"] = False
+    bad_f = os.path.join(tmp, "bad.json"); open(bad_f, "w").write('{"arms": [{"name": "A", "flags": "x"}]}')
+    check(bp.bench_pack([bad_f, "--model", model, "--out", outp + "3"]) == 2 and not PK["calls"] and not os.path.exists(outp + "3"), "pack: a spec with an unknown key exits 2 before anything runs")
+    check(bp.bench_pack([specf, "--model", os.path.join(tmp, "x.txt"), "--out", outp + "3"]) == 2 and not PK["calls"], "pack: a model that is not an existing .gguf exits 2")
+    PK["line"] = PLAN_OPEN
+    check(bp.bench_pack([specf, "--model", model, "--out", outp + "3"]) == 2 and not PK["calls"] and not os.path.exists(outp + "3"), "pack: a plan that listens beyond this computer exits 2 before any run")
+finally:
+    mb.doctor_facts, mb.launcher_plan, mb.run_one, mb.server_info, mb.mc.port_busy = pk_saved
+
 print("bench-report test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)

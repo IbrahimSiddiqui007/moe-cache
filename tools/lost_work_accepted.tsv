@@ -1,5 +1,5 @@
 # Accept file for tools/lost_work_check.py (public mode). One line per ref (fnmatch) that holds commits that are not in origin/experimental on purpose.
-# Format: ref<TAB>kind<TAB>reason[<TAB>comma-separated commit prefixes]. Never add a line to make a failing check pass: merge the work, or record the loser in archive/README.md first.
+# Format: ref<TAB>kind<TAB>reason[<TAB>comma-separated commit prefixes]. Never add a line to make a failing check pass: merge the work, or record the loser in docs/reference/archive-index.md first.
 claude/block-prefetch-52b3eb	killed	helper-thread prefetch killed: every form measured, no gain
 archive/block-prefetch	killed	same (tag)
 claude/exec-prefetch-r02	parked	R-02 software prefetch: laptop loss, gated on a paired run on the PC

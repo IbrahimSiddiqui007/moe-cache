@@ -70,7 +70,7 @@ awk '/^\+\/\/ moe-cache patch 0093/{on=1} on&&/^\+/{print substr($0,2)} on&&!/^\
 [ -s "$T/vk_oom_body.inc" ] || fail "0093: could not cut the wrapper out of the patch"
 g++ -std=c++17 -Wall -DVK_OOM_BODY="\"$T/vk_oom_body.inc\"" -o "$T/vk_oom_wrapper" "$HERE/tests/vk_oom_wrapper_stub.cpp" 2>"$T/vk_oom.err" || { cat "$T/vk_oom.err"; fail "0093: the wrapper does not compile against the stand-ins"; }
 "$T/vk_oom_wrapper" 2>/dev/null | grep -q "vk_oom_wrapper: PASS" || fail "0093: the wrapper test failed (status mapping or state reset)"
-# 0094, 0095, 0096: covered upstream at b13565 and archived (archive/README.md, PATCH-1336)
+# 0094, 0095, 0096: covered upstream at b13565 and archived (docs/reference/archive-index.md, PATCH-1336)
 # 0097 (MEM-1387): the whole-file mmap prefetch is dropped only when LLAMA_NO_MMAP_PREFETCH is a non-zero number (unset, empty, 0 = stock -1)
 P97="$HERE/patches/llama.cpp/0097-no-mmap-prefetch.patch"
 grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fail "0097: the switch must be off unless LLAMA_NO_MMAP_PREFETCH is a non-zero number"

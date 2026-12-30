@@ -185,6 +185,7 @@ def connect (argv ):
     ap .add_argument ("--url",help ="the server (default: the on-demand endpoint's port when `on-demand` has a model, else http://127.0.0.1:8080)")
     ap .add_argument ("--api-key",default =None ,help ="the server's API key (default: LLAMA_API_KEY for a server on this machine, else the stored key when the server asks for one)")
     ap .add_argument ("--write",action ="store_true")
+    ap .add_argument ("--go",action ="store_true",help ="the one-click form: --write, then --check (config merged, then the end-to-end check; exit 0/1)")
     ap .add_argument ("--undo",action ="store_true",help ="put the agent's config back as it was before the first connect (the .bak copy; the file as it is now is kept as .undone); no server needed")
     ap .add_argument ("--remove",action ="store_true",help ="disconnect the agent: take out only the njae entries connect wrote (and put the user's own default model back where it was recorded); "
     "everything else in the config stays, the file as it was is kept as .removed; no server needed")
@@ -194,6 +195,10 @@ def connect (argv ):
     ap .add_argument ("--json",action ="store_true",help ="with --check: the result as JSON")
     ap .add_argument ("--timeout",type =float ,default =180 ,help ="with --check: seconds to wait for each model reply (default 180)")
     a =ap .parse_args (argv )
+    if a .go :
+        if a .undo or a .remove :
+            ap .error ("--go does not go with --undo or --remove")
+        a .write =a .check =True
     if a .json and not a .check :
         ap .error ("--json goes with --check")
     a .url_given =a .url 

@@ -9,7 +9,9 @@
   njae check   [MODEL.gguf] [--llama-server PATH] [--ram GB]       check that this machine, llama-server and the model are ready
   njae update --check                                            is a newer njae or llama.cpp out? (downloads nothing)
   njae update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
+  njae migrate [--dir PROJECT] [--json]                          the old names in what njae set up and in your project: a report, nothing is changed
   njae bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs njae on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
+  njae bench-pack SPEC.json --model MODEL.gguf [--out DIR]       the arms of a whitelisted JSON spec on this machine, drafting off; one zip for a tester (no port opened, nothing uploaded)
   njae bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
   njae learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
   njae project save|restore|list [NAME] [--url URL] [--api-key KEY] save / restore a running server's prompt state
@@ -485,6 +487,13 @@ def main():
     restore_sigint()
     njae_env.apply_aliases()      # RELEASE-1853: a variable set after import (a test, a wrapper) is mapped too
     win_break_as_ctrl_c()
+    invoked_as = os.environ.pop("NJAE_INVOKED_AS", None)      # LAUNCHER-1947: the shim says which command name started us; popped at once so no child process or server sees it
+    if invoked_as == "moe-cache":
+        try:
+            from njae_migrate import maybe_notice      # a failure here must never stop a command
+            maybe_notice(sys.argv[1:], CACHE_DIR)
+        except Exception:
+            pass
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes
         import moe_cache_ingest
@@ -500,9 +509,15 @@ def main():
     if sys.argv[1:2] == ["launch"]:     # the guided start (bin/moe_cache_launch.py)
         from moe_cache_launch import launch
         return launch(sys.argv[2:]) or 0
+    if sys.argv[1:2] == ["migrate"]:     # LAUNCHER-1946: report-only: the old names in what njae set up and in a project (bin/njae_migrate.py; imported here only, so an import problem cannot fail another command)
+        from njae_migrate import run as migrate_run
+        return migrate_run(sys.argv[2:], cache_dir=CACHE_DIR) or 0
     if sys.argv[1:2] == ["bench-report"]:     # R2-1: stock vs moe-cache on this machine, a report to paste into a GitHub issue
         from moe_cache_bench import bench_report
         return bench_report(sys.argv[2:]) or 0
+    if sys.argv[1:2] == ["bench-pack"]:     # LAUNCHER-1941: a whitelisted JSON spec, the arms on this machine, one zip (bin/moe_cache_bench_pack.py)
+        from moe_cache_bench_pack import bench_pack
+        return bench_pack(sys.argv[2:]) or 0
     if sys.argv[1:2] == ["bench-record"]:     # the benchmark record's tools: collect, monitor, assemble, validate, card (docs/reference/benchmark-template.md)
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0

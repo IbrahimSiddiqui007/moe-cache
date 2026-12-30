@@ -396,6 +396,14 @@ def real_room_stage(a, g, machine, extra=None):
         room = real_room_mib(min(by_card, by_driver), 0.0)     # the reserve off the smaller term; None when implausible (< 1 GiB)
         if room is None:
             say_once("room_implausible", f"njae: GPU room: after the other programs' use and the reserve the card has under 1 GiB ({min(by_card, by_driver):.0f} MiB before the reserve), too little to plan with: the driver's own free figure ({driver:.0f} MiB) or a learned ceiling plans instead")
+        try:      # LAUNCHER-1685 step 1 (compact-1 F2): the exact inputs of the room, so readings at different desktop loads can be compared; changes no plan
+            psum = sum((pid_dedicated_mib(text, luid=luid) or {}).values())
+            say(f"njae: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+                f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room {room:.0f}" if room else
+                f"njae: GPU room figures (MiB): card {total:.0f}, llama-server's free figure {driver:.0f}, other programs {others:.0f} (per-process sum on this card "
+                f"{psum:.0f}), card minus others {by_card:.0f}, free figure rule {by_driver:.0f}, reserve {ROOM_RESERVE_MIB}, room none")
+        except Exception:
+            pass
         if room:
             REAL_ROOM["room_mib"] = room
         why_ceil = bool(ceil_ and (room is None or ceil_ < room))
@@ -472,6 +480,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
     vram_user = a.vram
     said_gpu = False
     REAL_ROOM.clear()               # LAUNCHER-1131: no state of an earlier plan in this process (the control page plans many times)
+    USER_DEVICE[0] = typed_device(extra) if win else None      # LAUNCHER-1935: a typed --device card is the one measured (Machine.pick_gpu_full and the re-reads after a failed load use it)
     listing = machine.list_devices(ls) if win else None
     gpu = machine.pick_gpu_full(listing) if win else None
     if win and not a.vram and not machine.nvidia_reports():

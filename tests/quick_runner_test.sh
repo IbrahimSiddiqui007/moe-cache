@@ -72,4 +72,49 @@ sh3="$(for i in 1 2 3; do bash "$HERE/tools/run_quick_tests.sh" --shard $i/3 --l
 check '[ -n "$all" ] && [ "$all" = "$sh3" ]' "the 3 shards of the real list run every test exactly once ($(echo $all | wc -w) tests)"
 check 'grep -q -- "--shard \${{ matrix.shard }}/3" "$HERE/.github/workflows/quick.yml" && grep -q "shard: \[1, 2, 3\]" "$HERE/.github/workflows/quick.yml"' "quick.yml runs shards 1, 2 and 3 of 3"
 
+# CLEANUP-1882: a PY_TESTS word `suite_test:case` runs one case of tests/suite_test.py through tests/suite_loader.py. The case text stays byte for byte
+# the old file, so a case sees what a file saw: module scope (globals(), unittest.main()), argv, __file__, the exit code, real line numbers in a traceback.
+cp "$HERE/tests/suite_loader.py" "$T/tests/suite_loader.py"
+{ printf '%s\n' '#!/usr/bin/env python3' '"""s"""' '__import__("suite_loader").run(__file__)'
+  printf '%s\n' '# ==== case: g_test ====' 'import sys' 'X = 5' 'def f(): return "X" in globals()' 'open(sys.argv[0] + ".out", "a").write("g %s %s %s\n" % (f(), __name__, len(sys.argv)))' '# ==== end: g_test ===='
+  printf '%s\n' '# ==== case: u_test ====' 'import sys, unittest' 'class T(unittest.TestCase):' '    def test_a(self): self.assertEqual(1, 1)' '    def test_b(self): self.assertEqual(1, 2)' 'unittest.main()' '# ==== end: u_test ===='
+  printf '%s\n' '# ==== case: a_test ====' 'import sys' 'open(sys.argv[0] + ".out", "a").write("a " + " ".join(sys.argv[1:]) + "\n")' 'sys.exit(0)' '# ==== end: a_test ===='
+  printf '%s\n' '# ==== case: e_test ====' 'raise RuntimeError("boom")' '# ==== end: e_test ===='
+} > "$T/tests/s_test.py"
+printf 'x = 1\n' > "$T/tests/b_test.py"
+S="$T/tests/s_test.py"; rm -f "$S.out"
+check '[ "$(cd "$T" && python3 tests/s_test.py --list | tr "\n" " ")" = "g_test u_test a_test e_test " ]' "a suite lists its cases in file order"
+(cd "$T" && python3 tests/s_test.py --case g_test); check '[ "$(cat "$S.out")" = "g True __main__ 1" ]' "a case runs at module scope of __main__ (globals() sees its names, argv is [suite])"
+(cd "$T" && python3 tests/s_test.py --case a_test -- --x 7 >/dev/null); check 'grep -q "^a --x 7$" "$S.out"' "arguments after -- reach the case as sys.argv[1:]"
+(cd "$T" && python3 tests/s_test.py --case u_test >/dev/null 2>&1); r=$?; check '[ $r -eq 1 ]' "unittest.main() in a case runs the case's tests and its failure is the exit code (rc $r)"
+tb="$(cd "$T" && python3 tests/s_test.py --case e_test 2>&1)"; check 'echo "$tb" | grep -q "s_test.py\", line 23, in <module>"' "a traceback names the suite's real line number"
+(cd "$T" && python3 tests/s_test.py >/dev/null 2>&1); r=$?; check '[ $r -eq 1 ]' "a whole-suite run exits 1 when a case fails (rc $r)"
+(cd "$T" && python3 tests/s_test.py --case nope >/dev/null 2>&1); r=$?; check '[ $r -ne 0 ]' "an unknown case is an error (rc $r)"
+sed 's/$/\r/' "$S" > "$T/tests/crlf_test.py"; (cd "$T" && python3 tests/crlf_test.py --list | tr -d "\r" | tr "\n" " " | grep -q "^g_test u_test a_test e_test $"); r=$?; check '[ $r -eq 0 ]' "a suite checked out with CRLF line ends still lists its cases"
+rm -f "$T/tests/crlf_test.py"
+# the runner: a suite whose cases and PY_TESTS words differ fails, and a word runs its case
+python3 - "$T/tools/run_quick_tests.sh" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r'^PY_TESTS="[^"]*"', 'PY_TESTS="a_test b_test c_test s_test:g_test s_test:a_test s_test:u_test s_test:e_test"', s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PYEOF
+rm -f "$S.out"; outs="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh -j 1 2>&1)"
+[ -n "$QUICK_RUNNER_DEBUG" ] && { echo "$outs"; cat "$S.out"; }
+check 'echo "$outs" | grep -q "FAILED: s_test:u_test s_test:e_test" && [ "$(sort "$S.out" | tr "\n" ";")" = "a ;g True __main__ 1;" ]' "a suite word runs exactly its case; failures name suite:case"
+sed -i 's/ s_test:e_test"/"/' "$T/tools/run_quick_tests.sh"
+outs="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh -j 1 2>&1)"
+check 'echo "$outs" | grep -q "tests/s_test.py cases \[.*\] differ from its PY_TESTS words"' "a suite case that no PY_TESTS word names fails the run"
+
+# critic-3 B1 (f68a198c): the parallel runner (-j N, the local default) named a case's TMPDIR after its word; a ':' in it split a PATH entry made from TMPDIR
+printf '%s\n' '#!/usr/bin/env python3' '__import__("suite_loader").run(__file__)' '# ==== case: p_test ====' 'import os, sys' 'open(sys.argv[0] + ".tmpdir", "a").write(os.environ.get("TMPDIR", "") + "\n")' '# ==== end: p_test ====' > "$T/tests/t_test.py"
+python3 - "$T/tools/run_quick_tests.sh" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r'^PY_TESTS="[^"]*"', 'PY_TESTS="a_test b_test c_test t_test:p_test"', s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PYEOF
+rm -f "$T/tests/t_test.py.tmpdir" "$T/tests/s_test.py"; outp="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh -j 2 2>&1)"; rcp=$?
+check '[ $rcp -eq 0 ] && [ -s "$T/tests/t_test.py.tmpdir" ] && ! grep -q ":" "$T/tests/t_test.py.tmpdir"' "-j 2 runs a suite word with no ':' in the case's TMPDIR (rc $rcp, TMPDIR $(head -c 80 "$T/tests/t_test.py.tmpdir" 2>/dev/null))"
+
 [ $fails = 0 ] && echo "quick_runner_test: PASS" || { echo "quick_runner_test: $fails FAILED"; exit 1; }
