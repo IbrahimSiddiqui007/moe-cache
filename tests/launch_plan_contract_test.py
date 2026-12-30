@@ -204,6 +204,8 @@ def reader_check(out_dir, models):
             (lp.make_synthetic_model if mk == "synth" else make_twin)(os.path.join(d, name))
             entries.append((name, True))
         oracle = []
+        off = os.environ.get("MOE_CACHE_GGUF_CACHE")
+        os.environ["MOE_CACHE_GGUF_CACHE"] = "0"      # the oracle's readers never touch the user's disk cache (its own cases follow)
         for name, exists in entries:
             res = gguf_build.oracle(gguf_plan, d, name)
             for fn, r in res.items():
@@ -216,9 +218,18 @@ def reader_check(out_dir, models):
                 bad += 1
                 print("  FAIL reader", name, "read_tensors gave", got, "not", want)
             oracle.append({"file": name, "exists": exists, "size": os.path.getsize(os.path.join(d, name)) if exists else None, **res})
+        os.environ.pop("MOE_CACHE_GGUF_CACHE")
+        if off is not None:
+            os.environ["MOE_CACHE_GGUF_CACHE"] = off
+        paths = gguf_build.cache_path_cases(gguf_plan)
+        disk = gguf_build.disk_cache_case(gguf_plan, d)
+        if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:
+            bad += 1
+            print("  FAIL reader: the cached read_tensors differs from the uncached one", disk["gguf"])
         if out_dir:
             with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
-                json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": oracle}, f, indent=0, ensure_ascii=True)
+                json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": oracle, "cache_paths": paths, "disk_cache": disk},
+                          f, indent=0, ensure_ascii=True)
         print(f"  reader fixtures: {len(entries)} files through gguf_plan's reader, {bad} problem(s)" + (f"; written to {out_dir}" if out_dir else ""))
     return bad
 

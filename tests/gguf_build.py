@@ -166,6 +166,22 @@ def fixtures():
     add("zz-00001-of-00003.gguf", gguf([]))
     add("zz-00001-of-00002.gguf", None)          # a split name with no part on disk: shards() gives [] and shards(path)[0] an IndexError
     add("values_dup_keys.gguf", gguf([kv_u32("k", 1), kv_str("k", "two"), kv("general.sampling.temp", 7, True)]))
+    # the tensor-name readers (mtp_layers, model_layout, nextn_bytes, draft_gguf_is_mtp): offsets far apart, so the sizes and their mean need exact
+    # int arithmetic and a correctly rounded division; a newline before _exps (Python's "." stops at it), "01" and "1" as two head names
+    lay = layout()
+    add("layout_moe.gguf", lay)
+    add("layout_tied.gguf", layout(output=False))
+    for tag, k in [("str", kv_str("q.nextn_predict_layers", " 1 ")), ("f32", kv("q.nextn_predict_layers", 6, 1.5)), ("bool", kv("q.nextn_predict_layers", 7, True)),
+                   ("neg", kv("q.nextn_predict_layers", 5, -1)), ("bad", kv_str("q.nextn_predict_layers", "x")), ("inf", kv("q.nextn_predict_layers", 12, float("inf"))),
+                   ("list", kv_arr("q.nextn_predict_layers", 4, [1])), ("all", kv_u32("q.nextn_predict_layers", 4)), ("u64", kv("q.nextn_predict_layers", 10, 2)),
+                   ("i64neg", kv("q.nextn_predict_layers", 11, -5))]:
+        add(f"layout_nextn_{tag}.gguf", layout(nextn=k))
+    add("layout_no_head.gguf", layout(names=["blk.0.ffn_up_exps.weight", "blk.2.attn_q.weight", "token_embd.weight"]))
+    add("draft_dflash.gguf", layout(arch="dflash"))
+    add("draft_blocks_bool.gguf", layout(blocks=kv("q.block_count", 7, True), names=["blk.0.nextn.eh_proj.weight"]))
+    add("draft_blocks_f32.gguf", layout(blocks=kv("q.block_count", 6, 3.0)))
+    add("draft_no_arch.gguf", layout(arch=None))
+    add("draft_blocks_str.gguf", layout(blocks=kv_str("q.block_count", "3")))
     for name, (data, sparse) in hostile().items():
         add("hostile_" + name, data, sparse)
     # every byte cut of the all-types header, and a seeded bit-flip fuzz of it
@@ -178,7 +194,88 @@ def fixtures():
             j = rnd.randrange(len(b))
             b[j] ^= 1 << rnd.randrange(8)
         add(f"flip_{i:04d}.gguf", bytes(b))
+    rnd = random.Random(20261230)
+    for i in range(300):
+        b = bytearray(lay)
+        for _ in range(rnd.randint(1, 3)):
+            j = rnd.randrange(len(b))
+            b[j] ^= 1 << rnd.randrange(8)
+        add(f"flip_layout_{i:04d}.gguf", bytes(b))
     return out
+
+
+def layout(arch="q", output=True, nextn=None, blocks=None, names=None):
+    """A header with expert, head, input and output tensors whose offsets lie up to 2^62 apart (the file itself is small: a size is the gap to the next offset)."""
+    kvs = [kv_str("general.architecture", arch)] if arch is not None else []
+    kvs += [blocks if blocks is not None else kv_u32("q.block_count", 3), nextn if nextn is not None else kv_u32("q.nextn_predict_layers", 1)]
+    names = names or ["blk.0.ffn_up_exps.weight", "blk.0.ffn_gate_exps.scale", "blk.0.attn_q.weight", "blk.1.ffn_down_exps.weight", "blk.2.nextn.eh_proj.weight",
+                      "blk.2.ffn_up_exps.weight", "blk.01.nextn.enorm.weight", "blk.3.a\n_exps.weight", "xblk.1.ffn_up_exps.weight", "per_layer_token_embd.weight",
+                      "token_embd.weight"] + (["output.weight"] if output else [])
+    offs, o = [], 0
+    for i, _ in enumerate(names):
+        offs.append(o)
+        o += (1 << (62 - i)) + 3 * i + 1
+    return gguf(kvs, len(names), b"".join(tensor(n, [4, 4], 0, off) for n, off in zip(names, offs)))
+
+
+def cache_path_cases(gp):
+    """gguf_plan._gguf_cache_file() under each environment (POSIX rules): [{"env": {...}, "own": launcher cache folder or None, "want": path or None}]."""
+    keys = ("MOE_CACHE_GGUF_CACHE", "MOE_CACHE_LOAD_RECORD", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA")
+    cases = [({}, None), ({"HOME": "/h/"}, None), ({"HOME": ""}, None), ({"HOME": "/"}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "/x"}, None),
+             ({"HOME": "/h", "XDG_CACHE_HOME": "/x/moe-cache"}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "/x/moe-cache/"}, None),
+             ({"HOME": "/h", "XDG_CACHE_HOME": ""}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "rel"}, None), ({"HOME": "/h"}, "/o"), ({"HOME": "/h"}, "/o/"),
+             ({"HOME": "/h"}, ""), ({"HOME": "/h", "MOE_CACHE_GGUF_CACHE": "0"}, "/o"), ({"HOME": "/h", "MOE_CACHE_LOAD_RECORD": "0"}, None),
+             ({"HOME": "/h", "MOE_CACHE_LOAD_RECORD": " 0"}, None), ({"HOME": "/h", "MOE_CACHE_LOAD_RECORD": "OFF"}, None),
+             ({"HOME": "/h", "MOE_CACHE_LOAD_RECORD": "no"}, None)]
+    cases += [({"HOME": "/h", "MOE_CACHE_GGUF_CACHE": w}, None) for w in ("0", "off", "OFF", " Off\t", "false", "no", "No", "\x1cno\x1f", "1", "", "offf", "\u2003false")]
+    out, saved, own_fn = [], {k: os.environ.get(k) for k in keys}, gp.launcher_cache_dir
+    try:
+        for env, own in cases:
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            gp.launcher_cache_dir = lambda own=own: own
+            out.append({"env": env, "own": own, "want": gp._gguf_cache_file()})
+    finally:
+        gp.launcher_cache_dir = own_fn
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    return out
+
+
+def disk_cache_case(gp, d):
+    """The disk cache read across languages: Python caches d/cache_big.gguf (sparse, over 1 MiB) in d/disk_cache/, then its entry is replaced by a planted
+    table and a foreign entry is added after it; the Rust reader must take the planted table, keep the foreign entry, and add d/cache_big2.gguf after it."""
+    import json
+    big = write(d, "cache_big.gguf", layout(), 2 << 20)
+    write(d, "cache_big2.gguf", layout(output=False), 2 << 20)
+    cdir = os.path.join(d, "disk_cache")
+    saved = (gp.launcher_cache_dir, gp._DISK_CACHE_LOADED, gp._DISK_CACHE_DATA, dict(gp._TENSORS), os.environ.pop("MOE_CACHE_GGUF_CACHE", None),
+             os.environ.pop("MOE_CACHE_LOAD_RECORD", None))
+    try:
+        gp.launcher_cache_dir = lambda: cdir
+        gp._DISK_CACHE_LOADED, gp._DISK_CACHE_DATA = False, None
+        gp._TENSORS.clear()
+        real = [list(x) for x in gp.read_tensors(big)]
+        f = gp._gguf_cache_file()
+        doc = json.load(open(f, encoding="utf-8"))
+        (key,) = doc["t"].keys()
+        planted = [["planted.weight", 7], ["blk.0.ffn_up_exps.weight", 123456789012345]]
+        doc["t"][key] = planted
+        doc["t"]["/elsewhere/x.gguf|1|2"] = "a foreign entry, kept as it is"
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, separators=(",", ":"))
+    finally:
+        gp.launcher_cache_dir, gp._DISK_CACHE_LOADED, gp._DISK_CACHE_DATA = saved[:3]
+        gp._TENSORS.clear()
+        gp._TENSORS.update(saved[3])
+        for k, v in zip(("MOE_CACHE_GGUF_CACHE", "MOE_CACHE_LOAD_RECORD"), saved[4:]):
+            if v is not None:
+                os.environ[k] = v
+    return {"gguf": "cache_big.gguf", "gguf2": "cache_big2.gguf", "file": os.path.relpath(f, d), "key": key.replace(d, "<DIR>"), "real": real, "planted": planted,
+            "real2": [list(x) for x in gp._read_tensors(os.path.join(d, "cache_big2.gguf"))]}
 
 
 def _result(fn, mask):
@@ -191,10 +288,12 @@ def _result(fn, mask):
 
 def oracle(gp, d, name):
     """What planner/gguf_plan.py's reader gives for fixture d/name: {function: {"ok": value} or {"err": class, "msg": text}}, paths masked as <DIR>.
-    The uncached reader (_read_tensors) is the one compared: the disk cache and the per-process memo of read_tensors come in their own slice (A.2a2)."""
+    read_tensors is compared uncached (_read_tensors); the readers built on the cached one run with the memo cleared and the disk cache off (reader_check),
+    and the disk cache has its own cases (cache_path_cases, disk_cache_case)."""
     p = os.path.join(d, name)
     mask = lambda t: t.replace(d, "<DIR>")
     gp._KV.clear()
+    gp._TENSORS.clear()
     kvi = lambda: (lambda r: None if r is None else [r[0], [list(e) for e in r[1]], r[2]])(gp._kv_index(p))
     return {"kv_index": _result(kvi, mask),
             "model_key": _result(lambda: gp.model_key(p), mask),
@@ -207,7 +306,11 @@ def oracle(gp, d, name):
             "ngram_header_facts": _result(lambda: enc(gp.ngram_header_facts(p)), mask),
             "mtp_has_indexer": _result(lambda: gp.mtp_has_indexer(p), mask),
             "model_shape": _result(lambda: enc(gp.model_shape(p)), mask),
-            "kv_is_mla": _result(lambda: gp.kv_is_mla(p), mask)}
+            "kv_is_mla": _result(lambda: gp.kv_is_mla(p), mask),
+            "mtp_layers": _result(lambda: list(gp.mtp_layers(p)), mask),
+            "model_layout": _result(lambda: enc(gp.model_layout(p)), mask),
+            "nextn_bytes": _result(lambda: gp.nextn_bytes(p), mask),
+            "draft_gguf_is_mtp": _result(lambda: gp.draft_gguf_is_mtp(p), mask)}
 
 
 def enc(v):
@@ -228,7 +331,8 @@ ALLOWED = {"kv_index": {"ValueError", "FileNotFoundError"}, "model_key": {"Value
            "read_tensors": {"ValueError", "FileNotFoundError"}, "read_tensor_shapes": {"ValueError", "error", "FileNotFoundError"}, "shards": set(),
            "read_meta": {"ValueError", "error", "FileNotFoundError"}, "sampling_meta": {"ValueError", "error", "FileNotFoundError", "IndexError"},
            "head_shape": {"ValueError", "error", "FileNotFoundError", "IndexError"}, "ngram_header_facts": set(), "mtp_has_indexer": set(),
-           "model_shape": set(), "kv_is_mla": set()}
+           "model_shape": set(), "kv_is_mla": set(), "mtp_layers": {"ValueError", "error", "FileNotFoundError", "IndexError"},
+           "model_layout": {"ValueError", "FileNotFoundError"}, "nextn_bytes": set(), "draft_gguf_is_mtp": set()}
 # and named fixtures whose read_tensors outcome is fixed: "ok", or the error class
 EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "ValueError", "absent.gguf": "FileNotFoundError", "v1.gguf": "ok",
           "align_u32_64.gguf": "ok", "align_u32_65536.gguf": "ok", "align_u32_65537.gguf": "ValueError", "align_u32_0.gguf": "ValueError",

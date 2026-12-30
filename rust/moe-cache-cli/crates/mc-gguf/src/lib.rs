@@ -14,8 +14,12 @@
 //! Known differences, owed (no fixture or real header reaches them): Python's str() of a float or list architecture, Unicode digits in int(),
 //! and the float overflow inside _mla_kv_bytes for a nextn_predict_layers near 1e308.
 //!
-//! Not here yet (later slices): the per-process memo and the disk cache of `read_tensors` and the readers built on it,
-//! Windows' case-insensitive glob in `shards`, Unicode digits and a trailing newline in the `shards` pattern.
+//! And `read_tensors` with its per-process memo and its disk cache (the same file, keys and JSON as Python's, so both launchers share it), and the
+//! readers built on it (`mtp_layers`, `model_layout`, `nextn_bytes`, `draft_gguf_is_mtp`). Owed there too: Unicode digits in the blk.N names (ASCII only
+//! here), a cache file Python's json reads and serde_json does not (NaN or Infinity, integers past u64, lone surrogates, nesting past 128), and float
+//! text in a foreign entry when the file is written again.
+//!
+//! Not here yet (later slices): Windows' case-insensitive glob in `shards`, Unicode digits and a trailing newline in the `shards` pattern.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -514,12 +518,39 @@ fn truthy(v: Option<&Meta>) -> bool {
     }
 }
 
-/// Whether Python's int(s) accepts s: surrounding whitespace, a sign, ASCII digits with single underscores between them.
-fn py_int_parses(s: &str) -> bool {
+/// Python's int(s): surrounding whitespace, a sign, ASCII digits with single underscores between them, at most 4300 digits; None where Python raises.
+/// Values past i128 saturate (only compared, never printed).
+fn py_int_value(s: &str) -> Option<i128> {
     let t = s.trim();
-    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
     let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
-    !t.is_empty() && !t.starts_with('_') && !t.ends_with('_') && !t.contains("__") && t.chars().all(|c| c.is_ascii_digit() || c == '_') && digits <= 4300
+    let ok = !t.is_empty() && !t.starts_with('_') && !t.ends_with('_') && !t.contains("__") && t.chars().all(|c| c.is_ascii_digit() || c == '_') && digits <= 4300;
+    if !ok {
+        return None;
+    }
+    let v = t.bytes().filter(u8::is_ascii_digit).fold(0i128, |a, d| a.saturating_mul(10).saturating_add((d - b'0') as i128));
+    Some(if neg { -v } else { v })
+}
+
+fn py_int_parses(s: &str) -> bool {
+    py_int_value(s).is_some()
+}
+
+/// Python's int(v or 0) of a header value; None where it raises (inf, NaN, a string that is not a number, a list).
+fn py_int_of(v: Option<&Meta>) -> Option<i128> {
+    if !truthy(v) {
+        return Some(0);
+    }
+    match v? {
+        Meta::Int(i) => Some(*i),
+        Meta::Bool(b) => Some(*b as i128),
+        Meta::Float(x) if x.is_finite() => Some(x.trunc() as i128),
+        Meta::Str(s) => py_int_value(s),
+        _ => None,
+    }
 }
 
 /// gguf_plan.read_meta: every key of a scalar or string type, and arrays of a scalar type with at most 4096 entries (longer arrays and arrays of
@@ -712,6 +743,576 @@ pub fn kv_is_mla(path: &str) -> bool {
     !(truthy(kl) && matches!(kl, Some(Meta::Str(_)) | Some(Meta::List(_))))
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// read_tensors: the per-process memo and the disk cache (gguf_plan.read_tensors, _gguf_cache_file, _disk_cache_load, _disk_cache_save,
+// _cache_entry_ok, launcher_cache_dir)
+
+/// The cache file's name in its folder.
+pub const CACHE_NAME: &str = "gguf_tensors_v1.json";
+const DISK_CACHE_MAX: usize = 64;
+const OFF_WORDS: [&str; 4] = ["0", "off", "false", "no"];
+
+/// A JSON value with Python's dict order: objects keep their keys in first-seen order, a repeated key takes the last value (json.load).
+#[derive(Debug, Clone, PartialEq)]
+enum J {
+    Null,
+    Bool(bool),
+    Num(serde_json::Number),
+    Str(String),
+    Arr(Vec<J>),
+    Obj(Vec<(String, J)>),
+}
+
+impl<'de> serde::Deserialize<'de> for J {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<J, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = J;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_bool<E: serde::de::Error>(self, b: bool) -> std::result::Result<J, E> {
+                Ok(J::Bool(b))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> std::result::Result<J, E> {
+                Ok(J::Num(n.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> std::result::Result<J, E> {
+                Ok(J::Num(n.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, x: f64) -> std::result::Result<J, E> {
+                serde_json::Number::from_f64(x).map(J::Num).ok_or_else(|| E::custom("not a finite number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> std::result::Result<J, E> {
+                Ok(J::Str(s.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(self, s: String) -> std::result::Result<J, E> {
+                Ok(J::Str(s))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<J, A::Error> {
+                let mut v = Vec::new();
+                while let Some(x) = a.next_element::<J>()? {
+                    v.push(x);
+                }
+                Ok(J::Arr(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<J, A::Error> {
+                let mut m: Vec<(String, J)> = Vec::new();
+                while let Some((k, x)) = a.next_entry::<String, J>()? {
+                    jset(&mut m, k, x);
+                }
+                Ok(J::Obj(m))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn jset(m: &mut Vec<(String, J)>, k: String, v: J) {
+    match m.iter_mut().find(|e| e.0 == k) {
+        Some(e) => e.1 = v,
+        None => m.push((k, v)),
+    }
+}
+
+fn jget<'a>(m: &'a [(String, J)], k: &str) -> Option<&'a J> {
+    m.iter().find(|e| e.0 == k).map(|e| &e.1)
+}
+
+/// json.dump(d, f, separators=(",", ":")) with its default ensure_ascii: every character outside space..~ written as \uXXXX (a surrogate pair past
+/// U+FFFF), so the file is byte for byte what Python writes for the same entries.
+fn jwrite(j: &J, out: &mut String) {
+    match j {
+        J::Null => out.push_str("null"),
+        J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        J::Num(n) => out.push_str(&n.to_string()),
+        J::Str(s) => jstr(s, out),
+        J::Arr(v) => {
+            out.push('[');
+            for (i, x) in v.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                jwrite(x, out);
+            }
+            out.push(']');
+        }
+        J::Obj(m) => {
+            out.push('{');
+            for (i, (k, x)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                jstr(k, out);
+                out.push(':');
+                jwrite(x, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn jstr(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(c),
+            _ => {
+                let mut b = [0u16; 2];
+                for u in c.encode_utf16(&mut b) {
+                    out.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
+/// Python's str.isspace (Unicode White_Space and the four separators \x1c..\x1f), for str.strip().
+fn py_isspace(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// os.path.join(a, b) for a relative b.
+fn py_join(a: &str, b: &str, windows: bool) -> String {
+    let bare = a.is_empty() || if windows { a.ends_with(['\\', '/']) || (a.len() == 2 && a.as_bytes()[1] == b':') } else { a.ends_with('/') };
+    if bare { format!("{a}{b}") } else { format!("{a}{}{b}", if windows { '\\' } else { '/' }) }
+}
+
+/// os.path.basename
+fn py_basename(p: &str, windows: bool) -> &str {
+    let p = if windows && p.len() >= 2 && p.as_bytes()[1] == b':' { &p[2..] } else { p };
+    let cut = if windows { p.rfind(['\\', '/']) } else { p.rfind('/') };
+    cut.map_or(p, |i| &p[i + 1..])
+}
+
+/// os.path.expanduser("~")
+fn py_home(env: &dyn Fn(&str) -> Option<String>, windows: bool) -> String {
+    if windows {
+        if let Some(u) = env("USERPROFILE") {
+            return u;
+        }
+        let Some(hp) = env("HOMEPATH") else { return "~".to_string() };
+        let drive = env("HOMEDRIVE").unwrap_or_default();
+        return if hp.starts_with(['\\', '/']) { format!("{drive}{hp}") } else { py_join(&drive, &hp, true) };
+    }
+    #[allow(deprecated)]
+    let h = match env("HOME") {
+        Some(h) => h,
+        None => match std::env::home_dir() {
+            Some(d) => d.to_string_lossy().into_owned(),
+            None => return "~".to_string(),
+        },
+    };
+    let h = h.trim_end_matches('/');
+    if h.is_empty() { "/".to_string() } else { h.to_string() }
+}
+
+/// gguf_plan._gguf_cache_file with its inputs given: an environment lookup, the launcher's own cache folder (None or "" = no launcher), and whether
+/// the rules are Windows' (LOCALAPPDATA, backslashes). None = the cache is off.
+pub fn cache_file_for(env: &dyn Fn(&str) -> Option<String>, own: Option<&str>, windows: bool) -> Option<String> {
+    let gc = env("MOE_CACHE_GGUF_CACHE").unwrap_or_default();
+    if OFF_WORDS.contains(&gc.trim_matches(py_isspace).to_lowercase().as_str()) || env("MOE_CACHE_LOAD_RECORD").is_some_and(|v| OFF_WORDS.contains(&v.as_str())) {
+        return None;
+    }
+    if let Some(o) = own.filter(|o| !o.is_empty()) {
+        return Some(py_join(o, CACHE_NAME, windows));
+    }
+    let base = match env("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
+        Some(x) => x,
+        None if windows => py_join(&env("LOCALAPPDATA").filter(|x| !x.is_empty()).unwrap_or_else(|| py_home(env, true)), "moe-cache", true),
+        None => py_join(&py_join(&py_home(env, false), ".cache", false), "moe-cache", false),
+    };
+    Some(if py_basename(&base, windows) == "moe-cache" {
+        py_join(&base, CACHE_NAME, windows)
+    } else {
+        py_join(&py_join(&base, "moe-cache", windows), CACHE_NAME, windows)
+    })
+}
+
+fn env_var(k: &str) -> Option<String> {
+    std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
+}
+
+static LAUNCHER_CACHE_DIR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The running launcher's own cache folder (Python: the launcher module's CACHE_DIR); None when the reader runs without the launcher.
+pub fn set_launcher_cache_dir(d: Option<String>) {
+    *LAUNCHER_CACHE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = d;
+}
+
+/// gguf_plan._gguf_cache_file: the cache file for this process now, or None when it is off.
+pub fn gguf_cache_file() -> Option<String> {
+    let own = LAUNCHER_CACHE_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    cache_file_for(&env_var, own.as_deref(), cfg!(windows))
+}
+
+/// os.path.normpath (POSIX)
+fn py_normpath(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let slashes = if p.starts_with("//") && !p.starts_with("///") { 2 } else if p.starts_with('/') { 1 } else { 0 };
+    let mut out: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        if c.is_empty() || c == "." {
+            continue;
+        }
+        if c != ".." || (slashes == 0 && out.is_empty()) || out.last() == Some(&"..") {
+            out.push(c);
+        } else if !out.is_empty() {
+            out.pop();
+        }
+    }
+    let s = "/".repeat(slashes) + &out.join("/");
+    if s.is_empty() { ".".to_string() } else { s }
+}
+
+/// os.path.abspath
+pub fn abspath(p: &str) -> String {
+    if cfg!(windows) {
+        return std::path::absolute(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string());
+    }
+    if p.starts_with('/') {
+        return py_normpath(p);
+    }
+    let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    py_normpath(&py_join(&cwd, p, false))
+}
+
+/// os.stat(path).st_mtime_ns
+fn mtime_ns(md: &std::fs::Metadata) -> i128 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        md.mtime() as i128 * 1_000_000_000 + md.mtime_nsec() as i128
+    }
+    #[cfg(not(unix))]
+    {
+        match md.modified() {
+            Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_nanos() as i128,
+                Err(e) => -(e.duration().as_nanos() as i128),
+            },
+            Err(_) => 0,
+        }
+    }
+}
+
+/// gguf_plan._cache_entry_ok: a non-empty list of [str, int >= 0] (a bool is not an int here), else None.
+fn entry_ok(hit: Option<&J>) -> Option<Vec<(String, u64)>> {
+    let Some(J::Arr(v)) = hit else { return None };
+    if v.is_empty() {
+        return None;
+    }
+    v.iter()
+        .map(|x| match x {
+            J::Arr(p) if p.len() == 2 => match (&p[0], &p[1]) {
+                (J::Str(n), J::Num(s)) => s.as_u64().map(|s| (n.clone(), s)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The per-process state of read_tensors: the memo (path, size, modification time) and the disk cache as loaded once.
+#[derive(Default)]
+pub struct TensorCache {
+    memo: std::collections::HashMap<(String, u64, i128), Vec<(String, u64)>>,
+    loaded: bool,
+    data: Option<Vec<(String, J)>>,
+}
+
+impl TensorCache {
+    pub fn new() -> TensorCache {
+        TensorCache::default()
+    }
+
+    /// _disk_cache_load: read once per process; a file that is not JSON, not v 1 or has no "t" object counts as none.
+    fn load(&mut self, file: &dyn Fn() -> Option<String>) -> bool {
+        if !self.loaded {
+            self.loaded = true;
+            if let Some(p) = file() {
+                self.data = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<J>(&b).ok()).and_then(|j| match j {
+                    J::Obj(top) if is_one(jget(&top, "v")) && matches!(jget(&top, "t"), Some(J::Obj(_))) => Some(top),
+                    _ => None,
+                });
+            }
+        }
+        self.data.is_some()
+    }
+
+    fn table(&self) -> Option<&[(String, J)]> {
+        match self.data.as_deref().and_then(|top| jget(top, "t")) {
+            Some(J::Obj(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// _disk_cache_save: this file's older (size, time) entries go, the entry is set in place or added last, the oldest past 64 are dropped, and the
+    /// file is written to a temporary file and moved over the old one; a write that fails is ignored.
+    fn save(&mut self, file: &dyn Fn() -> Option<String>, key: &str, tensors: &[(String, u64)]) {
+        let Some(p) = file() else { return };
+        self.load(file);
+        let top = self.data.get_or_insert_with(|| vec![("v".to_string(), J::Num(1u64.into())), ("t".to_string(), J::Obj(Vec::new()))]);
+        let Some(J::Obj(t)) = top.iter_mut().find(|e| e.0 == "t").map(|e| &mut e.1) else { return };
+        let path_part = match key.rfind('|').and_then(|i| key[..i].rfind('|')) {
+            Some(j) => format!("{}|", &key[..j]),
+            None => format!("{key}|"),
+        };
+        t.retain(|(k, _)| !(k.starts_with(&path_part) && k != key));
+        let entry = J::Arr(tensors.iter().map(|(n, s)| J::Arr(vec![J::Str(n.clone()), J::Num((*s).into())])).collect());
+        jset(t, key.to_string(), entry);
+        if t.len() > DISK_CACHE_MAX {
+            let n = t.len() - DISK_CACHE_MAX;
+            t.drain(..n);
+        }
+        let mut text = String::new();
+        jwrite(&J::Obj(top.clone()), &mut text);
+        let Some(dir) = std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()) else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let tmp = format!("{p}.{}.tmp", std::process::id());
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// d.get("v") == 1 in Python: 1, 1.0 and true.
+fn is_one(v: Option<&J>) -> bool {
+    match v {
+        Some(J::Num(n)) => n.as_f64() == Some(1.0),
+        Some(J::Bool(b)) => *b,
+        _ => false,
+    }
+}
+
+/// gguf_plan.read_tensors with the state and the cache file given: the memo, then the disk cache entry for (absolute path, size, modification time
+/// in ns), then the file itself, which is persisted only when it is 1 MiB or more (real models, not test headers).
+pub fn read_tensors_in(c: &mut TensorCache, path: &str, file: &dyn Fn() -> Option<String>) -> Result<Vec<(String, u64)>> {
+    let md = std::fs::metadata(path).map_err(|e| os_err(e, path))?;
+    let (size, mt, ap) = (md.len(), mtime_ns(&md), abspath(path));
+    let k = (ap.clone(), size, mt);
+    if let Some(v) = c.memo.get(&k) {
+        return Ok(v.clone());
+    }
+    let sk = format!("{ap}|{size}|{mt}");
+    let hit = if c.load(file) { entry_ok(c.table().and_then(|t| jget(t, &sk))) } else { None };
+    let res = match hit {
+        Some(h) => h,
+        None => {
+            let r = read_tensors_uncached(path)?;
+            if size >= 1 << 20 {
+                c.save(file, &sk, &r);
+            }
+            r
+        }
+    };
+    c.memo.insert(k, res.clone());
+    Ok(res)
+}
+
+static TENSORS: std::sync::LazyLock<std::sync::Mutex<TensorCache>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(TensorCache::new()));
+
+/// gguf_plan.read_tensors: (name, bytes) per tensor of this one file, kept per file, size and modification time for the process and on disk.
+pub fn read_tensors(path: &str) -> Result<Vec<(String, u64)>> {
+    let mut c = TENSORS.lock().unwrap_or_else(|e| e.into_inner());
+    read_tensors_in(&mut c, path, &gguf_cache_file)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// the readers built on read_tensors
+
+/// re.match(r"blk\.(\d+)\.", name): the digits and the rest after their dot (ASCII digits only; Python's \d takes other Unicode digits too).
+fn blk(name: &str) -> Option<(&str, &str)> {
+    let r = name.strip_prefix("blk.")?;
+    let n = r.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 || r.as_bytes().get(n) != Some(&b'.') {
+        return None;
+    }
+    Some((&r[..n], &r[n + 1..]))
+}
+
+/// int() of blk.N's digits (saturating far past any real block number)
+fn blk_index(d: &str) -> u128 {
+    d.parse().unwrap_or(u128::MAX)
+}
+
+/// a / b as Python's int true division gives it: correctly rounded to the nearest double (an f64 division of two rounded values may round twice).
+fn ratio(a: u128, b: u128) -> f64 {
+    if a < 1 << 53 && b < 1 << 53 {
+        return a as f64 / b as f64;
+    }
+    let (la, lb) = (128 - a.leading_zeros() as i32, 128 - b.leading_zeros() as i32);
+    let s = (55 - (la - lb)).max(0) as u32;      // a quotient of 55 bits or more: the last bit can carry the remainder as a sticky bit
+    let (q, r) = ((a << s) / b, (a << s) % b);
+    ((q | (r != 0) as u128) as f64) / 2f64.powi(s as i32)
+}
+
+/// gguf_plan.mtp_layers: (layers with blk.N.nextn.* tensors in the files, <arch>.nextn_predict_layers of the first file or 0).
+pub fn mtp_layers(path: &str) -> Result<(usize, i128)> {
+    let files = shards(path);
+    let first = files.first().ok_or_else(|| Error::Index("list index out of range".to_string()))?;
+    let Some(idx) = kv_index(first)? else { return Ok((0, 0)) };
+    let mut declared = 0i128;
+    let mut f = Rd::open(first)?;
+    for (key, t, off) in &idx.entries {
+        if key.ends_with(".nextn_predict_layers") && matches!(*t, 4 | 5 | 10 | 11) {
+            f.seek(*off);
+            if let Meta::Int(i) = scalar(&mut f, *t)? {
+                declared = i;
+            }
+        }
+    }
+    let mut head = std::collections::HashSet::new();
+    for p in &files {
+        for (name, _) in read_tensors(p)? {
+            if let Some((d, rest)) = blk(&name) {
+                if rest.starts_with("nextn.") {
+                    head.insert(d.to_string());
+                }
+            }
+        }
+    }
+    Ok((head.len(), declared))
+}
+
+/// gguf_plan.model_layout. `expert_bytes_per_layer` is None where Python gives the int 0 (no expert layer), else the mean as a float.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Layout {
+    pub n_layers: u128,
+    pub expert_bytes_per_layer: Option<f64>,
+    pub other_bytes: u128,
+    pub table_bytes: u128,
+    pub total_bytes: u128,
+    pub mtp_blocks: usize,
+    pub mtp_head_blocks: usize,
+    pub mtp_other_bytes: u128,
+    pub expert_bytes_by_layer: Vec<(u128, u128)>,
+    pub expert_max_tensor_by_layer: Vec<(u128, u128)>,
+    pub cpu_only_bytes: u128,
+}
+
+pub fn model_layout(path: &str) -> Result<Layout> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let (mut layers, mut tmax, mut other_by_block) = (BTreeMap::<u128, u128>::new(), BTreeMap::<u128, u128>::new(), HashMap::<u128, u128>::new());
+    let mut mtp = BTreeSet::new();
+    let (mut other, mut table, mut emb, mut has_output) = (0u128, 0u128, 0u128, false);
+    for p in shards(path) {
+        for (name, size) in read_tensors(&p)? {
+            let size = size as u128;
+            let b = blk(&name);
+            if let Some((d, rest)) = b {
+                if rest.starts_with("nextn.") {
+                    mtp.insert(blk_index(d));
+                }
+            }
+            // blk\.(\d+)\..*_exps\.(weight|scale): Python's "." does not match a newline
+            let exp = b.filter(|(_, rest)| {
+                let seg = rest.split('\n').next().unwrap_or("");
+                seg.contains("_exps.weight") || seg.contains("_exps.scale")
+            });
+            if let Some((d, _)) = exp {
+                let i = blk_index(d);
+                *layers.entry(i).or_default() += size;
+                let m = tmax.entry(i).or_default();
+                *m = (*m).max(size);
+            } else if name.contains("per_layer_token_embd") {
+                table += size;
+            } else {
+                other += size;
+                if let Some((d, _)) = b {
+                    *other_by_block.entry(blk_index(d)).or_default() += size;
+                }
+                if name == "token_embd.weight" {
+                    emb += size;
+                } else if name == "output.weight" {
+                    has_output = true;
+                }
+            }
+        }
+    }
+    let experts: u128 = layers.values().sum();
+    Ok(Layout {
+        n_layers: layers.keys().next_back().map_or(0, |m| m.saturating_add(1)),
+        expert_bytes_per_layer: if layers.is_empty() { None } else { Some(ratio(experts, layers.len() as u128)) },
+        other_bytes: other,
+        table_bytes: table,
+        total_bytes: other + table + experts,
+        mtp_blocks: mtp.iter().filter(|b| layers.contains_key(b)).count(),
+        mtp_head_blocks: mtp.len(),
+        mtp_other_bytes: mtp.iter().map(|b| other_by_block.get(b).copied().unwrap_or(0)).sum(),
+        expert_bytes_by_layer: layers.into_iter().collect(),
+        expert_max_tensor_by_layer: tmax.into_iter().collect(),
+        cpu_only_bytes: if has_output { emb } else { 0 },
+    })
+}
+
+/// gguf_plan.nextn_bytes: all tensors of the blocks past block_count - nextn_predict_layers, when one of them is a nextn.* tensor; 0 on any error.
+pub fn nextn_bytes(path: &str) -> u128 {
+    let f = || -> Option<u128> {
+        let m = read_meta(&first_shard(path).ok()?).ok()?;
+        let n_next = py_int_of(get_arch(&m, "nextn_predict_layers"))?;
+        let blocks = py_int_of(get_arch(&m, "block_count"))?;
+        if n_next <= 0 || blocks <= n_next {
+            return Some(0);
+        }
+        let first = (blocks - n_next) as u128;
+        let (mut total, mut has) = (0u128, false);
+        for p in shards(path) {
+            for (name, size) in read_tensors(&p).ok()? {
+                if let Some((d, _)) = blk(&name) {
+                    if blk_index(d) >= first {
+                        total += size as u128;
+                        has = has || name.contains(".nextn.");
+                    }
+                }
+            }
+        }
+        Some(if has { total } else { 0 })
+    };
+    f().unwrap_or(0)
+}
+
+/// gguf_plan.draft_gguf_is_mtp: a draft file whose last block has nextn.eh_proj.weight (not a dflash draft); False on any error.
+pub fn draft_gguf_is_mtp(path: &str) -> bool {
+    let f = || -> Option<bool> {
+        let first = first_shard(path).ok()?;
+        let m = read_meta(&first).ok()?;
+        let arch = get(&m, "general.architecture");
+        if !truthy(arch) || matches!(arch, Some(Meta::Str(s)) if s == "dflash") {
+            return Some(false);
+        }
+        let n = match get_arch(&m, "block_count") {
+            Some(Meta::Int(i)) => *i,
+            Some(Meta::Bool(b)) => *b as i128,
+            _ => return Some(false),
+        };
+        if n < 1 {
+            return Some(false);
+        }
+        let want = format!("blk.{}.nextn.eh_proj.weight", n - 1);
+        Some(read_tensors(&first).ok()?.iter().any(|(name, _)| *name == want))
+    };
+    f().unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,6 +1331,54 @@ mod tests {
         assert_eq!(split_name("/m/a-1-of-2-of-3.gguf"), Some(("/m/a-1-of", "3")));
         assert_eq!(split_name("/m/a.gguf"), None);
         assert_eq!(split_name("/m/-of-3.gguf"), None);
+    }
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string())
+    }
+
+    #[test]
+    fn cache_file_windows() {
+        let la = env(&[("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local")]);
+        assert_eq!(cache_file_for(&la, None, true).as_deref(), Some("C:\\Users\\u\\AppData\\Local\\moe-cache\\gguf_tensors_v1.json"));
+        let up = env(&[("USERPROFILE", "C:\\Users\\u")]);
+        assert_eq!(cache_file_for(&up, None, true).as_deref(), Some("C:\\Users\\u\\moe-cache\\gguf_tensors_v1.json"));
+        let x = env(&[("XDG_CACHE_HOME", "D:/c"), ("USERPROFILE", "C:\\Users\\u")]);
+        assert_eq!(cache_file_for(&x, None, true).as_deref(), Some("D:/c\\moe-cache\\gguf_tensors_v1.json"));
+        let d = env(&[("XDG_CACHE_HOME", "C:")]);
+        assert_eq!(cache_file_for(&d, None, true).as_deref(), Some("C:moe-cache\\gguf_tensors_v1.json"));
+        assert_eq!(cache_file_for(&up, Some("C:\\o\\"), true).as_deref(), Some("C:\\o\\gguf_tensors_v1.json"));
+        let off = env(&[("MOE_CACHE_GGUF_CACHE", " No ")]);
+        assert_eq!(cache_file_for(&off, Some("C:\\o"), true), None);
+    }
+
+    #[test]
+    fn normpath_like_python() {
+        for (a, b) in [("", "."), ("/", "/"), ("//", "//"), ("///", "/"), ("//a/../b", "//b"), ("/a/./b/../../..", "/"), ("a/../..", ".."), ("a//b/", "a/b"),
+                       ("../a/..", ".."), ("/..", "/")] {
+            assert_eq!(py_normpath(a), b, "{a}");
+        }
+    }
+
+    #[test]
+    fn ratio_rounds_once() {
+        assert_eq!(ratio(1, 3), 1.0 / 3.0);
+        assert_eq!(ratio((1u128 << 64) + 1, 3).to_bits(), 0x43d5555555555555);   // Python: ((1 << 64) + 1) / 3
+        assert_eq!(ratio((1u128 << 62) * 3 + 7, 2).to_bits(), 0x43d8000000000000);
+        assert_eq!(ratio(u64::MAX as u128, 1), 18446744073709551615u64 as f64);
+    }
+
+    #[test]
+    fn cache_json_like_python() {
+        let j: J = serde_json::from_str(r#"{"v":1,"t":{"b":1,"a":[["\u00e9\ud83d\ude00\u007f",2]],"b":3}}"#).unwrap();
+        let mut s = String::new();
+        jwrite(&j, &mut s);
+        assert_eq!(s, r#"{"v":1,"t":{"b":3,"a":[["\u00e9\ud83d\ude00\u007f",2]]}}"#);     // json.dumps(json.loads(...), separators=(",", ":"))
+        assert!(is_one(Some(&J::Bool(true))) && is_one(serde_json::from_str::<J>("1.0").ok().as_ref()) && !is_one(Some(&J::Num(2u64.into()))));
+        assert_eq!(entry_ok(serde_json::from_str::<J>(r#"[["a",0]]"#).ok().as_ref()), Some(vec![("a".to_string(), 0)]));
+        for bad in [r#"[]"#, r#"[["a",-1]]"#, r#"[["a",1.0]]"#, r#"[["a",true]]"#, r#"[[1,2]]"#, r#"[["a",1,2]]"#, r#"{"a":1}"#] {
+            assert_eq!(entry_ok(serde_json::from_str::<J>(bad).ok().as_ref()), None, "{bad}");
+        }
     }
 
     #[test]
