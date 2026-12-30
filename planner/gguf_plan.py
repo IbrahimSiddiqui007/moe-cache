@@ -3022,7 +3022,7 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
                 pin = float(v) / 1024
             except ValueError:
                 pass
-    parts = {"weights": 0.0 if cpu_only else max(w, 0) / GiB, "kv": None if kv is None else (0.0 if cpu_only else kv / GiB),
+    parts = {"weights": 0.0 if cpu_only else max(w, 0) / GiB, "kv_total": None if kv is None else kv / GiB, "kv": None if kv is None else (0.0 if cpu_only else kv / GiB),
              "compute": None if comp is None else (0.0 if cpu_only else comp / 1024), "pinned": pin,
              "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": ctk, "cpu_only": cpu_only}
     parts["total"] = sum(parts[k] or 0.0 for k in ("weights", "kv", "compute", "others"))       # pinned is host memory
@@ -3034,7 +3034,7 @@ def gpu_plan_lines(p):
     if not p:
         return ["njae: --gpu-plan: the model's header could not be read: no GPU memory plan"]
     f = lambda x: "not sized" if x is None else f"{x:.2f} GiB"
-    out = [f"njae: GPU plan at -c {p['ctx']} -ub {p['ub']} -np {p['n_seq']} KV {p['kv_type']}: weights {f(p['weights'])}, KV {f(p['kv'])}, compute buffers {f(p['compute'])}, "
+    out = [f"njae: GPU plan at -c {p['ctx']} -ub {p['ub']} -np {p['n_seq']} KV {p['kv_type']}: weights {f(p['weights'])}, KV on the GPU {f(p['kv'])} (total KV {f(p.get('kv_total'))} wherever it sits; --kv-pool floors the total), compute buffers {f(p['compute'])}, "
            f"others (other programs) {f(p['others']) if p['others'] is not None else 'not read'}, pinned host reserve {f(p['pinned'])} (host memory, not in the total)"]
     fr = p["free"]
     out.append(f"njae: GPU plan total {p['total']:.2f} GiB" + (f" of {fr:.2f} GiB free ({fr - p['total']:+.2f} GiB left)" if fr is not None else " (free GPU memory not read)")
@@ -3045,10 +3045,11 @@ def gpu_plan_lines(p):
 def kv_pool_problem(p, pool_gib):
     """LAUNCHER-1954 (--kv-pool GIB): None when the planned KV cache is at least pool_gib GiB, else the reason the plan cannot keep the floor (the planner never
     shrinks the KV below it by itself: it says so and the start is refused)."""
-    if p is None or p["kv"] is None:
+    kv = None if p is None else p.get("kv_total")
+    if kv is None:
         return f"njae: --kv-pool {pool_gib:g} GiB: the KV cache of this model cannot be sized from its header, so the floor cannot be checked: refusing (drop --kv-pool, or set -c yourself)"
-    if p["kv"] + 1e-9 < pool_gib:
-        return (f"njae: --kv-pool {pool_gib:g} GiB: the plan keeps only {p['kv']:.2f} GiB of KV cache at -c {p['ctx']} (KV {p['kv_type']}, -np {p['n_seq']}): raise -c, "
+    if kv + 1e-9 < pool_gib:
+        return (f"njae: --kv-pool {pool_gib:g} GiB: the plan keeps only {kv:.2f} GiB of KV cache in all at -c {p['ctx']} (KV {p['kv_type']}, -np {p['n_seq']}): raise -c, "
                 f"or lower --kv-pool")
     return None
 

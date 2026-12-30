@@ -669,6 +669,11 @@ def gpu_plan_test(model):
         check(pn and abs((p0["weights"] - pn["weights"]) * GiB - sum(lay["expert_bytes_by_layer"].values())) < 1024, "weights: --n-cpu-moe 40 takes every expert layer off the GPU")
         pc = gp.gpu_plan_parts(model, base + ["-ngl", "0"], [], 8.0, None)
         check(pc and pc["cpu_only"] and pc["weights"] == 0.0 and pc["kv"] == 0.0 and pc["total"] == 0.0, "-ngl 0: nothing planned on the GPU")
+        check(abs(pc["kv_total"] - p0["kv"]) < 1e-9 and gp.kv_pool_problem(pc, p0["kv"] - 0.1) is None and "keeps only %.2f GiB" % p0["kv"] in (gp.kv_pool_problem(pc, p0["kv"] + 0.1) or ""),
+              "-ngl 0: the KV sits in host RAM but --kv-pool floors the TOTAL KV: under it passes, over it is refused with the real number")
+        pd = gp.gpu_plan_parts(model, base + ["--device", "none"], [], 8.0, None)
+        check(pd["cpu_only"] and gp.kv_pool_problem(pd, 0.01) is None, "--device none: a --kv-pool under the total KV passes")
+        check("total KV" in gp.gpu_plan_lines(pc)[0] and "KV on the GPU 0.00 GiB" in gp.gpu_plan_lines(pc)[0], "--gpu-plan on a CPU-only command: the GPU KV and the total KV are both shown")
         pe = gp.gpu_plan_parts(model, base, [("MOE_CACHE_HOST_RESERVE_MIB", "2048")], 8.0, 0.5)
         check(pe["pinned"] == 2.0 and pe["others"] == 0.5 and abs(pe["total"] - (pe["weights"] + pe["kv"] + pe["compute"] + 0.5)) < 1e-9, "pinned is shown but is host memory, not in the total; others are in it")
         check(gp.gpu_plan_parts(os.path.join(tmp, "missing.gguf"), base, [], 8.0, None) is None and "could not be read" in gp.gpu_plan_lines(None)[0], "an unreadable model: no plan, and the line says so")
