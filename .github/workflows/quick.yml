@@ -196,16 +196,20 @@ jobs:
         id: tested
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Emit the contract bundles (tests/launch_plan_contract_test.py --emit; synthetic header and the header twin, no download)
-        run: python3 tests/launch_plan_contract_test.py --emit "$RUNNER_TEMP/mc_bundles"
+      - name: Emit the contract bundles and the GGUF reader fixtures (tests/launch_plan_contract_test.py --emit, --emit-gguf; synthetic header and the header twin, no download)
+        run: python3 tests/launch_plan_contract_test.py --emit "$RUNNER_TEMP/mc_bundles" --emit-gguf "$RUNNER_TEMP/mc_gguf"
 
       - name: cargo test, every crate of rust/moe-cache-cli, on the emitted bundles
         working-directory: rust/moe-cache-cli
         env:
           MC_BUNDLES: ${{ runner.temp }}/mc_bundles
+          MC_GGUF: ${{ runner.temp }}/mc_gguf
         run: |
           cargo --version
           cargo test --workspace --locked
+
+      - name: Python reads back the GGUF table cache the Rust reader wrote (tests/launch_plan_contract_test.py --read-back-gguf)
+        run: python3 tests/launch_plan_contract_test.py --read-back-gguf "$RUNNER_TEMP/mc_gguf"
 
   quick:
     needs: [quick-cpp, quick-tests, quick-py38, quick-rust]

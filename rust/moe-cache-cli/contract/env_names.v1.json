@@ -16,7 +16,6 @@
   "LLAMA_ARG_CTX_CHECKPOINTS",
   "LLAMA_ARG_CTX_SIZE",
   "LLAMA_ARG_DEVICE",
-  "LLAMA_ARG_DRAFT",
   "LLAMA_ARG_ENDPOINT_METRICS",
   "LLAMA_ARG_ENDPOINT_PROPS",
   "LLAMA_ARG_ENDPOINT_SLOTS",
@@ -37,7 +36,6 @@
   "LLAMA_ARG_LOG_TIMESTAMPS",
   "LLAMA_ARG_LOG_VERBOSE",
   "LLAMA_ARG_LOG_VERBOSITY",
-  "LLAMA_ARG_LOOKUP",
   "LLAMA_ARG_MAIN_GPU",
   "LLAMA_ARG_MIN_P",
   "LLAMA_ARG_MODEL",
@@ -58,7 +56,6 @@
   "LLAMA_ARG_REASONING",
   "LLAMA_ARG_RPC",
   "LLAMA_ARG_SLOT_SAVE_PATH",
-  "LLAMA_ARG_SPEC",
   "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K",
   "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V",
   "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
@@ -80,24 +77,32 @@
   "MOE_CACHE_API_KEY",
   "MOE_CACHE_AVAIL_KEEP_GIB",
   "MOE_CACHE_BASE_URL",
+  "MOE_CACHE_CCD_SPLIT",
+  "MOE_CACHE_CCD_WA",
   "MOE_CACHE_CKPT",
   "MOE_CACHE_CKPT_RESERVE",
+  "MOE_CACHE_CLASSES",
   "MOE_CACHE_COMMIT_CHECK",
   "MOE_CACHE_COMMIT_GUARD",
+  "MOE_CACHE_CONVERT",
   "MOE_CACHE_CPU_MASK",
   "MOE_CACHE_DEBUG",
+  "MOE_CACHE_DEEP_CKPT",
   "MOE_CACHE_DENSE_KV_FIT_ONLY",
   "MOE_CACHE_DENSE_SPILL_MARGIN",
   "MOE_CACHE_DENSE_SPILL_RULE",
-  "MOE_CACHE_DISABLE",
   "MOE_CACHE_DROP_READAHEAD",
   "MOE_CACHE_ECORE_MASK",
   "MOE_CACHE_EXEC",
   "MOE_CACHE_EXEC_ECORES",
+  "MOE_CACHE_FAST_EXIT",
   "MOE_CACHE_FEWER",
   "MOE_CACHE_FIT_CACHE",
   "MOE_CACHE_FIT_PARAMS",
+  "MOE_CACHE_FLOOR_BLOCK_SHARE",
+  "MOE_CACHE_FLOOR_KEEPS_BLOCK",
   "MOE_CACHE_GGUF",
+  "MOE_CACHE_GGUF_CACHE",
   "MOE_CACHE_GPU_BLOCK_CAP_MIB",
   "MOE_CACHE_GPU_CACHE",
   "MOE_CACHE_GPU_CHUNKS",
@@ -106,14 +111,26 @@
   "MOE_CACHE_GPU_MEM_LOG",
   "MOE_CACHE_GPU_MIN_TOKENS",
   "MOE_CACHE_GPU_PACK",
+  "MOE_CACHE_GPU_SUM",
   "MOE_CACHE_GTM",
   "MOE_CACHE_HANDOVER",
+  "MOE_CACHE_HEAD_CPU",
   "MOE_CACHE_HF_BASE",
   "MOE_CACHE_HOST_RESERVE_MIB",
   "MOE_CACHE_HYBRID",
+  "MOE_CACHE_IMATRIX",
+  "MOE_CACHE_INGEST_CALIBRATION",
+  "MOE_CACHE_INGEST_IMATRIX",
+  "MOE_CACHE_INGEST_PYTHON",
+  "MOE_CACHE_INGEST_QUANT",
   "MOE_CACHE_INKLING_OP_OFFLOAD",
   "MOE_CACHE_KEEP_PREVIOUS",
+  "MOE_CACHE_L3_CAT",
+  "MOE_CACHE_L3_HOT",
+  "MOE_CACHE_L3_NTA",
+  "MOE_CACHE_L3_PF",
   "MOE_CACHE_LAN_ADDRS",
+  "MOE_CACHE_LARGE_PAGES",
   "MOE_CACHE_LEARN_ROOM",
   "MOE_CACHE_LEAVE_ROOM",
   "MOE_CACHE_LIB",
@@ -133,12 +150,17 @@
   "MOE_CACHE_MONITOR",
   "MOE_CACHE_NGRAM",
   "MOE_CACHE_NO_AUTOTUNE",
+  "MOE_CACHE_OD_BODY_BUDGET_MIB",
+  "MOE_CACHE_OD_CONNECTIONS",
+  "MOE_CACHE_OD_IN_FLIGHT",
+  "MOE_CACHE_OD_PARSE_MIB",
+  "MOE_CACHE_OD_TIMEOUT_S",
   "MOE_CACHE_OTHER_BUILD_FIT",
   "MOE_CACHE_PACK",
-  "MOE_CACHE_PACK_VERIFY",
   "MOE_CACHE_PEERS",
   "MOE_CACHE_PEER_CAP_GIB",
   "MOE_CACHE_PLAN_RULE",
+  "MOE_CACHE_POLICY",
   "MOE_CACHE_PREFETCH_EXPERTS",
   "MOE_CACHE_PREFILL_NO_LAYER_LOSS",
   "MOE_CACHE_PRELOAD",
@@ -148,6 +170,7 @@
   "MOE_CACHE_PROMPT_OFFLOAD",
   "MOE_CACHE_PROMPT_PROGRESS",
   "MOE_CACHE_PYTHON",
+  "MOE_CACHE_QUANTIZE",
   "MOE_CACHE_QUICKEDIT",
   "MOE_CACHE_RAM_GIB",
   "MOE_CACHE_RAM_LOCK",
@@ -157,6 +180,7 @@
   "MOE_CACHE_REQUIRE_ATTESTATION",
   "MOE_CACHE_ROOM_GAP_MIB",
   "MOE_CACHE_ROOM_RESERVE",
+  "MOE_CACHE_ROOM_SETTLE_S",
   "MOE_CACHE_ROUTE",
   "MOE_CACHE_ROUTE_DROP",
   "MOE_CACHE_SHARE_RAM_SKIP",
@@ -172,11 +196,886 @@
   "MOE_CACHE_STOCK_WHEN_FITS",
   "MOE_CACHE_STREAM_GIB",
   "MOE_CACHE_TESTED_GGML",
+  "MOE_CACHE_TOKEN_SLICE",
   "MOE_CACHE_TUNE_MTP",
   "MOE_CACHE_TUNE_NP1",
   "MOE_CACHE_TUNE_THREADS",
   "MOE_CACHE_VRAM_WATCH",
   "MOE_CACHE_WARM_KEEP",
-  "MOE_CACHE_WIN_VIEW"
- ]
+  "MOE_CACHE_WIN_VIEW",
+  "MOE_CACHE_X"
+ ],
+ "uses": {
+  "LLAMA_ARG_ALIAS": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_API_KEY": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: arg_after(cmds, '--api-key') or (env or {}).get('LLAMA_API_KEY') or (env or {}).get('LLAMA_ARG_API_KEY')"
+  ],
+  "LLAMA_ARG_API_KEY_FILE": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_BATCH": [
+   "listed: return (e, 'LLAMA_ARG_BATCH') if e else (None, None)",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: _n(b) or _n(os.environ.get('LLAMA_ARG_BATCH'))",
+   "read: _num(arg_after(cmd, '-b', '--batch-size')) or _num(os.environ.get('LLAMA_ARG_BATCH'))",
+   "read: _num(os.environ.get('LLAMA_ARG_BATCH'))"
+  ],
+  "LLAMA_ARG_CACHE_RAM": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_CACHE_TYPE": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_CACHE_TYPE_K": [
+   "listed: KV_ENV = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V')",
+   "listed: KV_ENV_ALL = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: ek, ev = (os.environ.get(n) or None for n in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V'))",
+   "listed: for flag, long_, n in (('-ctk', '--cache-type-k', 'LLAMA_ARG_CACHE_TYPE_K'), ('-ctv', '--cache-type-v', 'LLAMA_ARG_CACHE_TYPE_V')):",
+   "listed: for flags, env_name in ((('--cache-type-k', '-ctk'), 'LLAMA_ARG_CACHE_TYPE_K'), (('--cache-type-v', '-ctv'), 'LLAMA_ARG_CACHE_TYPE_V'), (('--spec-draft-type-k', '-ctkd', '--cache-type-k-draft'), 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K'), (('--sp",
+   "listed: for key, n in (('kv_type_k', 'LLAMA_ARG_CACHE_TYPE_K'), ('kv_type_v', 'LLAMA_ARG_CACHE_TYPE_V')):",
+   "listed: if k in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V'):",
+   "listed: kv_env = any((environ.get(n) for n in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V')))",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: _flag(cmd, '-ctk', '--cache-type-k') or os.environ.get('LLAMA_ARG_CACHE_TYPE_K') or None",
+   "read: _val(cmd, '-ctk', '--cache-type-k') or os.environ.get('LLAMA_ARG_CACHE_TYPE_K') or None",
+   "read: arg_after(extra or [], '-ctk', '--cache-type-k') or os.environ.get('LLAMA_ARG_CACHE_TYPE_K') or kv_default",
+   "read: kv_env.get('LLAMA_ARG_CACHE_TYPE_K') or None"
+  ],
+  "LLAMA_ARG_CACHE_TYPE_V": [
+   "listed: KV_ENV = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V')",
+   "listed: KV_ENV_ALL = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: ek, ev = (os.environ.get(n) or None for n in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V'))",
+   "listed: for flag, long_, n in (('-ctk', '--cache-type-k', 'LLAMA_ARG_CACHE_TYPE_K'), ('-ctv', '--cache-type-v', 'LLAMA_ARG_CACHE_TYPE_V')):",
+   "listed: for flags, env_name in ((('--cache-type-k', '-ctk'), 'LLAMA_ARG_CACHE_TYPE_K'), (('--cache-type-v', '-ctv'), 'LLAMA_ARG_CACHE_TYPE_V'), (('--spec-draft-type-k', '-ctkd', '--cache-type-k-draft'), 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K'), (('--sp",
+   "listed: for key, n in (('kv_type_k', 'LLAMA_ARG_CACHE_TYPE_K'), ('kv_type_v', 'LLAMA_ARG_CACHE_TYPE_V')):",
+   "listed: if k in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V'):",
+   "listed: kv_env = any((environ.get(n) for n in ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V')))",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: _flag(cmd, '-ctv', '--cache-type-v') or os.environ.get('LLAMA_ARG_CACHE_TYPE_V') or None",
+   "read: _val(cmd, '-ctv', '--cache-type-v') or os.environ.get('LLAMA_ARG_CACHE_TYPE_V') or None",
+   "read: arg_after(extra or [], '-ctv', '--cache-type-v') or os.environ.get('LLAMA_ARG_CACHE_TYPE_V') or kv_default",
+   "read: kv_env.get('LLAMA_ARG_CACHE_TYPE_V') or None"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE": [
+   "read: (env.get('LLAMA_ARG_CHAT_TEMPLATE') or '').strip() or (env.get('LLAMA_ARG_CHAT_TEMPLATE_FILE') or '').strip()"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE_FILE": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: (env.get('LLAMA_ARG_CHAT_TEMPLATE') or '').strip() or (env.get('LLAMA_ARG_CHAT_TEMPLATE_FILE') or '').strip()"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE_KWARGS": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_CORS_ORIGINS": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "listed: key_env.append(('LLAMA_ARG_CORS_ORIGINS', 'localhost'))",
+   "read: '--cors-origins' not in extra and 'LLAMA_ARG_CORS_ORIGINS' not in os.environ"
+  ],
+  "LLAMA_ARG_CTX_CHECKPOINTS": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_CTX_SIZE": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_DEVICE": [
+   "listed: GPU_PIN_ENV = ('LLAMA_ARG_RPC', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU')",
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: arg_after(cmd, '--device', '-dev') or next((str(x).split('=', 1)[1] for x in cmd if str(x).startswith(('--device=', '-dev='))), None) or env.get('LLAMA_ARG_DEVICE')",
+   "read: arg_after(list(user_argv), '--device', '-dev') or os.environ.get('LLAMA_ARG_DEVICE')"
+  ],
+  "LLAMA_ARG_ENDPOINT_METRICS": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_ENDPOINT_PROPS": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_ENDPOINT_SLOTS": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_ENV": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_ENV_OK": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_FIT": [
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "read: (arg_after(cmd, '--fit', '-fit') or '').lower() in ('off', '0', 'false', 'no') or arg_after(cmd, '-ngl', '--n-gpu-layers', '--gpu-layers') is not None or (os.environ.get('LLAMA_ARG_FIT') or '').lower() in ('off', '0', 'false', 'no')"
+  ],
+  "LLAMA_ARG_FIT_TARGET": [
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: arg_after(cmd, '-fitt', '--fit-target') or os.environ.get('LLAMA_ARG_FIT_TARGET')"
+  ],
+  "LLAMA_ARG_FLASH_ATTN": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_HFD": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')"
+  ],
+  "LLAMA_ARG_HF_REPO_DRAFT": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')"
+  ],
+  "LLAMA_ARG_HOST": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: '--host' if arg_after(extra, '--host') else 'LLAMA_ARG_HOST'",
+   "read: arg_after(extra, '--host') or os.environ.get('LLAMA_ARG_HOST', '').strip()"
+  ],
+  "LLAMA_ARG_JINJA": [
+   "listed: LLAMA_ARG_NEG_ENV = {'LLAMA_ARG_JINJA'}",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: '--jinja' not in extra and ((env.get('LLAMA_ARG_JINJA') or '').strip().lower() in _FALSE or (env.get('LLAMA_ARG_NO_JINJA') or '').strip().lower() in _TRUE)"
+  ],
+  "LLAMA_ARG_LOAD_MODE": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_LOG_COLORS": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_LOG_FILE": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_LOG_JSONL": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA"
+  ],
+  "LLAMA_ARG_LOG_PREFIX": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "listed: for flag, var in (('--log-timestamps', 'LLAMA_ARG_LOG_TIMESTAMPS'), ('--log-prefix', 'LLAMA_ARG_LOG_PREFIX')):"
+  ],
+  "LLAMA_ARG_LOG_TIMESTAMPS": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "listed: for flag, var in (('--log-timestamps', 'LLAMA_ARG_LOG_TIMESTAMPS'), ('--log-prefix', 'LLAMA_ARG_LOG_PREFIX')):"
+  ],
+  "LLAMA_ARG_LOG_VERBOSE": [
+   "read: any((x in ('-lv', '--verbosity', '--log-verbosity', '-v', '--verbose', '--log-verbose') or x.startswith(('--verbosity=', '--log-verbosity=')) for x in cmd)) or 'LLAMA_ARG_LOG_VERBOSITY' in env or 'LLAMA_ARG_LOG_VERBOSE' in env or log_prefix_off(cmd, env)"
+  ],
+  "LLAMA_ARG_LOG_VERBOSITY": [
+   "listed: LLAMA_ARG_ENV_OK = {'LLAMA_ARG_HOST', 'LLAMA_ARG_CORS_ORIGINS', 'LLAMA_ARG_API_KEY', 'LLAMA_ARG_API_KEY_FILE', 'LLAMA_ARG_LOG_COLORS', 'LLAMA_ARG_LOG_FILE', 'LLAMA_ARG_LOG_PREFIX', 'LLAMA_ARG_LOG_TIMESTAMPS', 'LLAMA_ARG_LOG_VERBOSITY', 'LLA",
+   "read: any((x in ('-lv', '--verbosity', '--log-verbosity', '-v', '--verbose', '--log-verbose') or x.startswith(('--verbosity=', '--log-verbosity=')) for x in cmd)) or 'LLAMA_ARG_LOG_VERBOSITY' in env or 'LLAMA_ARG_LOG_VERBOSE' in env or log_prefix_off(cmd, env)"
+  ],
+  "LLAMA_ARG_MAIN_GPU": [
+   "listed: GPU_PIN_ENV = ('LLAMA_ARG_RPC', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU')",
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE"
+  ],
+  "LLAMA_ARG_MIN_P": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_MODEL": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_MODEL_DRAFT": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')"
+  ],
+  "LLAMA_ARG_MOE_CACHE_MIB": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_NEG_ENV": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_NO": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_NO_ENV": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_NO_HOST": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_NO_JINJA": [
+   "read: '--jinja' not in extra and ((env.get('LLAMA_ARG_JINJA') or '').strip().lower() in _FALSE or (env.get('LLAMA_ARG_NO_JINJA') or '').strip().lower() in _TRUE)"
+  ],
+  "LLAMA_ARG_N_CPU_MOE": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_N_GPU_LAYERS": [
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_N_PARALLEL": [
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: any((x in ('-np', '--parallel') or str(x).startswith('--parallel=') for x in list(user_argv) + list(cmd))) or bool(os.environ.get('LLAMA_ARG_N_PARALLEL'))",
+   "read: arg_after(args or [], '-np', '--parallel') or os.environ.get('LLAMA_ARG_N_PARALLEL') or ''",
+   "read: arg_after(extra, '-np', '--parallel') or os.environ.get('LLAMA_ARG_N_PARALLEL')",
+   "read: num(_flag(cmd, '-np', '--parallel') or os.environ.get('LLAMA_ARG_N_PARALLEL') or None, SERVER_DEFAULT_NP)"
+  ],
+  "LLAMA_ARG_OVERRIDE_TENSOR": [
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: e.pop('LLAMA_ARG_OVERRIDE_TENSOR', None)",
+   "read: name == 'LLAMA_ARG_OVERRIDE_TENSOR' and _ENV_OT_FOLDED",
+   "read: os.environ.get('LLAMA_ARG_OVERRIDE_TENSOR') or ''"
+  ],
+  "LLAMA_ARG_PORT": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_PRESENCE_PENALTY": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_READ": [
+   "named only in text"
+  ],
+  "LLAMA_ARG_REASONING": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_RPC": [
+   "listed: GPU_PIN_ENV = ('LLAMA_ARG_RPC', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU')"
+  ],
+  "LLAMA_ARG_SLOT_SAVE_PATH": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": [
+   "listed: KV_ENV_ALL = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: KV_ENV_DRAFT = ('LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: for flags, env_name in ((('--cache-type-k', '-ctk'), 'LLAMA_ARG_CACHE_TYPE_K'), (('--cache-type-v', '-ctv'), 'LLAMA_ARG_CACHE_TYPE_V'), (('--spec-draft-type-k', '-ctkd', '--cache-type-k-draft'), 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K'), (('--sp"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V": [
+   "listed: KV_ENV_ALL = ('LLAMA_ARG_CACHE_TYPE_K', 'LLAMA_ARG_CACHE_TYPE_V', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: KV_ENV_DRAFT = ('LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K', 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V')",
+   "listed: for flags, env_name in ((('--cache-type-k', '-ctk'), 'LLAMA_ARG_CACHE_TYPE_K'), (('--cache-type-v', '-ctv'), 'LLAMA_ARG_CACHE_TYPE_V'), (('--spec-draft-type-k', '-ctkd', '--cache-type-k-draft'), 'LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K'), (('--sp"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_HF_REPO": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')",
+   "listed: _SPEC_OPT_KEYS = {'spec-type': ('spec-type', 'LLAMA_ARG_SPEC_TYPE'), 'model': ('spec-draft-model', 'md', 'model-draft', 'LLAMA_ARG_SPEC_DRAFT_MODEL'), 'hf': ('spec-draft-hf', 'hfd', 'hfrd', 'hf-repo-draft', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO'), ",
+   "read: 'LLAMA_ARG_SPEC_DRAFT_HF_REPO' in env",
+   "read: env['LLAMA_ARG_SPEC_DRAFT_HF_REPO'] or None"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_MODEL": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')",
+   "listed: _SPEC_OPT_KEYS = {'spec-type': ('spec-type', 'LLAMA_ARG_SPEC_TYPE'), 'model': ('spec-draft-model', 'md', 'model-draft', 'LLAMA_ARG_SPEC_DRAFT_MODEL'), 'hf': ('spec-draft-hf', 'hfd', 'hfrd', 'hf-repo-draft', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO'), ",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: 'LLAMA_ARG_SPEC_DRAFT_MODEL' in env",
+   "read: env['LLAMA_ARG_SPEC_DRAFT_MODEL'] or None"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_N_MAX": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: os.environ.get('LLAMA_ARG_SPEC_DRAFT_N_MAX', '').strip()"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_N_UBATCH": [
+   "listed: _SPEC_OPT_KEYS = {'spec-type': ('spec-type', 'LLAMA_ARG_SPEC_TYPE'), 'model': ('spec-draft-model', 'md', 'model-draft', 'LLAMA_ARG_SPEC_DRAFT_MODEL'), 'hf': ('spec-draft-hf', 'hfd', 'hfrd', 'hf-repo-draft', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO'), ",
+   "named: src = 'LLAMA_ARG_SPEC_DRAFT_N_UBATCH'",
+   "read: 'LLAMA_ARG_SPEC_DRAFT_N_UBATCH' if raw else 'spec-draft-n-ubatch in the llama.cpp config.ini'",
+   "read: 'LLAMA_ARG_SPEC_DRAFT_N_UBATCH' in os.environ and (not raw)",
+   "read: mine or (has and 'LLAMA_ARG_SPEC_DRAFT_N_UBATCH' in os.environ)",
+   "read: os.environ.get('LLAMA_ARG_SPEC_DRAFT_N_UBATCH', '').strip()"
+  ],
+  "LLAMA_ARG_SPEC_TYPE": [
+   "listed: NGRAM_USER_ENV = ('LLAMA_ARG_SPEC_TYPE', 'LLAMA_ARG_SPEC_DRAFT_MODEL', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO', 'LLAMA_ARG_MODEL_DRAFT', 'LLAMA_ARG_HFD', 'LLAMA_ARG_HF_REPO_DRAFT')",
+   "listed: _SPEC_OPT_KEYS = {'spec-type': ('spec-type', 'LLAMA_ARG_SPEC_TYPE'), 'model': ('spec-draft-model', 'md', 'model-draft', 'LLAMA_ARG_SPEC_DRAFT_MODEL'), 'hf': ('spec-draft-hf', 'hfd', 'hfrd', 'hf-repo-draft', 'LLAMA_ARG_SPEC_DRAFT_HF_REPO'), ",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn",
+   "read: 'ngram' in str(_flag(cmd or [], '--spec-type') or os.environ.get('LLAMA_ARG_SPEC_TYPE') or '')",
+   "read: env.get('LLAMA_ARG_SPEC_TYPE')",
+   "read: pos == 'LLAMA_ARG_SPEC_TYPE' and pos in passed",
+   "read: str(env.get('LLAMA_ARG_SPEC_TYPE', '')).split(',')",
+   "read: vals.append(env['LLAMA_ARG_SPEC_TYPE'])"
+  ],
+  "LLAMA_ARG_SPLIT_MODE": [
+   "listed: GPU_PIN_ENV = ('LLAMA_ARG_RPC', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU')",
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE"
+  ],
+  "LLAMA_ARG_SWA_FULL": [
+   "read: '--swa-full' in (args or []) or os.environ.get('LLAMA_ARG_SWA_FULL', '').strip().lower() in ('1', 'true', 'on', 'yes', 'enabled')",
+   "read: '--swa-full' in (cmd or []) or os.environ.get('LLAMA_ARG_SWA_FULL', '').strip().lower() in ('1', 'true', 'on', 'yes', 'enabled')"
+  ],
+  "LLAMA_ARG_TEMPERATURE": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_TENSOR_SPLIT": [
+   "listed: GPU_PIN_ENV = ('LLAMA_ARG_RPC', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU')",
+   "listed: HANDOVER_USER_ENV = ('LLAMA_ARG_OVERRIDE_TENSOR', 'LLAMA_ARG_DEVICE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_N_GPU_LAYERS')",
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE"
+  ],
+  "LLAMA_ARG_THINK_BUDGET": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_THREADS": [
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_TOP_K": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_TOP_P": [
+   "listed: LLAMA_ARG_READ = {'LLAMA_ARG_TEMPERATURE', 'LLAMA_ARG_TOP_P', 'LLAMA_ARG_TOP_K', 'LLAMA_ARG_MIN_P', 'LLAMA_ARG_PRESENCE_PENALTY', 'LLAMA_ARG_REASONING', 'LLAMA_ARG_THINK_BUDGET', 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'}",
+   "listed: env_flags = [x for fl, e in ((('--reasoning', '-rea'), 'LLAMA_ARG_REASONING'), (('--reasoning-budget',), 'LLAMA_ARG_THINK_BUDGET'), (('--chat-template-kwargs',), 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS'), (('--temp', '--temperature'), 'LLAMA_ARG_TE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "LLAMA_ARG_UBATCH": [
+   "listed: if any((os.environ.get(k) for k in envs + ['LLAMA_ARG_N_PARALLEL', 'LLAMA_ARG_UBATCH', 'LLAMA_ARG_N_GPU_LAYERS', 'LLAMA_ARG_FIT', 'LLAMA_ARG_FIT_TARGET', 'LLAMA_ARG_MAIN_GPU', 'LLAMA_ARG_SPLIT_MODE', 'LLAMA_ARG_TENSOR_SPLIT', 'LLAMA_ARG_OVE",
+   "named: LLAMA_ARG_ENV = {('-m', '--model'): 'LLAMA_ARG_MODEL', ('-ngl', '--n-gpu-layers', '--gpu-layers'): 'LLAMA_ARG_N_GPU_LAYERS', ('--n-cpu-moe', '-ncmoe'): 'LLAMA_ARG_N_CPU_MOE', ('-c', '--ctx-size'): 'LLAMA_ARG_CTX_SIZE', ('-fa', '--flash-attn"
+  ],
+  "MOE_CACHE_ALLOW_SLEEP": [
+   "read: allow_sleep or os.environ.get('MOE_CACHE_ALLOW_SLEEP') in ('1', 'true', 'yes')"
+  ],
+  "MOE_CACHE_ALLOW_UNVERIFIED": [
+   "read: unverified or env.get('MOE_CACHE_ALLOW_UNVERIFIED') == '1' or env.get('MOE_CACHE_SKIP_ATTESTATION') == '1'",
+   "written"
+  ],
+  "MOE_CACHE_API_KEY": [
+   "listed: if k.startswith('MOE_CACHE_') and k not in ('MOE_CACHE_API_KEY',) and ('KEY' not in k):",
+   "named: HERMES_KEY_ENV = 'MOE_CACHE_API_KEY'",
+   "named: QWEN_KEY_VAR = 'MOE_CACHE_API_KEY'",
+   "named: RUN_KEY_VAR = 'MOE_CACHE_API_KEY'"
+  ],
+  "MOE_CACHE_AVAIL_KEEP_GIB": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: env.append(('MOE_CACHE_AVAIL_KEEP_GIB', f'{lk:.3f}'))",
+   "read: not lk and getattr(machine, 'windows', False) and (not stock) and (not getattr(a, 'exact', False)) and (not os.environ.get('MOE_CACHE_AVAIL_KEEP_GIB')) and (os.environ.get('MOE_CACHE_LIVE_FOLLOW') not in ('0', 'off', 'no'))",
+   "read: os.environ.get('MOE_CACHE_AVAIL_KEEP_GIB')"
+  ],
+  "MOE_CACHE_BASE_URL": [
+   "read: base_url is None and (not env.get('MOE_CACHE_BASE_URL'))",
+   "read: base_url or env.get('MOE_CACHE_BASE_URL') or f'https://github.com/{REPO}/releases/download/{tag}'",
+   "written"
+  ],
+  "MOE_CACHE_CCD_SPLIT": [
+   "listed: env.append(('MOE_CACHE_CCD_SPLIT', '0'))",
+   "read: os.environ.get('MOE_CACHE_CCD_SPLIT')"
+  ],
+  "MOE_CACHE_CCD_WA": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8"
+  ],
+  "MOE_CACHE_CKPT": [
+   "read: '--ctx-checkpoints' if user_n is not None else 'MOE_CACHE_CKPT' if env_n.isdigit() else None",
+   "read: (['--ctx-checkpoints', str(n)] if n_src == 'MOE_CACHE_CKPT' else []) + ['--checkpoint-min-step', '0']",
+   "read: has and str(os.environ.get('MOE_CACHE_CKPT', '')).strip() == '0' and (arg_after(list(extra), '-ctxcp', '--ctx-checkpoints', '--swa-checkpoints') is None)",
+   "read: not os.environ.get('MOE_CACHE_CKPT', '').isdigit()",
+   "read: os.environ.get('MOE_CACHE_CKPT', '8')",
+   "read: str(os.environ.get('MOE_CACHE_CKPT', '')).strip()"
+  ],
+  "MOE_CACHE_CKPT_RESERVE": [
+   "read: os.environ.get('MOE_CACHE_CKPT_RESERVE', '').strip().lower()"
+  ],
+  "MOE_CACHE_CLASSES": [
+   "listed: env.append(('MOE_CACHE_CLASSES', classes))",
+   "listed: env[:] = [(k, v) for k, v in env if k not in ('MOE_CACHE_POLICY', 'MOE_CACHE_CLASSES')]",
+   "read: 'your NJAE_CLASSES' if os.environ.get('MOE_CACHE_CLASSES') else 'the launcher default for --cache-policy classlru'",
+   "read: os.environ.get('MOE_CACHE_CLASSES') or CACHE_POLICY_CLASSES"
+  ],
+  "MOE_CACHE_COMMIT_CHECK": [
+   "read: bool(machine.windows and (not a.no_commit_check) and (os.environ.get('MOE_CACHE_COMMIT_CHECK') != '0'))",
+   "read: not machine.windows or a.no_commit_check or os.environ.get('MOE_CACHE_COMMIT_CHECK') == '0'"
+  ],
+  "MOE_CACHE_COMMIT_GUARD": [
+   "read: env.get('MOE_CACHE_COMMIT_GUARD', os.environ.get('MOE_CACHE_COMMIT_GUARD'))"
+  ],
+  "MOE_CACHE_CONVERT": [
+   "read: find_tool('MOE_CACHE_CONVERT', 'convert_hf_to_gguf.py')"
+  ],
+  "MOE_CACHE_CPU_MASK": [
+   "listed: env.append(('MOE_CACHE_CPU_MASK', hex(pmask)))"
+  ],
+  "MOE_CACHE_DEBUG": [
+   "read: diff or os.environ.get('MOE_CACHE_DEBUG')",
+   "read: os.environ.get('MOE_CACHE_DEBUG')",
+   "read: os.environ.get('MOE_CACHE_DEBUG') or os.environ.get('MOE_CACHE_DENSE_SPILL_MARGIN', '').strip().lower() in ('1', 'true', 'yes', 'on')"
+  ],
+  "MOE_CACHE_DEEP_CKPT": [
+   "read: '--no-deep-checkpoints' if getattr(a, 'no_deep_ckpt', False) else 'NJAE_DEEP_CKPT=0' if str(os.environ.get('MOE_CACHE_DEEP_CKPT', '')).strip().lower() in ('0', 'off', 'false', 'no') else '--exact' if a.exact else '--stock' if getattr(a, 'stock', False) else None"
+  ],
+  "MOE_CACHE_DENSE_KV_FIT_ONLY": [
+   "read: os.environ.get('MOE_CACHE_DENSE_KV_FIT_ONLY', '').strip().lower() in ('1', 'true', 'yes', 'on')"
+  ],
+  "MOE_CACHE_DENSE_SPILL_MARGIN": [
+   "read: os.environ.get('MOE_CACHE_DEBUG') or os.environ.get('MOE_CACHE_DENSE_SPILL_MARGIN', '').strip().lower() in ('1', 'true', 'yes', 'on')",
+   "read: os.environ.get('MOE_CACHE_DENSE_SPILL_MARGIN', '').strip().lower()"
+  ],
+  "MOE_CACHE_DENSE_SPILL_RULE": [
+   "read: os.environ.get('MOE_CACHE_DENSE_SPILL_RULE', '')"
+  ],
+  "MOE_CACHE_DROP_READAHEAD": [
+   "listed: RAMLOCK_ENV = (('MOE_CACHE_RAM_LOCK', '1'), ('MOE_CACHE_DROP_READAHEAD', '1'))",
+   "read: 'MOE_CACHE_RAM_LOCK' in environ or 'MOE_CACHE_DROP_READAHEAD' in environ"
+  ],
+  "MOE_CACHE_ECORE_MASK": [
+   "listed: env += [('MOE_CACHE_EXEC_ECORES', str(ne)), ('MOE_CACHE_ECORE_MASK', hex(sum((1 << c for c in ecpus))))]"
+  ],
+  "MOE_CACHE_EXEC": [
+   "listed: out = [(k, v) for k, v in out if k != 'MOE_CACHE_EXEC'] + [('MOE_CACHE_EXEC', '0')]",
+   "read: (os.environ.get('MOE_CACHE_EXEC') or '').strip()",
+   "read: k != 'MOE_CACHE_EXEC'"
+  ],
+  "MOE_CACHE_EXEC_ECORES": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: env += [('MOE_CACHE_EXEC_ECORES', str(ne)), ('MOE_CACHE_ECORE_MASK', hex(sum((1 << c for c in ecpus))))]",
+   "listed: env.append(('MOE_CACHE_EXEC_ECORES', str(ne)))",
+   "read: ne and (not stock) and (not a.no_ecores) and (not os.environ.get('MOE_CACHE_EXEC_ECORES'))",
+   "read: not stock and (not a.no_ecores) and (not os.environ.get('MOE_CACHE_EXEC_ECORES')) and machine.has_cpu_atom()"
+  ],
+  "MOE_CACHE_FAST_EXIT": [
+   "read: not (exact or (environ.get('MOE_CACHE_FAST_EXIT') or '')[:1] in ('0', 'n', 'N', 'f', 'F') or (not nvidia))"
+  ],
+  "MOE_CACHE_FEWER": [
+   "listed: ROUTE_ENV = ('MOE_CACHE_ROUTE', 'MOE_CACHE_ROUTE_DROP', 'MOE_CACHE_FEWER')",
+   "listed: env.append(('MOE_CACHE_FEWER', '2'))",
+   "read: int(env.get('MOE_CACHE_FEWER') or 0) > 0 if known else None"
+  ],
+  "MOE_CACHE_FIT_CACHE": [
+   "read: os.environ.get('MOE_CACHE_FIT_CACHE') or (os.path.join(own, FIT_DISK_NAME) if own else os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'), 'moe-cache', FIT_DISK_NAME))"
+  ],
+  "MOE_CACHE_FIT_PARAMS": [
+   "read: os.environ.get('MOE_CACHE_FIT_PARAMS')",
+   "read: os.environ.get('MOE_CACHE_FIT_PARAMS') and os.path.abspath(os.environ['MOE_CACHE_FIT_PARAMS']) == os.path.abspath(fp)"
+  ],
+  "MOE_CACHE_FLOOR_BLOCK_SHARE": [
+   "read: os.environ.get('MOE_CACHE_FLOOR_BLOCK_SHARE', '').strip()"
+  ],
+  "MOE_CACHE_FLOOR_KEEPS_BLOCK": [
+   "read: os.environ.get('MOE_CACHE_FLOOR_KEEPS_BLOCK', '').strip().lower() not in ('0', 'false', 'no', 'off')"
+  ],
+  "MOE_CACHE_GGUF": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: env = dict(os.environ, **dict(load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_RAM_GIB', _mc.ram_gib(a.ram)), ('MOE_CACHE_GGUF', a.model), ('MOE_CACHE_PROFILE', out)]))",
+   "listed: env = load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_GGUF', a.model)]",
+   "listed: env = load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_GGUF', model), ('MOE_CACHE_PROFILE', profile)]",
+   "written"
+  ],
+  "MOE_CACHE_GGUF_CACHE": [
+   "read: os.environ.get('MOE_CACHE_GGUF_CACHE', '').strip().lower() in _OFF_WORDS or os.environ.get('MOE_CACHE_LOAD_RECORD') in _OFF_WORDS"
+  ],
+  "MOE_CACHE_GPU_BLOCK_CAP_MIB": [
+   "listed: env = env + [('MOE_CACHE_GPU_BLOCK_CAP_MIB', str(max(64, slack)))]",
+   "listed: return env + [('MOE_CACHE_GPU_BLOCK_CAP_MIB', str(cap))]",
+   "listed: return env + [('MOE_CACHE_GPU_BLOCK_CAP_MIB', str(room))]",
+   "read: (os.environ.get('MOE_CACHE_GPU_BLOCK_CAP_MIB') or '').strip()",
+   "read: dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')",
+   "read: os.environ.get('MOE_CACHE_GPU_BLOCK_CAP_MIB') or env_has(env, 'MOE_CACHE_GPU_BLOCK_CAP_MIB')",
+   "read: stock or exact or (not cap) or (ncmoe_user is not None) or (tuned or {}).get('gpu_cache_mib') or os.environ.get('MOE_CACHE_GPU_BLOCK_CAP_MIB') or env_has(env, 'MOE_CACHE_GPU_BLOCK_CAP_MIB')",
+   "read: user_cap or env_has(env, 'MOE_CACHE_GPU_BLOCK_CAP_MIB')"
+  ],
+  "MOE_CACHE_GPU_CACHE": [
+   "listed: env.append(('MOE_CACHE_GPU_CACHE', '1'))"
+  ],
+  "MOE_CACHE_GPU_CHUNKS": [
+   "read: k == 'MOE_CACHE_GPU_CHUNKS'",
+   "read: os.environ.get('MOE_CACHE_GPU_CHUNKS')"
+  ],
+  "MOE_CACHE_GPU_COMPACT": [
+   "named only in text"
+  ],
+  "MOE_CACHE_GPU_DEV2": [
+   "listed: env.append(('MOE_CACHE_GPU_DEV2', 'auto'))",
+   "read: extra is not extra_before and (not stock) and (not os.environ.get('MOE_CACHE_GPU_DEV2'))"
+  ],
+  "MOE_CACHE_GPU_MEM_LOG": [
+   "read: (env if env is not None else os.environ).get('MOE_CACHE_GPU_MEM_LOG', '')",
+   "read: env.get('MOE_CACHE_GPU_MEM_LOG', '') not in ('', '0')"
+  ],
+  "MOE_CACHE_GPU_MIN_TOKENS": [
+   "listed: env.append(('MOE_CACHE_GPU_MIN_TOKENS', '64'))",
+   "listed: out = [(k, v) for k, v in out if k != 'MOE_CACHE_GPU_MIN_TOKENS'] + [('MOE_CACHE_GPU_MIN_TOKENS', '0')]",
+   "listed: return [(k, v) for k, v in env if k != 'MOE_CACHE_GPU_MIN_TOKENS'] + [('MOE_CACHE_GPU_MIN_TOKENS', '0')]",
+   "listed: return env + [('MOE_CACHE_GPU_MIN_TOKENS', str(PLUGIN_GPU_MIN_TOKENS))]",
+   "read: (a.hybrid or a.fast or getattr(a, 'min_tokens_64', False)) and (not os.environ.get('MOE_CACHE_GPU_MIN_TOKENS'))",
+   "read: (os.environ.get('MOE_CACHE_GPU_MIN_TOKENS') or '').strip()",
+   "read: (ours_nopo or ours_min_batch) and (not env_has(env, 'MOE_CACHE_GPU_MIN_TOKENS'))",
+   "read: _floor_keeps_block_on() and cut and (os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '').strip() != '0')",
+   "read: any((k == 'MOE_CACHE_GPU_MIN_TOKENS' and v == '0' for k, v in env)) or os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '').strip() == '0'",
+   "read: getattr(plan, 'engine', None) != 'plugin' or os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '').strip() == '0'",
+   "read: k != 'MOE_CACHE_GPU_MIN_TOKENS'",
+   "read: k == 'MOE_CACHE_GPU_MIN_TOKENS' and v == '0'",
+   "read: n == 0 and (not os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '').strip())",
+   "read: os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '')",
+   "read: os.environ.get('MOE_CACHE_GPU_MIN_TOKENS', '').strip()",
+   "read: os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()",
+   "read: stock or os.environ.get('MOE_CACHE_GPU_MIN_TOKENS')"
+  ],
+  "MOE_CACHE_GPU_PACK": [
+   "read: stock or not is_set or (n_ is not None and n_ <= 0) or ((os.environ.get('MOE_CACHE_GPU_PACK') or '').strip() == '0')"
+  ],
+  "MOE_CACHE_GPU_SUM": [
+   "named only in text"
+  ],
+  "MOE_CACHE_GTM": [
+   "read: os.environ.get('MOE_CACHE_GTM')"
+  ],
+  "MOE_CACHE_HANDOVER": [
+   "read: os.environ.get('MOE_CACHE_HANDOVER', '').strip().lower()"
+  ],
+  "MOE_CACHE_HEAD_CPU": [
+   "read: bool(getattr(a, 'head_cpu', False)) or os.environ.get('MOE_CACHE_HEAD_CPU', '').strip().lower() in ('1', 'true', 'yes', 'on')",
+   "read: os.environ.get('MOE_CACHE_HEAD_CPU', '').strip().lower() in ('0', 'false', 'no', 'off')"
+  ],
+  "MOE_CACHE_HF_BASE": [
+   "read: os.environ.get('MOE_CACHE_HF_BASE') or 'https://huggingface.co'"
+  ],
+  "MOE_CACHE_HOST_RESERVE_MIB": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: SETTLE_LIVE_ENV = ('MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_PEER_CAP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB')",
+   "listed: env.append(('MOE_CACHE_HOST_RESERVE_MIB', str(host_reserve_mib(cram, a.agent, ck))))",
+   "listed: env.append(('MOE_CACHE_HOST_RESERVE_MIB', str(max(1024 if a.agent else 0, ck))))",
+   "read: str(host_reserve_mib(new_cram, a.agent, (getattr(a, 'ckpt_reserve', None) or (0,))[0])) if k == 'MOE_CACHE_HOST_RESERVE_MIB' else v"
+  ],
+  "MOE_CACHE_HYBRID": [
+   "listed: env.append(('MOE_CACHE_HYBRID', os.environ.get('MOE_CACHE_HYBRID', 'auto')))",
+   "read: os.environ.get('MOE_CACHE_HYBRID', 'auto')"
+  ],
+  "MOE_CACHE_IMATRIX": [
+   "read: os.path.join(os.path.dirname(qz), exe) if qz and (not os.environ.get('MOE_CACHE_IMATRIX')) else None",
+   "read: sib if sib and os.path.isfile(sib) else find_tool('MOE_CACHE_IMATRIX', exe, 'llama-imatrix')"
+  ],
+  "MOE_CACHE_INGEST_CALIBRATION": [
+   "read: os.environ.get('MOE_CACHE_INGEST_CALIBRATION')"
+  ],
+  "MOE_CACHE_INGEST_IMATRIX": [
+   "read: imatrix or os.environ.get('MOE_CACHE_INGEST_IMATRIX')"
+  ],
+  "MOE_CACHE_INGEST_PYTHON": [
+   "read: python or os.environ.get('MOE_CACHE_INGEST_PYTHON') or sys.executable"
+  ],
+  "MOE_CACHE_INGEST_QUANT": [
+   "read: pick_quant(params, quant, os.environ.get('MOE_CACHE_INGEST_QUANT'), cfg, None if explicit else gpu_bytes(), imx, build)",
+   "read: quant or os.environ.get('MOE_CACHE_INGEST_QUANT')"
+  ],
+  "MOE_CACHE_INKLING_OP_OFFLOAD": [
+   "read: '--no-op-offload' not in extra and '-nopo' not in extra and (os.environ.get('MOE_CACHE_INKLING_OP_OFFLOAD', '').strip().lower() not in ('0', 'false', 'no', 'off'))",
+   "read: os.environ.get('MOE_CACHE_INKLING_OP_OFFLOAD', '').strip()",
+   "read: os.environ.get('MOE_CACHE_INKLING_OP_OFFLOAD', '').strip().lower() in ('0', 'false', 'no', 'off') and (not any((x in ('--no-op-offload', '-nopo') for x in extra)))"
+  ],
+  "MOE_CACHE_KEEP_PREVIOUS": [
+   "written"
+  ],
+  "MOE_CACHE_L3_CAT": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8"
+  ],
+  "MOE_CACHE_L3_HOT": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8",
+   "read: bool(getattr(a, 'l3_hot', False)) or (environ.get('MOE_CACHE_L3_HOT') or '').strip() not in ('', '0')"
+  ],
+  "MOE_CACHE_L3_NTA": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8"
+  ],
+  "MOE_CACHE_L3_PF": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8"
+  ],
+  "MOE_CACHE_LAN_ADDRS": [
+   "read: os.environ.get('MOE_CACHE_LAN_ADDRS') is not None",
+   "read: os.environ['MOE_CACHE_LAN_ADDRS'].split(',')"
+  ],
+  "MOE_CACHE_LARGE_PAGES": [
+   "listed: L3_FLAGS = (('l3_hot', '--l3-hot', 'MOE_CACHE_L3_HOT', 'the L3 hot set: the most-used experts stay on one L3 cache group each'), ('l3_nta', '--l3-nta', 'MOE_CACHE_L3_NTA', 'cold rows prefetched 4 ahead with PREFETCHNTA, hot rows not (AMD x8"
+  ],
+  "MOE_CACHE_LEARN_ROOM": [
+   "read: e.get('MOE_CACHE_REAL_ROOM', '') == '1' and e.get('MOE_CACHE_LEARN_ROOM', '') != '0'"
+  ],
+  "MOE_CACHE_LEAVE_ROOM": [
+   "listed: env.append(('MOE_CACHE_LEAVE_ROOM', '1'))",
+   "read: env.get('MOE_CACHE_LEAVE_ROOM', '0') not in ('', '0')",
+   "read: os.environ.get('MOE_CACHE_LEAVE_ROOM', '0') not in ('', '0')"
+  ],
+  "MOE_CACHE_LIB": [
+   "listed: env = {k: os.environ[k] for k in ('LLAMA_SERVER', 'MOE_CACHE_LIB') if os.environ.get(k)}",
+   "listed: plug = [file_sig(p) for k, v in envs if k in ('LD_PRELOAD', 'GGML_BACKEND_PATH', 'MOE_CACHE_LIB') and v for p in (v.split(':') if k == 'LD_PRELOAD' else [v]) if p]",
+   "read: 'set by NJAE_LIB' if os.environ.get('MOE_CACHE_LIB') == lib else 'picked by the launcher'",
+   "read: os.environ.get('MOE_CACHE_LIB')",
+   "read: os.environ.get('MOE_CACHE_LIB') or 'found by the launcher (build folder or kit)'",
+   "read: os.environ.get('MOE_CACHE_LIB') or _mc.default_lib()",
+   "read: os.environ.get('MOE_CACHE_LIB') or _mc.pick_lib(a.cli)",
+   "read: os.environ.get('MOE_CACHE_LIB') or _mc.pick_lib(a.llama_server)",
+   "read: os.environ.get('MOE_CACHE_LIB') or machine.pick_lib(ls)",
+   "read: warn('MOE_CACHE_LIB', f'{replaced[0]} is plugin build api{replaced[1]}, this llama-server needs build api{replaced[2]}: a start uses {lib} instead')"
+  ],
+  "MOE_CACHE_LINUX_VIEW": [
+   "read: not stock and (not bool(getattr(machine, 'windows', False))) and sys.platform.startswith('linux') and view_switch_on(os.environ.get('MOE_CACHE_LINUX_VIEW')) and (not pack_wanted(os.environ.get('MOE_CACHE_PACK')))"
+  ],
+  "MOE_CACHE_LIVE_FOLLOW": [
+   "read: not lk and getattr(machine, 'windows', False) and (not stock) and (not getattr(a, 'exact', False)) and (not os.environ.get('MOE_CACHE_AVAIL_KEEP_GIB')) and (os.environ.get('MOE_CACHE_LIVE_FOLLOW') not in ('0', 'off', 'no'))",
+   "read: os.environ.get('MOE_CACHE_LIVE_FOLLOW')"
+  ],
+  "MOE_CACHE_LOAD_RECORD": [
+   "read: os.environ.get('MOE_CACHE_GGUF_CACHE', '').strip().lower() in _OFF_WORDS or os.environ.get('MOE_CACHE_LOAD_RECORD') in _OFF_WORDS",
+   "read: os.environ.get('MOE_CACHE_LOAD_RECORD', '1') != '0'"
+  ],
+  "MOE_CACHE_LOOP_COMPACT_FIT": [
+   "read: os.environ.get('MOE_CACHE_LOOP_COMPACT_FIT', '').strip().lower()"
+  ],
+  "MOE_CACHE_LOOP_COMPACT_SIZING": [
+   "read: os.environ.get('MOE_CACHE_LOOP_COMPACT_SIZING', '').strip().lower() not in ('0', 'false', 'no', 'off')"
+  ],
+  "MOE_CACHE_LOOP_FIT": [
+   "read: os.environ.get('MOE_CACHE_LOOP_FIT', '').strip().lower() in ('1', 'true', 'yes', 'on')"
+  ],
+  "MOE_CACHE_LOOP_UB": [
+   "read: getattr(a, 'exact', False) or getattr(a, 'cpu_only', False) or (not stock) or loop_fit_on() or os.environ.get('MOE_CACHE_LOOP_UB', '').strip() or flash_attn_off(extra)",
+   "read: os.environ.get('MOE_CACHE_LOOP_UB', '').strip()",
+   "read: os.environ.get('MOE_CACHE_LOOP_UB', '').strip().lower()"
+  ],
+  "MOE_CACHE_LOOP_UB_STEP": [
+   "read: os.environ.get('MOE_CACHE_LOOP_UB_STEP', '').strip().lower() not in ('0', 'false', 'no', 'off')"
+  ],
+  "MOE_CACHE_LS_BUILD": [
+   "listed: picks.append((int(env), 'MOE_CACHE_LS_BUILD'))",
+   "read: os.environ.get('MOE_CACHE_LS_BUILD', '').strip()"
+  ],
+  "MOE_CACHE_LS_VERSION_CACHE": [
+   "read: os.environ.get('MOE_CACHE_LS_VERSION_CACHE', '1').strip() != '0'"
+  ],
+  "MOE_CACHE_MAX_RAM_GB": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: SETTLE_LIVE_ENV = ('MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_PEER_CAP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB')",
+   "listed: env.append(('MOE_CACHE_MAX_RAM_GB', a.max_ram))",
+   "listed: env.append(('MOE_CACHE_MAX_RAM_GB', f'{lim:.3f}'))",
+   "listed: env.append(('MOE_CACHE_MAX_RAM_GB', f'{lim_gb:.3f}'))",
+   "read: lim_gb is not None and (not a.max_ram) and (not os.environ.get('MOE_CACHE_MAX_RAM_GB'))",
+   "read: not a.ram and (not os.environ.get('MOE_CACHE_MAX_RAM_GB'))",
+   "read: os.environ.get('MOE_CACHE_MAX_RAM_GB')",
+   "read: say(f'njae: memory cap {cap / 2 ** 30:.1f} GiB ({cap / 1000000000.0:.1f} GB) for the whole server (' + ('--max-ram' if a.max_ram else 'MOE_CACHE_MAX_RAM_GB' if os.environ.get('MOE_CACHE_MAX_RAM_GB') else 'RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size), passed to the plugin' if limit_env[0] is not None else 'physical RAM minus max(4 GiB, 12.5 %)') + '; --",
+   "written"
+  ],
+  "MOE_CACHE_MMAP_SPIKE": [
+   "named: MMAP_SPIKE_ENV = 'MOE_CACHE_MMAP_SPIKE'"
+  ],
+  "MOE_CACHE_MODELS_JSON": [
+   "read: os.environ.get('MOE_CACHE_MODELS_JSON') or os.path.join(HERE, 'models.json')"
+  ],
+  "MOE_CACHE_MONITOR": [
+   "read: os.environ.get('MOE_CACHE_MONITOR', '1').strip().lower() not in ('0', 'off', 'false', 'no')"
+  ],
+  "MOE_CACHE_NGRAM": [
+   "read: getattr(a, 'ngram', None) is True or (env.get('MOE_CACHE_NGRAM') or '').strip() == '1'",
+   "read: os.environ.get('MOE_CACHE_NGRAM', '')"
+  ],
+  "MOE_CACHE_NO_AUTOTUNE": [
+   "read: '--exact' if a.exact else '--stock' if a.stock else 'NJAE_NO_AUTOTUNE is set' if os.environ.get('MOE_CACHE_NO_AUTOTUNE', '') not in ('', '0') else None"
+  ],
+  "MOE_CACHE_OD_BODY_BUDGET_MIB": [
+   "read: _od_limit('MOE_CACHE_OD_BODY_BUDGET_MIB', 512)"
+  ],
+  "MOE_CACHE_OD_CONNECTIONS": [
+   "read: _od_limit('MOE_CACHE_OD_CONNECTIONS', 64)"
+  ],
+  "MOE_CACHE_OD_IN_FLIGHT": [
+   "read: _od_limit('MOE_CACHE_OD_IN_FLIGHT', 32)"
+  ],
+  "MOE_CACHE_OD_PARSE_MIB": [
+   "read: _od_limit('MOE_CACHE_OD_PARSE_MIB', 32)"
+  ],
+  "MOE_CACHE_OD_TIMEOUT_S": [
+   "read: _od_limit('MOE_CACHE_OD_TIMEOUT_S', 60)"
+  ],
+  "MOE_CACHE_OTHER_BUILD_FIT": [
+   "read: os.environ.get('MOE_CACHE_OTHER_BUILD_FIT', '1') != '0'"
+  ],
+  "MOE_CACHE_PACK": [
+   "read: not stock and (not bool(getattr(machine, 'windows', False))) and sys.platform.startswith('linux') and view_switch_on(os.environ.get('MOE_CACHE_LINUX_VIEW')) and (not pack_wanted(os.environ.get('MOE_CACHE_PACK')))"
+  ],
+  "MOE_CACHE_PEERS": [
+   "listed: env.append(('MOE_CACHE_PEERS', peers_dir))"
+  ],
+  "MOE_CACHE_PEER_CAP_GIB": [
+   "listed: SETTLE_LIVE_ENV = ('MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_PEER_CAP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB')",
+   "listed: env.append(('MOE_CACHE_PEER_CAP_GIB', f'{cap / 2 ** 30:.2f}'))"
+  ],
+  "MOE_CACHE_PLAN_RULE": [
+   "read: os.environ.get('MOE_CACHE_PLAN_RULE') == '0'",
+   "read: os.environ.get('MOE_CACHE_PLAN_RULE') not in (None, '', '0')"
+  ],
+  "MOE_CACHE_POLICY": [
+   "listed: env.append(('MOE_CACHE_POLICY', 'classlru'))",
+   "listed: env[:] = [(k, v) for k, v in env if k not in ('MOE_CACHE_POLICY', 'MOE_CACHE_CLASSES')]",
+   "read: os.environ.get('MOE_CACHE_POLICY')",
+   "read: os.environ['MOE_CACHE_POLICY']"
+  ],
+  "MOE_CACHE_PREFETCH_EXPERTS": [
+   "listed: env.append(('MOE_CACHE_PREFETCH_EXPERTS', '0'))",
+   "read: os.environ.get('MOE_CACHE_PREFETCH_EXPERTS')"
+  ],
+  "MOE_CACHE_PREFILL_NO_LAYER_LOSS": [
+   "read: plugin and cut_block and (not want_cache) and (block > 0) and (floor_on or os.environ.get('MOE_CACHE_PREFILL_NO_LAYER_LOSS', '').strip().lower() in ('1', 'true', 'yes', 'on'))"
+  ],
+  "MOE_CACHE_PRELOAD": [
+   "listed: env = [('LD_PRELOAD', lib), ('MOE_CACHE_PRELOAD', '1')]"
+  ],
+  "MOE_CACHE_PROBE": [
+   "listed: for name in ('MOE_CACHE_START_CHECK', 'MOE_CACHE_PROBE'):"
+  ],
+  "MOE_CACHE_PROFILE": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: env = dict(os.environ, **dict(load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_RAM_GIB', _mc.ram_gib(a.ram)), ('MOE_CACHE_GGUF', a.model), ('MOE_CACHE_PROFILE', out)]))",
+   "listed: env = load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_GGUF', model), ('MOE_CACHE_PROFILE', profile)]",
+   "read: (WINDOWS if windows is None else windows) and env.get('MOE_CACHE_PROFILE') and (free is None or free >= hard / 2)",
+   "read: WINDOWS and env.get('MOE_CACHE_PROFILE')",
+   "read: WINDOWS and env.get('MOE_CACHE_PROFILE') and (not saved) and (p.poll() is None)",
+   "read: env.get('MOE_CACHE_PROFILE') and p.poll() is None",
+   "read: env.get('MOE_CACHE_PROFILE') if expect_plugin and (not WINDOWS) else None",
+   "read: env.pop('MOE_CACHE_PROFILE', None)",
+   "read: save(p.pid, env['MOE_CACHE_PROFILE'], timeout=GUARD_SAVE_WAIT_S, proc=p)",
+   "read: win_request_save(p.pid, env['MOE_CACHE_PROFILE'], timeout=0)",
+   "read: win_request_save(p.pid, env['MOE_CACHE_PROFILE'], timeout=30, proc=p)",
+   "written"
+  ],
+  "MOE_CACHE_PROMPT_CACHE_MIB": [
+   "read: os.environ.get('MOE_CACHE_PROMPT_CACHE_MIB', '')"
+  ],
+  "MOE_CACHE_PROMPT_OFFLOAD": [
+   "listed: env.append(('MOE_CACHE_PROMPT_OFFLOAD', '0'))",
+   "listed: env.append(('MOE_CACHE_PROMPT_OFFLOAD', want))",
+   "read: getattr(a, 'long_prompt', False) or prompt_offload_wanted(os.environ.get('MOE_CACHE_PROMPT_OFFLOAD'))",
+   "read: k != 'MOE_CACHE_PROMPT_OFFLOAD'",
+   "read: os.environ.get('MOE_CACHE_PROMPT_OFFLOAD', '')"
+  ],
+  "MOE_CACHE_PROMPT_PROGRESS": [
+   "read: self.command == 'POST' and os.environ.get('MOE_CACHE_PROMPT_PROGRESS') == '1'"
+  ],
+  "MOE_CACHE_PYTHON": [
+   "read: os.environ.get('MOE_CACHE_PYTHON', '').strip().strip('\"')",
+   "read: os.environ.get('MOE_CACHE_PYTHON', '').strip().strip('\"') or sys.executable or 'python3'"
+  ],
+  "MOE_CACHE_QUANTIZE": [
+   "read: None if native else find_tool('MOE_CACHE_QUANTIZE', 'llama-quantize' + ('.exe' if os.name == 'nt' else ''), 'llama-quantize')"
+  ],
+  "MOE_CACHE_QUICKEDIT": [
+   "read: os.environ.get('MOE_CACHE_QUICKEDIT', '').strip().lower() in ('1', 'on', 'true', 'yes')"
+  ],
+  "MOE_CACHE_RAM_GIB": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: SETTLE_LIVE_ENV = ('MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_PEER_CAP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB')",
+   "listed: env = dict(os.environ, **dict(load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_RAM_GIB', _mc.ram_gib(a.ram)), ('MOE_CACHE_GGUF', a.model), ('MOE_CACHE_PROFILE', out)]))",
+   "listed: env.append(('MOE_CACHE_RAM_GIB', _mc.ram_gib(a.ram)))",
+   "listed: env.append(('MOE_CACHE_RAM_GIB', f'{gib:.3f}'))",
+   "listed: env.append(('MOE_CACHE_RAM_GIB', ram_gib(a.ram)))",
+   "read: (os.environ if env is None else env).get('MOE_CACHE_RAM_GIB')",
+   "read: float(e.get('MOE_CACHE_RAM_GIB') or 0)",
+   "written"
+  ],
+  "MOE_CACHE_RAM_LOCK": [
+   "listed: RAMLOCK_ENV = (('MOE_CACHE_RAM_LOCK', '1'), ('MOE_CACHE_DROP_READAHEAD', '1'))",
+   "read: 'MOE_CACHE_RAM_LOCK' in env",
+   "read: 'MOE_CACHE_RAM_LOCK' in environ or 'MOE_CACHE_DROP_READAHEAD' in environ",
+   "read: rows.append(_row('ram_lock', env['MOE_CACHE_RAM_LOCK'], 'measured' if picked and pick == 'ramlock' else 'user', \"keep the model in RAM (the auto-tune pick 'ramlock')\" if picked and pick == 'ramlock' else 'your NJAE_RAM_LOCK setting'))"
+  ],
+  "MOE_CACHE_RAM_NOTE": [
+   "read: env.get('MOE_CACHE_RAM_NOTE', os.environ.get('MOE_CACHE_RAM_NOTE', '')) == '0'"
+  ],
+  "MOE_CACHE_REAL_ROOM": [
+   "read: e.get('MOE_CACHE_REAL_ROOM', '') == '1' and e.get('MOE_CACHE_LEARN_ROOM', '') != '0'"
+  ],
+  "MOE_CACHE_REF": [
+   "written"
+  ],
+  "MOE_CACHE_REQUIRE_ATTESTATION": [
+   "read: require_attestation or env.get('MOE_CACHE_REQUIRE_ATTESTATION') == '1'",
+   "written"
+  ],
+  "MOE_CACHE_ROOM_GAP_MIB": [
+   "read: 'your NJAE_ROOM_GAP_MIB' if os.environ.get('MOE_CACHE_ROOM_GAP_MIB', '').strip() else \"our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; NJAE_ROOM_GAP_MIB to change, 0 = none)\"",
+   "read: os.environ.get('MOE_CACHE_ROOM_GAP_MIB', '')"
+  ],
+  "MOE_CACHE_ROOM_RESERVE": [
+   "read: os.environ.get('MOE_CACHE_ROOM_RESERVE', '').strip().lower() == 'single' and getattr(a, 'room_fresh', False)",
+   "read: os.environ.get('MOE_CACHE_ROOM_RESERVE', '').strip().lower() == 'single' and say_desk"
+  ],
+  "MOE_CACHE_ROOM_SETTLE_S": [
+   "read: float(os.environ.get('MOE_CACHE_ROOM_SETTLE_S', '') or '')"
+  ],
+  "MOE_CACHE_ROUTE": [
+   "listed: ROUTE_ENV = ('MOE_CACHE_ROUTE', 'MOE_CACHE_ROUTE_DROP', 'MOE_CACHE_FEWER')",
+   "listed: env.append(('MOE_CACHE_ROUTE', 'skip'))",
+   "read: env.get('MOE_CACHE_ROUTE') == 'skip' if known else None",
+   "written"
+  ],
+  "MOE_CACHE_ROUTE_DROP": [
+   "listed: ROUTE_ENV = ('MOE_CACHE_ROUTE', 'MOE_CACHE_ROUTE_DROP', 'MOE_CACHE_FEWER')",
+   "listed: env.append(('MOE_CACHE_ROUTE_DROP', '4'))",
+   "read: env.get('MOE_CACHE_ROUTE_DROP') == '4' if known else None",
+   "written"
+  ],
+  "MOE_CACHE_SHARE_RAM_SKIP": [
+   "read: re.findall('\\\\d+', os.environ.get('MOE_CACHE_SHARE_RAM_SKIP', ''))",
+   "written"
+  ],
+  "MOE_CACHE_SIZE_GIB": [
+   "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
+   "listed: env = dict(os.environ, **dict(load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_RAM_GIB', _mc.ram_gib(a.ram)), ('MOE_CACHE_GGUF', a.model), ('MOE_CACHE_PROFILE', out)]))",
+   "listed: env = load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_GGUF', a.model)]",
+   "listed: env = load + [('MOE_CACHE_SIZE_GIB', 'auto'), ('MOE_CACHE_GGUF', model), ('MOE_CACHE_PROFILE', profile)]",
+   "read: rec.env_in_line(line).get('MOE_CACHE_SIZE_GIB')",
+   "written"
+  ],
+  "MOE_CACHE_SKIP_ATTESTATION": [
+   "read: unverified or env.get('MOE_CACHE_ALLOW_UNVERIFIED') == '1' or env.get('MOE_CACHE_SKIP_ATTESTATION') == '1'"
+  ],
+  "MOE_CACHE_SLOT_SAVE_DAYS": [
+   "read: os.environ.get('MOE_CACHE_SLOT_SAVE_DAYS', '').strip().lower()"
+  ],
+  "MOE_CACHE_SLOT_SIMILARITY": [
+   "read: os.environ.get('MOE_CACHE_SLOT_SIMILARITY')"
+  ],
+  "MOE_CACHE_STALL_WATCH": [
+   "read: '--no-stall-watch' not in (argv or []) and e.get('MOE_CACHE_STALL_WATCH', '') != '0'"
+  ],
+  "MOE_CACHE_START_CHECK": [
+   "listed: for name in ('MOE_CACHE_START_CHECK', 'MOE_CACHE_PROBE'):"
+  ],
+  "MOE_CACHE_START_CHECK_LONG": [
+   "read: str(os.environ.get('MOE_CACHE_START_CHECK_LONG', '')).lower() in ('1', 'on', 'true', 'yes') and long_probe_fits(cmd, ub_n)"
+  ],
+  "MOE_CACHE_STATS": [
+   "written"
+  ],
+  "MOE_CACHE_STATS_SIGNAL": [
+   "named only in text"
+  ],
+  "MOE_CACHE_STOCK_WHEN_FITS": [
+   "read: a.stock or a.cpu_only or os.environ.get('MOE_CACHE_STOCK_WHEN_FITS') == '1'"
+  ],
+  "MOE_CACHE_STREAM_GIB": [
+   "read: float(os.environ.get('MOE_CACHE_STREAM_GIB', RAM_STREAM_GIB))"
+  ],
+  "MOE_CACHE_TESTED_GGML": [
+   "named only in text"
+  ],
+  "MOE_CACHE_TOKEN_SLICE": [
+   "listed: env.append(('MOE_CACHE_TOKEN_SLICE', '0'))",
+   "read: not stock and getattr(a, 'exact', False) and (os.environ.get('MOE_CACHE_TOKEN_SLICE') is None)"
+  ],
+  "MOE_CACHE_TUNE_MTP": [
+   "listed: limits.update({k.lower(): '1' for k in ('MOE_CACHE_TUNE_MTP', 'MOE_CACHE_TUNE_THREADS') if os.environ.get(k) == '1'})",
+   "read: os.environ.get('MOE_CACHE_TUNE_MTP') != '1' or (getattr(a, 'plan_facts', None) or {}).get('model') != 'dense' or '--spec-type' in cmd"
+  ],
+  "MOE_CACHE_TUNE_NP1": [
+   "read: str(environ.get('MOE_CACHE_TUNE_NP1', '')).strip().lower() not in ('1', 'on', 'true', 'yes')"
+  ],
+  "MOE_CACHE_TUNE_THREADS": [
+   "listed: limits.update({k.lower(): '1' for k in ('MOE_CACHE_TUNE_MTP', 'MOE_CACHE_TUNE_THREADS') if os.environ.get(k) == '1'})",
+   "read: os.environ.get('MOE_CACHE_TUNE_THREADS') != '1'"
+  ],
+  "MOE_CACHE_VRAM_WATCH": [
+   "read: '--no-vram-watch' not in (argv or []) and e.get('MOE_CACHE_VRAM_WATCH', '') != '0'"
+  ],
+  "MOE_CACHE_WARM_KEEP": [
+   "read: os.environ.get('MOE_CACHE_WARM_KEEP', '')"
+  ],
+  "MOE_CACHE_WIN_VIEW": [
+   "read: _view_off(e.get('MOE_CACHE_WIN_VIEW'))",
+   "read: view_switch_on(os.environ.get('MOE_CACHE_WIN_VIEW'))"
+  ],
+  "MOE_CACHE_X": [
+   "named only in text"
+  ]
+ }
 }

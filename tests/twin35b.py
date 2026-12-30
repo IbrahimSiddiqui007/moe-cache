@@ -5,15 +5,13 @@ import sparsefile                       # big fake files stay sparse on Windows 
 import os
 import struct
 
+from gguf_build import s as string             # the shared GGUF string builder
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def make_twin(path):
     d = json.load(open(os.path.join(HERE, "tests", "data", "qwen36_35b_iq3xxs_layout.json"), encoding="utf-8"))
-
-    def string(x):
-        b = x.encode()
-        return struct.pack("<Q", len(b)) + b
     kv = []
     for k, v in d["meta"].items():
         if isinstance(v, str):
