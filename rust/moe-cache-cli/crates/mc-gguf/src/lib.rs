@@ -12,7 +12,11 @@
 //! Python's values (int, float, bool, str, list) as `Meta`, its truthiness, and its `str()` of the architecture where a key is built from it.
 //!
 //! Known differences, owed (no fixture or real header reaches them): Python's str() of a float or list architecture, Unicode digits in int(),
-//! and the float overflow inside _mla_kv_bytes for a nextn_predict_layers near 1e308.
+//! and the float overflow inside _mla_kv_bytes for a nextn_predict_layers near 1e308. Also owed: an OS error other than "not found" (permission
+//! denied, a directory, not a directory) keeps Rust's text and the class OSError where Python names PermissionError, IsADirectoryError or
+//! NotADirectoryError with its "[Errno N] ..." text; `py_repr` keeps the non-printable code points past U+009F (U+00A0, U+00AD, U+200B, U+2028 ...)
+//! that Python's repr escapes; a blk.N number past u128 saturates where Python's int() raises past 4300 digits and keeps smaller ones apart; and
+//! there is no per-file header memo (Python's _KV), so each value reader walks the header again.
 //!
 //! And `read_tensors` with its per-process memo and its disk cache (the same file, keys and JSON as Python's, so both launchers share it), and the
 //! readers built on it (`mtp_layers`, `model_layout`, `nextn_bytes`, `draft_gguf_is_mtp`). Owed there too: Unicode digits in the blk.N names (ASCII only

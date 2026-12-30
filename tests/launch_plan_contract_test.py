@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
 CONTRACT = os.path.join(HERE, "rust", "moe-cache-cli", "contract")
 SCHEMA = os.path.join(CONTRACT, "launch_plan.v1.schema.json")
+EXPECTED_RUNS = 268     # the frozen run count of contract v1 (rust/moe-cache-cli/CONTRACT.md): changed only with a line in its change log
 _argv, sys.argv = sys.argv, sys.argv[:1]          # launch_plan_test reads sys.argv at import time only in main(); keep ours apart anyway
 import launch_plan_test as lp                     # noqa: E402
 from twin35b import make_twin                     # noqa: E402
@@ -505,6 +506,9 @@ def main():
         print("  NOTE the golden runs' reads drifted from contract v1 (the Rust port owes them; --write-env records them):",
               {k: {"added": sorted(set(v) - set(old.get(k, []))), "dropped": sorted(set(old.get(k, [])) - set(v))} for k, v in reads.items() if k != "schema"})
         print("  READS " + json.dumps(reads))
+    if n != EXPECTED_RUNS:
+        bad += 1
+        print(f"  FAIL {n} runs, contract v1 is frozen at {EXPECTED_RUNS} (a change of the run set re-freezes it on purpose: EXPECTED_RUNS and a CONTRACT.md change-log line)")
     bad += mask_test(plans_by_key, schema)
     bad += reader_check(emit_gguf, models)
     if emit:
