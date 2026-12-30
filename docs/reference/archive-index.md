@@ -1,6 +1,6 @@
 # Archive index: built, tested, did not win
 
-Code that lost or gained nothing in a paired run leaves the program and is recorded here, so it can come back if the situation changes. Until commit 71b6f292 each item was a patch file under `archive/` at the top of the repo; the files left the working tree after that commit (CLEANUP-1882) and stay in git history. Every `archive/...` path below means that file at commit 71b6f292: `git show 71b6f292:archive/plugin/NAME.patch`. A new loser is a row here plus the commit id that still holds its code.
+Code that lost or gained nothing in a paired run leaves the program and is recorded here, so it can come back if the situation changes. Until commit 71b6f292 each item was a patch file under `archive/` at the top of the repo; the files left the working tree after that commit and stay in git history. Every `archive/...` path below means that file at commit 71b6f292: `git show 71b6f292:archive/plugin/NAME.patch`. A new loser is a row here plus the commit id that still holds its code.
 
 ## Restore
 Plugin: `git show 71b6f292:archive/plugin/NAME.patch | git apply` from the top of the repo. llama.cpp: `git show 71b6f292:archive/llama.cpp/FILE > patches/llama.cpp/FILE`. Later changes to the same lines may need a small manual fix.
@@ -71,7 +71,7 @@ Layer-wise prefill, port to b12064 (2026-11-06): `llama.cpp/0050-layerwise-prefi
 
 Restore: copy `llama.cpp/0070-decode-reloc.patch` back to `patches/llama.cpp/` and the design note (`archive/llama.cpp/0070-DECODE_RELOC_DESIGN.md` at commit 2ebe88b5) to `docs/DECODE_RELOC_DESIGN.md`, then `git apply --exclude=README.md archive/plugin/decode_reloc_launcher.patch` from the top of the repo (the README hunk no longer applies since the docs restructure of 2026-11-06: leave it out; docs/CONFIGURATION.md rows and `docs/DECODE_RELOC_DESIGN.md` paths are the old ones, `docs/internal/` and `docs/results-archive/` hold the moved files) (it restores the launcher hook, tests, CI steps and the doc rows; later changes to `.github/workflows/llama_patched.yml`, `bin/moe_cache.py` or the README may need a small manual fix). The patch was checked with `git apply --check` on the tree it was removed from.
 
-### Switches that stayed off, removed on 2026-11-06 (v0.3.8 cleanup; the Critic marked each safe on 2026-11-05)
+### Switches that stayed off, removed on 2026-11-06 (v0.3.8 cleanup; a review marked each safe on 2026-11-05)
 
 Each patch is the removal read backwards: `git apply archive/plugin/NAME.patch` from the top of the repo puts the switch, its code and its `docs/CONFIGURATION.md` row back (checked with `git apply --check` on the tree each one was removed from; later edits of the same lines may need a small manual fix).
 
@@ -96,7 +96,7 @@ Each patch is the removal read backwards: `git apply archive/plugin/NAME.patch` 
 
 Not touched on purpose: `MOE_CACHE_WIN_OPEN_HINT` stays until the 30-minute Windows read-path gate has run, and every feature a review marked as shipped or only partly archived. Four other items had no code left to move.
 
-### Night chain 2026-11-07 (PC, kit k39c8e0b / v037rc, timers off; the chain's own keep/kill rules)
+### Night run 2026-11-07 (PC, kit k39c8e0b / v037rc, timers off; the run's own keep/kill rules)
 
 Removed on 2026-11-07; each patch is the removal read backwards (`git apply archive/plugin/NAME.patch` from the top of the repo; checked with `git apply --check` on the tree it was removed from).
 
@@ -152,7 +152,7 @@ The README sections as they were:
 
 > ## 0096-vulkan-generated-epilogue-fusion
 >
-> **What:** upstream llama.cpp PR #33412 "vulkan: generated epilogue fusion" (open when taken; head 925a2e66e; MIT, Vulkan backend maintainer), ported onto the pin plus 0004-0095. At first use it generates SPIR-V (shaderc, linked in at build time) for a matmul or mat-vec followed by its element-wise tail (add, mul, GLU, scale, ...) and runs the chain as one dispatch: fewer dispatches and barriers per token (laptop perf log of the 35B with `-ncmoe 24`, GPU part: 1300 -> 950 per token, upstream master ee4671584 vs the PR head 925a2e66e, not our port; the laptop was busy, so a direction, not a measurement). Port notes: on b12931 two conflicts (the PR moves 14 unary ops into `unary_ops.glsl`; our 0093 renamed `graph_compute` to `graph_compute_impl`); on b12969 one more in `unary.comp` (upstream #33226 changed `op_elu`/`op_expm1`; the PR's `unary_ops.glsl` already has that change, so the PR side was taken). Fork additions: the switch below and two stderr lines so a run can prove which arm it was: `codegen ON (GGML_VK_CODEGEN set)` once at Vulkan start-up (not in the kit's llama-server log on Windows, which starts after the backend loads), then `codegen ON: N epilogue pipelines generated, T ms total compile` at 1, 2, 4, 8, ... generated pipelines. Test logs check the second line: it shows codegen really generated a shader.
+> **What:** upstream llama.cpp PR #33412 "vulkan: generated epilogue fusion" (open when taken; head 925a2e66e; MIT, Vulkan backend maintainer), ported onto the pin plus 0004-0095. At first use it generates SPIR-V (shaderc, linked in at build time) for a matmul or mat-vec followed by its element-wise tail (add, mul, GLU, scale, ...) and runs the whole sequence as one dispatch: fewer dispatches and barriers per token (laptop perf log of the 35B with `-ncmoe 24`, GPU part: 1300 -> 950 per token, upstream master ee4671584 vs the PR head 925a2e66e, not our port; the laptop was busy, so a direction, not a measurement). Port notes: on b12931 two conflicts (the PR moves 14 unary ops into `unary_ops.glsl`; our 0093 renamed `graph_compute` to `graph_compute_impl`); on b12969 one more in `unary.comp` (upstream #33226 changed `op_elu`/`op_expm1`; the PR's `unary_ops.glsl` already has that change, so the PR side was taken). Fork additions: the switch below and two stderr lines so a run can prove which arm it was: `codegen ON (GGML_VK_CODEGEN set)` once at Vulkan start-up (not in the kit's llama-server log on Windows, which starts after the backend loads), then `codegen ON: N epilogue pipelines generated, T ms total compile` at 1, 2, 4, 8, ... generated pipelines. Test logs check the second line: it shows codegen really generated a shader.
 >
 > **Switch:** only a non-zero number turns it on (`GGML_VK_CODEGEN=1`); unset, empty, `0`, `00` and words such as `true` or `false` all leave it off = the stock fused paths (the PR's own default is on; ours is off until a paired run wins; the value is read with `atoi` like 0004's switch). `GGML_VK_DISABLE_CODEGEN` (set at all) wins over it. A build without shaderc compiles it out with a CMake warning; the CI fails the patched Vulkan jobs on that warning, so a kit always has it built in.
 >
