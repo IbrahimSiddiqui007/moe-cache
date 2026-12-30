@@ -1,20 +1,19 @@
 moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU expert cache. With LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (default off; unset or 0 = upstream behaviour) and --moe-cache-cpu-share above 0, batches of 8+ tokens leave no misses to the CPU and single-token steps raise the share by up to 2x when the rolling miss rate is over 35 %. One start line when the variable is set. Acts only with --moe-cache-mib, which the njae launcher's default does not use.
 
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 0a28784..ea63a52 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -1120,6 +1120,8 @@
- 
+@@ -1126,4 +1126,6 @@ struct llama_moe_cache::impl {
      float    cpu_share = 0.0f;
      uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
 +    bool     dyn_cpu_share = false; // LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (opt-in)
 +    float    miss_ema = 0.25f;      // rolling miss-rate EMA for dynamic cpu_share
      int32_t  n_zero    = 0; // zero slots per group
  
-     // the CPU share of the lookups within the graph: the device copies the misses that it leaves to the host, the selected experts and
-@@ -1379,6 +1381,16 @@
- 
-         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
-         cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
+@@ -1444,4 +1446,14 @@ struct llama_moe_cache::impl {
+             write_trace_header(split_sum);
+         }
 +        if (const char * v = std::getenv("LLAMA_MOE_CACHE_DYN_CPU_SHARE")) {
 +            dyn_cpu_share = (std::strcmp(v, "1") == 0 || std::strcmp(v, "on") == 0 || std::strcmp(v, "true") == 0);
 +        }
@@ -25,11 +24,9 @@ moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU
 +                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 changes nothing here: no --moe-cache-cpu-share above 0\n", __func__);
 +            }
 +        }
-         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
-             trace = fopen(path, "wb");
-             if (trace == nullptr) {
-@@ -2499,7 +2511,16 @@
-         }
+         // small ubatches look up and fill the cache within the graph (see build_lookup), but not with Hadamard-folded experts,
+         // and the trace needs the selected experts on the host
+@@ -2557,5 +2569,14 @@ struct llama_moe_cache::impl {
  
          // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
 -        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
@@ -45,15 +42,12 @@ moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU
 +        }
          auto n_cpu = [&](size_t n_miss) {
              const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
-             l.cpu_acc = acc & 0xffff;
-@@ -2508,6 +2529,10 @@
-         size_t n_hit = 0;
-         if (!g.lru.plan(pil, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
+@@ -2567,4 +2588,8 @@ struct llama_moe_cache::impl {
              GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
-+        }
+         }
 +        if (dyn_cpu_share && n_tokens == 1 && n_used > 0) {
 +            const float cur_miss = 1.0f - (float) n_hit / (float) std::max<size_t>(1, ids.size());
 +            miss_ema = 0.9375f * miss_ema + 0.0625f * std::clamp(cur_miss, 0.0f, 1.0f);
-         }
++        }
          if (has_cpu) {
              int32_t * cpu_map = (int32_t *) l.cpu_map->data;
