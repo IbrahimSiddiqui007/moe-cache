@@ -458,7 +458,7 @@ function Install-MoeCache {
     Say ''
     Say 'Next:  njae launch     (a guided start: checks this PC, suggests a model, starts the server)'
     # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here; NJAE_NO_NOTICE=1 silences it
-    if ($env:NJAE_NO_NOTICE -ne '1') { $oldCmd = 'moe-cache'; Say ('njae: ' + $oldCmd + ' is now njae; run "njae migrate" to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)') }
+    if ($env:NJAE_NO_NOTICE -ne '1' -and ($old -or $kitExistedBefore)) { $oldCmd = 'moe-cache'; Say ('njae: ' + $oldCmd + ' is now njae; run "njae migrate" to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)') }
     Say '       (a terminal that was already open needs to be closed and opened again to find the command)'
     return 0
 }

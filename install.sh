@@ -205,8 +205,8 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   fi
   case ":$PATH:" in *":$BINDIR:"*) ;; *) echo "note: $BINDIR is not on your PATH; add it (bash: echo 'export PATH=\"$BINDIR:\$PATH\"' >> ~/.bashrc) or run $REL_SHIM"; esac
   echo; echo "Next: njae launch     (a guided start: checks this PC, suggests a model, starts the server)"
-  # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here (the old code cannot print it); NJAE_NO_NOTICE=1 silences it
-  [ "${NJAE_NO_NOTICE:-}" = 1 ] || echo "njae: $OLD_CMD is now njae; run \`njae migrate\` to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)"
+  # LAUNCHER-1947: the old updaters run THIS script from the new release, so the notice is printed here (the old code cannot print it); only when an install was here before (OLD), never on a first install; NJAE_NO_NOTICE=1 silences it
+  [ "${NJAE_NO_NOTICE:-}" = 1 ] || [ -z "${OLD:-}" ] || echo "njae: $OLD_CMD is now njae; run \`njae migrate\` to see what to change (both names keep working; silence: NJAE_NO_NOTICE=1)"
   exit 0
 fi
 PREFIX="${PREFIX:-$HOME/moe-cache-setup}"
