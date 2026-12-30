@@ -819,7 +819,9 @@ except TypeError:
 for _key, _t, _v, _what in [("block_count", None, None, "has no"), ("block_count", 8, _gg_str("x4"), "not a whole number"),
                             ("expert_used_count", 8, _gg_str("two"), "not a whole number"), ("embedding_length", None, None, "has no"),
                             ("embedding_length", 6, _struct.pack("<f", float("nan")), "not a whole number"),
-                            ("attention.head_count", 8, _gg_str("16x"), "not a whole number"), ("nextn_predict_layers", 8, _gg_str("one"), "not a whole number")]:
+                            ("attention.head_count", 8, _gg_str("16x"), "not a whole number"), ("nextn_predict_layers", 8, _gg_str("one"), "not a whole number"),
+                            ("block_count", 6, _struct.pack("<f", 3.5), "is 3.5, not a whole number"), ("expert_count", 12, _struct.pack("<d", 8.25), "is 8.25,"),
+                            ("block_count", 8, _gg_str("x" * 500), "...")]:
     _kvs = [x for x in _kv() if x[0] != _ARCH + "." + _key]
     if _t is not None:
         _kvs.append((_ARCH + "." + _key, _t, _v))
@@ -830,6 +832,33 @@ for _key, _t, _v, _what in [("block_count", None, None, "has no"), ("block_count
         check(_key in str(e) and _what in str(e), f"LAUNCHER-1966: a bad {_key} names the key ({e})")
     except (TypeError, ValueError) as e:
         check(False, f"LAUNCHER-1966: a bad {_key} still raises a raw {type(e).__name__}: {e}")
+
+# a whole float is the number (block_count 4.0 plans as 4); a long value is cut at 200 characters; a value from head_count (no head_count_kv) names head_count
+_mw = os.path.join(_TMP, "whole-float.gguf"); _write_gguf(_mw, [x for x in _kv() if x[0] != _ARCH + ".block_count"] + [(_ARCH + ".block_count", 6, _struct.pack("<f", 4.0))])
+check(_plan._compute(_plan_ns(_mw))[0]["layers"] == 4, "LAUNCHER-1966: block_count 4.0 (a float) plans as 4 layers")
+_ml = os.path.join(_TMP, "long-value.gguf"); _write_gguf(_ml, [x for x in _kv() if x[0] != _ARCH + ".block_count"] + [(_ARCH + ".block_count", 8, _gg_str("x" * 500))])
+try:
+    _plan._compute(_plan_ns(_ml)); check(False, "LAUNCHER-1966: a 500-character block_count is refused")
+except _plan.PlanError as e:
+    check(len(str(e)) < 200 + len(_ml) + 120 and "'" + "x" * 199 + "..." in str(e), f"LAUNCHER-1966: a 500-character value is cut at 200 ({len(str(e))} characters)")
+_mk = os.path.join(_TMP, "kv-from-heads.gguf")
+_write_gguf(_mk, [x for x in _kv() if x[0] not in (_ARCH + ".attention.head_count", _ARCH + ".attention.head_count_kv")] + [(_ARCH + ".attention.head_count", 8, _gg_str("x16"))])
+try:
+    _plan._compute(_plan_ns(_mk)); check(False, "LAUNCHER-1966: head_count 'x16' with no head_count_kv raises PlanError")
+except _plan.PlanError as e:
+    check(".attention.head_count is 'x16'" in str(e) and "head_count_kv" not in str(e), f"LAUNCHER-1966: the KV head count's message names head_count, the key it came from ({e})")
+# general.alignment (the built-in reader): not a number, or a fractional float, is a reader ValueError naming the key, not a raw int() error
+_mini = os.environ.get("MOE_PLAN_MINI"); os.environ["MOE_PLAN_MINI"] = "1"
+for _t, _v in [(8, _gg_str("x32")), (6, _struct.pack("<f", 32.5))]:
+    _ma = os.path.join(_TMP, f"align-{_t}.gguf"); _write_gguf(_ma, _kv() + [("general.alignment", _t, _v)])
+    try:
+        _plan._compute(_plan_ns(_ma)); check(False, "LAUNCHER-1966: a bad general.alignment is refused")
+    except ValueError as e:
+        check("general.alignment" in str(e) and "not a whole number" in str(e) and not isinstance(e, _plan.PlanError), f"LAUNCHER-1966: a bad general.alignment names the key ({e})")
+_ma = os.path.join(_TMP, "align-whole.gguf"); _write_gguf(_ma, _kv() + [("general.alignment", 6, _struct.pack("<f", 32.0))])
+check(_plan._compute(_plan_ns(_ma))[0]["layers"] == 4, "LAUNCHER-1966: general.alignment 32.0 (a float) reads as 32")
+if _mini is None: os.environ.pop("MOE_PLAN_MINI")
+else: os.environ["MOE_PLAN_MINI"] = _mini
 
 _m1 = os.path.join(_TMP, "moe-full.gguf"); _write_gguf(_m1, _kv())
 s1 = _plan._compute(_plan_ns(_m1))[1]

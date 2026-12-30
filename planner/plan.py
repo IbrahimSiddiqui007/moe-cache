@@ -87,7 +87,7 @@ class MiniGGUF:
                 name = rstr(); nd = rd("<I")
                 if nd > 8: raise ValueError(f"{path}: tensor {name!r} has {nd} dimensions")
                 skip(8 * nd); rd("<I"); info.append((name, rd("<Q")))
-            align = int(self.fields["general.alignment"].v) if "general.alignment" in self.fields else 32
+            align = header_int(path, "general.alignment", self.fields["general.alignment"].v, ValueError) if "general.alignment" in self.fields else 32   # a reader error stays a ValueError
             if not (1 <= align <= 1 << 16 and align & (align - 1) == 0): raise ValueError(f"{path}: GGUF alignment {align}")
             data_off = (f.tell() + align - 1) // align * align
             size = os.path.getsize(path) - data_off
@@ -97,6 +97,18 @@ class MiniGGUF:
             end = info[order[k + 1]][1] if k + 1 < len(order) else size
             sizes[i] = max(0, end - info[i][1])
         self.tensors = [_Tensor(info[i][0], sizes[i]) for i in range(len(info))]
+
+
+def header_int(where, key, v, exc):
+    """LAUNCHER-1966: a header number as an int, or `exc` naming the key: a missing key, a value that is not a number, and a float that is not a whole
+    number (40.7 was cut to 40 without a word; 40.0 is 40) are refused. The value is shown as repr(), cut at 200 characters."""
+    if v is None: raise exc(f"{where}: the header has no {key}: cannot plan this model")
+    try:
+        if isinstance(v, float) and not v.is_integer(): raise ValueError
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        r = repr(v)
+        raise exc(f"{where}: the header's {key} is {r[:200] + '...' if len(r) > 200 else r}, not a whole number: cannot plan this model") from None
 
 
 def open_gguf(path):
@@ -146,11 +158,7 @@ def _compute(a):
         if isinstance(v, (list, tuple)) or hasattr(v, "__len__") and not isinstance(v, str): v = max(v) if len(v) else default
         return v
     arch = str(val("general.architecture"))
-    def whole(key, v):
-        """LAUNCHER-1966: int() of the header's key, or a PlanError naming the key (a missing key or one that is not a number raised a raw TypeError or ValueError)."""
-        if v is None: raise PlanError(f"{a.model}: the header has no {key}: cannot plan this model")
-        try: return int(v)
-        except (TypeError, ValueError, OverflowError): raise PlanError(f"{a.model}: the header's {key} is {v!r}, not a whole number: cannot plan this model") from None
+    def whole(key, v): return header_int(a.model, key, v, PlanError)
     if not val(f"{arch}.expert_count"):        # a dense model has no expert_count key at all (the old int(None) raised TypeError before the check below)
         raise PlanError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF")
     n_blocks = whole(f"{arch}.block_count", val(f"{arch}.block_count")); n_exp = whole(f"{arch}.expert_count", val(f"{arch}.expert_count"))
@@ -159,10 +167,11 @@ def _compute(a):
         raise PlanError(f"{a.model}: the header has no {arch}.expert_used_count: cannot plan the experts")
     n_used = whole(f"{arch}.expert_used_count", n_used_v)
     nextn = whole(f"{arch}.nextn_predict_layers", val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
-    kv_heads_v = val(f"{arch}.attention.head_count_kv", 0) or val(f"{arch}.attention.head_count")
+    kv_heads_key = f"{arch}.attention.head_count_kv" if val(f"{arch}.attention.head_count_kv", 0) else f"{arch}.attention.head_count"   # the key the value came from
+    kv_heads_v = val(kv_heads_key)
     if kv_heads_v is None:      # a malformed header with neither attention key raised a raw TypeError from int(None); say what is wrong instead
         raise PlanError(f"{a.model}: the header has no {arch}.attention.head_count[_kv]: cannot size the KV cache")
-    kv_heads = whole(f"{arch}.attention.head_count_kv", kv_heads_v)
+    kv_heads = whole(kv_heads_key, kv_heads_v)
     heads = whole(f"{arch}.attention.head_count", val(f"{arch}.attention.head_count")); embd = whole(f"{arch}.embedding_length", val(f"{arch}.embedding_length"))
     if heads <= 0: raise PlanError(f"{a.model}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache")
     key_len = whole(f"{arch}.attention.key_length", val(f"{arch}.attention.key_length", embd // heads)); val_len = whole(f"{arch}.attention.value_length", val(f"{arch}.attention.value_length", key_len))
