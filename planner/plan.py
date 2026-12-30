@@ -178,24 +178,36 @@ def _compute(a):
     interval = whole(f"{arch}.full_attention_interval", val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
     n_attn = n_main // interval if interval else n_main
 
-    def all_tensors():
+    def model_parts():
         m = re.search(r"-(\d+)-of-(\d+)\.gguf$", a.model)      # any digit width, like shards() below — a -1-of-3 name was sharded by tune() but read as a single (first) shard here
-        if not m:
-            return list(r.tensors)
+        return [a.model[:m.start()] + f"-{i:0{len(m[1])}d}-of-{m[2]}.gguf" for i in range(1, int(m[2]) + 1)] if m else [a.model]
+
+    def all_tensors(parts):
         out = []
-        for i in range(1, int(m[2]) + 1):
-            part = a.model[:m.start()] + f"-{i:0{len(m[1])}d}-of-{m[2]}.gguf"
+        for part in parts:
             out += list(r.tensors if part == a.model else open_gguf(part).tensors)
         return out
 
+    parts = model_parts(); tensors = all_tensors(parts)
+    # LAUNCHER-1968: a count larger than the file can hold is refused (a 21-digit block_count made the layer walk below run for ever): every block has
+    # tensors, and every expert, head and embedding value stores at least one weight, so at least one bit of the files
+    bits = 8 * sum(os.path.getsize(part) for part in parts)
+    for key, n, cap, what in [(f"{arch}.block_count", n_blocks, len(tensors), f"the model's {len(tensors)} tensors"),
+                              (f"{arch}.expert_count", n_exp, bits, f"its {bits // 8} bytes can hold"),
+                              (kv_heads_key, kv_heads, bits, f"its {bits // 8} bytes can hold"), (f"{arch}.attention.head_count", heads, bits, f"its {bits // 8} bytes can hold"),
+                              (f"{arch}.embedding_length", embd, bits, f"its {bits // 8} bytes can hold")]:
+        if n > cap:
+            s = str(n)
+            raise PlanError(f"{a.model}: the header's {key} is {s[:200] + '...' if len(s) > 200 else s}, more than {what}: cannot plan this model")
+
     exp_layer = collections.defaultdict(int); core = 0; mtp_core = 0; table = 0
-    for t in all_tensors():
+    for t in tensors:
         m = re.match(r"blk\.(\d+)\.", t.name); layer = int(m[1]) if m else -1
         if re.search(r"ffn_(gate_up|gate|up|down)_exps", t.name): exp_layer[layer] += int(t.n_bytes)   # gate_up = fused gate+up tensor (e.g. qwen4exp)
         elif "per_layer_token_embd" in t.name: table += int(t.n_bytes)   # n-gram lookup table (qwen4exp): read from the file when needed, never on the GPU
         elif layer >= n_main: mtp_core += int(t.n_bytes)
         else: core += int(t.n_bytes)
-    main_layers = [l for l in range(n_main) if l in exp_layer]
+    main_layers = sorted(l for l in exp_layer if 0 <= l < n_main)      # the layers found, in order (a walk of range(n_main) took as long as the header's count)
     if not main_layers: raise PlanError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF")
     per_layer = sum(exp_layer[l] for l in main_layers) / len(main_layers)
     mtp_experts = sum(v for l, v in exp_layer.items() if l >= n_main)

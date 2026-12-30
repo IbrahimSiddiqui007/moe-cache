@@ -847,6 +847,21 @@ try:
     _plan._compute(_plan_ns(_mk)); check(False, "LAUNCHER-1966: head_count 'x16' with no head_count_kv raises PlanError")
 except _plan.PlanError as e:
     check(".attention.head_count is 'x16'" in str(e) and "head_count_kv" not in str(e), f"LAUNCHER-1966: the KV head count's message names head_count, the key it came from ({e})")
+# LAUNCHER-1968: a count larger than the file can hold is refused at once, naming the key (a 21-digit block_count ran for ever). Each case runs plan.py
+# in its own process with a 30 s cap, so a hang fails this test instead of holding the machine.
+for _key, _n in [("block_count", 10 ** 21), ("block_count", 5000), ("expert_count", 10 ** 30), ("attention.head_count", 10 ** 30),
+                 ("attention.head_count_kv", 10 ** 30), ("embedding_length", 10 ** 30)]:
+    _kvs = [x for x in _kv() if x[0] != _ARCH + "." + _key] + [(_ARCH + "." + _key, 8, _gg_str(str(_n)))]
+    _mh = os.path.join(_TMP, f"huge-{_key}-{len(str(_n))}.gguf"); _write_gguf(_mh, _kvs)
+    try:
+        _r = subprocess.run([sys.executable, os.path.join(HERE, "planner", "plan.py"), _mh, "--ctx", "4096", "--vram-gib", "0", "--ram-gib", "16", "--json"],
+                            capture_output=True, text=True, timeout=30)
+        _msg = _r.stdout + _r.stderr
+        check(_r.returncode != 0 and f"{_key} is {str(_n)[:200]}" in _msg and "more than" in _msg and "Traceback" not in _msg,
+              f"LAUNCHER-1968: {_key} = {str(_n)[:12]}... is refused at once, naming the key ({_msg.strip()[-160:]})")
+    except subprocess.TimeoutExpired:
+        check(False, f"LAUNCHER-1968: {_key} = {str(_n)[:12]}... still runs past 30 s")
+
 # general.alignment (the built-in reader): not a number, or a fractional float, is a reader ValueError naming the key, not a raw int() error
 _mini = os.environ.get("MOE_PLAN_MINI"); os.environ["MOE_PLAN_MINI"] = "1"
 for _t, _v in [(8, _gg_str("x32")), (6, _struct.pack("<f", 32.5))]:
