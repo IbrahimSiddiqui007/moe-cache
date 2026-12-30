@@ -99,7 +99,7 @@ jobs:
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON %CMAKE_ARGS% -DLLAMA_BUILD_TESTS=ON > cmake_configure.log 2>&1
           if errorlevel 1 (type cmake_configure.log & exit /b 1)
           type cmake_configure.log
-          set T=llama-server llama-fit-params llama-perplexity test-backend-ops
+          set T=llama-server llama-fit-params llama-perplexity llama-batched-bench test-backend-ops
           if "${{ matrix.variant }}"=="patched" set T=%T% test-alloc test-moe-cache-ops
           cmake --build build --config Release --target %T% > cmake_build.log 2>&1
           if errorlevel 1 (type cmake_build.log & exit /b 1)
