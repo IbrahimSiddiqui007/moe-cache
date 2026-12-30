@@ -3008,12 +3008,16 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
     ctx = int(_cmd_value(cmd, "-c", "--ctx-size") or 0)
     ub = int(_cmd_value(cmd, "-ub", "--ubatch-size") or 512)
     nseq = int(_cmd_value(cmd, "-np", "--parallel") or 4)
-    ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or "f16"
+    env_map = dict(env or [])
+    ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or env_map.get("LLAMA_ARG_CACHE_TYPE_K") or "f16"
+    ctv = _cmd_value(cmd, "-ctv", "--cache-type-v") or env_map.get("LLAMA_ARG_CACHE_TYPE_V") or "f16"
+    kv_spec, _ = kv_type_of(ctk, ctv)
+    kv_label = ctk if ctk == ctv else f"{ctk}/{ctv}"
     w = (total - host) + (head["bytes"] if head["tied"] else 0)           # a tied model's output copy of token_embd is on the GPU (LAUNCHER-1067)
     ov = cpu_override_bytes(model, cmd, only_experts=False)
     if ov:
         w -= ov["bytes"]
-    kv = kv_bytes(model, ctx, kv_q8=(ctk == "q8_0"), n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
+    kv = kv_bytes(model, ctx, kv_q8=kv_spec, n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
     comp = compute_buffer_guess_mib(ctx, ub) if ctx else None
     pin = None
     for k, v in (env or []):
@@ -3024,7 +3028,7 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
                 pass
     parts = {"weights": 0.0 if cpu_only else max(w, 0) / GiB, "kv_total": None if kv is None else kv / GiB, "kv": None if kv is None else (0.0 if cpu_only else kv / GiB),
              "compute": None if comp is None else (0.0 if cpu_only else comp / 1024), "pinned": pin,
-             "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": ctk, "cpu_only": cpu_only}
+             "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": kv_label, "cpu_only": cpu_only}
     parts["total"] = sum(parts[k] or 0.0 for k in ("weights", "kv", "compute", "others"))       # pinned is host memory
     return parts
 
@@ -3045,7 +3049,9 @@ def gpu_plan_lines(p):
 def kv_pool_problem(p, pool_gib):
     """LAUNCHER-1954 (--kv-pool GIB): None when the planned KV cache is at least pool_gib GiB, else the reason the plan cannot keep the floor (the planner never
     shrinks the KV below it by itself: it says so and the start is refused)."""
-    kv = None if p is None else p.get("kv_total")
+    if not isinstance(pool_gib, (int, float)) or not math.isfinite(pool_gib) or pool_gib < 0:
+        return f"njae: --kv-pool {pool_gib!r}: invalid KV floor (must be a non-negative finite number of GiB)"
+    kv = None if p is None else p.get("kv_total", p.get("kv"))
     if kv is None:
         return f"njae: --kv-pool {pool_gib:g} GiB: the KV cache of this model cannot be sized from its header, so the floor cannot be checked: refusing (drop --kv-pool, or set -c yourself)"
     if kv + 1e-9 < pool_gib:

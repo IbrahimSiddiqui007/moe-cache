@@ -664,6 +664,23 @@ def gpu_plan_test(model):
         check(p0 and p0["kv"] is not None and abs(p0["kv"] - gp.kv_bytes(model, 32768, n_seq=1, ub=512) / GiB) < 1e-6 and p0["kv"] > 0.1, f"KV: the same bytes as kv_bytes at -c 32768 -np 1 (got {p0 and p0['kv']})")
         pq = gp.gpu_plan_parts(model, base[:-4] + ["-ctk", "q8_0", "-ctv", "q8_0", "--n-cpu-moe", "0"], [], 8.0, None)
         check(pq and p0 and pq["kv"] < p0["kv"], "KV: q8_0 is smaller than f16")
+        # agy 29960530: the plan sizes the K and V types as given (a pair, or one non-q8 type), not "q8_0 or f16"; f16/f16 and q8_0/q8_0 are the numbers they always were
+        def _kvp(k, v, env=()):
+            return gp.gpu_plan_parts(model, base[:-6] + (["-ctk", k] if k else []) + (["-ctv", v] if v else []) + ["--n-cpu-moe", "0"], list(env), 8.0, None)
+        pf, pk8 = _kvp("f16", "f16"), _kvp("q8_0", "q8_0")
+        check(abs(pf["kv_total"] - p0["kv_total"]) < 1e-12 and abs(pk8["kv_total"] - pq["kv_total"]) < 1e-12 and pk8["kv_total"] < pf["kv_total"], "KV: f16/f16 and q8_0/q8_0 are sized as before")
+        for k, v in (("q8_0", "f16"), ("f16", "q8_0"), ("q8_0", "q4_0")):
+            pm = _kvp(k, v)
+            want = gp.kv_bytes(model, 32768, kv_q8=(k, v), n_seq=1, ub=512) / GiB
+            check(abs(pm["kv_total"] - want) < 1e-9 and pm["kv_type"] == f"{k}/{v}", f"KV: -ctk {k} -ctv {v} is sized as that pair, and the plan line names it ({pm['kv_total']:.4f} GiB, label {pm['kv_type']})")
+        check(abs(_kvp("q8_0", "f16")["kv_total"] - pk8["kv_total"]) > 1e-6 and _kvp("q8_0", "f16")["kv_total"] < pf["kv_total"], "KV: -ctk q8_0 -ctv f16 is neither the q8_0 nor the f16 size")
+        pq4 = _kvp("q4_0", "q4_0")
+        check(pq4["kv_total"] < pk8["kv_total"] - 1e-6, f"KV: q4_0 / q4_0 is smaller than q8_0 / q8_0 (it was sized as f16: {pq4['kv_total']:.4f} vs {pk8['kv_total']:.4f} GiB)")
+        pe = _kvp(None, None, [("LLAMA_ARG_CACHE_TYPE_K", "q8_0"), ("LLAMA_ARG_CACHE_TYPE_V", "q8_0")])
+        check(abs(pe["kv_total"] - pk8["kv_total"]) < 1e-12, "KV: the LLAMA_ARG_CACHE_TYPE_K / _V variables are read when no flag is given")
+        for bad_pool in (float("nan"), float("inf"), -1.0):
+            why = gp.kv_pool_problem(p0, bad_pool)
+            check(why and "invalid KV floor" in why, f"--kv-pool {bad_pool}: refused as an invalid floor, not passed as a vacuous check")
         pn = gp.gpu_plan_parts(model, base[:-1] + ["40"], [], 8.0, None)
         lay = gp.model_layout(model)
         check(pn and abs((p0["weights"] - pn["weights"]) * GiB - sum(lay["expert_bytes_by_layer"].values())) < 1024, "weights: --n-cpu-moe 40 takes every expert layer off the GPU")
