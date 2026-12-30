@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`njae connect NAME --check`: proves that an agent's setup works end to end, the way that agent talks to the server.
 
-Five steps, each timed:  config (URL, key, model, window as the agent's own config file holds them, or as `connect --write` would write them) ->
+Five steps (and, for Claude Code, two more: system messages, messages api), each timed:  config (URL, key, model, window as the agent's own config file holds them, or as `connect --write` would write them) ->
 models (GET /v1/models answers, lists the model) -> chat (one short streamed request in the agent's protocol returns text) ->
 tool call (one request with one tool returns a well-formed call; the tool result is sent back and the model answers) -> window (the agent's
 window fits the server's context). The first failure ends in a one-line verdict with the most likely fix. Standard library only; it never
@@ -235,6 +235,7 @@ def read_config(agent, cfg):
 class Reply:
     def __init__(self):
         self.status, self.error, self.text, self.reasoning, self.calls = 0, "", "", "", []
+        self.events = []        # [(event line or None, data)] of an Anthropic stream, in order (the messages protocol only)
 
 
 def _conn(root, timeout):
@@ -254,16 +255,28 @@ def get(root, path, key, timeout=10):
         return 0, str(e)
 
 
-def _sse(resp):
+def _sse_named(resp):
+    """(event line or None, data) of every server-sent event, in order; the event line is the one just before its data line."""
+    name = None
     for raw in resp:
         ln = raw.decode(errors="replace").strip()
-        if ln.startswith("data:"):
+        if ln.startswith("event:"):
+            name = ln[6:].strip() or None
+        elif ln.startswith("data:"):
             d = ln[5:].strip()
             if d and d != "[DONE]":
                 try:
-                    yield json.loads(d)
+                    yield name, json.loads(d)
                 except ValueError:
-                    continue
+                    pass
+            name = None
+        elif not ln:
+            name = None
+
+
+def _sse(resp):
+    for _, d in _sse_named(resp):
+        yield d
 
 
 def stream(root, proto, key, body, timeout):
@@ -284,9 +297,11 @@ def stream(root, proto, key, body, timeout):
             r.error = resp.read().decode(errors="replace")[:400]
             return r
         calls = {}
-        for ev in _sse(resp):
+        for ename, ev in _sse_named(resp):
             if not isinstance(ev, dict):
                 continue
+            if proto == "messages":
+                r.events.append((ename, ev))
             if ev.get("error") or ev.get("type") in ("error", "response.failed"):
                 r.error = json.dumps(ev.get("error") or ev)[:400]
                 break
@@ -375,6 +390,145 @@ def request_body(proto, model, history, tools, max_tokens):
     if tools:
         b["tools"] = [{"name": TOOL["name"], "description": TOOL["description"], "input_schema": TOOL["parameters"]}]
     return b
+
+
+# ---- the Anthropic message shape (LAUNCHER-1942) ----
+
+MSG_STOP_REASONS = ("end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal")
+MSG_BLOCKS = ("text", "thinking", "redacted_thinking", "tool_use")
+
+
+def message_stream_problems(events):
+    """What is wrong with one streamed /v1/messages answer, as the Anthropic SDK (Claude Code) reads it: short sentences, an empty list when it conforms.
+    events = [(event line, data)] in order. The SDK dispatches on the `event:` line, so a missing or different name is a problem. Order: message_start; per block a
+    content_block_start, deltas, a content_block_stop; one message_delta with the stop_reason and usage.output_tokens; message_stop. A tool_use block means stop_reason tool_use."""
+    if not events:
+        return ["the stream held no events"]
+    bad, names, types = [], [n for n, _ in events], [d.get("type") for _, d in events]
+    k = next((i for i, (n, t) in enumerate(zip(names, types)) if n != t), None)
+    if k is not None:
+        bad.append(f"event line {names[k]!r} does not match the data type {types[k]!r} (the SDK reads the event line)")
+    first = events[0][1]
+    if types[0] != "message_start":
+        bad.append(f"the stream starts with {types[0]!r}, not message_start")
+    elif not isinstance(first.get("message"), dict) or first["message"].get("role") != "assistant" or not isinstance(first["message"].get("usage"), dict):
+        bad.append("message_start has no message with role assistant and usage")
+    if types[-1] != "message_stop":
+        bad.append(f"the stream ends with {types[-1]!r}, not message_stop")
+    open_, kinds, partial, stop, usage_ok = set(), {}, {}, None, False
+    for (_, d), t in zip(events, types):
+        i = d.get("index")
+        if t == "content_block_start":
+            kinds[i] = (d.get("content_block") or {}).get("type")
+            open_.add(i)
+            if kinds[i] not in MSG_BLOCKS:
+                bad.append(f"block {i} has the type {kinds[i]!r}")
+        elif t == "content_block_delta":
+            if i not in open_:
+                bad.append(f"a delta for block {i} outside its content_block_start / content_block_stop")
+            elif (d.get("delta") or {}).get("type") == "input_json_delta":
+                partial[i] = partial.get(i, "") + ((d.get("delta") or {}).get("partial_json") or "")
+        elif t == "content_block_stop":
+            if i not in open_:
+                bad.append(f"a content_block_stop for block {i} that is not open")
+            open_.discard(i)
+        elif t == "message_delta":
+            stop = (d.get("delta") or {}).get("stop_reason")
+            usage_ok = type((d.get("usage") or {}).get("output_tokens")) is int
+    if open_:
+        bad.append(f"block(s) {sorted(x for x in open_ if x is not None)} never stopped")
+    if stop is None:
+        bad.append("no message_delta with a stop_reason")
+    elif stop not in MSG_STOP_REASONS:
+        bad.append(f"stop_reason {stop!r} is not one the SDK knows")
+    elif ("tool_use" in kinds.values()) != (stop == "tool_use"):
+        bad.append(f"stop_reason {stop!r} with{'' if 'tool_use' in kinds.values() else 'out'} a tool_use block")
+    if stop is not None and not usage_ok:
+        bad.append("message_delta has no integer usage.output_tokens")
+    for i, text in partial.items():
+        try:
+            if not isinstance(json.loads(text or "{}"), dict):
+                bad.append(f"the input of tool block {i} is not a JSON object")
+        except ValueError:
+            bad.append(f"the input of tool block {i} is not valid JSON")
+    return bad
+
+
+def message_body_problems(status, text):
+    """What is wrong with a non-streamed /v1/messages answer (status, body text); an empty list when it has the Anthropic shape."""
+    if status != 200:
+        return [f"HTTP {status}: {text[:80]}"]
+    try:
+        b = json.loads(text)
+    except ValueError:
+        return ["the answer is not JSON"]
+    if not isinstance(b, dict):
+        return ["the answer is not a JSON object"]
+    bad = []
+    if b.get("type") != "message" or b.get("role") != "assistant":
+        bad.append("type is not message or role is not assistant")
+    if not isinstance(b.get("content"), list) or any(not isinstance(c, dict) or c.get("type") not in MSG_BLOCKS for c in b["content"]):
+        bad.append("content is not a list of blocks")
+    if b.get("stop_reason") not in MSG_STOP_REASONS:
+        bad.append(f"stop_reason {b.get('stop_reason')!r}")
+    u = b.get("usage")
+    if not isinstance(u, dict) or type(u.get("input_tokens")) is not int or type(u.get("output_tokens")) is not int:
+        bad.append("usage has no integer input_tokens and output_tokens")
+    return bad
+
+
+def post_json(root, path, key, body, timeout):
+    """(status, text) of one POST in the Anthropic protocol, not streamed; status 0 when the server cannot be reached."""
+    h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
+    if key:
+        h["Authorization"] = "Bearer " + key
+    try:
+        c, base = _conn(root, timeout)
+        c.request("POST", base + path, json.dumps(body), h)
+        r = c.getresponse()
+        return r.status, r.read().decode(errors="replace")
+    except Exception as e:
+        return 0, f"{e.__class__.__name__}: {e}"
+
+
+def messages_api(root, key, model, streams, timeout):
+    """The "messages api" step of `connect claude --check`: the answers carry the shape Claude Code's SDK reads, beyond "some text came back".
+    streams = [(label, events)] already read by the chat and tool-call steps (those requests are not repeated); then one small non-streamed request, the token-count
+    endpoint and an error answer. Returns (ok, detail, fix). A missing count_tokens or an error body without type "error" is a note, not a failure."""
+    bad, notes = [], []
+    for label, ev in streams:
+        bad += [f"{label}: {p}" for p in message_stream_problems(ev)]
+    ask = [{"role": "user", "content": "Say hi."}]
+    st, text = post_json(root, "/v1/messages", key, {"model": model, "max_tokens": 16, "messages": ask}, timeout)
+    bad += ["not streamed: " + p for p in message_body_problems(st, text)]
+    st, text = post_json(root, "/v1/messages/count_tokens", key, {"model": model, "messages": ask}, timeout)
+    if st == 200:
+        try:
+            if type(json.loads(text).get("input_tokens")) is not int:
+                bad.append("count_tokens answers without an integer input_tokens")
+        except (ValueError, AttributeError):
+            bad.append("count_tokens does not answer JSON")
+    elif st in (404, 405, 501):
+        notes.append("/v1/messages/count_tokens is not served (HTTP %d)" % st)
+    else:
+        bad.append(f"count_tokens: HTTP {st}")
+    st, text = post_json(root, "/v1/messages", key, {"model": model, "max_tokens": 16, "messages": []}, timeout)
+    if st == 0 or st >= 500:
+        bad.append(f"an empty request answers HTTP {st}, not an error body")
+    elif 400 <= st < 500:
+        try:
+            j = json.loads(text)
+            err = j.get("error") if isinstance(j, dict) else None
+        except ValueError:
+            j, err = None, None
+        if not isinstance(err, dict) or not isinstance(err.get("message"), str):
+            bad.append("an error answer has no error.message")
+        elif j.get("type") != "error":
+            notes.append('its error body has no "type": "error" (the message is still readable)')
+    if bad:
+        return False, "; ".join(bad[:3]) + (f" (+{len(bad) - 3} more)" if len(bad) > 3 else ""), (
+            "this server's /v1/messages differs from what Claude Code's SDK reads: use the kit's llama.cpp (a recent build) or send this line with the server's version")
+    return True, "streamed and plain answers have the Anthropic shape (message_start ... message_stop, stop_reason, usage)" + ("; " + "; ".join(notes) if notes else ""), None
 
 
 # ---- the check ----
@@ -480,6 +634,7 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
         add("chat", None, t0, "needs steps 1-2")
     else:
         r = stream(root, proto, key, request_body(proto, model, [("user", "Say hello in three words.")], False, 64), timeout)
+        ctx["chat_events"] = r.events
         if r.status != 200 and r.status or r.error:
             d, f = http_fix(r.status, r.error, {"chat": "/v1/chat/completions", "responses": "/v1/responses", "messages": "/v1/messages"}[proto], agent)
             add("chat", False, t0, d, f)
@@ -499,6 +654,7 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
     else:
         hist = [("user", ASK)]
         r = stream(root, proto, key, request_body(proto, model, hist, True, 512), timeout)
+        ctx["tool_events"] = r.events
         if (r.status and r.status != 200) or r.error:
             d, f = http_fix(r.status, r.error, "tool calls", agent)
             add("tool call", False, t0, d, f)
@@ -551,6 +707,15 @@ def check_agent(agent, url_given=None, config=None, as_json=False, timeout=180, 
                 add("system messages", False, t0, d, f)
         else:
             add("system messages", True, t0, "a system message in the middle of a conversation is accepted")
+
+    # 4c the Anthropic message shape (LAUNCHER-1942): what Claude Code's SDK reads, beyond "text came back"
+    if agent == "claude":
+        t0 = time.time()
+        if need("chat") or not ready:
+            add("messages api", None, t0, "needs steps 1-3")
+        else:
+            ok_, detail, fixt = messages_api(root, key, model, [("chat stream", ctx.get("chat_events") or [])] + ([("tool stream", ctx["tool_events"])] if ctx.get("tool_events") and not need("tool call") else []), timeout)
+            add("messages api", ok_, t0, detail, fixt)
 
     # 5 window
     t0 = time.time()

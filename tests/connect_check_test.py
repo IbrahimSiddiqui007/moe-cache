@@ -57,6 +57,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.authed():
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/messages/count_tokens" and MODE["m"] != "noendpoint":
+            return self.send(404, {"error": "not found"}) if MODE["m"] == "nocount" else self.send(200, {"input_tokens": 12})
         proto = {"/v1/chat/completions": "chat", "/v1/responses": "responses", "/v1/messages": "messages"}.get(self.path)
         if not proto or (MODE["m"] == "noendpoint" and proto != "chat"):
             return self.send(404, {"error": "not found"})
@@ -64,6 +66,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(400, {"error": {"message": "model not found"}})
         if MODE["m"] == "midsys" and proto == "chat" and any(m.get("role") == "system" for m in (body.get("messages") or [])[1:]):
             return self.send(500, {"error": {"message": "\n------\nWhile executing CallExpression at line 109, column 9 in source:\nSystem message must be at the beginning.", "type": "server_error"}})
+        if proto == "messages" and not body.get("messages"):      # LAUNCHER-1942: an error body in the Anthropic shape
+            return self.send(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "messages: at least one message is required"}})
+        if proto == "messages" and not body.get("stream"):        # LAUNCHER-1942: the plain (not streamed) message
+            return self.send(200, {"id": "m1", "type": "message", "role": "assistant", "model": MODEL, "content": [{"type": "text", "text": "Hi"}], "stop_reason": "end_turn",
+                                   "usage": {} if MODE["m"] == "msg_badbody" else {"input_tokens": 5, "output_tokens": 3}})
         raw = json.dumps(body)
         tools = bool(body.get("tools"))
         if tools and MODE["m"] == "nojinja":
@@ -85,15 +92,23 @@ class H(http.server.BaseHTTPRequestHandler):
                       {"type": "response.output_item.done", "item": {"type": "function_call", "id": "i1", "call_id": "c1", "name": "read_file", "arguments": args}}]
             else:
                 ev = [{"type": "response.output_text.delta", "delta": "Hello there friend"}, {"type": "response.completed"}]
-        else:
+        else:       # the Anthropic stream as the SDK reads it (LAUNCHER-1942): message_start, per block start / deltas / stop, message_delta with stop_reason and usage, message_stop
+            head = {"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant", "model": MODEL, "content": [], "usage": {"input_tokens": 5, "output_tokens": 0}}}
             if call:
-                ev = [{"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "c1", "name": "read_file", "input": {}}},
-                      {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args[:8]}},
-                      {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args[8:]}}]
+                mid = [{"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "c1", "name": "read_file", "input": {}}},
+                       {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args[:8]}},
+                       {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args[8:]}}]
+                why = "end_turn" if MODE["m"] == "msg_badstop" else "tool_use"
             else:
-                ev = [{"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello there friend"}}]
+                mid = [{"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                       {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello there friend"}}]
+                why = "end_turn"
+            ev = ([] if MODE["m"] == "msg_nostart" else [head]) + mid + [{"type": "content_block_stop", "index": 0}, {"type": "message_delta", "delta": {"stop_reason": why}, "usage": {"output_tokens": 9}},
+                                                                          {"type": "message_stop"}]
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         for e in ev:
+            if proto == "messages" and MODE["m"] != "msg_noevent":
+                self.wfile.write(b"event: " + e["type"].encode() + b"\n")
             self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n")
         if MODE["m"] == "streamerr":      # AGENTS-626: the reply dies with an error after some text
             self.wfile.write(b"data: " + json.dumps({"error": {"message": "decode failed: out of memory"}, "type": "error"}).encode() + b"\n\n")
@@ -221,8 +236,44 @@ for ag in ("opencode", "codex", "claude"):
     check(rc == 1 and not j["ok"] and ch["result"] == "fail" and "out of memory" in ch["detail"], f"{ag}: text then error -> chat FAIL with the error text ({ch['result']}: {ch['detail'][:60]})")
     MODE["m"] = "ok"
 
-print("-- the YAML reader: comments and flow style (AGENTS-626 b)")
+print("-- the Anthropic message shape and the one-click form (LAUNCHER-1942)")
 import moe_cache_check as cc  # noqa: E402
+setup("claude")
+rc, j = result("claude")
+check(rc == 0 and steps(j)["messages api"]["result"] == "pass" and "Anthropic shape" in steps(j)["messages api"]["detail"], f"claude: a conformant server passes the messages api step ({steps(j).get('messages api')})")
+for ag in ("opencode", "codex"):
+    setup(ag)
+    check("messages api" not in steps(result(ag)[1]), f"{ag}: the messages api step is run for claude only")
+setup("claude")
+for mode, word in (("msg_noevent", "event line"), ("msg_nostart", "message_start"), ("msg_badstop", "stop_reason"), ("msg_badbody", "usage")):
+    MODE["m"] = mode
+    rc, j = result("claude")
+    st = steps(j)["messages api"]
+    check(rc == 1 and st["result"] == "fail" and word in st["detail"] and steps(j)["chat"]["result"] == "pass" and "Claude Code's SDK" in j["verdict"], f"claude: {mode} -> messages api fails naming '{word}' ({st['detail'][:80]})")
+MODE["m"] = "nocount"
+rc, j = result("claude")
+check(rc == 0 and steps(j)["messages api"]["result"] == "pass" and "count_tokens is not served" in steps(j)["messages api"]["detail"], "claude: no count_tokens endpoint is a note, not a failure")
+MODE["m"] = "ok"
+ok_ev = [("message_start", {"type": "message_start", "message": {"role": "assistant", "usage": {}}}), ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+         ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}), ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+         ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}), ("message_stop", {"type": "message_stop"})]
+check(cc.message_stream_problems(ok_ev) == [] and cc.message_stream_problems([]) == ["the stream held no events"], "message_stream_problems: a conformant stream has none, an empty one is named")
+check(any("not message_stop" in p for p in cc.message_stream_problems(ok_ev[:-1])) and any("never stopped" in p for p in cc.message_stream_problems(ok_ev[:3] + ok_ev[4:])), "message_stream_problems: a missing message_stop and a block that never stops are named")
+check(any("outside" in p for p in cc.message_stream_problems(ok_ev[:1] + ok_ev[2:])), "message_stream_problems: a delta without its block start is named")
+check(any("usage.output_tokens" in p for p in cc.message_stream_problems(ok_ev[:4] + [("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}), ok_ev[5]])), "message_stream_problems: a message_delta without output_tokens is named")
+check(cc.message_body_problems(200, json.dumps({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}})) == []
+      and cc.message_body_problems(200, "nope") == ["the answer is not JSON"] and cc.message_body_problems(500, "boom")[0].startswith("HTTP 500"), "message_body_problems: a good body, a non-JSON body and an HTTP error")
+# --go = --write then --check (exit 0 when the end-to-end check passes); the file is written, the check runs
+sf = os.path.join(WORK, ".claude", "settings.local.json")
+if os.path.exists(sf):
+    os.remove(sf)
+rc, out, err = run("claude", "--go", "--url", URL, "--api-key", KEY)
+check(rc == 0 and os.path.exists(sf) and "will work" in out and "messages api" in out, f"connect claude --go: writes the config, then checks it end to end ({rc}, {out[-120:]!r})")
+rc, out, err = run("claude", "--go", "--undo")
+check(rc not in (0, None) and "--go does not go with" in err, "connect --go with --undo is refused")
+setup("claude")
+
+print("-- the YAML reader: comments and flow style (AGENTS-626 b)")
 ycfg = os.path.join(TMP, "y.yml")
 
 
