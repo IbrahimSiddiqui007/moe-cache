@@ -725,6 +725,20 @@ jobs:
           Remove-Item Env:CI -ErrorAction SilentlyContinue
           cargo --version
           cargo test --workspace --locked
+      - name: The live-readings probe (the Rust Windows readers as JSON, for a check against the Python launcher on a real GPU; not part of the kit)
+        shell: pwsh
+        working-directory: rust/moe-cache-cli
+        run: |
+          cargo build --release --locked -p mc-probe --example live
+          $o = & target\release\examples\live.exe "Microsoft Basic Render Driver"
+          if ($LASTEXITCODE -ne 0) { throw "live.exe exit $LASTEXITCODE" }
+          $o | ConvertFrom-Json | Out-Null
+          Write-Output $o
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-probe
+          path: rust/moe-cache-cli/target/release/examples/live.exe
+          if-no-files-found: error
 
   upgrade-linux:
     runs-on: ubuntu-24.04
