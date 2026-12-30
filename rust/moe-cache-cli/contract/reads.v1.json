@@ -146,7 +146,7 @@
  ],
  "run": [],
  "which": [
-  "<TEMP>/<R>/llama-server",
+  "<TMP>/llama-server",
   "llama-fit-params"
  ],
  "cpu_count": []
