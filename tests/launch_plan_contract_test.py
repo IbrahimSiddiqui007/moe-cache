@@ -938,6 +938,10 @@ def win_gpu_live(base, m, hw, wc):
     # registry value kinds (the readers' str() and bytes() rules): written under HKEY_CURRENT_USER on the CI runner, read back the way winreg gives them
     import winreg
     reg = {}
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, REG_TEST_KEY)        # a key left by an earlier run: start from nothing (the workflow removes it after the tests)
+    except OSError:
+        pass
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_TEST_KEY) as k:
         for n, kind, v in [("sz", winreg.REG_SZ, "  Name  "), ("esz", winreg.REG_EXPAND_SZ, "x%y%"), ("dw", winreg.REG_DWORD, 7), ("qw", winreg.REG_QWORD, 2 ** 40),
                            ("multi", winreg.REG_MULTI_SZ, ["a", "b c"]), ("multi0", winreg.REG_MULTI_SZ, []), ("bin", winreg.REG_BINARY, b"\x01\x02'"),

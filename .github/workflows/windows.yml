@@ -719,6 +719,10 @@ jobs:
         run: |
           cargo --version
           cargo test --workspace --locked
+      - name: Remove the registry test key (HKCU\Software\moe-cache-ci-regtest; written by the oracle step), also when a step above failed
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath 'HKCU:\Software\moe-cache-ci-regtest' -Recurse -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath 'HKCU:\Software\moe-cache-ci-regtest') { throw 'registry test key still there' }
       - name: The live-readings probe (the Rust Windows readers as JSON, for a check against the Python launcher on a real GPU; not part of the kit)
         shell: pwsh
         working-directory: rust/moe-cache-cli
