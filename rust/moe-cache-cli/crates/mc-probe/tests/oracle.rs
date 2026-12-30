@@ -216,3 +216,87 @@ fn listing_matches_python() {
     assert!(n > 0, "listing/oracle.json gave no checks");
     assert!(bad.is_empty(), "{} device-list differences (each listed above)", bad.len());
 }
+
+fn mask_json(m: u128) -> Value {
+    if m <= u64::MAX as u128 { json!(m as u64) } else { json!(m as f64) }     // serde_json reads a bigger Python int as a float
+}
+
+#[test]
+fn win_cores_match_python() {
+    let Ok(dir) = std::env::var("MC_WIN") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not: run tests/launch_plan_contract_test.py --emit-win DIR (or --emit-gguf DIR) first");
+        eprintln!("win_cores_match_python: skipped (no MC_WIN)");
+        return;
+    };
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/cores.json", dir.trim_end_matches('/'))).expect("no win/cores.json")).expect("not JSON");
+    let cases = o["cases"].as_array().expect("cases");
+    assert!(!cases.is_empty(), "win/cores.json lists no cases");
+    let mut bad = Vec::new();
+    for c in cases {
+        let name = c["case"].as_str().unwrap();
+        let hex = c["buf"].as_str().unwrap();
+        let buf: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let mut groups = std::collections::BTreeSet::new();
+        let cores = parse_core_records(&buf, &mut groups);
+        let got = json!({
+            "cores": cores.iter().map(|(e, l)| json!([e, l])).collect::<Vec<_>>(),
+            "groups": groups.iter().collect::<Vec<_>>(),
+            "hybrid": hybrid_masks(&cores).map(|(m, e)| json!([mask_json(m), e])),
+        });
+        for k in ["cores", "groups", "hybrid"] {
+            if got[k] != c[k] {
+                bad.push(format!("{name} {k}: rust {} python {}", got[k], c[k]));
+            }
+        }
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("{} core-record cases, {} differences from the launcher's parser", cases.len(), bad.len());
+    assert!(bad.is_empty(), "{} core-record differences (each listed above)", bad.len());
+}
+
+/// The live readings on a Windows runner against Python's on the same runner, a moment earlier: the totals and the cores must be equal; the free
+/// figures move between the two reads, so they are only checked to be present and below their totals.
+#[cfg(windows)]
+#[test]
+fn win_live_match_python() {
+    let Ok(dir) = std::env::var("MC_WIN") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_WIN is not");
+        return;
+    };
+    let o: Value = serde_json::from_str(&fs::read_to_string(format!("{}/win/live.json", dir.trim_end_matches('/'))).expect("no win/live.json")).expect("not JSON");
+    let (tot, avail) = win_memory();
+    let (lim, free) = win_commit();
+    let (cores, groups) = win_cores();
+    let (pc, said) = physical_cores_windows(&cores, groups, o["cpu_count"].as_u64().map(|n| n as usize));
+    let mut bad = Vec::new();
+    if json!(tot) != o["win_memory"][0] {
+        bad.push(format!("total memory: rust {tot:?} python {}", o["win_memory"][0]));
+    }
+    if json!(lim) != o["win_commit"][0] {
+        bad.push(format!("commit limit: rust {lim:?} python {}", o["win_commit"][0]));
+    }
+    if !(avail.is_some_and(|a| a <= tot.unwrap_or(0.0)) && free.is_some_and(|f| f <= lim.unwrap_or(0.0))) {
+        bad.push(format!("free figures: memory {avail:?} of {tot:?}, commit {free:?} of {lim:?}"));
+    }
+    let cj = json!(cores.iter().map(|(e, l)| json!([e, l])).collect::<Vec<_>>());
+    if cj != o["win_cores"] {
+        bad.push(format!("win_cores: rust {cj} python {}", o["win_cores"]));
+    }
+    if json!(groups) != o["groups"] {
+        bad.push(format!("groups: rust {groups} python {}", o["groups"]));
+    }
+    if json!(pc) != o["physical_cores"] {
+        bad.push(format!("physical_cores: rust {pc} python {}", o["physical_cores"]));
+    }
+    let sj = json!(said.iter().map(|m| json!([m, true])).collect::<Vec<_>>());
+    if sj != o["said"] {
+        bad.push(format!("said: rust {sj} python {}", o["said"]));
+    }
+    for b in &bad {
+        println!("  DIFF {b}");
+    }
+    println!("live Windows readings: memory {tot:?}, commit {lim:?}, {} cores, {} differences from Python", cores.len(), bad.len());
+    assert!(bad.is_empty(), "{} live Windows differences (each listed above)", bad.len());
+}

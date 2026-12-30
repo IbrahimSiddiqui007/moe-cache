@@ -700,6 +700,32 @@ jobs:
   # RELEASE-1853 (critic-3): a real upgrade of an installed v0.3.10.6 to this branch's code, with an existing agent config (and on Windows an existing Startup link).
   # The old install is the real release from GitHub (its own installer). The "branch kit" is that release's files with this branch's bin/ and planner/ laid over them
   # (the plugin and llama.cpp inside are the old ones: this checks the installers, the commands and the user's files, not the engine).
+  rust-windows:
+    # The Rust launcher's crates on real Windows: cargo test, and the Windows memory, commit and core probes against the Python launcher's on the same runner.
+    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip, the Windows ones run.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || (github.event.schedule == '30 4 * * *' && 'experimental' || '') }}
+      - name: Record the commit this job tests
+        shell: bash
+        run: git rev-parse HEAD
+      - name: The Windows probe oracle (tests/launch_plan_contract_test.py --emit-win; core records and the live memory, commit and core readings)
+        shell: pwsh
+        run: python tests/launch_plan_contract_test.py --emit-win "$env:RUNNER_TEMP\mc_win"
+      - name: cargo test, every crate of rust/moe-cache-cli (Linux-fixture tests skip here; the Windows probe tests run)
+        shell: pwsh
+        working-directory: rust/moe-cache-cli
+        env:
+          MC_WIN: ${{ runner.temp }}\mc_win
+        run: |
+          Remove-Item Env:CI -ErrorAction SilentlyContinue
+          cargo --version
+          cargo test --workspace --locked
+
   upgrade-linux:
     runs-on: ubuntu-24.04
     steps:

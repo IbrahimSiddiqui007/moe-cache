@@ -20,6 +20,8 @@
 //! combining marks and circled letters that Python's isalnum does not); `resolve_program` tests the x bits and a regular file where Python's
 //! shutil.which asks os.access(X_OK) (noexec mounts, a file of another user, a FIFO), and uses the POSIX path rules on Windows too (the Windows port comes later);
 //! dedicated_for lowers with Rust's to_lowercase.
+//! Windows CPU and memory (bin/mcinc_sysinfo.py): the core-record parser and the masks are compared on every OS; the kernel32 readings on a
+//! Windows runner against Python's a moment earlier (totals and cores equal; the free figures move, so they are only checked to be present).
 
 use mc_gguf::{Error, Result, py_int_value, py_isspace, py_repr};
 use std::path::{Path, PathBuf};
@@ -916,6 +918,122 @@ impl ListDevices {
         }
         text
     }
+}
+
+// ---- Windows CPU and memory (bin/mcinc_sysinfo.py parse_core_records, hybrid_masks, win_cores, win_memory, win_commit; the Windows branch of
+// physical_cores). The record parser and the masks are pure and tested on every OS; the kernel32 calls exist only on Windows.
+
+/// parse_core_records: [(efficiency class, [logical CPUs])] of processor group 0 from a GetLogicalProcessorInformationEx(RelationProcessorCore)
+/// buffer; every group seen goes into `groups`. Records of under 48 bytes end the walk, as in Python.
+pub fn parse_core_records(buf: &[u8], groups: &mut std::collections::BTreeSet<u16>) -> Vec<(u8, Vec<u32>)> {
+    let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
+    let mut cores = Vec::new();
+    let mut off = 0usize;
+    while off + 48 <= buf.len() {
+        let (rel, size) = (u32_at(off), u32_at(off + 4) as usize);
+        if size < 48 {
+            break;
+        }
+        if rel == 0 {
+            let eff = buf[off + 9];
+            let mask = u64::from_le_bytes(buf[off + 32..off + 40].try_into().unwrap());
+            let group = u16::from_le_bytes(buf[off + 40..off + 42].try_into().unwrap());
+            groups.insert(group);
+            if group == 0 {
+                cores.push((eff, (0..64).filter(|i| mask >> i & 1 == 1).collect()));
+            }
+        }
+        off += size;
+    }
+    cores
+}
+
+/// hybrid_masks: (performance-core mask with one thread per core, efficiency CPUs) when the cores have more than one efficiency class, else None.
+/// Windows gives the performance cores the higher class. The mask is a sum, as Python's (a CPU named twice carries).
+pub fn hybrid_masks(cores: &[(u8, Vec<u32>)]) -> Option<(u128, Vec<u32>)> {
+    let classes: std::collections::BTreeSet<u8> = cores.iter().map(|c| c.0).collect();
+    if classes.len() < 2 {
+        return None;
+    }
+    let top = *classes.iter().next_back()?;
+    let pmask = cores.iter().filter(|(e, c)| *e == top && !c.is_empty()).map(|(_, c)| 1u128 << c[0]).sum();
+    let mut ecpus: Vec<u32> = cores.iter().filter(|(e, _)| *e != top).flat_map(|(_, c)| c.iter().copied()).collect();
+    ecpus.sort_unstable();
+    Some((pmask, ecpus))
+}
+
+pub const WIN_GROUPS_NOTE: &str = "more than 64 logical CPUs (several Windows processor groups): no core pinning (masks reach group 0 only)";
+
+/// The Windows branch of physical_cores, given win_cores' answer, the number of processor groups it saw, and os.cpu_count(): (cores, the one line
+/// it says when it falls back to half the logical CPUs).
+pub fn physical_cores_windows(cores: &[(u8, Vec<u32>)], groups: usize, cpu_count: Option<usize>) -> (usize, Option<String>) {
+    if !cores.is_empty() {
+        return (cores.len(), None);
+    }
+    let logical = cpu_count.filter(|n| *n != 0).unwrap_or(2);
+    let n = (logical / 2).max(1);
+    if groups > 1 {
+        return (n, Some(format!("njae: {WIN_GROUPS_NOTE}; the thread count assumes {n} physical cores (half of the {logical} logical CPUs), -t N in the server arguments sets it")));
+    }
+    (n, Some(format!("njae: the CPU's core count could not be read: assuming {n} physical cores (half of the {logical} logical CPUs; hyper-threading is the common case), so the thread count may be off (-t N in the server arguments sets it)")))
+}
+
+#[cfg(windows)]
+mod kernel32 {
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MemoryStatusEx {
+        pub length: u32,
+        pub memory_load: u32,
+        pub total_phys: u64,
+        pub avail_phys: u64,
+        pub total_page_file: u64,
+        pub avail_page_file: u64,
+        pub total_virtual: u64,
+        pub avail_virtual: u64,
+        pub avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        pub fn GetLogicalProcessorInformationEx(relationship: i32, buffer: *mut u8, returned_length: *mut u32) -> i32;
+    }
+}
+
+#[cfg(windows)]
+fn win_memstatus() -> Option<kernel32::MemoryStatusEx> {
+    let mut m = kernel32::MemoryStatusEx { length: std::mem::size_of::<kernel32::MemoryStatusEx>() as u32, ..Default::default() };
+    // SAFETY: m is a MEMORYSTATUSEX with dwLength set, as the call requires
+    (unsafe { kernel32::GlobalMemoryStatusEx(&mut m) } != 0).then_some(m)
+}
+
+/// win_memory: (total, available) bytes (GlobalMemoryStatusEx); (None, None) on failure.
+#[cfg(windows)]
+pub fn win_memory() -> (Option<f64>, Option<f64>) {
+    win_memstatus().map_or((None, None), |m| (Some(m.total_phys as f64), Some(m.avail_phys as f64)))
+}
+
+/// win_commit: (commit limit, commit still free) bytes (ullTotalPageFile, ullAvailPageFile); (None, None) on failure.
+#[cfg(windows)]
+pub fn win_commit() -> (Option<f64>, Option<f64>) {
+    win_memstatus().map_or((None, None), |m| (Some(m.total_page_file as f64), Some(m.avail_page_file as f64)))
+}
+
+/// win_cores: (the cores of group 0, the number of processor groups seen); no cores when the call fails or there is more than one group.
+#[cfg(windows)]
+pub fn win_cores() -> (Vec<(u8, Vec<u32>)>, usize) {
+    let mut n = 0u32;
+    // SAFETY: a null buffer with length 0 asks for the size needed
+    unsafe { kernel32::GetLogicalProcessorInformationEx(0, std::ptr::null_mut(), &mut n) };
+    let mut buf = vec![0u8; n as usize];
+    // SAFETY: buf holds n bytes, as the call was told
+    if n == 0 || unsafe { kernel32::GetLogicalProcessorInformationEx(0, buf.as_mut_ptr(), &mut n) } == 0 {
+        return (vec![], 1);
+    }
+    let mut groups = std::collections::BTreeSet::new();
+    let cores = parse_core_records(&buf[..n as usize], &mut groups);
+    let g = groups.len();
+    (if g > 1 { vec![] } else { cores }, g)
 }
 
 pub fn root_path(p: &Path) -> Root {
