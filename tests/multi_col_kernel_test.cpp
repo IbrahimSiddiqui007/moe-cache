@@ -92,14 +92,14 @@ static raw_t raw_q2(int rows, int n, bool ys, std::mt19937 & rng) {
 }
 
 template <class ONE, class MULTI>
-static int check(const char * name, ONE one, MULTI multi, const raw_t & d, int rows, int n) {
+static int check(const char * name, ONE one, MULTI multi, const raw_t & d, int rows, int n, int maxcol = 8) {
     int bad = 0, total = 0;
-    for (int ncol = 1; ncol <= 8; ncol++) {
+    for (int ncol = 1; ncol <= maxcol; ncol++) {     // maxcol over 8 (Q4_K: 16): the kernel's 8-column tiles, past what the executor gives today
         for (int r = 0; r < rows; r++) {
             const uint8_t * row = d.w.data() + (size_t) r * d.rowb;
-            float ref[8], got[8];
-            float * outs[8];
-            const void * cols[8];
+            float ref[16], got[16];
+            float * outs[16];
+            const void * cols[16];
             for (int k = 0; k < ncol; k++) {
                 one(n, &ref[k], row, d.y[(size_t) k].data());
                 got[k] = -12345.0f;
@@ -160,7 +160,7 @@ static raw_t raw_q4k(int rows, int nb, std::mt19937 & rng) {
     }
     r.rowb = sizeof(fastk4::block_q4_K) * nb;
     r.w.assign((const uint8_t *) w.data(), (const uint8_t *) (w.data() + w.size()));
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 16; k++) {      // 16 columns: two 8-column tiles of multi_q4_k_avx2
         std::vector<fastk4::block_q8_K> col((size_t) nb);
         for (auto & b : col) {
             b.d = sc(rng) * 0.5f;
@@ -275,7 +275,7 @@ int main(int argc, char ** argv) {
         bench("q2_0 perm", q2_perm, fastk::multi_q2_0_perm_avx2, raw_q2(256, 2048, false, rng), 256, 2048);
         bench("q2_0 ys", q2_ys, fastk::multi_q2_0_ys_avx2, raw_q2(256, 2048, true, rng), 256, 2048);
     }
-    // Q4_K (ENGINE-1964): the one-column kernel and every column of the multi kernel give llama.cpp's AVX2 bits, for 1-8 columns; rows of 1, 3,
+    // Q4_K (ENGINE-1964): the one-column kernel and every column of the multi kernel give llama.cpp's AVX2 bits, for 1-8 columns (multi: 1-16, two 8-column tiles); rows of 1, 3,
     // 8 and 11 superblocks (256 / 768 / 2048 / 2816 weights) and an odd row count, random and edge blocks
     for (int nb : {1, 3, 8, 11}) {
         const int rows = 37, n = nb * 256;
@@ -287,7 +287,7 @@ int main(int argc, char ** argv) {
             for (int k = 0; k < ncol; k++) fastk4::dot_q4_k_avx2(nn, out[k], x, y[k]);
         }, d, rows, n);
         snprintf(name, sizeof(name), "q4_k multi vs llama.cpp nb %d", nb);
-        bad += check(name, q4k_ref, fastk4::multi_q4_k_avx2, d, rows, n);
+        bad += check(name, q4k_ref, fastk4::multi_q4_k_avx2, d, rows, n, 16);
     }
     if (do_bench) {
         bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, 8, rng), 256, 2048);

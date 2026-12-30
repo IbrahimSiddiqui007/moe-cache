@@ -102,7 +102,7 @@ static inline void dot_q4_k_avx2(int n, float * s, const void * vx, const void *
 
 __attribute__((target("avx2,fma,f16c")))
 static inline void multi_q4_k_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
-    if (ncol <= 0 || n < 256) {
+    if (ncol <= 0) {     // n under 256 (no whole block) still writes 0 to every column below, as the library does
         return;
     }
     const block_q4_K * x = (const block_q4_K *) vx;
