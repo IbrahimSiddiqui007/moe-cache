@@ -1044,8 +1044,11 @@ def fuzz_check(out_dir, seed, n):
     os.makedirs(d, exist_ok=True)
     rnd = random.Random(seed)
     t0 = time.time()
-    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith(("NJAE_", "MOE_CACHE_", "LLAMA_"))}
-    os.environ["MOE_CACHE_GGUF_CACHE"] = "0"
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith(("NJAE_", "MOE_CACHE_", "MOE_PLAN_", "LLAMA_")) or k in ("HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA")}
+    home = os.path.join(d, "home")                    # the planner's paths under the user's home (profile and cache files) land here and are masked: no real home in the oracle
+    os.makedirs(home, exist_ok=True)
+    os.environ.update({"MOE_CACHE_GGUF_CACHE": "0", "MOE_PLAN_MINI": "1", "HOME": home, "XDG_CACHE_HOME": os.path.join(home, ".cache"), "USERPROFILE": home,
+                       "LOCALAPPDATA": os.path.join(home, "AppData", "Local")})        # MOE_PLAN_MINI: plan.py's built-in reader, never the optional gguf package
     try:
         spec = importlib.util.spec_from_file_location("gguf_plan_fuzz", os.path.join(HERE, "planner", "gguf_plan.py"))
         gp = importlib.util.module_from_spec(spec)
@@ -1059,7 +1062,7 @@ def fuzz_check(out_dir, seed, n):
             models.append(names[0])
             for name in names:
                 fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name)})
-        mask = lambda s: s.replace(d, "<DIR>")
+        mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
         cases = []
         for k in range(n):
             name = rnd.choice(models)
@@ -1071,10 +1074,11 @@ def fuzz_check(out_dir, seed, n):
                     return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
                 except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
                     return {"err": type(e).__name__, "msg": mask(str(e))}
-            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, **ti)),
+            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
                           "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi))})
     finally:
-        os.environ.pop("MOE_CACHE_GGUF_CACHE", None)
+        for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
+            os.environ.pop(k, None)
         os.environ.update(saved)
     secs = time.time() - t0
     with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
