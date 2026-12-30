@@ -23,7 +23,7 @@ Cached bases (`--cache-dir`): a base's logits (`base.kld` / `base_plugin.kld`) a
 
 ## Levels and thresholds
 
-A level = the settings of one approximate package. A run passes when **all three** limits hold. Level `exact` checks the mean KLD and the top token against the limits themselves; the other levels check them against the floor arm (see above).
+A level = the settings of one approximate package. A run passes when **all three** limits hold. Level `exact` checks the mean KLD and the top token against the limits themselves; the other levels check them against the floor arm (see above). At level `exact` a top-token miss may sit where the base logits file itself holds a tie: llama-perplexity stores each position as 16-bit steps and takes the first of two tokens on the same top step as the base's top token, so a candidate that picks the other one is not wrong (stock against itself reads 99.608 % on an AMD EPYC 7763 this way). The gate counts the tied positions in the base file and allows at most that many misses (an upper bound, since llama-perplexity does not say which positions missed); the KLD limit is unchanged, and `gate.json` records `base_ties`, `base_positions` and `top1_misses`.
 
 | Level | Settings on top of exact | Mean KLD at most | Same top token at least | Tasks right, at least stock minus | Based on (measured earlier) |
 |---|---|---|---|---|---|

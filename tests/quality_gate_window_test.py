@@ -67,5 +67,31 @@ b.window = 32768; ok, line = qg.ram_check(b, avail_gib=22.0); check(not ok and "
 b.window = 16384; ok, line = qg.ram_check(b, avail_gib=22.0); check(ok and "fits" in line, "ram_check: 16k on 22 GiB: fits")
 qg.vocab_of = lambda m: None; ok, line = qg.ram_check(b, avail_gib=22.0); check(ok and "not checked" in line, "ram_check: vocabulary unreadable: said, not refused")
 qg.vocab_of = orig
+# ENGINE-1939: base_ties counts the positions of a base file whose stored top step is shared (the KL run takes the first such token as the base top token)
+def kld_file(path, n_ctx, n_vocab, positions, file_chunks=None):
+    """positions: one (scale, min, [steps]) per scored position, n_ctx - 1 - n_ctx//2 per chunk, in the layout of llama-perplexity --kl-divergence-base"""
+    per = n_ctx - 1 - n_ctx // 2; nch = file_chunks or len(positions) // per
+    with open(path, "wb") as f:
+        f.write(b"_logits_" + struct.pack("<Iii", n_ctx, n_vocab, nch) + struct.pack(f"<{n_ctx * nch}i", *range(n_ctx * nch)))
+        nv = 2 * ((n_vocab + 1) // 2) + 4
+        for sc, mn, st in positions:
+            f.write(struct.pack("<ff", sc, mn) + struct.pack(f"<{nv - 4}H", *(st + [0] * (nv - 4 - len(st)))))
+td = tempfile.mkdtemp()
+p = os.path.join(td, "b.kld")
+pos = [(0.0002, -14.0, [10, 65535, 3, 7, 1])] * 3 + [(0.0002, -14.0, [65535, 65535, 3, 7, 1])]
+kld_file(p, 10, 5, pos + [(0.0002, -14.0, [1, 2, 3, 4, 65535])] * 4)   # 2 chunks of 4 positions; one tie in chunk 1
+check(qg.base_ties(p) == (1, 8), "base_ties: one tie among 8 positions of 2 chunks (odd vocab 5, padded to an even row)")
+check(qg.base_ties(p, chunks=1) == (1, 4), "base_ties: --chunks 1 reads the first chunk only, as the KL run does")
+kld_file(p, 10, 5, [(0.0002, -14.0, [10, 65535, 3, 7, 1])] * 4)
+check(qg.base_ties(p) == (0, 4), "base_ties: no tie, none counted")
+kld_file(p, 10, 4, [(0.0, -14.0, [0, 0, 0, 0])] * 4)
+check(qg.base_ties(p) == (4, 4), "base_ties: scale 0 (every step 0) is a tie at every position")
+kld_file(p, 10, 4, [(1e-12, -14.0, [65534, 65535, 0, 0])] * 4)
+check(qg.base_ties(p) == (4, 4), "base_ties: two different steps that give the same float32 log-prob are a tie")
+kld_file(p, 10, 5, pos)
+with open(p, "r+b") as f: f.truncate(os.path.getsize(p) - 3)
+check(qg.base_ties(p) is None, "base_ties: a short file is unreadable (None), not a count")
+open(p, "wb").write(b"not a kld file at all")
+check(qg.base_ties(p) is None and qg.base_ties(os.path.join(td, "missing.kld")) is None, "base_ties: a wrong magic or a missing file gives None")
 print("PASS (0 failed)" if not fails else f"FAIL ({fails} failed)")
 sys.exit(1 if fails else 0)

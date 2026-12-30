@@ -8,7 +8,7 @@ Replaces token identity for the approximate levels. Standard library only (Linux
                   [--env K=V ...] [--args "..."] [--common-args=ARGS] [--ram-env K=V ...]     (extra plugin environment / llama.cpp arguments for the candidate only, on top of the level)
 Exit status: 0 = pass, 1 = a limit missed, 2 = the plugin was not active or a run failed.
 """
-import argparse, atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, array, atexit, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -410,6 +410,49 @@ def num(text, pat):
     return (float(m.group(1)), float(m.group(2)) if m.group(2) else None) if m else (None, None)
 
 
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def base_ties(path, chunks=None):
+    """ENGINE-1939: the positions of a llama-perplexity base file (--kl-divergence-base) whose stored top log-prob is shared by two or more tokens.
+    The file keeps each position as two floats (scale, min log-prob) and n_vocab uint16 steps of scale (tools/perplexity/perplexity.cpp log_softmax at
+    b13565); the KL run takes the FIRST token of the largest step as the base top token, so at a tie the candidate's own top token can be the other one
+    with no error in the candidate (seen on AMD EPYC 7763: stock against stock reads 99.608 %). -> (tied positions, positions read) or None if unreadable.
+    chunks: the KL run's --chunks (it reads min(file chunks, --chunks))."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != b"_logits_":
+                return None
+            n_ctx, n_vocab, file_chunks = struct.unpack("<Iii", f.read(12))
+            if n_ctx < 2 or n_vocab < 1 or file_chunks < 1:
+                return None
+            n_chunk = min(file_chunks, chunks) if chunks is not None and chunks >= 0 else file_chunks
+            f.seek(20 + 4 * n_ctx * file_chunks)          # past the evaluation tokens (int32, n_ctx per chunk)
+            nv = 2 * ((n_vocab + 1) // 2) + 4
+            per = n_ctx - 1 - n_ctx // 2
+            ties = n = 0
+            for _ in range(n_chunk * per):
+                raw = f.read(2 * nv)
+                if len(raw) != 2 * nv:
+                    return None
+                scale, mn = struct.unpack("<ff", raw[:8])
+                v = array.array("H"); v.frombytes(raw[8:8 + 2 * n_vocab])
+                if sys.byteorder != "little":
+                    v.byteswap()
+                m = max(v); n += 1
+                if v.count(m) > 1:
+                    ties += 1
+                elif scale < 4e-6 and n_vocab > 1:
+                    # two different steps can still give the same float (scale * step + min, float32, with or without a fused multiply-add)
+                    s = max(x for x in v if x != m)
+                    if _f32(_f32(scale * m) + mn) == _f32(_f32(scale * s) + mn) or _f32(scale * m + mn) == _f32(scale * s + mn):
+                        ties += 1
+            return ties, n
+    except (OSError, struct.error, ValueError):
+        return None
+
+
 def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
@@ -655,7 +698,23 @@ def main():
             res.update(floor_kld=fkld, floor_top1=ftop, floor_ppl_ratio=fppl, floor_ub=fub, floor_arm=blabel, kld_over_floor=round(kld - fkld, 6), top1_under_floor=round(ftop - top, 3))
             print(f"   floor: mean KLD {fkld}, same top token {ftop} %, PPL ratio {fppl}; the mode is {kld - fkld:+.4f} KLD and {top - ftop:+.2f} points of top token against it")
         exact_abs = a.level == "exact"
-        fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
+        top_j = top
+        if top_min >= 100.0 and top < top_min:
+            # ENGINE-1939: a top-1 miss at a position where the base file itself holds a tie is the file's rounding, not the candidate. Allowed: at most as many
+            # misses as tied positions (an upper bound: which positions missed is not printed by llama-perplexity); the KLD limit is unchanged.
+            bt = base_ties(base_use, a.chunks)
+            if bt is None:
+                print("   base file ties: not read (top-1 judged as printed)"); res["base_ties"] = None
+            else:
+                ties, npos = bt
+                flips = round(npos * (100.0 - top) / 100.0)
+                res.update(base_ties=ties, base_positions=npos, top1_misses=flips)
+                ok = flips <= ties
+                print(f"   base file ties: {ties} of {npos} positions hold two tokens on the same stored top step; top-1 misses {flips} "
+                      + (f"<= {ties}: counted as the base file's rounding, not a candidate error" if ok else f"> {ties}: judged as printed"))
+                if ok:
+                    top_j = top_min
+        fl, absolute = judge(kld, top_j, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
         res["rule"] = "absolute" if (exact_abs or fkld is None) else "floor"
         if fkld is not None and exact_abs:
             print(f"   level exact is judged by the absolute rule (KLD <= {kld_max}, top-1 >= {top_min} %); the floor is shown for scale only")
