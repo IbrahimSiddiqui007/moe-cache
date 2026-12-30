@@ -46,7 +46,7 @@ Most files: write `<final>.<pid>.tmp` in the same folder, then `os.replace`. Exc
 | Env | Effect | Evidence |
 |---|---|---|
 | `MOE_CACHE_LOAD_RECORD=0` | load recorder off (no read or write of loads.json) | bin/mcinc_loopfloor.py:999-1000; also turns off the gguf cache (planner/gguf_plan.py:104) |
-| `MOE_CACHE_GGUF_CACHE=0` | gguf_tensors_v1.json off (words 0/off/false/no) | planner/gguf_plan.py:84,103 |
+| `MOE_CACHE_GGUF_CACHE=0` | gguf_tensors_v1.json off (words 0/off/false/no) | planner/gguf_plan.py:85,101 |
 | `MOE_CACHE_REAL_ROOM=1` | opt-in for gpu_room.json learning and measured/*.json; `MOE_CACHE_LEARN_ROOM=0` turns it off again | planner/real_room.py:254 (enabled()) |
 | `MOE_CACHE_FIT_CACHE=<path>` | moves fit-params-cache.json | planner/gguf_plan.py:1616 |
 | `MOE_CACHE_FIT_PARAMS=<path>` | names the llama-fit-params tool | planner/gguf_plan.py:1600 |
@@ -179,7 +179,7 @@ Most files: write `<final>.<pid>.tmp` in the same folder, then `os.replace`. Exc
 - Reader policy: invalid or non-dict gives `{}`. There is no version field. The recipe version lives inside the key string.
 
 ### 1.5 gguf_tensors_v1.json (already ported; brief)
-- planner/gguf_plan.py:107-157 (`_gguf_cache_file`, `_disk_cache_load`, `_disk_cache_save`); consumer `read_tensors` (:231-247).
+- planner/gguf_plan.py:101-160 (`_gguf_cache_file`, `_disk_cache_load`, `_disk_cache_save`); consumer `read_tensors` (:231-247).
 - Format `{"v": 1, "t": {"<abspath>|<size>|<mtime_ns>": [[name, bytes], ...]}}`, separators `(",", ":")`. Cap `_DISK_CACHE_MAX = 64`. Older stat entries of the same path are dropped on save. Files < 1 MiB are not persisted. Atomic via `<p>.<pid>.tmp`.
 - Off with `MOE_CACHE_GGUF_CACHE=0` or `MOE_CACHE_LOAD_RECORD=0`. The Rust side is `rust/moe-cache-cli/crates/mc-gguf/src/lib.rs:751` (`CACHE_NAME`).
 

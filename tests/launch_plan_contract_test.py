@@ -417,7 +417,7 @@ def probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
-    return 0
+    return 0 if len(res) == len(probe_cases()) > 0 else 1
 
 
 SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
@@ -463,6 +463,7 @@ GPU_CASES = {
     "amd_no_device_dir": ({}, {"card1": None, "card2": _amd(total=3 * GIB)}),
     "amd_missing_used": ({}, {"card0": {"vendor": "0x1002", "mem_info_vram_total": str(8 * GIB)}, "card1": _amd(total=2 * GIB)}),
     "amd_underscore_sign": ({}, {"card0": _amd(total="+8_589_934_592\n", used="1_0\n")}),
+    "amd_equal_totals": ({}, {"card0": _amd(total=8 * GIB, used=GIB), "card1": _amd(total=8 * GIB, used=2 * GIB), "card2": _amd(total=8 * GIB, used=0)}),
 }
 
 SMI_FAKE = """#!/bin/sh
@@ -546,7 +547,7 @@ def gpu_probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "planner/gguf_plan.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  gpu cases: {len(res)} fake nvidia-smi answers and /sys/class/drm trees through the planner's GPU memory probes; written to {base}")
-    return 0
+    return 0 if len(res) == len(GPU_CASES) > 0 and any(r["smi_rows"].get("ok") for r in res) else 1
 
 
 LISTING_EXTRA = {
@@ -706,7 +707,7 @@ def listing_probe_check(out_dir):
         json.dump(out, f, indent=0, ensure_ascii=True)
     print(f"  listing cases: {len(texts)} listings ({len(corpus['list_devices'])} from the C1d corpus), {len(out['igpu'])} names, {len(out['crash'])} exit codes,"
           f" {len(out['runs'])} runs of a fake llama-server through the launcher's device readers; written to {base}")
-    return 0
+    return 0 if texts and out["igpu"] and out["crash"] and any(r["first"].get("ok") for r in out["runs"]) else 1
 
 
 def _probe_result(call):
@@ -774,6 +775,7 @@ def reader_check(out_dir, models):
         bad += probe_check(d)
         bad += gpu_probe_check(d)
         bad += listing_probe_check(d)
+        bad += win_check(d)
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:
@@ -811,7 +813,167 @@ def read_back(d):
     return bad
 
 
+def _core_record(rel=0, eff=0, mask=1, group=0, size=48, flags=0):
+    import struct
+    head = struct.pack("<II", rel, size) + bytes([flags, eff]) + bytes(20) + struct.pack("<H", 1)      # GroupMask at offset 32
+    rec = head + struct.pack("<QH", mask, group) + bytes(6)
+    return rec + bytes(max(0, size - len(rec))) if size >= len(rec) else rec[:size]
+
+
+def core_cases():
+    """[(name, buffer)] for the Windows core-record parser: hand-made edge cases and seeded random layouts (GetLogicalProcessorInformationEx records)."""
+    import random
+    out = [("empty", b""), ("one", _core_record()), ("short_tail", _core_record() + b"\x00" * 47), ("size_small_stops", _core_record(size=40) + _core_record()),
+           ("other_relation_skipped", _core_record(rel=2, mask=0xff) + _core_record(mask=2)), ("group1", _core_record(mask=3, group=1) + _core_record(mask=4)),
+           ("hybrid", b"".join(_core_record(eff=1, mask=3 << (2 * i)) for i in range(4)) + b"".join(_core_record(eff=0, mask=1 << (8 + i)) for i in range(8))),
+           ("one_class", b"".join(_core_record(eff=2, mask=1 << i) for i in range(6))), ("bit63", _core_record(mask=1 << 63)), ("big_size", _core_record(size=80) + _core_record(mask=8)),
+           ("zero_mask", _core_record(mask=0)), ("three_classes", _core_record(eff=0, mask=1) + _core_record(eff=1, mask=2) + _core_record(eff=2, mask=12))]
+    rnd = random.Random(20261231)
+    for k in range(60):
+        recs = []
+        for _ in range(rnd.randint(0, 24)):
+            recs.append(_core_record(rel=rnd.choice([0, 0, 0, 1, 2, 3]), eff=rnd.randint(0, 3), mask=rnd.getrandbits(64) if rnd.random() < 0.2 else 1 << rnd.randint(0, 63),
+                                     group=rnd.choice([0, 0, 0, 1]), size=rnd.choice([48, 48, 48, 56, 64, 47, 200]), flags=rnd.randint(0, 255)))
+        buf = b"".join(recs)
+        if rnd.random() < 0.2:
+            buf = buf[:rnd.randint(0, len(buf))]
+        out.append((f"random{k:02d}", buf))
+    return out
+
+
+def _win_gpu_cases():
+    """The cases of the Windows GPU parsers (bin/moe_cache_hw.py luid_key, parse_gpu_engine, parse_adapter_memory, pick_adapter, merge_gpu; planner/win_counters.py
+    as_text, whose numbers use Python's float repr): hand-made edge cases and seeded random ones."""
+    import random
+    rnd = random.Random(20261230)
+    L1, L2 = "luid_0x00000000_0x0000A1B2", "luid_0x00000000_0x0000C3D4"
+    luids = ["", "luid_0x0_0x1", "LUID_0x1_0x2", "luid_0xAbC_0x00000000ffffffff_phys_0", "luid_0x_0x1", "xluid_0x1_0x2luid_0x3_0x4", "luid_0x1_0xg",
+             "luid_0x123456789abcdef0123456789_0x1", "pid_12_luid_0x1_0x2_phys_0_eng_3_engtype_Copy", "luid_0x1_0x2_", "luid_0x1__0x2", "luid_0x1_0X2", "luid_0x١_0x2"]
+    eng = [[], [[f"pid_1_{L1}_phys_0_eng_0_engtype_3D", 12.5], [f"pid_2_{L1}_phys_0_eng_0_engtype_3D", 30.0], [f"pid_2_{L1}_phys_0_eng_1_engtype_Copy", 50.0]],
+           [[f"pid_1_{L1}_phys_0_eng_0_engtype_3D", 80.0], [f"pid_2_{L1}_phys_0_eng_0_engtype_3D", 70.0], [f"pid_3_{L2}_phys_0_eng_2_engtype_Compute_0", 5.0]],
+           [[None, 5.0], [f"pid_1_{L1}_eng_0_engtype_3D", None], [f"pid_1_{L1}_eng_x_engtype_3D", 9.0], [f"pid_1_eng_0_engtype_3D", 9.0], [f"{L1}_eng_0_engtype_", 4.0]],
+           [[f"pid_1_{L1}_eng_0_engtype_3D", float("nan")], [f"pid_1_{L1}_eng_1_engtype_3D", 1.0]], [[f"pid_1_{L1}_eng_1_engtype_3D", 1.0], [f"pid_1_{L1}_eng_0_engtype_3D", float("nan")]],
+           [[f"pid_1_{L1}_eng_0_engtype_VideoDecode", 0.0], [f"pid_1_{L1}_eng_00_engtype_VideoDecode", 3.0], [f"pid_1_{L1}_eng_0_engtype_videodecode", 2.0]],
+           [[f"pid_1_{L1}_eng_0_engtype_3D", -4.0]], [[f"pid_1_{L1}_eng_0_engtype_3D", float("inf")]], [[f"pid_1_{L1}_eng_0_engtype_3D_x-y", 7.0], [f"pid_1_{L1}_eng_0_engtype_3D_x", 1.0]]]
+    for k in range(20):
+        eng.append([[f"pid_{rnd.randint(1, 4)}_luid_0x0_0x{rnd.choice(['A1', 'B2', 'C3'])}_phys_0_eng_{rnd.randint(0, 3)}_engtype_{rnd.choice(['3D', 'Copy', 'Compute_0'])}",
+                     rnd.choice([0.0, rnd.uniform(0, 60), rnd.uniform(0, 1e-3), 100.0])] for _ in range(rnd.randint(0, 12))])
+    mem = [[], [[f"{L1}_phys_0", 1024.0], [f"{L2}_phys_0", 2048.0], [f"{L1}_phys_1", 1.5]], [[None, 1.0], [f"{L1}_phys_0", None], ["nothing", 3.0]],
+           [[f"{L1}_phys_0", 0.1], [f"{L1}_phys_0", 0.2], [f"{L1}_phys_0", 0.3]]]
+    A = lambda name, ded, sh=0, bud=None, use=None, sw=False, lo=1: {"name": name, "luid": [0, lo], "dedicated": ded, "shared": sh, "budget": bud, "usage": use, "software": sw}
+    picks = [[], [A("Basic", 0, 4 << 30, sw=True)], [A("Basic", 0, 9 << 30, sw=True), A("iGPU", 128 << 20, 8 << 30, lo=2)],
+             [A("a", 8 << 30, 1, lo=1), A("b", 8 << 30, 2, lo=2), A("c", 8 << 30, 2, lo=3)], [A("x", None, None), A("y", 0, 0, lo=2)],
+             [A("big", 16 << 30, 0, sw=True), A("small", 1 << 30, 0, lo=2)], [{"name": "partial", "luid": [0, 9]}, A("z", 1, 0, lo=3)]]
+    merges = [(None, 1.0, 2.0, 3.0, 4, 1), (A("d", 8 << 30, 16 << 30, 7 << 30, 123), 40.0, 5e9, 1e8, 123, 2), (A("i", 128 << 20, 16 << 30, 8 << 30, 9), None, 1e6, 3e9, 9, 1),
+              (A("i0", 0, 16 << 30, 8 << 30, 9), 5.0, None, None, 9, 1), (A("i1", 0, 16 << 30, None, None), None, None, None, None, 3),
+              (A("n", 0, 0, 0, 0), None, 7.0, None, 5, 1), (A("e", (1 << 30) - 1, 0, 0), None, 2.0, None, None, 1), (A("f", 1 << 30, 0, 4 << 30), None, None, 6.0, 77, 1),
+              ({"name": "partial", "luid": [0, 1]}, None, None, None, None, 1), (A("g", 0, 0, 2 << 30), 1.0, 3.0, 0.0, 1, 1), (A("h", 4 << 30, 0, 0, 0), None, None, None, 0, 1)]
+    texts = [[], [["noparen", [["a", 1.0]]]], [["\\GPU X(*)\\Y", [[None, 1.0], ["i", None], ["i2", 3.0]]]],
+             [["\\GPU Process Memory(*)\\Dedicated Usage", [["pid_1_luid_0x0_0x1_phys_0", 1e16], ["pid_2_luid_0x0_0x1_phys_0", 123456789.0], ["p3", 0.0001], ["p4", 1e-05], ["p5", -0.0]]],
+              ["\\GPU Adapter Memory(*)\\Dedicated Usage", [["luid_0x0_0x1_phys_0", 1.5e300], ["x", float("nan")], ["y", float("inf")], ["z", -float("inf")]]]],
+             [["a(b)c(d)e", [["I", 2.5]]], ["(x", [["I", 1e15]]], [")y", [["I", 0.1]]], ["p(q", [["I", 1 / 3]]]]]
+    floats = [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
+              float("inf"), -float("inf"), float("nan"), 12345.678, -987654321.0, 1e22, 1e21, 123456789012345680.0]
+    import struct
+    for _ in range(200):
+        f = struct.unpack("<d", struct.pack("<Q", rnd.getrandbits(64)))[0]
+        floats.append(f)
+    return luids, eng, mem, picks, merges, texts, floats
+
+
+def win_gpu_check(base, hw, wc):
+    """The Windows GPU parsers through _win_gpu_cases, in base/gpu.json; -> number of problems with the cases themselves."""
+    luids, eng, mem, picks, merges, texts, floats = _win_gpu_cases()
+    pr = _probe_result
+    items = lambda d: [[k[0], k[1], v] for k, v in d.items()]
+    out = {"luid": [[x, pr(lambda: hw.luid_key(x))] for x in luids],
+           "engine": [[x, pr(lambda: items(hw.parse_gpu_engine([tuple(i) for i in x])))] for x in eng],
+           "memory": [[x, pr(lambda: items(hw.parse_adapter_memory([tuple(i) for i in x])))] for x in mem],
+           "pick": [[x, pr(lambda: hw.pick_adapter(x))] for x in picks],
+           "merge": [[list(x), pr(lambda: hw.merge_gpu(*x))] for x in merges],
+           "as_text": [[x, pr(lambda: wc.as_text([(p, [tuple(i) for i in its]) for p, its in x]))] for x in texts],
+           "float_repr": [[struct_hex(f), repr(f)] for f in floats]}
+    # input floats go as "h:<hex bits>": JSON has no nan or inf, and a decimal float read back may differ in its last bit
+    def bits(x):
+        if isinstance(x, float):
+            return "h:" + struct_hex(x)
+        if isinstance(x, (list, tuple)):
+            return [bits(y) for y in x]
+        if isinstance(x, dict):
+            return {k: bits(y) for k, y in x.items()}
+        return x
+    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k != "float_repr" else v for k, v in out.items()}
+    with open(os.path.join(base, "gpu.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=0)
+    n = sum(len(v) for v in out.values())
+    print(f"  win gpu cases: {n} inputs through the Windows GPU parsers and Python's float repr; written to {base}")
+    return 0 if n > 250 and any(r[1].get("ok") for r in out["engine"]) else 1
+
+
+def struct_hex(f):
+    import struct
+    return struct.pack(">d", f).hex()
+
+
+def win_gpu_live(base, m, hw, wc):
+    """On Windows: the live DXGI adapters, the registry's adapter memory and driver versions, and the PDH GPU memory counters, in base/live_gpu.json."""
+    ads = hw.dxgi_adapters()
+    ded = m.win_dedicated_vram()
+    names = sorted(set(list(ded) + [a["name"] for a in ads] + ["no such adapter"]))
+    paths = [wc.ADAPTER_DEDICATED, wc.PROC_DEDICATED, "\\No Such Object(*)\\No Such Counter"]
+    try:
+        got = wc.pdh_read(paths)
+        pdh = {p: sorted(str(i) for i, _ in items) for p, items in got}
+    except Exception as e:  # noqa: BLE001
+        pdh = {"error": type(e).__name__}
+    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh}
+    with open(os.path.join(base, "live_gpu.json"), "w", encoding="utf-8") as f:
+        json.dump(live, f, indent=0)
+    print(f"  win gpu live: {len(ads)} DXGI adapters, {len(ded)} registry adapters, PDH {[(k, len(v)) for k, v in pdh.items()]}; written to {base}")
+
+
+def win_check(out_dir):
+    """The Windows CPU and memory probes. On every OS: bin/mcinc_sysinfo.py parse_core_records and hybrid_masks over core_cases(), in
+    out_dir/win/cores.json. On Windows also the live readings (win_memory, win_commit, win_cores, physical_cores) in out_dir/win/live.json, for the Rust
+    probes' test on the same runner."""
+    import importlib.util
+    base = os.path.join(out_dir, "win")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_win_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    res = []
+    for name, buf in core_cases():
+        groups = set()
+        cores = m.parse_core_records(buf, groups)
+        hm = m.hybrid_masks(cores)
+        res.append({"case": name, "buf": buf.hex(), "cores": cores, "groups": sorted(groups), "hybrid": [hm[0], hm[1]] if hm else None})
+    with open(os.path.join(base, "cores.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "bin/mcinc_sysinfo.py parse_core_records, hybrid_masks", "cases": res}, f, indent=0)
+    print(f"  win cases: {len(res)} core-record buffers through parse_core_records and hybrid_masks; written to {base}")
+    def load(name, path):
+        s = importlib.util.spec_from_file_location(name, os.path.join(HERE, *path))
+        mod = importlib.util.module_from_spec(s)
+        s.loader.exec_module(mod)
+        return mod
+    hw, wc = load("moe_cache_hw_copy", ["bin", "moe_cache_hw.py"]), load("win_counters_copy", ["planner", "win_counters.py"])
+    bad = win_gpu_check(base, hw, wc)
+    if m.WINDOWS:
+        said = []
+        m.say = lambda msg, err=True: said.append([msg, err])
+        cores = m.win_cores()
+        live = {"win_memory": list(m.win_memory()), "win_commit": list(m.win_commit()), "win_cores": cores, "groups": getattr(m.win_cores, "groups", None),
+                "physical_cores": m.physical_cores(), "cpu_count": os.cpu_count(), "said": said}
+        with open(os.path.join(base, "live.json"), "w", encoding="utf-8") as f:
+            json.dump(live, f, indent=0)
+        print(f"  win live: {len(cores)} cores, memory {live['win_memory']}, commit {live['win_commit']}; written to {base}")
+        win_gpu_live(base, m, hw, wc)
+    return bad
+
+
 def main():
+    if "--emit-win" in sys.argv:
+        return win_check(sys.argv[sys.argv.index("--emit-win") + 1])
     if "--read-back-gguf" in sys.argv:
         return 1 if read_back(sys.argv[sys.argv.index("--read-back-gguf") + 1]) else 0
     write_facts = "--write-facts" in sys.argv

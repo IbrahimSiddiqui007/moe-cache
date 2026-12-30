@@ -204,6 +204,7 @@ jobs:
         env:
           MC_BUNDLES: ${{ runner.temp }}/mc_bundles
           MC_GGUF: ${{ runner.temp }}/mc_gguf
+          MC_WIN: ${{ runner.temp }}/mc_gguf
         run: |
           cargo --version
           cargo test --workspace --locked
