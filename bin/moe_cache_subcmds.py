@@ -332,6 +332,7 @@ def check(argv, machine=None):
                 fail("plugin loads", f"llama-server did not list the MOE_CACHE device (method tried: {method})" + ("; llama-server said: " + " | ".join(why) if why else "")
                      + ("; on Windows an empty 'failed to load' reason usually means a missing DLL dependency or a DLL built for another ggml" if _mc.WINDOWS else ""))
             devlist = machine.list_devices(lsp)
+            _mc.USER_DEVICE[0] = _mc.typed_device([]) if _mc.WINDOWS else None      # LAUNCHER-1935 (critic-2 N1): the doctor shows LLAMA_ARG_DEVICE's card, as a start would
             g = machine.pick_gpu(devlist)
             if g:
                 gpu_mib = g[2] or None

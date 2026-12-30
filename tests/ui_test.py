@@ -1248,19 +1248,19 @@ srv.shutdown()
 mc = ui.mc
 saved = mc.pick_gpu, mc.list_devices, mc.win_dedicated_vram
 mc.list_devices = lambda ls, ttl=60.0: "listing"
-mc.pick_gpu = lambda listing: ("Vulkan1", "AMD Radeon RX 7900 XT", 18000)
+mc.pick_gpu = lambda listing, want=None: ("Vulkan1", "AMD Radeon RX 7900 XT", 18000)
 mc.win_dedicated_vram = lambda: {"AMD Radeon RX 7900 XT": 20 * 2**30, "AMD Radeon(TM) Graphics": 512 * 2**20}
 g = ui.windows_gpu_once("llama-server")
 check(g == {"name": "AMD Radeon RX 7900 XT", "free": 18000 * 2**20, "total": 20.0 * 2**30, "integrated": False, "device": "Vulkan1",
             "adapter": "AMD Radeon RX 7900 XT"}, f"discrete AMD GPU: free and total ({g})")
-mc.pick_gpu = lambda listing: ("Vulkan0", "AMD Radeon(TM) Graphics", 16000)
+mc.pick_gpu = lambda listing, want=None: ("Vulkan0", "AMD Radeon(TM) Graphics", 16000)
 g = ui.windows_gpu_once("llama-server")
 check(g["integrated"] and g["total"] is None and "integrated" in g["name"], "integrated GPU: marked, no dedicated total")
 # LAUNCHER-991 review: the adapter name llama.cpp lists need not equal the registry's (driver suffix, no (TM)): the iGPU must still be recognised
-mc.pick_gpu = lambda listing: ("Vulkan0", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 16000)
+mc.pick_gpu = lambda listing, want=None: ("Vulkan0", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 16000)
 g = ui.windows_gpu_once("llama-server")
 check(g["integrated"] and g["total"] is None, f"integrated GPU listed under a different name than the registry's ('AMD Radeon Graphics (RADV ...)' vs 'AMD Radeon(TM) Graphics'): still integrated ({g['integrated']})")
-mc.pick_gpu = lambda listing: ("Vulkan1", "AMD Radeon RX 7900 XT (RADV NAVI31)", 18000)
+mc.pick_gpu = lambda listing, want=None: ("Vulkan1", "AMD Radeon RX 7900 XT (RADV NAVI31)", 18000)
 g = ui.windows_gpu_once("llama-server")
 check(not g["integrated"] and g["total"] == 20.0 * 2**30, "a discrete card listed with a driver suffix: its dedicated total is found")
 mc.pick_gpu, mc.list_devices, mc.win_dedicated_vram = saved

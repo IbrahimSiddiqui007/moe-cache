@@ -480,6 +480,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
     vram_user = a.vram
     said_gpu = False
     REAL_ROOM.clear()               # LAUNCHER-1131: no state of an earlier plan in this process (the control page plans many times)
+    USER_DEVICE[0] = typed_device(extra) if win else None      # LAUNCHER-1935: a typed --device card is the one measured (Machine.pick_gpu_full and the re-reads after a failed load use it)
     listing = machine.list_devices(ls) if win else None
     gpu = machine.pick_gpu_full(listing) if win else None
     if win and not a.vram and not machine.nvidia_reports():

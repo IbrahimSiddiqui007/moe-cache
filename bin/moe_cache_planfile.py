@@ -311,7 +311,8 @@ def build(plan):
     elif picked and pick == "np1":
         rows.append(_row("slots", np_, "measured", "the auto-tune pick 'np1'"))
     else:
-        rows.append(_row("slots", np_, "constant", "set by the launcher (agent mode)"))
+        _mode = "project mode" if getattr(a, "project", None) else "agent mode" if getattr(a, "agent", False) else None      # floor-1 12-30: project mode was labelled agent mode
+        rows.append(_row("slots", np_, "constant", f"set by the launcher ({_mode})" if _mode else "set by the launcher"))
 
     # llama.cpp's --fit target (LAUNCHER-1395, critic-fable-2 L3, R19): how much GPU memory --fit keeps free, and where the number came from
     ft = _after(cmd, "-fitt", "--fit-target")
