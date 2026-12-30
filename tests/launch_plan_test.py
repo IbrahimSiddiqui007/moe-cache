@@ -658,6 +658,14 @@ def gpu_plan_test(model):
         check(len(lines) == 2 and all(w in lines[0] for w in ("weights", "KV", "compute buffers", "others", "pinned")) and "not a measurement" in lines[1],
               f"--gpu-plan: one line of parts (weights, KV, compute buffers, others, pinned) and one total line that says it is a plan ({len(lines)} lines)")
         check(r1["rc"] == 0, "--gpu-plan: exit 0")
+        # agy follow-up N2: llama-server reads LLAMA_ARG_CACHE_TYPE_K / _V from the INHERITED environment, so the real run's GPU plan must too
+        os.environ["LLAMA_ARG_CACHE_TYPE_K"] = os.environ["LLAMA_ARG_CACHE_TYPE_V"] = "q4_0"
+        try:
+            rq4 = run_case("linux", ["--vram", "8", "--gpu-plan"], [], model, tmp)
+        finally:
+            del os.environ["LLAMA_ARG_CACHE_TYPE_K"], os.environ["LLAMA_ARG_CACHE_TYPE_V"]
+        l4 = [l for l in rq4["stdout"].splitlines() if "GPU plan at" in l]
+        check(l4 and " KV q4_0:" in l4[0], f"--gpu-plan reads LLAMA_ARG_CACHE_TYPE_K / _V from the inherited environment ({l4[:1]})")
         # the parts from the command itself
         base = ["llama-server", "-m", model, "-c", "32768", "-ub", "512", "-np", "1", "-ctk", "f16", "-ctv", "f16", "--n-cpu-moe", "0"]
         p0 = gp.gpu_plan_parts(model, base, [], 8.0, None)
