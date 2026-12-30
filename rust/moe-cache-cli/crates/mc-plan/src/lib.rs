@@ -2,7 +2,8 @@
 //! planner by the planner fuzz in tests/launch_plan_contract_test.py --emit-fuzz, and the reader against its fixtures).
 //!
 //! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
-//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat).
+//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
+//! of tune() (module tables).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
 //!
 //! Owed (not ported, or not the same yet):
@@ -18,6 +19,7 @@
 
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
+pub mod tables;
 
 use mc_gguf::Meta;
 use std::fs::File;

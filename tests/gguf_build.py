@@ -356,7 +356,7 @@ EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "
 # ---- the planner fuzz: random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
 # bytes per block and values per block of the ggml types the generator uses (ggml.c type traits)
 FUZZ_TYPES = {0: (4, 1), 1: (2, 1), 8: (34, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256), 18: (98, 256), 23: (136, 256)}
-FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch", "gemma2", "gemma3", "cohere2", "exaone4"]
+FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch", "gemma2", "gemma3", "cohere2", "exaone4", "glm5-next"]
 
 
 def _nbytes(dims, t):
@@ -386,6 +386,10 @@ def fuzz_model(rnd, d, i):
     vocab = rnd.choice([1000, 32000, 151936, 262144])
     heads = rnd.choice([4, 8, 16, 32, 64])
     kvh = rnd.choice([h for h in (1, 2, 4, 8, heads) if heads % h == 0])
+    q35 = arch == "qwen35moe" and rnd.random() < 0.3       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
+    if q35:
+        n_main, n_next, dense, n_exp, used, emb, ff, heads, kvh = 40, 0, 0, 256, 8, 2048, 512, 16, 2
+        blocks = n_main
     et = rnd.choice(list(FUZZ_TYPES))
     kvs = [kv_str("general.architecture", arch), kv_str("general.name", f"fuzz-{i}"), kv_u32(f"{arch}.block_count", blocks), kv_u32(f"{arch}.expert_count", n_exp),
            kv_u32(f"{arch}.expert_used_count", used), kv_u32(f"{arch}.embedding_length", emb), kv_u32(f"{arch}.expert_feed_forward_length", ff),
@@ -394,7 +398,9 @@ def fuzz_model(rnd, d, i):
         kvs.append(kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh]) for _ in range(blocks)]))
     else:
         kvs.append(kv_u32(f"{arch}.attention.head_count_kv", kvh))
-    if rnd.random() < 0.5:
+    if q35:
+        kvs += [kv_u32(f"{arch}.attention.key_length", 256), kv_u32(f"{arch}.attention.value_length", 256), kv_u32(f"{arch}.full_attention_interval", 4)]
+    elif rnd.random() < 0.5:
         kvs += [kv_u32(f"{arch}.attention.key_length", 128), kv_u32(f"{arch}.attention.value_length", 128)]
     att = 0.3 if swa else rnd.random()
     if att < 0.15:

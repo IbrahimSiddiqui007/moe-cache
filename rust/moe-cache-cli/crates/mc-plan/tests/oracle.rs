@@ -3,6 +3,7 @@
 //! floats by their bits. A missing variable fails the test: it never skips.
 
 use mc_gguf::Meta;
+use mc_plan::tables::{self, Shape};
 use mc_plan::{KvOne, KvType, Machine, Num, PlanArgs, PyErr};
 use serde_json::{Value, json};
 use std::fs;
@@ -221,4 +222,105 @@ fn kv_matches_python() {
     assert_eq!(n, cases.len(), "a fuzz case without its kv outputs");
     assert!(bad.is_empty(), "{} of {n} kv cases differ from Python", bad.len());
     eprintln!("kv: {n} fuzz cases equal to Python");
+}
+
+fn num(x: Num) -> Value {
+    match x {
+        Num::Int(i) => int(i),
+        Num::Float(f) => float(f),
+    }
+}
+
+/// A number the oracle wrote: an int, or a float as {"f": bits}.
+fn dec_num(v: &Value) -> Num {
+    if v.is_object() { Num::Float(dec_float(v)) } else { Num::Int(v.as_i64().expect("a number") as i128) }
+}
+
+fn res<T>(r: mc_plan::Result<T>, ok: impl Fn(T) -> Value, mask: &dyn Fn(&str) -> String) -> Value {
+    match r {
+        Ok(v) => json!({"ok": ok(v)}),
+        Err(e) => err(&e, mask),
+    }
+}
+
+fn shape(s: Shape) -> Vec<Option<Meta>> {
+    vec![Some(Meta::Str(s.0.to_string())), Some(Meta::Int(s.1)), Some(Meta::Int(s.2)), Some(Meta::Int(s.3)), Some(Meta::Int(s.4))]
+}
+
+#[test]
+fn tables_equal_pythons() {
+    // the drift guard: the Rust copies of gguf_plan's tables and constants against the ones the oracle's Python holds
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let o = fuzz_full(&dir);
+    let t = &o["tables"];
+    let rows = |tb: &[(i128, &[(i128, i128)])]| json!(tb.iter().map(|(k, r)| json!([int(*k), r.iter().map(|(u, v)| json!([int(*u), int(*v)])).collect::<Vec<_>>()])).collect::<Vec<_>>()));
+    let sh = |s: &Shape| json!([s.0, int(s.1), int(s.2), int(s.3), int(s.4)]);
+    let mine = json!({
+        "compute_mib": rows(tables::COMPUTE_MIB), "compute_mib_not_picked": rows(tables::COMPUTE_MIB_NOT_PICKED), "table_raise_mib": rows(tables::TABLE_RAISE_MIB),
+        "arch_table_factor": tables::ARCH_TABLE_FACTOR.iter().map(|(a, f)| json!([a, float(*f)])).collect::<Vec<_>>(),
+        "shape_compute_2048": tables::SHAPE_COMPUTE_2048.iter().map(|(s, p)| json!([sh(s), p.iter().map(|(c, v)| json!([int(*c), int(*v)])).collect::<Vec<_>>()])).collect::<Vec<_>>(),
+        "scalable_shapes": tables::SCALABLE_SHAPES.iter().map(sh).collect::<Vec<_>>(),
+        "qwen35b_dims": tables::QWEN35B_DIMS.iter().map(|(k, v)| json!([k, int(*v)])).collect::<Vec<_>>(),
+        "numbers": {"_SHAPE_FLOOR_MIB": int(tables::SHAPE_FLOOR_MIB), "SCALE_MARGIN": float(tables::SCALE_MARGIN), "SCALE_DOWN_MARGIN": float(tables::SCALE_DOWN_MARGIN),
+                    "SMI_GAP_GIB": float(tables::SMI_GAP_GIB), "SMI_FREE_GAP_GIB": float(tables::SMI_FREE_GAP_GIB), "FLOOR_BLOCK_PAYS_SHARE": float(tables::FLOOR_BLOCK_PAYS_SHARE),
+                    "ROOM_GAP_FIRST_START_MIB": int(tables::ROOM_GAP_FIRST_START_MIB), "BLOCK_FULL_CTX": int(tables::BLOCK_FULL_CTX),
+                    "BLOCK_MIN_WEIGHT_SHARE": float(tables::BLOCK_MIN_WEIGHT_SHARE)},
+    });
+    assert_eq!(&mine, t, "the Rust tables differ from gguf_plan.py's");
+}
+
+#[test]
+fn table_helpers_match_python() {
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let mask = |t: &str| mask_dir(t, &dir);
+    let o = fuzz_full(&dir);
+    let cases = o["cases"].as_array().expect("no cases");
+    let mut bad = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        let b = &c["tbl"];
+        let model = format!("{dir}{SEP}{}", c["model"].as_str().expect("no model"));
+        let (ctx, ub) = (b["ctx"].as_i64().expect("ctx") as i128, b["ub"].as_i64().expect("ub") as i128);
+        let flag = |k: &str| b[k].as_bool().expect("a flag");
+        let shp: Option<Vec<Option<Meta>>> = match b["shape"].as_str().expect("shape") {
+            "model" => mc_gguf::model_shape(&model),
+            "qwen35b" => Some(shape(tables::QWEN35B_SHAPE)),
+            "qwen4" => Some(shape(tables::QWEN4_35B_SHAPE)),
+            _ => Some(shape(("qwen35moe", 40, 2048, 256, 9))),
+        };
+        let mbuf: Vec<(i128, Num)> = b["mbuf"].as_object().expect("mbuf").iter()
+            .filter_map(|(u, v)| v.get("compute_mib").map(|m| (u.parse::<i128>().expect("a -ub key"), dec_num(m)))).collect();
+        let lay = || mc_gguf::model_layout(&model).map_err(PyErr::from);
+        let opt_int = |v: Option<i128>| v.map_or(Value::Null, int);
+        let got = json!({
+            "compute_buffer_mib": json!({"ok": opt_int(tables::compute_buffer_mib(ctx, ub))}),
+            "compute_buffer_guess_mib": res(tables::compute_buffer_guess_mib(ctx, ub), num, &mask),
+            "table_raise_mib": res(tables::table_raise_mib(ctx, ub, &model), opt_int, &mask),
+            "arch_table_factor": res(tables::arch_table_factor(&model), float, &mask),
+            "shape_compute_mib": res(tables::shape_compute_mib(shp.as_deref(), ctx, ub), |v| v.map_or(Value::Null, num), &mask),
+            "scaled_compute_mib": res(tables::scaled_compute_mib(&mbuf, ub), |(v, m)| json!([v.map_or(Value::Null, num), opt_int(m)]), &mask),
+            "qwen35b_dims_ok": json!({"ok": tables::qwen35b_dims_ok(&model)}),
+            "block_weight_share": res(tables::block_weight_share(Some(ctx)), float, &mask),
+            "long_prompt_block_bytes": res(lay().and_then(|l| tables::long_prompt_block_bytes(&l, ub, (ctx != 0).then_some(ctx), b["uncounted"].as_i64().expect("uncounted") as i128)), num, &mask),
+            "room_bytes": res(tables::room_bytes(dec_num(&b["free"]), dec_num(&b["compute_mib"]), dec_float(&b["reserve_gb"]), dec_num(&b["block"])), num, &mask),
+            "gpu_layers_that_fit": res(lay().and_then(|l| tables::gpu_layers_that_fit(&l, dec_num(&b["room"]))), int, &mask),
+            "gpu_fixed_weights_bytes": res(lay().map(|l| tables::gpu_fixed_weights_bytes(&l, flag("skip"))), int, &mask),
+            "skip_mtp_head": res(lay().map(|l| tables::skip_mtp_head(&l, flag("mtp"), flag("head_loaded"))), |v| json!(v), &mask),
+            "loaded_layout": res(lay().and_then(|l| tables::loaded_layout(&l, flag("mtp"), flag("head_loaded"))),
+                                 |l| json!({"n_layers": int(l.n_layers as i128), "mtp_blocks": l.mtp_blocks, "layers": l.expert_bytes_by_layer.len(),
+                                            "bytes": int(l.expert_bytes_by_layer.iter().map(|p| p.1 as i128).sum())}), &mask),
+            "smi_gap_gib": json!({"ok": float(tables::smi_gap_gib(b["free_source"].as_str()))}),
+            "floor_block_pays_share": res(tables::floor_block_pays_share(b["env_share"].as_str()), float, &mask),
+            "room_gap_first_start_mib": res(tables::room_gap_first_start_mib(b["env_gap"].as_str()), float, &mask),
+        });
+        if got != c["tbl_out"] {
+            let keys: Vec<&String> = got.as_object().unwrap().keys().filter(|k| got[k.as_str()] != c["tbl_out"][k.as_str()]).collect();
+            bad.push(format!("case {i} ({}): {}", c["model"],
+                             keys.iter().map(|k| format!("{k}: rust {} python {}", got[k.as_str()], c["tbl_out"][k.as_str()])).collect::<Vec<_>>().join("; ")));
+        }
+    }
+    for l in bad.iter().take(40) {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(bad.is_empty(), "{} of {} table-helper cases differ from Python (the first 40 listed)", bad.len(), cases.len());
+    eprintln!("tables: {} fuzz cases equal to Python", cases.len());
 }

@@ -1046,7 +1046,19 @@ def _fuzz_inputs(rnd, n_main):
     # gguf_plan.kv_bytes: every KV type form the planner holds (False / True / a name / a (K, V) pair; an unknown name sizes as f16)
     k = {"ctx": t["ctx"], "kv_q8": rnd.choice([False, True, "q4_0", "bf16", "f32", "q5_1", "q4_1", "iq4_nl", "zz9", ("q8_0", "q4_0"), ("f16", "q5_0")]),
          "n_seq": rnd.randint(1, 8), "ub": rnd.choice([None, 128, 512, 2048]), "swa_full": rnd.random() < 0.1}
-    return t, p, k
+    # the tables, block and layout helpers tune() calls (gguf_plan): their own random arguments; env: a value for the two settings read from the environment
+    GIB_F = float(GIB_)
+    b = {"ctx": rnd.choice([t["ctx"], 0, 4096, 16384, 32768, 40000, 65536, 131072, 200000, 262144, 524288]), "ub": rnd.choice([128, 256, 512, 768, 1024, 2048, 3000, 4096, 8192]),
+         "shape": rnd.choice(["model", "model", "qwen35b", "qwen4", "near"]), "room": rnd.choice([0, -1.0, rnd.uniform(0, 32) * GIB_F, rnd.randint(0, 64) * GIB_]),
+         "uncounted": rnd.choice([0, 0, rnd.randint(0, 2 * GIB_)]), "mtp": rnd.random() < 0.3, "head_loaded": rnd.random() < 0.5, "skip": rnd.random() < 0.5,
+         "free": rnd.choice([rnd.randint(0, 48) * GIB_, rnd.uniform(0, 48) * GIB_F]), "compute_mib": rnd.choice([0, rnd.randint(1, 8000), rnd.uniform(0, 8000)]),
+         "reserve_gb": rnd.choice([0.0, 0.25, 1.0, 2.5]), "block": rnd.choice([0, rnd.randint(0, 3 * GIB_), rnd.uniform(0, 3) * GIB_F]),
+         "free_source": rnd.choice([None, "nvidia-smi", "nvidia-smi-free", "amd-sysfs", "dxgi"]),
+         "env_share": rnd.choice([None, "", " ", "0.7", " 0.3 ", "2", "-1", "abc", "inf", "-inf", "nan", "1_0", "1e-1", "+.5", "0x1"]),
+         "env_gap": rnd.choice([None, "", " 600 ", "5000", "-3", "1e3", "inf", "nan", "x", "2_5", "4096.0"]),
+         "mbuf": (t.get("measured") or {}).get("buffers") or rnd.choice([{}, {512: {"compute_mib": rnd.uniform(50, 3000)}, 2048: {"compute_mib": 0}},
+                                                                       {1024: {"compute_mib": rnd.randint(50, 3000)}, 4096: {"compute_mib": rnd.uniform(50, 3000)}}])}
+    return t, p, k, b
 
 
 # Fake amdgpu sysfs cards for the machine fuzz: (vendor, mem_info_vram_total, mem_info_vram_used or None for a missing file)
@@ -1111,6 +1123,51 @@ def fuzz_machine(d, m):
     return enter, leave, want
 
 
+def _fuzz_tables(gp, p, b, run):
+    """The table, block and layout helpers of tune() on one case's arguments b (see _fuzz_inputs): {name: run(...)}. loaded_layout as a summary."""
+    shape = {"model": None, "qwen35b": gp.QWEN35B_SHAPE, "qwen4": gp.QWEN4_35B_SHAPE, "near": ("qwen35moe", 40, 2048, 256, 9)}[b["shape"]]
+    sh = lambda: gp.model_shape(p) if shape is None else shape
+    ctx, ub = b["ctx"], b["ub"]
+
+    def env(key, val, fn):
+        old = os.environ.pop(key, None)
+        if val is not None:
+            os.environ[key] = val
+        try:
+            return fn()
+        finally:
+            os.environ.pop(key, None)
+            if old is not None:
+                os.environ[key] = old
+
+    def loaded():
+        lay = gp.loaded_layout(gp.model_layout(p), b["mtp"], b["head_loaded"])
+        by = lay.get("expert_bytes_by_layer") or {}
+        return {"n_layers": lay["n_layers"], "mtp_blocks": lay.get("mtp_blocks", 0), "layers": len(by), "bytes": sum(by.values())}
+    return {"compute_buffer_mib": run(lambda: gp.compute_buffer_mib(ctx, ub)), "compute_buffer_guess_mib": run(lambda: gp.compute_buffer_guess_mib(ctx, ub)),
+            "table_raise_mib": run(lambda: gp.table_raise_mib(ctx, ub, p)), "arch_table_factor": run(lambda: gp.arch_table_factor(p)),
+            "shape_compute_mib": run(lambda: gp.shape_compute_mib(sh(), ctx, ub)), "scaled_compute_mib": run(lambda: gp.scaled_compute_mib(b["mbuf"], ub)),
+            "qwen35b_dims_ok": run(lambda: gp.qwen35b_dims_ok(p)), "block_weight_share": run(lambda: gp.block_weight_share(ctx)),
+            "long_prompt_block_bytes": run(lambda: gp.long_prompt_block_bytes(gp.model_layout(p), ub, ctx or None, b["uncounted"])),
+            "room_bytes": run(lambda: gp.room_bytes(b["free"], b["compute_mib"], b["reserve_gb"], b["block"])),
+            "gpu_layers_that_fit": run(lambda: gp.gpu_layers_that_fit(gp.model_layout(p), b["room"])),
+            "gpu_fixed_weights_bytes": run(lambda: gp.gpu_fixed_weights_bytes(gp.model_layout(p), b["skip"])),
+            "skip_mtp_head": run(lambda: gp.skip_mtp_head(gp.model_layout(p), b["mtp"], b["head_loaded"])), "loaded_layout": run(loaded),
+            "smi_gap_gib": run(lambda: gp.smi_gap_gib(b["free_source"])),
+            "floor_block_pays_share": run(lambda: env("MOE_CACHE_FLOOR_BLOCK_SHARE", b["env_share"], gp.floor_block_pays_share)),
+            "room_gap_first_start_mib": run(lambda: env("MOE_CACHE_ROOM_GAP_MIB", b["env_gap"], gp.room_gap_first_start_mib))}
+
+
+def fuzz_tables(gp):
+    """gguf_plan's measured tables and constants as JSON (dict keys as [key, value] pairs): the Rust side's copies are checked against them."""
+    pairs = lambda d: [[k, pairs(v) if isinstance(v, dict) else v] for k, v in sorted(d.items())]
+    return gguf_build.enc({"compute_mib": pairs(gp._COMPUTE_MIB), "compute_mib_not_picked": pairs(gp._COMPUTE_MIB_NOT_PICKED), "table_raise_mib": pairs(gp._TABLE_RAISE_MIB),
+                           "arch_table_factor": pairs(gp._ARCH_TABLE_FACTOR), "shape_compute_2048": [[list(k), [list(x) for x in v]] for k, v in gp._SHAPE_COMPUTE_2048.items()],
+                           "scalable_shapes": [list(s) for s in gp.SCALABLE_SHAPES], "qwen35b_dims": pairs(gp.QWEN35B_DIMS),
+                           "numbers": {k: getattr(gp, k) for k in ("_SHAPE_FLOOR_MIB", "SCALE_MARGIN", "SCALE_DOWN_MARGIN", "SMI_GAP_GIB", "SMI_FREE_GAP_GIB", "FLOOR_BLOCK_PAYS_SHARE",
+                                                                    "ROOM_GAP_FIRST_START_MIB", "BLOCK_FULL_CTX", "BLOCK_MIN_WEIGHT_SHARE")}})
+
+
 def fuzz_check(out_dir, seed, n):
     """n random planner cases on random MoE headers (gguf_build.fuzz_model), the oracle for the Rust planner port. Written to
     out_dir/fuzz: the headers (sparse), oracle.json (each header through the reader, as --emit-gguf's fixtures) and cases.json (tune() and plan_info() answers,
@@ -1154,7 +1211,7 @@ def fuzz_check(out_dir, seed, n):
                 n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
             except (ValueError, OSError, struct.error):
                 n_main = 1
-            ti, pi, ki = _fuzz_inputs(rnd, n_main)
+            ti, pi, ki, bi = _fuzz_inputs(rnd, n_main)
             def run(fn):
                 try:
                     return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
@@ -1175,6 +1232,7 @@ def fuzz_check(out_dir, seed, n):
                 pinfo["machine"] = gguf_build.enc(fuzz_machine(d, mach)[2])
             cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
                           "plan_info": pinfo, "plan_info_out": plan_out(),
+                          "tbl": gguf_build.enc(bi), "tbl_out": _fuzz_tables(gp, p, bi, run),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
                                                                "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
     finally:
@@ -1185,7 +1243,8 @@ def fuzz_check(out_dir, seed, n):
     with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
     with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
-        json.dump({"seed": seed, "n": n, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "cases": cases}, f, indent=0, ensure_ascii=True)
+        json.dump({"seed": seed, "n": n, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases},
+                  f, indent=0, ensure_ascii=True)
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
     print(f"  fuzz: seed {seed}, {n} cases on {len(models)} random headers ({len(fixtures)} files) in {secs:.1f} s; tune answered {ok}, errors seen {errs}; written to {d}")
@@ -1199,7 +1258,7 @@ def fuzz_check(out_dir, seed, n):
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, the same on Linux and Windows: a planner answer that differs on Windows fails the emit there (a
 # generator or planner change records the new value, printed by the emit; Python 3.14 gave the same hash).
-FUZZ_SHA = {(20261230, 10000): "4a3bcb31d8bc9af4ef346bac26c71320bd0482dac0d1c093150d74fcd1268f73"}
+FUZZ_SHA = {(20261230, 10000): "7ff1aebf73cd520d6f01e3bb904e3f7011b415aa5ccde084c1869f424ec26f49"}
 
 
 def fuzz_sha(d):
