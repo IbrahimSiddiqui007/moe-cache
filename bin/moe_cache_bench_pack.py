@@ -7,7 +7,9 @@ and the arms that ran it are checked for byte identity. Each arm runs twice per 
 decode or prompt speed make that arm VOID. The result is one zip: results.json, report.md, machine.json, spec.json and every server log (names scrubbed).
 
 No port is opened for anyone else: the servers listen on 127.0.0.1 only (a plan or an environment that says otherwise is refused), this module opens no socket itself, and
-nothing is uploaded: the tester sends the zip. The numbers are the tester's own data, not a published claim. Standard library only; the same code on Linux and Windows."""
+nothing is uploaded: the tester sends the zip. The pack writes only its zip, into --out; the launcher it starts keeps its usual files (caches, the stored key) where it always does.
+Names are scrubbed as bench-report scrubs them: a user, host or domain name shorter than three characters (and the domain name, USERDOMAIN) is not removed, so look through the zip before sending it.
+The numbers are the tester's own data, not a published claim. Standard library only; the same code on Linux and Windows."""
 import argparse, datetime, json, math, os, platform, re, shutil, sys, tempfile, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -233,7 +235,7 @@ def bench_pack(argv):
                                  "the server logs. Opens no network port, uploads nothing (docs/guides/share-your-numbers.md)")
     ap.add_argument("spec", help="the JSON spec (whitelisted keys only; see the guide)")
     ap.add_argument("--model", required=True, help="the .gguf file to measure")
-    ap.add_argument("--out", default=".", help="the folder for the zip (the only place anything is written)")
+    ap.add_argument("--out", default=".", help="the folder for the zip (the pack writes nothing else; the launcher it starts keeps its usual files)")
     ap.add_argument("--check", action="store_true", help="only check the spec and print what would run")
     a = ap.parse_args(argv)
     spec, errs = load_spec(a.spec)
