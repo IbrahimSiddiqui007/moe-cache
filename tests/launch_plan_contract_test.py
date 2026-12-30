@@ -27,6 +27,7 @@ sys.argv = _argv
 mc = lp.mc
 sys.path.insert(0, os.path.join(HERE, "planner"))
 import gguf_plan                                  # noqa: E402
+import plan as plan_py                            # noqa: E402  (planner/plan.py: its built-in reader is in the reader oracle)
 
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
@@ -417,7 +418,7 @@ def probe_check(out_dir):
     with open(os.path.join(base, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"probes": "bin/mcinc_sysinfo.py, bin/mcinc_net.py, bin/mcinc_planobj.py", "cases": res}, f, indent=0, ensure_ascii=True)
     print(f"  probe cases: {len(res)} /proc and /sys trees through the launcher's Linux probes; written to {base}")
-    return 0 if len(res) == len(probe_cases()) > 0 else 1
+    return 0 if res and any(r["mem_total"].get("ok") for r in res) else 1        # some tree must give a reading, or the cases test nothing
 
 
 SMI_ALL = "memory.total,memory.free,memory.used,name,driver_version"
@@ -731,7 +732,7 @@ def oracle_loop(entries, d, models, oracle):
     """reader_check's pass over the fixtures: appends each fixture's oracle record, -> number of failures."""
     bad = 0
     for name, exists in entries:
-        res = gguf_build.oracle(gguf_plan, d, name)
+        res = gguf_build.oracle(gguf_plan, d, name, plan_py)
         for fn, r in res.items():
             if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
                 bad += 1
@@ -872,7 +873,10 @@ def _win_gpu_cases():
              [["\\GPU Process Memory(*)\\Dedicated Usage", [["pid_1_luid_0x0_0x1_phys_0", 1e16], ["pid_2_luid_0x0_0x1_phys_0", 123456789.0], ["p3", 0.0001], ["p4", 1e-05], ["p5", -0.0]]],
               ["\\GPU Adapter Memory(*)\\Dedicated Usage", [["luid_0x0_0x1_phys_0", 1.5e300], ["x", float("nan")], ["y", float("inf")], ["z", -float("inf")]]]],
              [["a(b)c(d)e", [["I", 2.5]]], ["(x", [["I", 1e15]]], [")y", [["I", 0.1]]], ["p(q", [["I", 1 / 3]]]]]
-    floats = [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
+    import struct
+    step = lambda x, k: struct.unpack("<d", struct.pack("<q", struct.unpack("<q", struct.pack("<d", x))[0] + k))[0]       # the k-th float after x (positive x)
+    edges = [step(e, k) for e in (1e-4, 1e16) for k in (-1, 0, 1)]
+    floats = edges + [10 ** rnd.uniform(-4, 16) * rnd.choice([1, -1]) for _ in range(100)] + [0.0, -0.0, 1.0, 123.0, 1e16, 1e15, 9999999999999998.0, 1e17, 0.0001, 0.00001, 1e-05, 1.5e-07, 1.5e300, 5e-324, 1.7976931348623157e308, 2.5, 1 / 3, 0.1 + 0.2,
               float("inf"), -float("inf"), float("nan"), 12345.678, -987654321.0, 1e22, 1e21, 123456789012345680.0]
     import struct
     for _ in range(200):
@@ -884,6 +888,8 @@ def _win_gpu_cases():
 def win_gpu_check(base, hw, wc):
     """The Windows GPU parsers through _win_gpu_cases, in base/gpu.json; -> number of problems with the cases themselves."""
     luids, eng, mem, picks, merges, texts, floats = _win_gpu_cases()
+    import random
+    br = random.Random(20261232)
     pr = _probe_result
     items = lambda d: [[k[0], k[1], v] for k, v in d.items()]
     out = {"luid": [[x, pr(lambda: hw.luid_key(x))] for x in luids],
@@ -892,7 +898,8 @@ def win_gpu_check(base, hw, wc):
            "pick": [[x, pr(lambda: hw.pick_adapter(x))] for x in picks],
            "merge": [[list(x), pr(lambda: hw.merge_gpu(*x))] for x in merges],
            "as_text": [[x, pr(lambda: wc.as_text([(p, [tuple(i) for i in its]) for p, its in x]))] for x in texts],
-           "float_repr": [[struct_hex(f), repr(f)] for f in floats]}
+           "float_repr": [[struct_hex(f), repr(f)] for f in floats],
+           "bytes_repr": [[b.hex(), repr(b)] for b in [b"", b"'", b'"', b"'\"", b"a\\b\t\n\r", bytes(range(256))] + [bytes(br.getrandbits(8) for _ in range(br.randint(0, 40))) for _ in range(40)]]}
     # input floats go as "h:<hex bits>": JSON has no nan or inf, and a decimal float read back may differ in its last bit
     def bits(x):
         if isinstance(x, float):
@@ -902,7 +909,7 @@ def win_gpu_check(base, hw, wc):
         if isinstance(x, dict):
             return {k: bits(y) for k, y in x.items()}
         return x
-    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k != "float_repr" else v for k, v in out.items()}
+    out = {k: [[bits(c[0])] + list(c[1:]) for c in v] if k not in ("float_repr", "bytes_repr") else v for k, v in out.items()}
     with open(os.path.join(base, "gpu.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=0)
     n = sum(len(v) for v in out.values())
@@ -913,6 +920,9 @@ def win_gpu_check(base, hw, wc):
 def struct_hex(f):
     import struct
     return struct.pack(">d", f).hex()
+
+
+REG_TEST_KEY = "Software\\moe-cache-ci-regtest"      # a CI runner's own key for the registry value cases (written only on Windows, by win_gpu_live)
 
 
 def win_gpu_live(base, m, hw, wc):
@@ -926,7 +936,26 @@ def win_gpu_live(base, m, hw, wc):
         pdh = {p: sorted(str(i) for i, _ in items) for p, items in got}
     except Exception as e:  # noqa: BLE001
         pdh = {"error": type(e).__name__}
-    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh}
+    # registry value kinds (the readers' str() and bytes() rules): written under HKEY_CURRENT_USER on the CI runner, read back the way winreg gives them
+    import winreg
+    reg = {}
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, REG_TEST_KEY)        # a key left by an earlier run: start from nothing (the workflow removes it after the tests)
+    except OSError:
+        pass
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_TEST_KEY) as k:
+        for n, kind, v in [("sz", winreg.REG_SZ, "  Name  "), ("esz", winreg.REG_EXPAND_SZ, "x%y%"), ("dw", winreg.REG_DWORD, 7), ("qw", winreg.REG_QWORD, 2 ** 40),
+                           ("multi", winreg.REG_MULTI_SZ, ["a", "b c"]), ("multi0", winreg.REG_MULTI_SZ, []), ("bin", winreg.REG_BINARY, b"\x01\x02'"),
+                           ("bin0", winreg.REG_BINARY, b""), ("none", winreg.REG_NONE, b""), ("none1", winreg.REG_NONE, b"\x05"),
+                           ("be", winreg.REG_DWORD_BIG_ENDIAN, b"\x00\x00\x00\x07"), ("link", winreg.REG_LINK, b"a\x00"), ("res", winreg.REG_RESOURCE_LIST, b"\x01")]:
+            winreg.SetValueEx(k, n, 0, kind, v)
+            got = winreg.QueryValueEx(k, n)[0]
+            try:
+                mem = got if isinstance(got, int) else int.from_bytes(bytes(got), "little")
+            except TypeError:
+                mem = None
+            reg[n] = [str(got).strip(), mem]
+    live = {"dxgi": [dict(a, luid=list(a["luid"])) for a in ads], "dedicated": ded, "driver": {n: m.win_driver_version(n) for n in names}, "pdh": pdh, "registry": reg}
     with open(os.path.join(base, "live_gpu.json"), "w", encoding="utf-8") as f:
         json.dump(live, f, indent=0)
     print(f"  win gpu live: {len(ads)} DXGI adapters, {len(ded)} registry adapters, PDH {[(k, len(v)) for k, v in pdh.items()]}; written to {base}")
@@ -958,6 +987,23 @@ def win_check(out_dir):
         return mod
     hw, wc = load("moe_cache_hw_copy", ["bin", "moe_cache_hw.py"]), load("win_counters_copy", ["planner", "win_counters.py"])
     bad = win_gpu_check(base, hw, wc)
+    phys = []
+    saved = (m.WINDOWS, m.win_cores, m.say, os.cpu_count)
+    try:
+        for cores, groups, cpu in [([], 1, 16), ([], 2, 128), ([], 1, None), ([], 3, 0), ([], 1, 1), ([[1, [0, 1]], [0, [2]]], 1, 4), ([[0, [0]]], 2, 8)]:
+            said = []
+            def fake(cores=cores):
+                return [tuple(c) for c in cores]
+            fake.groups = groups
+            m.WINDOWS, m.win_cores, os.cpu_count = True, fake, (lambda cpu=cpu: cpu)
+            m.say = lambda msg, err=True: said.append([msg, err])
+            m._SAID_ONCE.clear()
+            phys.append({"cores": cores, "groups": groups, "cpu_count": cpu, "out": _probe_result(m.physical_cores), "said": said})
+    finally:
+        m.WINDOWS, m.win_cores, m.say, os.cpu_count = saved
+        m._SAID_ONCE.clear()
+    with open(os.path.join(base, "physical.json"), "w", encoding="utf-8") as f:
+        json.dump({"probe": "bin/mcinc_sysinfo.py physical_cores, Windows branch", "cases": phys}, f, indent=0)
     if m.WINDOWS:
         said = []
         m.say = lambda msg, err=True: said.append([msg, err])
@@ -971,7 +1017,106 @@ def win_check(out_dir):
     return bad
 
 
+def _fuzz_inputs(rnd, n_main):
+    """Random tune() arguments (planner/gguf_plan.py) and plan_info() arguments (planner/plan.py) for one case."""
+    GIB_ = 1 << 30
+    t = {"ctx": rnd.choice([2048, 8192, 32768, 65536, 131072, 262144]), "free": rnd.choice([None, rnd.randint(0, 48) * GIB_ + rnd.randint(0, GIB_), rnd.uniform(0.5, 24) * GIB_]),
+         "kv_q8": rnd.random() < 0.3, "want_cache": rnd.random() < 0.7, "reserve_gb": rnd.choice([0.0, 0.25, 0.5, 1.0, 2.5]),
+         "ub": rnd.choice([None, None, 256, 512, 1024, 2048, 4096]), "long_prompt": rnd.random() < 0.2, "plugin": rnd.random() < 0.8,
+         "free_source": rnd.choice([None, "nvidia-smi", "nvidia-smi-free", "amd-sysfs", "dxgi"]), "mtp": rnd.random() < 0.2, "keep_ub": rnd.random() < 0.1,
+         "cut_block": rnd.random() < 0.8, "llama_build": rnd.choice([None, 12000, 13565]),
+         "floor_ncmoe": rnd.choice([None, None, rnd.randint(0, n_main)]), "floor_ub_max": rnd.choice([None, None, 512, 2048])}
+    if rnd.random() < 0.25:
+        t["measured"] = {"non_expert_mib": rnd.uniform(300, 9000), "gap_mib": rnd.uniform(0, 900),
+                         "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
+        if rnd.random() < 0.5:
+            t["measured"]["draft_mib"] = rnd.uniform(0, 800)
+    # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: the fuzz always gives both, so the answers are the planner's alone
+    p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "q8_0"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]), "ram_gib": rnd.uniform(4, 128)}
+    return t, p
+
+
+def fuzz_check(out_dir, seed, n):
+    """A.2d0 (track plan F7 / 6.1): n random planner cases on random MoE headers (gguf_build.fuzz_model), the oracle for the Rust planner port. Written to
+    out_dir/fuzz: the headers (sparse), oracle.json (each header through the reader, as --emit-gguf's fixtures) and cases.json (tune() and plan_info() answers,
+    floats as IEEE bits). Same seed, same files and answers. -> number of problems with the run itself (a crash of the harness, not a planner error)."""
+    import importlib.util, random, time
+    d = os.path.join(out_dir, "fuzz")
+    os.makedirs(d, exist_ok=True)
+    rnd = random.Random(seed)
+    t0 = time.time()
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith(("NJAE_", "MOE_CACHE_", "MOE_PLAN_", "LLAMA_")) or k in ("HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA")}
+    home = os.path.join(d, "home")                    # the planner's paths under the user's home (profile and cache files) land here and are masked: no real home in the oracle
+    os.makedirs(home, exist_ok=True)
+    os.environ.update({"MOE_CACHE_GGUF_CACHE": "0", "MOE_PLAN_MINI": "1", "HOME": home, "XDG_CACHE_HOME": os.path.join(home, ".cache"), "USERPROFILE": home,
+                       "LOCALAPPDATA": os.path.join(home, "AppData", "Local")})        # MOE_PLAN_MINI: plan.py's built-in reader, never the optional gguf package
+    try:
+        spec = importlib.util.spec_from_file_location("gguf_plan_fuzz", os.path.join(HERE, "planner", "gguf_plan.py"))
+        gp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gp)
+        spec = importlib.util.spec_from_file_location("plan_fuzz", os.path.join(HERE, "planner", "plan.py"))
+        pl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pl)
+        models, fixtures = [], []
+        for i in range(max(1, n // 100)):
+            names = gguf_build.fuzz_model(rnd, d, i)
+            models.append(names[0])
+            for name in names:
+                fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name, pl)})
+        mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
+        cases = []
+        for k in range(n):
+            name = rnd.choice(models)
+            p = os.path.join(d, name)
+            n_main = len([1 for x, _ in gp._read_tensors(p) if x.endswith("ffn_gate_inp.weight")]) or 1
+            ti, pi = _fuzz_inputs(rnd, n_main)
+            def run(fn):
+                try:
+                    return {"ok": gguf_build.enc(json.loads(mask(json.dumps(fn(), default=repr))))}      # the model path masked as <DIR>, as the reader oracle
+                except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
+                    return {"err": type(e).__name__, "msg": mask(str(e))}
+            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
+                          "plan_info": gguf_build.enc(pi), "plan_info_out": run(lambda: pl.plan_info(p, **pi))})
+    finally:
+        for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
+            os.environ.pop(k, None)
+        os.environ.update(saved)
+    secs = time.time() - t0
+    with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
+        json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
+    with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
+        json.dump({"seed": seed, "n": n, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "cases": cases}, f, indent=0, ensure_ascii=True)
+    ok = sum("ok" in c["tune_out"] for c in cases)
+    errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
+    print(f"  fuzz: seed {seed}, {n} cases on {len(models)} random headers ({len(fixtures)} files) in {secs:.1f} s; tune answered {ok}, errors seen {errs}; written to {d}")
+    return 0 if len(cases) == n and ok > n // 2 else 1
+
+
+def compare_fuzz(a, b):
+    """Two fuzz oracles (cases.json of --emit-fuzz with the same seed and N, made by different Pythons): every case whose answers differ, by output.
+    -> the number of differing cases (a finding, not a failure: the caller decides)."""
+    ca, cb = (json.load(open(os.path.join(x, "fuzz", "cases.json"), encoding="utf-8")) for x in (a, b))
+    if (ca["seed"], ca["n"]) != (cb["seed"], cb["n"]):
+        print(f"  fuzz compare: different runs (seed/n {ca['seed']}/{ca['n']} against {cb['seed']}/{cb['n']})")
+        return len(ca["cases"]) or 1
+    diff = {}
+    for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
+        for k in sorted(set(x) | set(y)):
+            if x.get(k) != y.get(k):
+                diff.setdefault(k, []).append(i)
+    n = len({i for v in diff.values() for i in v})
+    print(f"  fuzz compare {a} against {b}: {n} of {len(ca['cases'])} cases differ" + "".join(f"; {k}: cases {v}" for k, v in diff.items()))
+    return n
+
+
 def main():
+    if "--compare-fuzz" in sys.argv:
+        i = sys.argv.index("--compare-fuzz")
+        compare_fuzz(sys.argv[i + 1], sys.argv[i + 2])
+        return 0
+    if "--emit-fuzz" in sys.argv:
+        i = sys.argv.index("--emit-fuzz")
+        return fuzz_check(sys.argv[i + 1], int(sys.argv[i + 2]), int(sys.argv[i + 3]))
     if "--emit-win" in sys.argv:
         return win_check(sys.argv[sys.argv.index("--emit-win") + 1])
     if "--read-back-gguf" in sys.argv:

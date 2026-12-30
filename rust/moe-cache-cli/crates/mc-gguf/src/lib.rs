@@ -72,7 +72,8 @@ fn value<T>(m: String) -> Result<T> {
     Err(Error::Value(m))
 }
 
-fn os_err(e: std::io::Error, path: &str) -> Error {
+/// The Python OSError for a failed open of `path` (FileNotFoundError with its errno text; other errors as OSError).
+pub fn os_err(e: std::io::Error, path: &str) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         Error::NotFound(format!("[Errno 2] No such file or directory: {}", py_repr(path)))
     } else {
@@ -426,23 +427,27 @@ fn split_name(p: &str) -> Option<(&str, &str)> {
 }
 
 /// gguf_plan.shards: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
-/// split name. Like Python's glob, a folder that cannot be listed gives no parts.
+/// split name. Like Python's glob, a folder that cannot be listed gives no parts. On Windows the folder ends at the last / or \\ and names match
+/// case-insensitively (glob's os.path.normcase), as Python's glob there.
 pub fn shards(path: &str) -> Vec<String> {
     let Some((prefix, total)) = split_name(path) else {
         return vec![path.to_string()];
     };
-    let (dir, base) = match prefix.rfind('/') {
+    let cut = if cfg!(windows) { prefix.rfind(['/', '\\']) } else { prefix.rfind('/') };
+    let (dir, base) = match cut {
         Some(i) => (&prefix[..i + 1], &prefix[i + 1..]),
         None => ("", prefix),
     };
-    let head = format!("{base}-");
-    let tail = format!("-of-{total}.gguf");
+    let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
+    let head = fold(&format!("{base}-"));
+    let tail = fold(&format!("-of-{total}.gguf"));
     let mut out: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "." } else { dir }) {
         for e in rd.flatten() {
             let n = e.file_name();
             let Some(n) = n.to_str() else { continue };
-            if n.len() >= head.len() + tail.len() && n.starts_with(head.as_str()) && n.ends_with(tail.as_str()) {
+            let f = fold(n);
+            if f.len() >= head.len() + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) {
                 out.push(format!("{dir}{n}"));
             }
         }

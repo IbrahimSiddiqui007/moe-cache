@@ -25,6 +25,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-plan"
+version = "0.1.0"
+dependencies = [
+ "mc-gguf",
+ "mc-probe",
+ "serde_json",
+]
+
+[[package]]
 name = "mc-probe"
 version = "0.1.0"
 dependencies = [
