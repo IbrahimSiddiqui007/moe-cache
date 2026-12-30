@@ -168,7 +168,7 @@ Invoke-CiStep "launcher without a model run (dry runs, stock without plugin, cor
 
 Invoke-CiStep "python tests (picker, connect, catalogue, parts, multigpu, node, control page)" "tests" {
   $env:MOE_CACHE_LIB = $PluginDll
-  foreach ($t in "picker_test", "connect_agents_test", "connect_check_test", "models_catalogue_test", "desktop_test:model_parts_test", "multigpu_test", "require_node_test") {
+  foreach ($t in "picker_test", "windows_run_test:connect_agents_test", "windows_run_test:connect_check_test", "windows_run_test:models_catalogue_test", "desktop_test:model_parts_test", "windows_run_test:multigpu_test", "require_node_test") {
     $p = $t -split ':'      # CLEANUP-1882: "suite_test:case" runs one case of tests/suite_test.py
     if ($p.Count -gt 1) { python "tests/$($p[0]).py" --case $p[1] } else { python "tests/$t.py" }
     Assert-ExitCode $t
@@ -179,7 +179,7 @@ Invoke-CiStep "python tests (picker, connect, catalogue, parts, multigpu, node, 
 }
 
 Invoke-CiStep "keep-awake, doctor, desk margin, oom retry, diffusion tests" "tests" {
-  foreach ($t in "desktop_test:awake_test", "desktop_test:doctor_test", "planner_win_test:desk_margin_test", "oom_retry_test", "desktop_test:diffusion_test") {
+  foreach ($t in "desktop_test:awake_test", "desktop_test:doctor_test", "planner_win_test:desk_margin_test", "windows_run_test:oom_retry_test", "desktop_test:diffusion_test") {
     $p = $t -split ':'      # CLEANUP-1882: "suite_test:case" runs one case of tests/suite_test.py
     if ($p.Count -gt 1) { python "tests/$($p[0]).py" --case $p[1] } else { python "tests/$t.py" }
     Assert-ExitCode $t
@@ -188,8 +188,9 @@ Invoke-CiStep "keep-awake, doctor, desk margin, oom retry, diffusion tests" "tes
 
 Invoke-CiStep "on-demand (fake server), warm session, security tests" "tests" {
   $env:MOE_CACHE_LIB = $PluginDll
-  foreach ($t in "on_demand_test", "warm_test", "security_test") {
-    python "tests/$t.py"
+  foreach ($t in "windows_run_test:on_demand_test", "windows_run_test:warm_test", "security_test") {
+    $p = $t -split ':'      # CLEANUP-1882: "suite_test:case" runs one case of tests/suite_test.py
+    if ($p.Count -gt 1) { python "tests/$($p[0]).py" --case $p[1] } else { python "tests/$t.py" }
     Assert-ExitCode $t
   }
 }

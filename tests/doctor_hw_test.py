@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""doctor_hw_test suite (15 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""doctor_hw_test suite (18 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/doctor_hw_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: doctor_arch_test ====
@@ -1682,3 +1682,443 @@ check(isinstance(rc, str) and "expected every file under" in rc, "a file outside
 print("fill_manifests_test: " + ("PASS" if not fails else "FAILED: " + "; ".join(fails)))
 sys.exit(1 if fails else 0)
 # ==== end: fill_manifests_test ====
+# ==== case: fetch_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-007: resumable download and free-disk check (bin/moe_cache_fetch.py), model-free. A local HTTP server serves a 3 MB file; it can cut the
+connection half way, ignore Range, or serve garbage. Deps.fetch_files is checked with a fake catalogue entry pointed at the same server (HF_ENDPOINT)."""
+import hashlib, http.server, os, shutil, sys, tempfile, threading
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="fetch_test_cache_")     # locks and the verified-hash record never touch the real cache
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+import moe_cache_fetch as fx
+import moe_cache_launch as L
+
+fails = 0
+def check(ok, what):
+    global fails
+    print(("ok   " if ok else "FAIL ") + what)
+    fails += 0 if ok else 1
+
+DATA = os.urandom(3 * 1024 * 1024 + 123)
+SHA = hashlib.sha256(DATA).hexdigest()
+S = {"cut_at": None, "ignore_range": False, "body": DATA, "ranges": [], "hits": 0}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        S["hits"] += 1
+        body, start = S["body"], 0
+        rng = self.headers.get("Range")
+        S["ranges"].append(rng)
+        if rng and not S["ignore_range"]:
+            start = int(rng.split("=")[1].split("-")[0])
+            if start >= len(body):
+                self.send_response(416); self.send_header("Content-Length", "0"); self.end_headers(); return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+        else:
+            self.send_response(200)
+        out = body[start:]
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        if S["cut_at"] is not None:
+            n, S["cut_at"] = S["cut_at"], None            # cut once, mid-body
+            self.wfile.write(out[:n]); self.wfile.flush()
+            self.connection.close()
+            return
+        self.wfile.write(out)
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{srv.server_address[1]}/m.gguf"
+TMP = tempfile.mkdtemp(prefix="fetch_test_")
+nosleep = lambda s: None
+def lines():
+    l = []
+    return l, l.append
+
+oversize = os.path.join(TMP, "oversize")
+err = fx.fetch(URL, oversize, len(DATA) - 1, SHA, margin=0)
+check(err and "more than" in err and os.path.getsize(oversize + ".part") < len(DATA)
+      and not os.path.exists(oversize), "reject excess bytes before writing or publishing")
+if os.name == "posix":
+    protect = os.path.join(TMP, "keep")
+    open(protect, "wb").write(b"unchanged")
+    for link in (os.link, os.symlink):
+        linked = os.path.join(TMP, link.__name__)
+        link(protect, linked + ".part")
+        check(fx.fetch(URL, linked, 1, margin=0) and open(protect, "rb").read() == b"unchanged",
+              "linked partial refused without modifying the target")
+
+# ---- publish on a file system without hard links (critic F2: exFAT / FAT32 / some network mounts refuse link()) ----
+if os.name == "posix":
+    import errno
+    real_link = os.link
+    def no_link(*a, **k):
+        raise OSError(errno.EPERM, "Operation not permitted")
+    nl_dest = os.path.join(TMP, "nolink.gguf"); nl_part = nl_dest + ".part"
+    open(nl_part, "wb").write(b"payload")
+    os.link = no_link
+    try:
+        fx.publish(nl_part, nl_dest, os.lstat(nl_part))
+        ok = open(nl_dest, "rb").read() == b"payload" and not os.path.exists(nl_part)
+    except OSError as e:
+        ok = False; print("   ", e)
+    finally:
+        os.link = real_link
+    check(ok, "publish without hard links falls back to rename: the file is in place and the .part is gone")
+    taken = os.path.join(TMP, "taken.gguf"); taken_part = taken + ".part"
+    open(taken, "wb").write(b"theirs"); open(taken_part, "wb").write(b"ours")
+    os.link = no_link
+    try:
+        fx.publish(taken_part, taken, os.lstat(taken_part)); refused = False
+    except FileExistsError:
+        refused = True
+    finally:
+        os.link = real_link
+    check(refused and open(taken, "rb").read() == b"theirs" and os.path.exists(taken_part),
+          "publish without hard links still refuses a name another program took (the file there is untouched)")
+    open(taken_part, "wb").write(b"ours")
+    try:
+        fx.publish(taken_part, taken, os.lstat(taken_part)); refused = False
+    except FileExistsError:
+        refused = True
+    check(refused and open(taken, "rb").read() == b"theirs", "with hard links, an existing target is refused as before")
+
+# ---- critic F11: no lock file beside the model; a complete file is not hashed again while its size and time are unchanged ----
+lk_dest = os.path.join(TMP, "lockplace", "m.gguf")
+os.makedirs(os.path.dirname(lk_dest), exist_ok=True)
+check(fx.fetch(URL, lk_dest, len(DATA), SHA, sleep=nosleep, margin=0) is None, "a download for the lock and hash checks")
+check(not os.path.exists(lk_dest + ".part.lock") and os.path.isfile(fx.lock_path(lk_dest))
+      and os.path.commonpath([fx.cache_dir(), fx.lock_path(lk_dest)]) == fx.cache_dir(), "the download lock is in the cache folder, not beside the model")
+check(fx.lock_path(lk_dest) == fx.lock_path(os.path.join(TMP, "lockplace", ".", "m.gguf")) and fx.lock_path(lk_dest) != fx.lock_path(lk_dest + "2"),
+      "one lock per destination: the same file gives the same lock, another file another")
+real_sha = fx.sha256_of
+hashed = []
+fx.sha256_of = lambda p, **k: (hashed.append(p), real_sha(p, **k))[1]
+try:
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [], "a complete file checked at download is not hashed again")
+    os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 10**9))
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "a changed modification time hashes it again")
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "... and then remembers it")
+    with open(lk_dest, "r+b") as f:
+        f.write(b"\0")                                                         # same size, other bytes, new time
+    os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 2 * 10**9))
+    err = fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0)
+    check(err and "wrong sha256" in err, "a changed file with the same size is hashed and refused")
+finally:
+    fx.sha256_of = real_sha
+
+# ---- plain download ----
+d = os.path.join(TMP, "a", "b"); dest = os.path.join(d, "m.gguf")
+l, say = lines()
+check(fx.fetch(URL, dest, len(DATA), SHA, say, sleep=nosleep, margin=0) is None and open(dest, "rb").read() == DATA, "plain download: file equals the served bytes, creates the folder")
+check(not os.path.exists(dest + ".part"), "no .part left after success")
+S["hits"] = 0
+check(fx.fetch(URL, dest, len(DATA), SHA, say, margin=0) is None and S["hits"] == 0, "a complete file is not downloaded again")
+
+# ---- cut mid-way, resumed in the same call ----
+os.remove(dest); S["cut_at"] = 1_000_000; S["ranges"].clear()
+l, say = lines()
+err = fx.fetch(URL, dest, len(DATA), SHA, say, sleep=nosleep, margin=0)
+check(err is None and open(dest, "rb").read() == DATA, "cut connection: resumed and the final file is complete and equal")
+check(S["ranges"][0] is None and S["ranges"][1] and S["ranges"][1].startswith("bytes=") and int(S["ranges"][1][6:-1]) > 0, f"second request is a Range request ({S['ranges']})")
+check(any("resuming" in x or "connection lost" in x for x in l), "the user is told about the resume")
+
+# ---- a .part from an earlier run (process killed) ----
+os.remove(dest)
+open(dest + ".part", "wb").write(DATA[:2_000_000]); S["ranges"].clear()
+check(fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0) is None and S["ranges"] == ["bytes=2000000-"] and open(dest, "rb").read() == DATA, "an old .part continues at its size")
+
+# ---- server ignores Range (200): start over, still correct ----
+os.remove(dest); open(dest + ".part", "wb").write(DATA[:500_000]); S["ignore_range"] = True
+check(fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0) is None and open(dest, "rb").read() == DATA, "server without Range support: restarts, file correct")
+S["ignore_range"] = False
+
+# ---- bad prefix in .part: the hash at the end catches it, .part is deleted ----
+os.remove(dest); open(dest + ".part", "wb").write(b"\0" * 10_000)
+err = fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0)
+check(err and "sha256" in err and not os.path.exists(dest) and not os.path.exists(dest + ".part"), "corrupt resumed download: hash error, the bad .part is removed, no final file")
+check(fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0) is None and open(dest, "rb").read() == DATA, "...and the next run downloads clean")
+
+# ---- .part bigger than expected, 416 ----
+os.remove(dest); open(dest + ".part", "wb").write(DATA + b"x")
+check(fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0) is None and open(dest, "rb").read() == DATA, ".part larger than the file: discarded")
+
+# ---- gives up after the retries, keeps the .part ----
+os.remove(dest)
+class Cut(H):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "100"); self.end_headers(); self.wfile.write(b"x" * 10); self.wfile.flush(); self.connection.close()
+s2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cut); threading.Thread(target=s2.serve_forever, daemon=True).start()
+err = fx.fetch(f"http://127.0.0.1:{s2.server_address[1]}/x", dest, 100, None, lambda x: None, retries=2, sleep=nosleep, margin=0)
+check(err and "cut" in err and os.path.getsize(dest + ".part") > 0 and not os.path.exists(dest), "a server that always cuts: clear error, .part kept for the next run")
+os.remove(dest + ".part")
+
+
+# ---- free disk (fake low disk) ----
+real_du = shutil.disk_usage
+shutil.disk_usage = lambda p: shutil._ntuple_diskusage(100 * 10**9, 99 * 10**9, 1 * 10**9)
+try:
+    S["hits"] = 0
+    err = fx.fetch(URL, dest, 20 * 10**9, SHA, lambda x: None)          # 20 GB needed, 1 GB free
+    check(err and "20.0 GB" in err and "22.0 GB" in err and "only 1.0 GB is free" in err, "low disk: message has the needed size, the margin total and the free size")
+    check(S["hits"] == 0 and not os.path.exists(dest + ".part"), "low disk: not one byte requested, no .part created")
+    check(fx.free_check(os.path.join(TMP, "not", "yet", "there"), 5 * 10**8, 0) is None, "free_check: enough room passes, missing folder is looked up at its parent")
+    check(fx.free_check(TMP, 5 * 10**8, 1e9) is not None, "free_check: the margin counts")
+    # the resumed rest is what counts, not the whole file
+    open(dest + ".part", "wb").write(b"x" * 10)
+finally:
+    shutil.disk_usage = real_du
+os.path.exists(dest + ".part") and os.remove(dest + ".part")
+
+# ---- .part held by someone else (the lock; on Windows an open handle) ----
+open(dest + ".part", "wb").write(DATA[:1000])
+holder = open(dest + ".part", "ab")
+check(fx._lock(holder), "lock: first holder gets it")
+err = fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0)
+if os.name == "nt":                      # mandatory lock: open itself may fail or the lock does; either way a sentence, no traceback, no download
+    check(err and ("in use" in err or "cannot open" in err or "writing" in err), "Windows: a .part held open gives a clear error")
+else:
+    check(err and "in use" in err, "a .part locked by another download gives a clear error")
+fx._unlock(holder); holder.close()
+check(fx.fetch(URL, dest, len(DATA), SHA, lambda x: None, margin=0) is None and open(dest, "rb").read() == DATA, "after the holder lets go, the download resumes and completes")
+
+# ---- rename retried when the new file is held (Windows AV): PermissionError twice, then ok ----
+calls = {"n": 0}
+real_replace = os.replace
+def flaky(a, b):
+    calls["n"] += 1
+    if calls["n"] < 3:
+        raise PermissionError("held open")
+    return real_replace(a, b)
+os.replace = flaky
+try:
+    open(os.path.join(TMP, "r.part"), "wb").write(b"abc")
+    check(fx._replace(os.path.join(TMP, "r.part"), os.path.join(TMP, "r"), sleep=nosleep) is None and os.path.exists(os.path.join(TMP, "r")), "rename retries a PermissionError")
+    calls["n"] = -100
+    open(os.path.join(TMP, "r2.part"), "wb").write(b"abc")
+    e = fx._replace(os.path.join(TMP, "r2.part"), os.path.join(TMP, "r2"), tries=2, sleep=nosleep)
+    check(e and "holding the file open" in e and os.path.exists(os.path.join(TMP, "r2.part")), "rename gives up with a sentence and keeps the .part")
+finally:
+    os.replace = real_replace
+
+# ---- Deps.fetch_files / download through the launcher, with HF_ENDPOINT at the fake server ----
+folder = os.path.join(TMP, "models")
+orig_cat, orig_models = L.pk.CAT, L.pk.MODELS
+L.pk.CAT = {"t": {"files": [{"name": "m.gguf", "path": "sub/m.gguf", "bytes": len(DATA), "sha256": SHA}], "hf": {"repo": "o/r", "revision": "abc"}}}
+L.pk.MODELS = {"t": {"repo": "o/r", "size": len(DATA)}}
+S["body"], S["ranges"] = DATA, []
+class Q(H):
+    pass
+H_paths = []
+orig_get = H.do_GET
+def get(self):
+    H_paths.append(self.path); orig_get(self)
+H.do_GET = get
+os.environ["HF_ENDPOINT"] = f"http://127.0.0.1:{srv.server_address[1]}"
+rec = {"id": "t", "download": {"folder": folder}}
+S["cut_at"] = 700_000
+real = L.Deps()
+# plenty of free disk for the happy path: the result must not depend on how full the machine's /tmp is (the 2 GB margin refuses a small tmpfs)
+shutil.disk_usage = lambda p: shutil._ntuple_diskusage(100 * 10**9, 10 * 10**9, 90 * 10**9)
+check(real.download(rec) == 0 and open(os.path.join(folder, "sub", "m.gguf"), "rb").read() == DATA, "Deps.download: cut + resume through the launcher, file in the catalogue path")
+check(H_paths and H_paths[0] == "/o/r/resolve/abc/sub/m.gguf", f"the URL uses the pinned revision ({H_paths[:1]})")
+check(real.verify(rec, lambda x: None) is None, "...and Deps.verify passes on it")
+shutil.disk_usage = lambda p: shutil._ntuple_diskusage(100 * 10**9, 99 * 10**9, 10**6)
+try:
+    os.remove(os.path.join(folder, "sub", "m.gguf")); H_paths.clear()
+    r = real.download(rec)
+    check(isinstance(r, str) and "not enough free disk" in r and not H_paths, "Deps.download: low disk -> error text, no request made")
+finally:
+    shutil.disk_usage = real_du
+L.pk.CAT, L.pk.MODELS = orig_cat, orig_models
+srv.shutdown(); s2.shutdown()
+shutil.rmtree(TMP, ignore_errors=True)
+print("fetch_test:", "all passed" if not fails else f"{fails} FAILED")
+sys.exit(1 if fails else 0)
+# ==== end: fetch_test ====
+# ==== case: cgroup_test ====
+"""Model-free test of the launcher's cgroup memory-limit reader (A3-06): a limit on a PARENT cgroup applies to a leaf that says "max".
+Run: python3 tests/cgroup_test.py   (fake /proc/self/cgroup and /sys/fs/cgroup trees in a temp folder; no root, no model)"""
+import os, sys, tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import moe_cache as mc
+
+bad = 0
+def check(cond, msg):
+    global bad
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    bad += 0 if cond else 1
+
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(text)
+
+with tempfile.TemporaryDirectory() as t:
+    root = os.path.join(t, "cg"); proc = os.path.join(t, "proc")
+    # v2: leaf says max, its parent slice has 8 GiB, a grandparent 20 GiB
+    put(proc, "0::/user.slice/app.slice/run.scope\n")
+    put(root + "/user.slice/app.slice/run.scope/memory.max", "max\n")
+    put(root + "/user.slice/app.slice/memory.max", str(8 * 2**30) + "\n")
+    put(root + "/user.slice/memory.max", str(20 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 8 * 2**30, "v2: the parent's 8 GiB limit applies to a leaf that says max")
+    put(root + "/user.slice/app.slice/run.scope/memory.max", str(4 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 4 * 2**30, "v2: the leaf's own smaller limit wins")
+    put(proc, "0::/\n")
+    check(mc.cgroup_mem_limit(proc, root) is None, "v2: the root cgroup has no limit file: None")
+    put(proc, "0::/nothing/here\n")
+    check(mc.cgroup_mem_limit(proc, root) is None, "v2: a path with no files at all: None")
+    # v1: "no limit" is a huge number
+    put(proc, "4:memory:/docker/abc\n3:cpu,cpuacct:/docker/abc\n")
+    put(root + "/memory/docker/abc/memory.limit_in_bytes", "9223372036854771712\n")
+    put(root + "/memory/docker/memory.limit_in_bytes", str(6 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 6 * 2**30, "v1: the huge 'no limit' value is ignored, the parent's 6 GiB applies")
+    check(mc.cgroup_mem_limit(os.path.join(t, "missing"), root) is None, "no /proc/self/cgroup (Windows, macOS): None")
+# SERVER-005: systemd's MemoryHigh (memory.high) counts too: the smaller of high and max, on the leaf and on its parents
+with tempfile.TemporaryDirectory() as t:
+    root = os.path.join(t, "cg"); proc = os.path.join(t, "proc")
+    put(proc, "0::/user.slice/moe.service\n")
+    put(root + "/user.slice/moe.service/memory.max", str(26 * 2**30) + "\n")
+    put(root + "/user.slice/moe.service/memory.high", str(24 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 24 * 2**30, "v2: MemoryHigh 24G below MemoryMax 26G: 24 GiB")
+    put(root + "/user.slice/moe.service/memory.high", "max\n")
+    check(mc.cgroup_mem_limit(proc, root) == 26 * 2**30, "v2: memory.high = max is ignored: memory.max applies")
+    put(root + "/user.slice/moe.service/memory.max", "max\n")
+    put(root + "/user.slice/memory.high", str(10 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 10 * 2**30, "v2: a parent's memory.high applies to a leaf that says max")
+    put(root + "/user.slice/moe.service/memory.high", str(12 * 2**30) + "\n")
+    check(mc.cgroup_mem_limit(proc, root) == 10 * 2**30, "v2: the smallest of leaf high and parent high")
+print("cgroup_test: " + ("all checks passed" if not bad else f"{bad} FAILED"))
+sys.exit(1 if bad else 0)
+# ==== end: cgroup_test ====
+# ==== case: long_prompt_ub_check_test ====
+#!/usr/bin/env python3
+"""TEST-1619: tools/long_prompt_ub_check.py with a fake llama-server (answers /health and /completion; its answer depends on its own -ub). No model, no GPU.
+   python3 tests/long_prompt_ub_check_test.py"""
+import json, os, stat, subprocess, sys, tempfile, shutil, atexit
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+fake = os.path.join(tmp, "fake-llama-server")
+open(fake, "w").write('''#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+A = sys.argv; port = int(A[A.index("--port") + 1]); ub = int(A[A.index("-ub") + 1]); mode = os.environ["FAKE_MODE"]
+if os.environ.get("FAKE_ENV_LOG"): open(os.environ["FAKE_ENV_LOG"], "a").write("%d %s\\n" % (ub, os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "-")))   # one line per server start
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        long_ = len(req["prompt"].split()) > 3000
+        toks = [11, 12, 13, 14, 15, 16, 17, 18]
+        text = " Paris. The capital of Germany"
+        if mode == "garbage_4096" and ub == 4096: toks, text = [7] * 8, "......."
+        if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
+        if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
+        blk_off = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+        if os.environ.get("FAKE_BISECT_BLOCKLINE") and not blk_off: print("moe-cache: long-prompt block for 7000 tokens: uploading whole expert tensors (shown once)", flush=True)
+        if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or mode == "garbage_4096_2048" or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
+        if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
+        if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
+        n = 7000 if long_ else 5
+        if os.environ.get("FAKE_BLOCKS"):
+            nb = {"ok": 23 if not long_ else 23 * (-(-7000 // ub)), "probe_only": 23 if not long_ else 0, "short": 23 if not long_ else 23}[os.environ["FAKE_BLOCKS"]]
+            print("moe-cache: VRAM: min free 100 MiB of 200 MiB; %d long-prompt blocks, compute median 1 ms" % nb, flush=True)
+            if os.environ.get("FAKE_FALLBACK") and long_: print("moe-cache: long-prompt blocks run on the CPU instead of the GPU: 3 so far (latest reason: no memory)", flush=True)
+        body = json.dumps({"content": text, "tokens": toks, "timings": {"prompt_n": n if mode != "short_prompt" else 100}}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+''')
+os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
+tool = os.path.join(HERE, "tools", "long_prompt_ub_check.py")
+model = os.path.join(tmp, "m.gguf"); open(model, "w").write("x")
+def run(mode, blocks=None, fallback=False, require=False):
+    env = dict(os.environ, FAKE_MODE=mode)
+    if blocks: env["FAKE_BLOCKS"] = blocks
+    if fallback: env["FAKE_FALLBACK"] = "1"
+    r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"] + (["--gpu", "--require-block"] if require else []), env=env, capture_output=True, text=True, timeout=240)
+    return r.returncode, r.stdout + r.stderr
+import importlib.util
+_sp = importlib.util.spec_from_file_location("lpc", tool); lpc = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(lpc)
+L_PROBE = "njae: VRAM: min free 1 MiB of 2 MiB; 23 long-prompt blocks, compute median 1 ms"
+check(lpc.parse_blocks(L_PROBE + "\n" + L_PROBE.replace("23", "46")) == [23, 46], "parse_blocks: per-prompt counts in order")
+check(lpc.block_problems(L_PROBE, 4351, 4096), "block_problems: the probe line alone fails (M1)")
+check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "46"), 4351, 4096) == [], "block_problems: 46 blocks for 4351 tokens at -ub 4096 (2 micro-batches x 23): pass")
+check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "23"), 4351, 4096), "block_problems: 23 blocks for a 2-micro-batch prompt: fail")
+check(lpc.block_problems(L_PROBE + "\n" + L_PROBE.replace("23", "69") + "\nnjae: long-prompt blocks run on the CPU instead of the GPU: 3 so far", 4351, 2048), "block_problems: a fallback line fails even with enough blocks")
+rc, out = run("good", blocks="ok", require=True); check(rc == 0 and "plugin exit summary" not in out and "(probe, long)" in out, f"--require-block: probe + long counts as expected: pass (rc {rc})")
+rc, out = run("good", blocks="probe_only", require=True); check(rc == 1 and "GPU blocks, expected at least" in out, f"--require-block: only the probe ran blocks (long prompt on the CPU): FAIL (rc {rc})")
+rc, out = run("good", blocks="ok", fallback=True, require=True); check(rc == 1 and "instead of the GPU" in out, f"--require-block: a fallback line: FAIL (rc {rc})")
+rc, out = run("good"); check(rc == 0 and "long_prompt_ub_check: ok" in out and "-ub 4096" in out, f"readable answers at -ub 2048 and 4096: pass (rc {rc})")
+rc, out = run("garbage_4096"); check(rc == 1 and "-ub 4096" in out and "FAILED" in out, f"garbage only at -ub 4096: fails (rc {rc})")
+rc, out = run("differs_4096"); check(rc == 0 and "no -ub value continued the count" in out and "long_prompt_ub_check: ok" in out, f"another readable long-prompt answer only at -ub 4096, no count anywhere: a note, not a failure (owner 12-21 same meaning) (rc {rc})")
+rc, out = run("count_2048_only"); check(rc == 1 and "continues the count at some -ub values and not at others" in out, f"M1: the count at -ub 2048 and a readable non-count at 4096 (another meaning): fails (rc {rc})")
+rc, out = run("loop_4096"); check(rc == 1 and "a loop of" in out, f"M1: a two-word loop ('log log log log.:') at -ub 4096 fails (rc {rc})")
+rc, out = run("count_both_differ"); check(rc == 0 and "all of them are readable and mean the same" in out, f"the count at both -ub values with a different tail: a note, passes (rc {rc})")
+rc, out = run("good"); check(rc == 0 and "no -ub value continued the count" in out and "mean the same" not in out, f"no -ub continues the count: a note only, no 'mean the same' note (L2) (rc {rc})")
+def run_rc(mode, extra):
+    r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"] + extra, env=dict(os.environ, FAKE_MODE=mode), capture_output=True, text=True, timeout=240)
+    return r.returncode, r.stdout + r.stderr
+rc, out = run_rc("good", ["--require-count"]); check(rc == 1 and "--require-count" in out, f"L1: --require-count fails when no -ub continued the count (rc {rc})")
+rc, out = run_rc("count_both_differ", ["--require-count"]); check(rc == 0, f"L1: --require-count passes when the count continues at both (rc {rc})")
+rc, out = run("garbage_4096"); check("readable" not in out, f"L-a: no 'readable' note when an answer was garbage (rc {rc})")
+rc, out = run("short_prompt"); check(rc == 1 and "did not exercise the path" in out, f"a prompt not longer than one chunk is reported, not passed (rc {rc})")
+# TEST-1643: started from a background job (SIGINT ignored), the tool must still stop its server at once (it waited 60 s per start before)
+import time as _t, signal as _sg
+_t0 = _t.time()
+r_ = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=240,
+                    preexec_fn=lambda: _sg.signal(_sg.SIGINT, _sg.SIG_IGN))
+check(r_.returncode == 0 and _t.time() - _t0 < 40, f"TEST-1643: with SIGINT ignored in the parent the run ends in {_t.time() - _t0:.0f} s (under 40 s), rc {r_.returncode}")
+# ENGINE-1616 (issue 4): --bisect-block, three arms and one reading (BISECT_TABLE)
+def bisect(mode, extra=(), env_extra=None, block_line=True):
+    envlog = os.path.join(tmp, "envlog_" + mode); open(envlog, "w").close()
+    env = dict(os.environ, FAKE_MODE=mode, FAKE_ENV_LOG=envlog, **(env_extra or {}))
+    if block_line: env["FAKE_BISECT_BLOCKLINE"] = "1"
+    r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30", "--gpu", "--bisect-block"] + list(extra), env=env, capture_output=True, text=True, timeout=240)
+    return r.returncode, r.stdout + r.stderr, [l.split() for l in open(envlog).read().splitlines()]
+rc, out, arms = bisect("bisect_block"); check(rc == 1 and "reading: the plugin's long-prompt GPU block at -ub 4096 gives garbage" in out, f"bisect: garbage only with the block on at 4096 -> the block (rc {rc})")
+check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]], f"bisect: arms a, b, c run in order: 4096 block on, 4096 NJAE_GPU_MIN_TOKENS=0, 2048 block on ({arms})")
+rc, out, arms = bisect("bisect_llama"); check(rc == 1 and "with the plugin's long-prompt GPU block off too: not the block" in out and "llama.cpp itself" not in out, f"bisect: garbage at 4096 with and without the block -> llama.cpp at 4096 (rc {rc})")
+rc, out, arms = bisect("good"); check(rc == 0 and "reading: not reproduced with these arms (all experts on the CPU" in out, f"bisect: all three clean -> not reproduced, exit 0 (rc {rc})")
+rc, out, arms = bisect("bisect_c"); check(rc == 1 and "reading: -ub 2048 gives garbage and -ub 4096 does not: not the -ub 4096 effect" in out and "too" not in out.split("reading:")[-1], f"N2: garbage only at the lower -ub -> not the -ub 4096 effect, no 'too' (rc {rc})")
+rc, out, arms = bisect("garbage_4096_2048"); check(rc == 1 and "reading: -ub 2048 gives garbage too: not a -ub effect" in out, f"N2: garbage at both -ub values -> not a -ub effect (rc {rc})")
+rc, out, arms = bisect("good", block_line=False); check(rc == 2 and "arm a shows no sign that the plugin's long-prompt GPU block ran" in out and "-api4.dll" in out, f"F2: no plugin block line in arm a (plugin not loaded): no reading, exit 2 (rc {rc})")
+rc, out, arms = bisect("bisect_block", block_line=False); check(rc == 2, f"F2: garbage but no block line in arm a: still no reading (rc {rc})")
+rc, out, arms = bisect("bisect_b"); check(rc == 1 and "only the block-off arm failed: unexpected" in out, f"bisect: only the block-off arm garbage -> unexpected (rc {rc})")
+rc, out, arms = bisect("bisect_block", ["--ubs", "4096,2048"]); check(arms == [["4096", "-"], ["4096", "0"], ["2048", "-"]] and rc == 1, f"bisect: --ubs 4096,2048 gives the same arm order ({arms})")
+rc, out, arms = bisect("good", ["--env", "MOE_CACHE_GPU_MIN_TOKENS=64"]); check(arms == [["4096", "64"], ["4096", "0"], ["2048", "64"]], f"bisect: the user's NJAE_GPU_MIN_TOKENS=64 stays in arms a and c, arm b gets 0 ({arms})")
+jpath = os.path.join(tmp, "bisect.json")
+rc, out, arms = bisect("bisect_block", ["--json", jpath]); j = json.load(open(jpath))
+check(j.get("mode") == "bisect-block" and sorted(j.get("arms", {})) == ["a", "b", "c"] and j.get("exit") == 1 and "the plugin's long-prompt GPU block" in j.get("reading", ""), "bisect: --json holds the mode, the three arms, the reading and the exit code")
+r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--bisect-block"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=60)
+check(r.returncode == 2 and "needs --gpu" in r.stderr, f"bisect: without --gpu: exit 2 and says why (rc {r.returncode})")
+r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--gpu", "--bisect-block", "--ubs", "4096"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=60)
+check(r.returncode == 2 and "two different -ub values" in r.stderr, f"bisect: one -ub value: exit 2 and says why (rc {r.returncode})")
+_env0 = dict(os.environ)
+class _A: pass
+_a = _A(); _a.ubs = "2048,4096"; _a.gpu = True; _a.llama_server = "x"; _a.model = "m"; _a.ctx = 8192; _a.extra = []; _a.load_timeout = 1; _a.long_tokens = 10; _a.post_timeout = 1; _a.json = None
+_seen = []
+def _fake_run(server, model, ub, ctx, extra, lt, gpu, env, lng, pt):
+    _seen.append((ub, dict(env)))
+    return {"ub": ub, "start_check": (True, ""), "long": {"judge": (True, ""), "loop": False, "prompt_tokens": 7000, "text": "ok"}, "block_ran": True}
+check(lpc.bisect_block(_a, {"K": "v"}, run=_fake_run) == 0 and dict(os.environ) == _env0 and _seen[1][1] == {"K": "v", "MOE_CACHE_GPU_MIN_TOKENS": "0"} and _seen[0][1] == {"K": "v"},
+      "bisect: os.environ unchanged; each arm gets its own env dict (in process)")
+_ok_r = {"start_check": (True, ""), "long": {"judge": (True, ""), "loop": False}, "block_ran": True}
+def _raise_run(server, model, ub, *x):
+    if ub == 2048: raise TimeoutError("timed out")
+    return _fake_run(server, model, ub, *x)
+_rc_ = lpc.bisect_block(_a, {}, run=_raise_run)
+check(_rc_ == 2, f"F1: an arm that raises (a timeout) is no reading, exit 2, not 'garbage found' (rc {_rc_})")
+check(lpc.bisect_reading({"a": {"error": "server exited with 1"}, "b": _ok_r, "c": _ok_r}, 4096, 2048) == ("arm a did not run (server exited with 1): no reading", 2), "bisect: an arm that did not run: no reading, exit 2")
+r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
+check(r.returncode == 2, "missing server: exit 2")
+print("\nlong prompt ub check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED")); sys.exit(1 if fails else 0)
+# ==== end: long_prompt_ub_check_test ====

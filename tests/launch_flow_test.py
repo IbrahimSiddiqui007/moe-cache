@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""launch_flow_test suite (30 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""launch_flow_test suite (38 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/launch_flow_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: launch_stage_test ====
@@ -2946,3 +2946,1703 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 # ==== end: plugin_load_test ====
+# ==== case: launcher_audit_fixes_test ====
+#!/usr/bin/env python3
+"""launcher_audit_fixes_test: the launcher audit of 2026-12-06 (LAUNCHER-1408, LAUNCHER-1409, rows 6, 8, 9, 10). Model-free: fake files, fake plan, a child that ignores signals."""
+import contextlib, io, os, signal, subprocess, sys, tempfile, threading, time, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+sys.path.insert(0, os.path.join(HERE, "..", "planner"))
+import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+from no_core_dump import PRELUDE  # noqa: E402  (fakes that kill themselves write no core dump: tests/no_core_dump.py)
+FAILS = []
+def check(c, w):
+    print(("  ok   " if c else "  FAIL ") + w)
+    if not c:
+        FAILS.append(w)
+
+# row 6: integrated-GPU names
+for n, want in (("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True), ("AMD Radeon RX 9070 XT (RADV GFX1201)", False), ("Intel(R) Arc(TM) A770 Graphics", False),
+                ("Intel(R) Arc(TM) B580 Graphics", False), ("Intel(R) Arc(TM) Graphics", True), ("Intel(R) Arc(TM) Pro A60 Graphics", False), ("AMD Radeon(TM) Graphics", True), ("AMD Radeon 780M Graphics (RADV PHOENIX)", True), ("Intel(R) UHD Graphics 770", True),
+                ("NVIDIA GeForce RTX 4060 Laptop GPU", False)):
+    check(mc.is_igpu_name(n) is want, f"is_igpu_name({n!r}) is {want}")
+listing = ("ggml_vulkan: Found 2 Vulkan devices:\n  Vulkan0: AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (30000 MiB, 29000 MiB free)\n"
+           "  Vulkan1: AMD Radeon RX 9070 XT (RADV GFX1201) (16304 MiB, 15000 MiB free)\n")
+ag = mc.auto_gpu_device([], listing)
+check(ag is not None and ag[0] == "Vulkan1", f"Ryzen iGPU with more free MiB than the card: the card is used ({ag and ag[0]})")
+pick = mc.pick_gpu_full(listing)
+check(pick is not None and pick[0] == "Vulkan1", f"pick_gpu_full takes the discrete card ({pick and pick[:2]})")
+arc = "  Vulkan0: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 15000 MiB free)\n"
+check(mc.auto_gpu_device([], arc) is None, "an Intel Arc alone is not 'integrated' (nothing is left out)")
+
+# 1408: split GGUF sized by every shard
+with tempfile.TemporaryDirectory() as d:
+    for i in (1, 2):
+        with open(os.path.join(d, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000 * i)
+    check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00002.gguf")) == 3000, "model_file_bytes sums every shard")
+    src = launcher_src.read_launcher_src()
+    body = src[src.index("def load_mode_cache_none"):src.index("def load_mode_fit_none")]
+    with open(os.path.join(d, "m-00001-of-00003.gguf"), "wb") as f:
+        f.truncate(1000)
+    try:
+        mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf"), strict=True); strict_ok = False
+    except OSError:
+        strict_ok = True
+    check(strict_ok, "strict: a split model with a missing shard is an error, not the first shard's size")
+    check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf")) == 1000, "non-strict keeps the old fallback for the other callers")
+    for nm in ("m-00002-copy-of-00003.gguf",):
+        with open(os.path.join(d, nm), "wb") as f:
+            f.truncate(1000)
+    try:
+        mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf"), strict=True); strict2 = False
+    except OSError:
+        strict2 = True
+    check(strict2, "strict: a stray `-copy-of-` file does not stand in for a missing shard")
+    check("os.path.getsize(model)" not in body and "model_file_bytes(model, strict=True)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
+
+# LAUNCHER-1431: strict sizing counts regular files only
+with tempfile.TemporaryDirectory() as d:
+    with open(os.path.join(d, "m-00001-of-00002.gguf"), "wb") as f:
+        f.truncate(1000)
+    os.mkdir(os.path.join(d, "m-00002-of-00002.gguf"))
+    for name, what in (("m-00001-of-00002.gguf", "a folder with a shard's name"), ("m-00001-of-00000.gguf", "a shard count of zero")):
+        try:
+            mc.model_file_bytes(os.path.join(d, name), strict=True); refused = False
+        except OSError:
+            refused = True
+        check(refused, f"strict: {what} is an error, not a size")
+
+# 1409: --dry-run with a refusal exits non-zero and prints the plan and the refusal
+class P:
+    def __init__(s, refusal):
+        s.a = types.SimpleNamespace(dry_run=True); s.extra = []; s.machine = None
+        s.model = "m.gguf"; s.ls = "ls"; s.port = 1; s.ctx = 1; s.host = "h"; s.cmd = ["x"]; s.env = []; s.key_env = None; s.method = "m"; s.win_limit = None
+        s.api_key = None; s.alias = None; s.slotdir = None; s.kv_q8 = False; s.ncmoe_user = None; s.commit_refusal = refusal
+    def job_limit_note(s): return None
+    def command_line(s): return "CMD-LINE"
+for refusal, want in (("not enough commit", 1), (None, 0)):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = mc.run_launch_plan(P(refusal))
+    check(rc == want and "CMD-LINE" in out.getvalue(), f"dry run, refusal={refusal!r}: exit {rc} (want {want}), plan printed")
+    if refusal:
+        check("REFUSE" in err.getvalue(), "the dry run says on stderr that a real start would refuse (the reason itself is printed once, by the plan)")
+
+# row 8: the busy-programs sample does not block warn_heavy_background
+mc_busy, mc_tool, mc_run = mc.busy_programs, mc.win_tool, mc.subprocess.run
+try:
+    started = threading.Event()
+    def slow_busy(timeout=30):
+        started.set(); time.sleep(3); return []
+    mc.busy_programs = slow_busy
+    mc.win_tool = lambda n: n
+    mc.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0)
+    t0 = time.monotonic()
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc.warn_heavy_background()
+    dt = time.monotonic() - t0
+    check(dt < 1.0, f"warn_heavy_background returns at once while the sample runs ({dt:.2f} s)")
+    check(started.wait(2), "the busy sample still runs (in its own thread)")
+finally:
+    mc.busy_programs, mc.win_tool, mc.subprocess.run = mc_busy, mc_tool, mc_run
+
+# row 9: a server that ignores signals can be stopped
+if sys.platform.startswith("linux"):
+    child = "import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); import os; print('PID', os.getpid(), flush=True); time.sleep(120)"
+    drv = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler);  s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+           "m.STOP_TERM_S, m.STOP_KILL_S = float(os.environ['T1']), float(os.environ['T2']); "
+           "m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child)
+    def launch(env_extra):
+        l = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
+        l.lines = []
+        def pump(l=l):
+            for ln in l.stdout:                # a thread reads every line (no select on a buffered stream); the test only looks at the list
+                l.lines.append(ln)
+        threading.Thread(target=pump, daemon=True).start()
+        end = time.monotonic() + 15
+        ln = ""
+        while time.monotonic() < end and not ln.startswith("PID "):
+            ln = next((x for x in list(l.lines) if x.startswith("PID ")), "")
+            if not ln:
+                time.sleep(0.05)
+        if not ln.startswith("PID "):
+            l.kill()
+            raise SystemExit("launcher_audit_fixes_test: the hung-server child never reported its pid")
+        l.child = int(ln.split()[1])          # the hung server's own pid: the assertions and the cleanup name it, nothing else
+        return l
+    def alive(pid):
+        try:
+            return open(f"/proc/{pid}/stat").read().split()[2] != "Z"
+        except OSError:
+            return False
+    def stopped(l, label):
+        t0 = time.monotonic()
+        try:
+            l.wait(timeout=8); ok = True
+        except subprocess.TimeoutExpired:
+            ok = False
+        time.sleep(0.5)
+        gone = not alive(l.child)
+        if alive(l.child):
+            os.kill(l.child, 9)
+        if l.poll() is None:
+            l.kill()
+        check(ok and gone, f"{label}: the launcher exits and the hung server (pid {l.child}) is gone ({time.monotonic() - t0:.1f} s)")
+    # three Ctrl-C: terminate (ignored), then kill
+    l = launch({"T1": "100", "T2": "200"}); time.sleep(0.5)
+    for _ in range(3):
+        l.send_signal(signal.SIGINT); time.sleep(0.4)
+    stopped(l, "three Ctrl-C")
+    time.sleep(0.3)
+    check(any("LAUNCHER-DONE" in x for x in l.lines), "the launcher itself ran to its end (not a crash)")
+    # one Ctrl-C: the time limits act
+    l = launch({"T1": "1", "T2": "2"}); time.sleep(0.5)
+    l.send_signal(signal.SIGINT)
+    stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
+    # LAUNCHER-1431: a Ctrl-C after the spawn but before the wait loop (here: inside the RAM note's setup) is held, not lost with the server left running
+    slow = "m.start_ram_note = lambda p, env: (time.sleep(1), print('IN-SETUP', flush=True), time.sleep(1.5)); "
+    plain_drv, drv = drv, drv.replace("m.run_child_once(", slow.replace("%", "%%") + "m.run_child_once(").replace("import sys,os,signal,", "import sys,os,signal,time,")
+    for presses, label in ((1, "one Ctrl-C during startup"), (3, "three Ctrl-C during startup")):
+        l = launch({"T1": "1", "T2": "2"})
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not any("IN-SETUP" in x for x in list(l.lines)):
+            time.sleep(0.05)
+        seen = any("IN-SETUP" in x for x in list(l.lines))
+        check(seen, f"{label}: the IN-SETUP marker appeared (the Ctrl-C lands inside the setup, not in the normal wait loop)")   # Codex critic 12-15 fix 3
+        if seen:
+            for _ in range(presses):
+                l.send_signal(signal.SIGINT); time.sleep(0.2)
+        stopped(l, label)
+        time.sleep(0.3)
+        check(any("LAUNCHER-DONE" in x for x in l.lines), f"{label}: the launcher ran to its end (no traceback)")
+    drv = plain_drv
+
+# SERVER-1375: a signal sent to the launcher's whole process group reaches the server exactly once (a second one makes llama-server exit with code 1)
+if sys.platform.startswith("linux"):
+    child2 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', signal.Signals(sig).name, n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); signal.signal(signal.SIGINT, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv2 = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler); s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child2)
+    for sig, label in ((signal.SIGTERM, "a group SIGTERM (service stop, kill -- -PGID)"), (signal.SIGINT, "a group Ctrl-C")):
+        l = subprocess.Popen([sys.executable, "-c", drv2], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        lines = []
+        threading.Thread(target=lambda l=l, lines=lines: [lines.append(x) for x in l.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+            time.sleep(0.05)
+        time.sleep(0.3)
+        os.killpg(l.pid, sig)              # the whole group, as systemd or a terminal does
+        try:
+            l.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(l.pid, 9)
+        time.sleep(0.2)
+        got = [x for x in lines if x.startswith("GOT ")]
+        check(len(got) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines),
+              f"SERVER-1375: after {label} the server got the signal once and ended with code 0 ({[x.strip() for x in got]}, {[x.strip() for x in lines if x.startswith('LAUNCHER-RC')]})")
+
+# DeepSeek ab0493e3 item 2: a unit with KillMode=control-group is detected only under systemd; then the launcher does not pass the stop on
+_ii = os.environ.pop("INVOCATION_ID", None)
+check(mc.systemd_kills_group() is False, "not under systemd (no INVOCATION_ID): the launcher passes the stop on")
+if _ii is not None:
+    os.environ["INVOCATION_ID"] = _ii
+for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a manual kill <pid> or the idle stop (unit active)"), (None, "unit state unreadable")) if sys.platform.startswith("linux") else ():
+    child3 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 4: time.sleep(0.05)\n"
+              "sys.exit(0)")
+    drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: ('njae-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _st, child3)
+    l3 = subprocess.Popen([sys.executable, "-c", drv3], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines3 = []
+    threading.Thread(target=lambda: [lines3.append(x) for x in l3.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines3):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.kill(l3.pid, signal.SIGTERM); time.sleep(0.2); os.kill(l3.pid, signal.SIGTERM)          # twice (one forward per stop); only the launcher, as systemd with KillMode=control-group also signals the server itself (not simulated here)
+    try:
+        l3.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l3.pid, 9)
+    err3 = l3.stderr.read()
+    got3 = [x.strip() for x in lines3 if x.startswith("GOT")]
+    paths3 = [x for x in err3.splitlines() if "njae: SIGTERM:" in x]
+    check(len(paths3) == 1, f"control-group unit, {_label}: the path taken is said once, though two SIGTERMs came ({paths3})")
+    if _st is True:
+        check(not got3 and "KillMode=control-group" in err3, f"control-group unit, {_label}: the launcher does not pass a second SIGTERM on and says why ({got3})")
+    else:
+        check(len(got3) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines3),
+              f"control-group unit, {_label}: two SIGTERMs, the server gets one and ends with code 0 ({got3}, {[x.strip() for x in lines3 if x.startswith('LAUNCHER-RC')]})")
+
+# SERVER-1465: the other children (run_plain_child here; the autotune probe, check, measure and the bench use the same _own_group_child) get a group signal once
+if sys.platform.startswith("linux"):
+    child4 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv4 = ("import sys,os,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc=m.run_plain_child([sys.executable,'-c',%r], dict(os.environ)); print('PLAIN-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child4)
+    l4 = subprocess.Popen([sys.executable, "-c", drv4], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    lines4 = []
+    threading.Thread(target=lambda: [lines4.append(x) for x in l4.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines4):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.killpg(l4.pid, signal.SIGTERM)
+    try:
+        l4.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l4.pid, 9)
+    time.sleep(0.2)
+    got4 = [x.strip() for x in lines4 if x.startswith("GOT")]
+    check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
+check("_own_group_child" in launcher_src.read_launcher_src() and "_own_group_child" in open(os.path.join(HERE, "..", "bin", "moe_cache_bench.py")).read(), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
+
+# DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
+# second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
+# TEST-1827: every interval in this file uses time.monotonic() (CLOCK_MONOTONIC is shared by the child process): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the real 10 s grace read 8.2-8.5 s. The launcher's own grace is monotonic.
+def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
+    """Runs run_child_once in a driver with `setup` (python statements on m), sends SIGTERM to the launcher at the times in `sends` (s after the child is up).
+    Returns (GOT lines with their time.monotonic(), LAUNCHER-RC lines, stderr, the time.monotonic() of the first send, seconds the launcher took)."""
+    child = ("import signal,time,os,sys; n=[0]\n"
+             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.monotonic(), flush=True)\n"
+             "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+             "t=time.monotonic()\n"
+             f"while time.monotonic()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
+             "sys.exit(0)")
+    drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
+           "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, None); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
+    env = dict(os.environ, **(extra_env or {}))
+    lp = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
+    lines = []
+    threading.Thread(target=lambda: [lines.append(x) for x in lp.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    t0 = time.monotonic(); m0 = time.monotonic(); first = None
+    for at in sends:
+        time.sleep(max(0, m0 + at - time.monotonic()))
+        first = first or time.monotonic()
+        os.kill(lp.pid, signal.SIGTERM)
+    try:
+        lp.wait(timeout=child_s + 15)
+    except subprocess.TimeoutExpired:
+        os.killpg(lp.pid, 9)
+    took = time.monotonic() - t0
+    time.sleep(0.2)
+    err = lp.stderr.read()
+    return ([x.split() for x in lines if x.startswith("GOT")], [x.strip() for x in lines if x.startswith("LAUNCHER-RC")], err, first, took)
+
+if sys.platform.startswith("linux"):
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: False", False, (0, 0.2))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"], f"plain path: two SIGTERMs, the server gets exactly one and ends with code 0 ({len(got)}, {rcs})")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "did not exit 2 s after the SIGTERM" in err and took < 8 and err.count("did not exit 2 s") == 1,
+          f"a server that ignores the SIGTERM is killed STOP_KILL_S later and the launcher says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=60.0; m.STOP_REPEAT_S=1.0", True, (0, 1.5))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "a second SIGTERM came" in err and took < 6,
+          f"a second SIGTERM after STOP_REPEAT_S kills a server that ignored the first, and says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: ('njae-server.service', True); m.systemd_stopping=lambda u: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"], f"control-group unit, not a systemd stop: an ignored SIGTERM is killed too ({len(got)}, {rcs})")
+
+    stubdir = tempfile.mkdtemp()
+    with open(os.path.join(stubdir, "systemctl"), "w") as f:
+        f.write('#!/bin/sh\ncase "$STUB_STATE" in fail) exit 1;; *) echo "$STUB_STATE";; esac\n')
+    os.chmod(os.path.join(stubdir, "systemctl"), 0o755)
+    _path, _ss = os.environ.get("PATH", ""), os.environ.get("STUB_STATE")
+    res = []
+    try:
+        os.environ["PATH"] = stubdir + os.pathsep + _path
+        for st in ("deactivating", "active", "fail"):
+            os.environ["STUB_STATE"] = st
+            res.append(mc.systemd_stopping(("moe-cache-server.service", True)))
+    finally:
+        os.environ["PATH"] = _path
+        os.environ.pop("STUB_STATE", None) if _ss is None else os.environ.__setitem__("STUB_STATE", _ss)
+    check(res == [True, False, None], f"the real systemd_stopping with a stub systemctl on PATH: deactivating / active / error ({res})")
+
+    got, rcs, err, first, _ = term_run("m.systemd_kills_group=lambda: ('njae-server.service', True)", False, (0,), child_s=25,
+                                       extra_env={"PATH": stubdir + os.pathsep + _path, "STUB_STATE": "fail"})
+    lag = float(got[0][2]) - first if got else None
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"] and lag is not None and 9.5 <= lag <= 12.5 and "could not be read" in err,
+          f"unit state unreadable (real systemctl call, stub fails): the SIGTERM is passed on after the real {mc.SYSD_GRACE_S:g} s grace ({lag})")
+
+# DeepSeek aaef9082 item 1: a SIGTERM is a stop on every path: a not-ready server that printed an out-of-memory line and ignores the SIGTERM (killed, rc -9)
+# starts nothing again
+if sys.platform.startswith("linux"):
+    child5 = ("import signal,time,os,sys\n"
+              "signal.signal(signal.SIGTERM, lambda s, f: print('GOT', flush=True)); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20: time.sleep(0.05)\n")
+    for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('njae-server.service', True)", "systemd's own stop")):
+        drv5 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+                "m.systemd_kills_group=%s; m.systemd_stopping=lambda u: True; m.STOP_KILL_S=2.0; "
+                "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+                "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+                "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _sd, child5)
+        l5 = subprocess.Popen([sys.executable, "-c", drv5], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        lines5 = []
+        threading.Thread(target=lambda: [lines5.append(x) for x in l5.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines5):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        os.kill(l5.pid, signal.SIGTERM)
+        if "systemd" in _lbl:
+            time.sleep(3.0)
+            os.killpg(os.getpgid(int([x for x in lines5 if x.startswith("PID ")][0].split()[1])), 9)    # systemd's own SIGTERM (ignored), then its SIGKILL
+        try:
+            l5.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            os.killpg(l5.pid, 9)
+        time.sleep(0.2)
+        o5 = [x.strip() for x in lines5]
+        check(not any(x in ("RETRY", "SECOND-START") for x in o5) and sum(x.startswith("PID ") for x in o5) == 1 and any(x.startswith("LAUNCHER-RC") for x in o5),
+              f"{_lbl}: a not-ready server with an out-of-memory line that ignores a SIGTERM is not started again ({[x for x in o5 if not x.startswith('GOT')]})")
+        if "systemd" in _lbl:
+            e5 = l5.stderr.read()
+            check("out of memory?" not in e5 and "killed after the stop request" in e5,
+                  f"systemd's own stop ended with SIGKILL: the exit line says killed after the stop, not 'out of memory?' ({[x for x in e5.splitlines() if 'stopped' in x]})")
+    # DeepSeek 62d202bd item 2: the server crashes by itself (SIGSEGV) while it stops after a SIGTERM: no retry, and the crash is still said
+    child6 = (PRELUDE + "import signal,time,os,sys\n"
+              "def h(s, f):\n time.sleep(0.3); signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.monotonic()\n"
+              "while time.monotonic()-t < 20: time.sleep(0.05)\n")
+    drv6 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: False; m.nvidia_driver_version=lambda path=None: None; "
+            "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+            "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+            "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child6)
+    l6 = subprocess.Popen([sys.executable, "-c", drv6], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines6 = []
+    threading.Thread(target=lambda: [lines6.append(x) for x in l6.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines6):
+        time.sleep(0.05)
+    time.sleep(0.5)
+    os.kill(l6.pid, signal.SIGTERM)
+    try:
+        l6.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(l6.pid, 9)
+    time.sleep(0.2)
+    e6 = l6.stderr.read()
+    o6 = [x.strip() for x in lines6]
+    check(not any(x in ("RETRY", "SECOND-START") for x in o6) and "LAUNCHER-RC -11" in o6 and "SIGSEGV" in e6,
+          f"a server that crashes (SIGSEGV) while stopping after a SIGTERM, with an out-of-memory line: no retry, the crash is said ({o6[-1:]}, {[x for x in e6.splitlines() if 'SIGSEGV' in x]})")
+
+# DeepSeek c3fbbc69: a SIGTERM while a retry is being planned stops it (read again right before the start); a stop from an earlier run_child call
+# in the same process does not block a later call's retry; the exit line after such a stop is not "out of memory?"
+_once2, _say2 = mc.run_child_once, mc.say
+try:
+    starts, said = [], []
+    mc.say = lambda m, err=False: said.append(str(m))
+    def once_oom(cmd, env, *a, **k):
+        starts.append(cmd)
+        return -9, {"ready": False, "oom": True, "kvabort": None, "user_stop": False, "guard": None, "last": ""}
+    mc.run_child_once = once_oom
+    def plan_then_stop():
+        mc.STOP_ASKED = True               # as the SIGTERM handler does, while the retry is being planned
+        return ["again"]
+    mc.run_child(["first"], {}, None, False, None, False, plan_then_stop)
+    check(starts == [["first"]] and not any("out of memory?" in x for x in said),
+          f"a SIGTERM during the retry's planning: no retry starts, and the exit line does not say out of memory ({starts}, {said})")
+    starts.clear()
+    mc.run_child(["second"], {}, None, False, None, False, lambda: ["again"])
+    check(starts == [["second"], ["again"]], f"a later run_child call in the same process (a real out-of-memory exit) still retries: the old stop is reset ({starts})")
+finally:
+    mc.run_child_once, mc.say = _once2, _say2
+    mc.STOP_ASKED = False
+
+# systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
+check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
+      and mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/moe-cache-server.service") == ("moe-cache-server.service", True)
+      and mc._systemd_unit("0::/system.slice/moe-cache-server.service") == ("moe-cache-server.service", False),
+      "systemd unit read from the cgroup leaf only (a scope or user@.service higher up is not our service)")
+if sys.platform.startswith("linux"):
+    _env, _run, _unit = os.environ.get("INVOCATION_ID"), mc.subprocess.run, mc._systemd_unit
+    try:
+        os.environ["INVOCATION_ID"] = "x"
+        mc._systemd_unit = lambda t: ("moe-cache-server.service", True)
+        res = []
+        for mp in (os.getpid(), os.getppid(), mc._ancestors()[2] if len(mc._ancestors()) > 3 else os.getppid(), 1):
+            mc.subprocess.run = lambda *a, mp=mp, **k: subprocess.CompletedProcess(a, 0, stdout=f"KillMode=control-group\nMainPID={mp}\n", stderr="")
+            res.append(bool(mc.systemd_kills_group()))
+        check(res == [True, True, True, False], f"control-group seen only when the unit's main process is the launcher or an ancestor (a wrapper's grandchild too), not pid 1 ({res})")
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="deactivating\n", stderr="")
+        s1 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="active\n", stderr="")
+        s2 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="")
+        s3 = mc.systemd_stopping(("u.service", True))
+        check((s1, s2, s3) == (True, False, None), f"systemd_stopping: deactivating = systemd's stop, active = another SIGTERM, unreadable = None ({(s1, s2, s3)})")
+    finally:
+        mc.subprocess.run, mc._systemd_unit = _run, _unit
+        if _env is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = _env
+# LAUNCHER-1431: an exception in the setup after the spawn (here: the log thread cannot start) stops the server and gives Ctrl-C back
+real_start, real_popen, real_handler, spawned = threading.Thread.start, mc.subprocess.Popen, signal.getsignal(signal.SIGINT), []
+def no_pump(self):
+    if getattr(getattr(self, "_target", None), "__name__", "") == "pump":
+        raise RuntimeError("can't start new thread")
+    real_start(self)
+def keep_popen(*a, **k):
+    spawned.append(real_popen(*a, **k))
+    return spawned[-1]
+try:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    threading.Thread.start, mc.subprocess.Popen = no_pump, keep_popen
+    try:
+        mc.run_child_once([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), allow_sleep=True)
+        raised = False
+    except RuntimeError:
+        raised = True
+    handler = signal.getsignal(signal.SIGINT)
+finally:
+    threading.Thread.start, mc.subprocess.Popen = real_start, real_popen
+    signal.signal(signal.SIGINT, real_handler)
+child_proc = spawned[-1]
+try:
+    child_proc.wait(timeout=5); gone = True
+except subprocess.TimeoutExpired:
+    gone = False
+    child_proc.kill()
+check(raised and gone, "a setup exception after the spawn: it reaches the caller and the server is stopped")
+check(handler is signal.default_int_handler, "a setup exception after the spawn: Ctrl-C works again (the hold handler is not left installed)")
+
+# Codex critic 12-15 fix 2: a SECOND Ctrl-C during that cleanup, with a server that ignores SIGTERM, still ends in the kill, reaps it and keeps the original error
+stubborn = "import time; time.sleep(60)"        # SIGTERM is ignored from the start (preexec_fn below: SIG_IGN survives exec, no race with the child's own start-up)
+spawned2, real_handler2 = [], signal.getsignal(signal.SIGINT)
+def keep_popen2(*a, **k):
+    pre = k.pop("preexec_fn", None)
+    def both():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if pre:
+            pre()
+    spawned2.append(real_popen(*a, preexec_fn=both, **k))
+    return spawned2[-1]
+def ctrl_c_later():
+    time.sleep(0.6)
+    os.kill(os.getpid(), signal.SIGINT)
+try:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    threading.Thread.start, mc.subprocess.Popen = no_pump, keep_popen2
+    threading.Thread(target=ctrl_c_later, daemon=True).start()
+    t0 = time.monotonic()
+    try:
+        mc.run_child_once([sys.executable, "-c", stubborn], dict(os.environ), allow_sleep=True)
+        err2 = None
+    except BaseException as e:
+        err2 = e
+    took = time.monotonic() - t0
+finally:
+    threading.Thread.start, mc.subprocess.Popen = real_start, real_popen
+    signal.signal(signal.SIGINT, real_handler2)
+c2 = spawned2[-1]
+try:
+    c2.wait(timeout=3); gone2 = True
+except subprocess.TimeoutExpired:
+    gone2 = False
+    c2.kill()
+check(isinstance(err2, RuntimeError) and "new thread" in str(err2), f"cleanup + second Ctrl-C: the ORIGINAL setup error reaches the caller ({err2!r})")
+check(gone2 and c2.returncode == -9 and took < 5, f"cleanup + second Ctrl-C: the server that ignores SIGTERM is killed and reaped ({c2.returncode}, {took:.1f} s, not the 10 s grace)")
+
+# row 9 (critic): a server ended after Ctrl-C is never retried
+calls = []
+_once, _sayexit = mc.run_child_once, mc.say_exit
+try:
+    def fake_once(cmd, env, *a, **k):
+        calls.append(cmd)
+        return -9, {"ready": False, "oom": True, "kvabort": "x", "user_stop": True, "guard": None}
+    mc.run_child_once = fake_once
+    mc.say_exit = lambda *a, **k: None
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc._run_child(["x"], {}, None, False, None, False, lambda: ["again"], lambda: ["again"], lambda rc, seen: (["again"], {}))
+    check(len(calls) == 1, f"a server killed after Ctrl-C starts nothing again ({len(calls)} start)")
+finally:
+    mc.run_child_once, mc.say_exit = _once, _sayexit
+with tempfile.TemporaryDirectory() as d2:
+    with open(os.path.join(d2, "m-00001-of-99999999.gguf"), "wb") as f:
+        f.write(b"x")
+    try:
+        mc.model_file_bytes(os.path.join(d2, "m-00001-of-99999999.gguf"), strict=True); big = False
+    except OSError:
+        big = True
+    check(big, "strict: a huge shard count in the name is refused at once (no huge set)")
+
+# critic 4: a complete set plus a stray backup still sizes (canonical shards only); an exit after Ctrl-C is not called an out-of-memory kill; the busy thread honours quiet planning
+with tempfile.TemporaryDirectory() as d3:
+    for i in (1, 2):
+        with open(os.path.join(d3, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000)
+    with open(os.path.join(d3, "m-00001-backup-of-00002.gguf"), "wb") as f:
+        f.truncate(5000)
+    check(mc.model_file_bytes(os.path.join(d3, "m-00001-of-00002.gguf"), strict=True) == 2000, "strict: a complete set plus a stray `-backup-of-` file is 2 canonical shards")
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    mc.say_exit(-9, {"user_stop": True, "user_escalated": True, "ready": False, "last": "", "guard": None}, False)
+check("out of memory" not in err.getvalue() and "after Ctrl-C" in err.getvalue(), "an exit after Ctrl-C says the launcher stopped it, not 'out of memory'")
+check("out of memory?" in mc.exit_reason(-9, False) and "out of memory" not in mc.exit_reason(-9, False, after_stop=True) and "SIGSEGV" in mc.exit_reason(-11, False, after_stop=True),
+      "exit_reason: SIGKILL after a stop is not called out of memory; SIGSEGV is still named")
+mc.busy_programs, mc.win_tool, mc.subprocess.run = (lambda timeout=30: [{"name": "x.exe", "kind": "gpu", "value": 9, "what": "9 %"}]), (lambda n: n), (lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0))
+try:
+    mc._TL.quiet = 1
+    e2 = io.StringIO()
+    with contextlib.redirect_stderr(e2):
+        mc.warn_heavy_background(); time.sleep(0.5)
+    check("x.exe" not in e2.getvalue(), "quiet planning: the busy hint is not printed by a thread")
+    mc._TL.quiet = 0
+    e3 = io.StringIO()
+    with contextlib.redirect_stderr(e3):
+        mc.warn_heavy_background(); time.sleep(0.5)
+    check("x.exe" in e3.getvalue(), "normal start: a qualifying busy program is still said")
+finally:
+    mc._TL.quiet = 0
+    mc.busy_programs, mc.win_tool, mc.subprocess.run = mc_busy, mc_tool, mc_run
+
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    mc.say_exit(0, {"user_stop": True, "user_escalated": False, "ready": True, "last": "", "guard": None}, False)
+check("did not exit by itself" not in err.getvalue(), "a graceful exit (rc 0) after Ctrl-C is not called a forced stop")
+# critic 6: a model path with a doubled slash sizes like the normal one
+with tempfile.TemporaryDirectory() as d4:
+    for i in (1, 2):
+        with open(os.path.join(d4, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000)
+    check(mc.model_file_bytes(d4 + "//m-00001-of-00002.gguf", strict=True) == 2000, "strict: `dir//m-00001-of-00002.gguf` sizes both shards")
+mix = ("  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 15000 MiB free)\n")
+agm = mc.auto_gpu_device([], mix)
+check(agm is not None and agm[0] == "Vulkan1", "Core Ultra iGPU beside an Arc A770 card: the card is used")
+# row 10: our-PC constants are labelled in the plan lines
+M = types.SimpleNamespace
+GIB = 2 ** 30
+class Mach(mc.Machine):
+    def __init__(self): self.total = 31.1 * GIB
+    @property
+    def windows(self): return True
+    def load_env(self, ls, lib, method="auto"): return [("LD_PRELOAD", lib)], "preload"
+    def mem_for_server(self, ram_gb): return 20 * GIB
+    def mem_available(self): return 20 * GIB
+    def mem_total(self): return self.total
+    def mem_cap(self): return self.total - 4 * GIB
+    def cgroup_limit(self): return None
+a, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
+out = io.StringIO()
+os.environ.pop("MOE_CACHE_RAM_GIB", None)
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", Mach())
+check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0 + 3.5 GiB constants as our test PC's")
+src = launcher_src.read_launcher_src()
+for key in ("our-PC rule, not measured: 0 when the server may use under 16 GB", "context checkpoints: 8 per conversation (our default", "our-PC rule, not measured: a fixed figure", "a value from our test PC, not measured on this machine"):
+    check(key in src, f"label present: {key[:40]}")
+# LAUNCHER-1431: regression tests for the earlier 1408 and 1409 fixes through the whole `server --dry-run` path (the fake machines of launch_plan_test). They add coverage, not a fix:
+# they already pass on 43f6ad10 and fail only when those two fixes are taken out.
+import struct  # noqa: E402
+sys.path.insert(0, HERE)
+import launch_plan_test as lp, sparsefile  # noqa: E402,E401
+def stock_env():
+    os.environ["MOE_CACHE_STOCK_WHEN_FITS"] = "1"
+with tempfile.TemporaryDirectory() as d:
+    first = os.path.join(d, "m-00001-of-00002.gguf")
+    lp.make_synthetic_model(first, n_layers=40, ne1=256)          # about 8.7 GiB: alone it fits the RAM
+    for gib, want in ((0.1, "none"), (10, "mmap")):          # 10 GiB more still fits the engine rule (stock), but not a private copy
+        with open(os.path.join(d, "m-00002-of-00002.gguf"), "wb") as f:
+            f.write(b"GGUF" + struct.pack("<IQQ", 3, 0, 0)); sparsefile.truncate(f, int(gib * 2**30))
+        r = lp.run_case("linux", ["--vram", "8", "--gpu-cache", "auto"], [], first, d, call=stock_env)
+        line = next((x for x in r["stdout"].splitlines() if "llama-server" in x and " -m " in x), "")
+        check(r["rc"] == 0 and "--moe-cache-mib" in line and "LD_PRELOAD" not in line and f"--load-mode {want}" in line, f"full dry run, second shard {gib} GiB: stock engine, --load-mode {want}")
+    one = os.path.join(d, "one.gguf")
+    lp.make_synthetic_model(one)
+    lp.MACHINES["win_no_commit"] = dict(lp.MACHINES["win"], commit=(40e9, 0.0))
+    for name, want in (("win_no_commit", 1), ("win", 0)):
+        r = lp.run_case(name, ["--ctx", "131072"], [], one, d)
+        n = r["stderr"].count("not starting: this model at this context needs")
+        check(r["rc"] == want and n == want and r["stderr"].count("would REFUSE") == want and "llama-server" in r["stdout"],
+              f"full dry run on {name}: exit {r['rc']} (want {want}), the reason printed {n} time(s), the plan printed")
+print("launcher audit fixes test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
+sys.exit(1 if FAILS else 0)
+# ==== end: launcher_audit_fixes_test ====
+# ==== case: passthrough_order_test ====
+#!/usr/bin/env python3
+"""TRAPS-C: in src/mc_state.inl the NJAE_DISABLE check and the backend API / ABI checks come before the pass-through return
+(`if (!gib) { ... pass-through ...; return; }`), so a disabled or mismatched plugin says so, sets disabled = true and claims nothing in
+pass-through mode too. Before the fix the pass-through return came first and skipped all three.
+
+Limit: this is a source-order lint on one file, not a run. It finds the first line of each check by its text and compares line numbers; it does
+not prove that every path reaches the checks (a new early return above them, or a check moved into a function that is never called, would pass),
+nor that dev_supports_op honours `disabled`. It fails loudly when it cannot find a marker, so a rename is noticed rather than passed.
+   python3 tests/passthrough_order_test.py"""
+import os, re, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+src = open(os.path.join(HERE, "src", "mc_state.inl"), encoding="utf-8").read().splitlines()
+dev = open(os.path.join(HERE, "src", "mc_device.inl"), encoding="utf-8").read()
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+def first(pattern, what):
+    rx = re.compile(pattern)
+    for i, line in enumerate(src):
+        if rx.search(line) and not line.lstrip().startswith("//"):
+            return i + 1
+    check(False, f"marker not found in src/mc_state.inl: {what} ({pattern})")
+    return None
+
+passthru = first(r'pass-through mode \(no cache\)', "the pass-through line")
+gib_ret = first(r'if \(!gib\)', "the pass-through branch `if (!gib)`")
+disable = first(r'\("MOE_CACHE_DISABLE"\)', "the NJAE_DISABLE read")
+api = first(r'moe_cache_api_of_ggml\(', "the backend API check")
+abi = first(r'ggml_abi_mismatch\(\)', "the ABI check")
+if None not in (passthru, gib_ret, disable, api, abi):
+    check(gib_ret <= passthru, f"`if (!gib)` (line {gib_ret}) opens the pass-through branch (line {passthru})")
+    check(disable < gib_ret, f"NJAE_DISABLE check (line {disable}) is before the pass-through return (line {gib_ret})")
+    check(api < gib_ret, f"backend API check (line {api}) is before the pass-through return (line {gib_ret})")
+    check(abi < gib_ret, f"ABI check (line {abi}) is before the pass-through return (line {gib_ret})")
+    # the DISABLE check uses the shared boolean parse (MOE_CACHE_DISABLE=false must not disable)
+    check(re.search(r'env_on\("MOE_CACHE_DISABLE"\)', src[disable - 1]) is not None, "NJAE_DISABLE is read with mcenv::env_on")
+# a disabled plugin claims no op
+m = re.search(r'bool dev_supports_op\([^)]*\)\s*\{\s*if \(S\(\)\.disabled\)\s*\{\s*return false;', dev)
+check(m is not None, "dev_supports_op returns false first when the plugin is disabled")
+# TOOLS-1738: a set-but-empty MOE_CACHE_SIZE_GIB gets its own message (both ways out), after the pass-through return and before the size is parsed
+empty = first(r'if \(!\*gib\)', "the empty-size check `if (!*gib)`")
+emsg = first(r'NJAE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto', "the empty-size message")
+parse = first(r'parse_gib\("MOE_CACHE_SIZE_GIB"', "the size parse")
+auto = first(r'strcmp\(gib, "auto"\)', "the auto branch")
+if None not in (empty, emsg, parse, auto, gib_ret):
+    check(gib_ret < empty < auto < parse, f"empty check (line {empty}) is after the pass-through return (line {gib_ret}) and before the auto branch (line {auto}) and the parse (line {parse})")
+    check(empty < emsg <= empty + 2 and re.search(r'^\s*fail\(', src[emsg - 1]), f"the empty-size message (line {emsg}) is a fail() right under the check")
+
+if fails:
+    print(f"passthrough_order_test: {len(fails)} failure(s)")
+    sys.exit(1)
+print("passthrough_order_test: all checks passed")
+# ==== end: passthrough_order_test ====
+# ==== case: project_id_test ====
+#!/usr/bin/env python3
+"""server.id of a --project folder must record the KV types the server really runs with (--fast / 128k context add -ctk q8_0 -ctv q8_0 after the
+identity used to be written), or a state saved with q8_0 KV is restored into an f16 server.
+   python3 tests/project_id_test.py"""
+import os, sys, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launch_plan_test as lp
+mc = lp.mc
+
+tmp = tempfile.mkdtemp(prefix="project-id-")
+model = os.path.join(tmp, "synth.gguf")
+lp.make_synthetic_model(model)
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+def sid(opts, extra=()):
+    shutil_dir = os.path.join(tmp, "cache", "slots", "p")
+    if os.path.isdir(shutil_dir):
+        for f in os.listdir(shutil_dir):
+            os.unlink(os.path.join(shutil_dir, f))
+    started = []
+    def hold():
+        mc.run_launch_plan = lambda plan: started.append(plan) or 0
+    lp.run_case("linux", ["--ram", "12", "--project", "p", *opts], list(extra), model, tmp, flag="--no-starter", call=hold)
+    return open(os.path.join(shutil_dir, "server.id")).read().strip(), started[0]
+
+real = mc.run_launch_plan
+i, plan = sid(["--fast"])
+check(i.endswith("-q8_0-q8_0"), "--fast: server.id says q8_0 KV (got ...%s)" % i[-24:])
+check(i == mc.model_identity(model, plan.ctx, "q8_0", "q8_0"), "--fast: server.id equals the identity of the command that runs")
+# the floor's stock twin (planned after ours, f16 KV) must not write server.id: where the floor KEEPS our first plan nothing writes it again afterwards
+# (experimental 51207650 recorded f16 for a q8_0 server in both cases below; found with LAUNCHER-1728 fix 1)
+for more, what in ((["--vram", "24"], "a 24 GB card"), (["--ctx", "131072"], "128k context")):
+    i, plan = sid(["--fast"] + more)
+    kept = isinstance(getattr(plan, "floor", None), dict) and plan.floor.get("applied") and not plan.floor.get("adopted")
+    check(kept, f"--fast, {what}: the floor keeps our first plan (the case where the twin wrote last; floor {getattr(plan, 'floor', None) and {k: plan.floor.get(k) for k in ('applied', 'adopted')}})")
+    check(i == mc.model_identity(model, plan.ctx, "q8_0", "q8_0") and "-ctk q8_0" in " ".join(map(str, plan.cmd)),
+          f"--fast, {what}: server.id is the running q8_0 command's identity, not the floor twin's f16 (got ...{i[-24:]})")
+i, plan = sid([])
+check(i.endswith("-f16-f16"), "no --fast: server.id says f16 KV")
+i, plan = sid([], ["-ctk", "q4_0", "-ctv", "q4_0"])
+check(i.endswith("-q4_0-q4_0"), "own -ctk/-ctv: recorded")
+mc.run_launch_plan = real
+
+# AUD-039: `project save` against a server that runs another model must not stamp the folder's identity on the state
+import http.server, threading, json
+props = {"model_path": "/models/other-model.gguf"}
+class Fake(http.server.BaseHTTPRequestHandler):
+    def _send(self, body):
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(body).encode())
+    def do_GET(self):
+        self._send(props)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0)); self._send({"ok": True})
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+url = "http://127.0.0.1:%d" % srv.server_address[1]
+mc.CACHE_DIR = os.path.join(tmp, "cache2")
+sd = os.path.join(mc.CACHE_DIR, "slots", "pp"); os.makedirs(sd)
+open(os.path.join(sd, "server.id"), "w").write("my_model_q4_gguf-1234-abcd-c4096-f16-f16\n")
+mc.say = lambda *a, **k: None
+mc.project(["save", "pp", "--url", url, "--api-key", "x"])
+check(not os.path.exists(os.path.join(sd, "pp.bin.id")), "project save: a server running another model does not get the folder's identity")
+props["model_path"] = "/models/my_model_q4.gguf"
+mc.project(["save", "pp", "--url", url, "--api-key", "x"])
+check(open(os.path.join(sd, "pp.bin.id")).read().strip().startswith("my_model_q4_gguf-1234"), "project save: the matching model gets it")
+os.unlink(os.path.join(sd, "pp.bin.id")); props.clear()
+mc.project(["save", "pp", "--url", url, "--api-key", "x"])
+check(os.path.exists(os.path.join(sd, "pp.bin.id")), "project save: a server that does not report its model keeps the old behaviour")
+print("\nall project id tests passed" if not fails else f"\n{len(fails)} FAILED")
+sys.exit(1 if fails else 0)
+# ==== end: project_id_test ====
+# ==== case: scale_guard_plan_test ====
+#!/usr/bin/env python3
+"""ENGINE-1652: the expert-scale guard on the real launch path (critic 51fc0c3b, S1 / B1 / B2 / S2 / S3 / S5 / S7 / S8). launch_plan runs on synthetic GGUF headers
+(tests/loop_plan_test.py's Inkling facts) with per-expert `_exps.scale` tensors of shape [128], through tests/launch_plan_test.py's FakeMachine: no model, no GPU.
+Fails when the guard call in _launch_plan is removed or moved before a stage that sets NJAE_GPU_MIN_TOKENS, when a plugin start builds its load
+environment without plugin_load_env, or when the start lines contradict the guard."""
+import contextlib, io, os, re, struct, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, os.path.join(ROOT, "planner"), os.path.join(ROOT, "bin")]
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + what)
+    fails += 0 if ok else 1
+
+
+import sparsefile  # noqa: E402
+
+src = open(os.path.join(HERE, "loop_plan_test.py"), encoding="utf-8").read()
+a0, a1 = src.index("MiB, GiB = "), src.index('tmp = tempfile.mkdtemp(prefix="loop-plan-")')
+ns = {"sparsefile": sparsefile, "struct": struct, "os": os}
+exec(src[a0:a1], ns)
+_s, _val = ns["_s"], ns["_val"]
+SCALES = [False]
+
+
+def write_gguf(path, meta, tensors):
+    """loop_plan_test's writer, with real shapes: a scale tensor is [128] F32 (512 bytes), the rest keep their 1-value shape and their byte size."""
+    if SCALES[0]:
+        tensors = list(tensors) + [(f"blk.{i}.ffn_{k}_exps.scale", 512) for i in range(20) for k in ("down", "gate")]
+    kv = [_s(k) + _val(v) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        dim = 128 if name.endswith(".scale") else 1
+        infos.append(_s(name) + struct.pack("<I", 1) + struct.pack("<Q", dim) + struct.pack("<IQ", 0, off))
+        off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head)
+        sparsefile.truncate(f, len(head) + off)
+
+
+ns["write_gguf"] = write_gguf
+with contextlib.redirect_stdout(io.StringIO()):
+    import launch_plan_test as lpt  # noqa: E402
+import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+
+tmp = tempfile.mkdtemp(prefix="scale-guard-")
+SCALES[0] = True
+INK = os.path.join(tmp, "inkling-loop.gguf"); ns["inkling"](INK)
+PLAINSC = os.path.join(tmp, "plain-scaled.gguf"); ns["inkling"](PLAINSC, looped=False)
+SCALES[0] = False
+LOOPNS = os.path.join(tmp, "loop-noscale.gguf"); ns["inkling"](LOOPNS)
+PLAIN = os.path.join(tmp, "plain.gguf"); ns["inkling"](PLAIN, looped=False)
+LIB = os.path.join(tmp, "libggml-moe-cache.so"); open(LIB, "w").close()
+open(os.path.join(tmp, "libmoe-cache-exit.so"), "w").close()      # ENGINE-1863 round 3: a kit ships the exit library next to the plugin, so exit_preload adds no line here (it would on a machine with the NVIDIA driver)
+mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key"); mc.WINDOWS = False
+LS = os.path.join(tmp, "ls"); open(LS, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\n"); os.chmod(LS, 0o755)
+
+
+class VK(lpt.FakeMachine):
+    def list_devices(self, ls): return f"Available devices:\n  Vulkan0: Fake GPU ({self.vram_mib} MiB, {self.free_mib} MiB free)\n"
+    def nvidia_reports(self): return False
+
+
+EXL = "njae: the plugin's CPU executor is off for this model"
+GUARD_PREFIXES = ("njae: long-prompt GPU block off for this model", "njae: the plugin's CPU executor is off for this model", "njae: WARNING: your NJAE_", "njae: WARNING: your MOE_CACHE_")
+
+
+def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"):
+    for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_PROMPT_OFFLOAD", "MOE_CACHE_LOOP_FIT", "MOE_CACHE_GPU_PACK"):
+        os.environ.pop(k, None)
+    os.environ.update(envset or {})
+    mc._LS_BUILD.clear()
+    a, ex, argv = mc.parse_server([model, "--llama-server", LS, "--ram", ram, *args])
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        plan = mc.launch_plan(a, ex, argv, machine=M(tmp, *vram), quiet=True)
+    env = dict(plan.env)
+    notes = [t for t, _ in plan.notes]
+    # LAUNCHER-1646: the floor's own block lines (block off where llama.cpp's GPU layers leave under the block headroom; its WARNING on your MOE_CACHE_GPU_MIN_TOKENS
+    # there) are not the guard's: they are left out of the guard's lines, and a 0 the floor set (plan.floor block_off) is the floor's, not the guard's
+    return env.get("MOE_CACHE_GPU_MIN_TOKENS"), [n for n in notes if n.startswith(GUARD_PREFIXES) and "block headroom" not in n], notes, plan
+
+
+def floor_off(plan):
+    return bool((getattr(plan, "floor", None) or {}).get("block_off"))
+
+
+# 0. the detector reads shapes (D2)
+check(mc.expert_scale_tensors(INK) == 40 and mc.expert_scale_tensors(PLAINSC) == 40, "the detector counts the 40 [128] scale tensors of the synthetic files")
+check(mc.expert_scale_tensors(PLAIN) == 0 and mc.expert_scale_tensors(LOOPNS) == 0, "files without scales count 0")
+
+for M in (lpt.FakeMachine, VK):
+    nm = M.__name__
+    # S1: every plugin launch of a scaled model ends with 0 and one line, whatever earlier stage set the variable
+    for label, model, args in (("looped default 8k", INK, ["--ctx", "8192"]), ("looped --always-plugin 64k", INK, ["--ctx", "65536", "--always-plugin"]),
+                               ("looped --fast", INK, ["--ctx", "8192", "--fast", "--always-plugin"]), ("looped --exact", INK, ["--ctx", "8192", "--exact", "--always-plugin"]),
+                               ("plain scaled --fast (its 64 replaced)", PLAINSC, ["--ctx", "8192", "--fast"]), ("plain scaled 64k", PLAINSC, ["--ctx", "65536"])):
+        v, g, notes, plan = run(model, args, M=M)
+        if plan.engine.startswith("stock"):
+            check(v is None and not g, f"{nm} {label}: the engine went stock: no plugin variable, no line")
+            continue
+        check(v == "0" and len(g) == 1, f"{nm} {label}: NJAE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "NJAE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
+        check(not any("still runs" in n and "GPU block" in n for n in notes), f"{nm} {label}: no line says the block still runs")
+        check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in dict(plan.env), f"{nm} {label}: S4: no block room is capped for a block that is off")
+    # B2: with your -ub the long-prompt line no longer says the block still runs
+    v, g, notes, plan = run(INK, ["--ctx", "65536", "--always-plugin", "--ub", "512"], M=M)
+    check(v == "0" and not any("still runs at -ub" in n for n in notes), f"{nm} B2: -ub 512 on a scaled model: no 'still runs at -ub 512' next to the guard")
+    # S8: your --no-op-offload: one line, not two
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--", "--no-op-offload"], M=M)
+    check(v == "0" and len(g) == 1 and not any("set NJAE_GPU_MIN_TOKENS yourself to keep the block" in n for n in notes),
+          f"{nm} S8: your --no-op-offload on a scaled model: one line, and no invitation to switch the block back on")
+    # S3: --hybrid's bank is named
+    v, g, notes, plan = run(PLAINSC, ["--ctx", "8192", "--hybrid"], M=M)
+    check(v == "0" and len(g) == 1 and "--hybrid" in g[0], f"{nm} S3: --hybrid on a scaled model: the line says the bank is off too [{g}]")
+    # S5 / E3: --cpu-only: no block line, but the executor's own one line
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--cpu-only"], M=M)
+    check(len(g) == 1 and g[0].startswith(EXL) and dict(plan.env).get("MOE_CACHE_EXEC") == "0", f"{nm} E3: --cpu-only: one line, the executor's [{g}]")
+    # S2: your value wins, with a WARNING; with MOE_CACHE_GPU_PACK=0 no warning
+    # S2 / E1: your MOE_CACHE_GPU_MIN_TOKENS decides the block only; the executor is off whatever it says (one executor line each)
+    for envv, warn in (({"MOE_CACHE_GPU_MIN_TOKENS": "32"}, True), ({"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_GPU_PACK": "0"}, False),
+                       ({"MOE_CACHE_GPU_MIN_TOKENS": "0"}, False), ({"MOE_CACHE_GPU_MIN_TOKENS": "-1"}, False)):
+        v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], envv, M=M)
+        ex = [l for l in g if l.startswith(EXL)]; wn = [l for l in g if "WARNING" in l]
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and len(ex) == 1 and len(wn) == (1 if warn else 0) and len(g) == 1 + warn and v is None,
+              f"{nm} E1 {envv}: your block value kept, executor off with its own line, WARNING {'yes' if warn else 'no'} [{v}, {g}]")
+        os.environ.pop("MOE_CACHE_GPU_PACK", None)
+    # E2: your MOE_CACHE_EXEC=1 / 2 is kept, with a WARNING; your 0 is kept, no warning
+    for ev, warn in (("1", True), ("2", True), ("0", False), ("-1", False), ("00", False), ("off", False), ("on", True)):
+        v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
+        wn = [l for l in g if "WARNING: your NJAE_EXEC" in l]
+        check(len(wn) == (1 if warn else 0) and v == "0" and "NJAE_EXEC=0" not in [l for l in g if not l.startswith("njae: WARNING")][0],
+              f"{nm} E2 NJAE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
+    os.environ.pop("MOE_CACHE_EXEC", None)
+    # E4: --fast on a scaled model: no routing env, and its line does not claim a skip
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--fast"], M=M)
+    check("MOE_CACHE_ROUTE" not in dict(plan.env) and any("--fast: no expert is skipped for this model" in n for n in notes)
+          and not any("low-ranked experts that are not in RAM are skipped" in n for n in notes), f"{nm} E4: --fast: no skip claimed, none set")
+    # not touched: stock, models without scales
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--stock"], M=M)
+    check(v is None and not g, f"{nm} --stock: untouched")
+    v, g, notes, plan = run(LOOPNS, ["--ctx", "8192", "--always-plugin"], M=M)
+    check((v != "0" or floor_off(plan)) and not g, f"{nm} looped model without scales: untouched by the guard [{v}, floor block off {floor_off(plan)}]")
+    v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin"], M=M)
+    check((v != "0" or floor_off(plan)) and not g, f"{nm} plain model without scales: untouched by the guard [{v}, floor block off {floor_off(plan)}]")
+
+# S7: a plugin build that packs the scales switches the guard off
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2\0")
+mc._SCALE_PACK_CACHE.clear()
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
+check((v != "0" or floor_off(plan)) and not g, f"S7: a plugin with expert_scales=packed2: no guard [{v}, {g}, floor block off {floor_off(plan)}]")
+# L2 (ENGINE-1652): with a fixed (packed2) plugin the looped note never says the executor runs the scaled layers (--no-floor reaches the note)
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales to llama.cpp" in _ln[0] and "expert executor runs it" not in _ln[0],
+      f"L2: packed2 + scaled looped model: the note says the executor leaves the scaled layers [{_ln[:1]}]")
+_ln = [n for n in run(LOOPNS, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(all("per-expert scales" not in n for n in _ln), f"L2: a looped model without scales: no scale wording [{_ln[:1]}]")
+os.environ["MOE_CACHE_EXEC"] = "0"      # W3: your MOE_CACHE_EXEC=0: the note says the executor is off, not that it leaves the scaled layers
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "its CPU executor is off: your NJAE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"W3: packed2 + NJAE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
+os.environ["MOE_CACHE_EXEC"] = "1"
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + NJAE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
+os.environ.pop("MOE_CACHE_EXEC", None)
+# F1 (critic e6b7fc42, ENGINE-1652 2.1): a build whose executor applies the scales (exec_scales=applied) runs the scaled layers: the note says so
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2 exec_scales=applied\0")
+mc._SCALE_PACK_CACHE.clear()
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "the plugin's expert executor runs it" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"F1: packed2 + exec_scales=applied: the note says the executor runs it [{_ln[:1]}]")
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
+check(dict(plan.env).get("MOE_CACHE_EXEC") != "0" and not g, f"F1: exec_scales=applied: no executor guard [{dict(plan.env).get('MOE_CACHE_EXEC')}, {g}]")
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2\0")
+mc._SCALE_PACK_CACHE.clear()
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
+check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
+os.environ.pop("MOE_CACHE_EXEC", None)
+# E7: an older build marked only "expert_scales=packed" (packing, no executor gate) is not taken as fixed
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed\0")
+mc._SCALE_PACK_CACHE.clear()
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
+check(v == "0" and dict(plan.env).get("MOE_CACHE_EXEC") == "0" and len(g) == 1, f"E7: an expert_scales=packed build keeps both guards [{v}, {g}]")
+open(LIB, "w").close(); mc._SCALE_PACK_CACHE.clear()
+for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
+    os.environ.pop(k, None)
+
+# B1 / N3: every load_env( call in any bin/*.py file, any spelling (mc., _mc., m., self., machine., bare), goes through plugin_load_env
+import glob as _glob  # noqa: E402
+for path in sorted(_glob.glob(os.path.join(ROOT, "bin", "*.py"))):
+    txt = open(path, encoding="utf-8").read()
+    bad = []
+    for m in re.finditer(r"(?<![\w])(?:[A-Za-z_][\w]*\.)*load_env\(", txt):
+        line = txt[txt.rfind("\n", 0, m.start()) + 1: txt.find("\n", m.start())]
+        if m.group(0).startswith("plugin_") or "plugin_load_env" in m.group(0):
+            continue
+        if re.match(r"\s*def load_env\(", line) or "def load_env(self" in line or "(machine.load_env if machine is not None else load_env)" in line:
+            continue
+        bad.append(line.strip()[:120])
+    check(not bad, f"B1/N3: {os.path.basename(path)}: no load_env( call past plugin_load_env {bad}")
+
+# B1: learn and diffusion get the guard
+import moe_cache_subcmds as sub  # noqa: E402
+_le = mc.load_env
+mc.load_env = lambda ls, lib, method="auto": ([("LD_PRELOAD", lib), ("MOE_CACHE_PRELOAD", "1")], "preload")
+said = []; _say = mc.say; mc.say = lambda m, *x, **k: said.append(m)
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and dict(load).get("MOE_CACHE_EXEC") == "0" and len([s_ for s_ in said if s_.startswith(GUARD_PREFIXES)]) == 1,
+      "plugin_load_env: a scaled model gets the block and the executor off, and the line")
+os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "0"; said.clear()
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check(dict(load).get("MOE_CACHE_EXEC") == "0" and len(said) == 1 and said[0].startswith(EXL), f"E1: plugin_load_env with your MIN_TOKENS=0: executor off, its line [{said}]")
+os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
+os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check("MOE_CACHE_EXEC" not in dict(load) and "NJAE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your NJAE_EXEC=1" in x for x in said),
+      f"plugin_load_env: a NJAE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
+os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
+said.clear()
+load, method = mc.plugin_load_env(LS, LIB, "auto", PLAIN)
+check("MOE_CACHE_GPU_MIN_TOKENS" not in dict(load) and not said, "plugin_load_env: a model without scales: untouched")
+load, method = mc.plugin_load_env(LS, LIB, "auto", None)
+check("MOE_CACHE_GPU_MIN_TOKENS" not in dict(load), "plugin_load_env: no model (a device probe): untouched")
+mc.say = _say; mc.load_env = _le
+check("plugin_load_env(" in open(os.path.join(ROOT, "bin", "moe_cache_subcmds.py"), encoding="utf-8").read().split("def learn(", 1)[1].split("\ndef ", 1)[0],
+      "B1: learn loads through plugin_load_env")
+check("plugin_load_env(" in open(os.path.join(ROOT, "bin", "moe_cache_subcmds.py"), encoding="utf-8").read().split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0],
+      "B1: diffusion loads through plugin_load_env")
+
+
+# N1: the cost half of the line follows the real placement: Inkling's normal plugin launch puts expert layers on the CPU with an -ot and --n-cpu-moe 0
+for M in (lpt.FakeMachine, VK):
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], M=M)
+    ot = mc.arg_after(plan.cmd, "-ot", "--override-tensor") or ""
+    if "=CPU" in ot:
+        check(len(g) == 1 and "are slower" in g[0] and "nothing is slower" not in g[0], f"{M.__name__} N1: experts on the CPU by -ot: the line says prompts are slower [{g}]")
+    else:
+        check(False, f"{M.__name__} N1: the synthetic Inkling plan should carry an -ot ...=CPU [{ot}]")
+check(mc.cpu_side_experts("0", ["-ot", "blk\\.(0|1)\\.ffn_(up|down)_exps\\.weight=CPU"]) and not mc.cpu_side_experts("0", ["-ot", "blk\\.0\\.attn_q\\.weight=CPU"])
+      and mc.cpu_side_experts("12", []) and mc.cpu_side_experts("0", ["--cpu-moe"]) and not mc.cpu_side_experts("0", []), "N1: cpu_side_experts reads --n-cpu-moe, --cpu-moe and expert -ot =CPU")
+
+# N2: the variable is read as the plugin reads it: spaces = unset (guard on), +32 = 32 (your value, with the WARNING)
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "   "})
+check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: NJAE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "+32"})
+check(len(g) == 2 and "WARNING" in g[1] and g[0].startswith(EXL), f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
+for k in ("MOE_CACHE_GPU_MIN_TOKENS",):
+    os.environ.pop(k, None)
+
+# N5: an unreadable tensor table: the guard on, and the line says the scales are unknown
+_ets = mc.expert_scale_tensors
+mc.expert_scale_tensors = lambda m: None
+said = []; _say2 = mc.say; mc.say = lambda m, *x, **k: said.append(m)
+_le2 = mc.load_env
+mc.load_env = lambda ls, lib, method="auto": ([("LD_PRELOAD", lib)], "preload")
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and len(said) == 1 and "could not be read" in said[0] and "unknown" in said[0],
+      f"N5: unreadable table: guard on, the line says the scales are unknown [{said}]")
+mc.expert_scale_tensors = _ets
+
+# N6: diffusion_plan puts the line in its notes and says nothing
+said.clear()
+notes_ = []
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK, notes=notes_)
+check(len(notes_) == 1 and "per-expert scales" in notes_[0] and not said, "N6: with notes=, the line goes into the notes, nothing is said")
+_src2 = launcher_src.read_launcher_src() + "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for f_ in ("moe_cache_subcmds.py",) if os.path.isfile(os.path.join(ROOT, "bin", f_)))
+check("notes=notes" in _src2.split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0], "N6: diffusion_plan hands its notes to plugin_load_env")
+# N7: check / doctor says the line (once: run_check reuses that load)
+_chk = [l for l in _src2.splitlines() if 'plugin_load_env(lsp, lib, "auto", a.model' in l]
+check(len(_chk) == 1 and "say_line=False" not in _chk[0], f"N7: check / doctor says the guard line [{_chk}]")
+
+# D5a: your draft model (-md) with scaled experts brings the guard to a model without scales
+mc.say = _say2; mc.load_env = _le2
+v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin", "--", "-md", INK])
+check(v == "0" and len(g) == 1, f"D5a: a draft file with per-expert scales: the guard applies [{v}, {g}]")
+check(len(mc.guard_models(PLAIN, ["-md", INK])) == 2 and mc.guard_models(PLAIN, ["-md", "/no/such.gguf"]) == [PLAIN], "D5a: guard_models: the model and an existing draft file")
+mc.say = _say2; mc.load_env = _le2
+# F2: MOE_CACHE_EXEC read as the plugin's flag_value reads it
+check([mc.exec_value_on(x) for x in ("0", "00", "-1", "+0", " off ", "FALSE", "no", "1", "+2", "on", "yes", "x")] == [False] * 7 + [True] * 5, "F2: exec_value_on follows flag_value")
+# E5: the looped-model note does not say the executor runs it when the guard turned it off
+_lp = launcher_src.read_launcher_src()
+_lp = _lp[_lp.index("def _loop_switch_plan("):]
+_lp = _lp[:_lp.index("\ndef ")]
+check('if getattr(a, "exec_guard", False):\n            who = "the plugin runs it (its CPU executor is off for this model)"' in _lp, "E5: the looped note follows the executor guard")
+for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
+    os.environ.pop(k, None)
+print("scale_guard_plan_test: " + ("all passed" if not fails else f"{fails} FAILED"))
+sys.exit(1 if fails else 0)
+# ==== end: scale_guard_plan_test ====
+# ==== case: start_check_test ====
+#!/usr/bin/env python3
+"""ENGINE-1617 (issue 4): the start check (bin/moe_cache_probe.py + probe_check / _run_child / start_check_config in bin/moe_cache.py). A fake llama-server (a small HTTP
+script that answers /health and POST /completion, garbage or good by its own -ub); no model, no GPU.
+   python3 tests/start_check_test.py"""
+import contextlib, io, json, os, sys, tempfile, time, atexit, shutil
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+import moe_cache_probe as pr  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+# --- judge ---
+good = {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+check(pr.judge(json.dumps(good)) == (True, ""), "judge: a normal answer passes")
+check(not pr.judge(json.dumps({"content": "", "tokens": []}))[0], "judge: an empty answer fails")
+check(not pr.judge(json.dumps({"content": " log log log log.: log log log log.:", "tokens": [7, 8, 7, 8, 7, 8, 7, 8]}))[0], "L3: judge: a two-word loop fails")
+check(pr.analyze(json.dumps({"content": " 41 41 41 41 41 41 41 41", "tokens": [5] * 8}))[0] == "garbage", "L3: '41' repeated is garbage, not ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44, 45, 46, 47, 48,", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}))[0] == "ok", "L3: a count that continues with 41 is ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42, 41, 42, 41, 42,", "tokens": [1, 2, 1, 2, 1, 2, 1, 2]}))[0] == "garbage", "L3: 41, 42 over and over is a loop, not ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42,", "tokens": [41, 5, 42, 5, 41, 5, 42, 5]}))[0] == "garbage", "L4: the real shape of 8 tokens ' 41, 42, 41, 42,' (3 distinct ids, the block twice) is a loop in the start check too")
+check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44,", "tokens": [41, 5, 42, 5, 43, 5, 44, 5]}))[0] == "ok", "L4: a real count with the same comma ids is still ok")
+# review L-a: the digit-split tokenizer of Granite (real ids from the 12-21 laptop run: ' 41, 42, 43, 44,' = [225,38,35,30, 225,38,36,30, ...]): the real count is ok, the same block twice is a loop
+check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44,", "tokens": [225, 38, 35, 30, 225, 38, 36, 30, 225, 38, 37, 30, 225, 38, 38, 30]}))[0] == "ok", "L-a: the real Granite count (16 ids, digit-split) stays ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42,", "tokens": [225, 38, 35, 30, 225, 38, 36, 30, 225, 38, 35, 30, 225, 38, 36, 30]}))[0] == "garbage", "L-a: the digit-split ' 41, 42, 41, 42,' (period 8 in 16 ids) is a loop")
+check(not pr.judge(json.dumps({"content": "   \n"}))[0], "judge: a blank answer fails")
+check("repeated" in pr.judge(json.dumps({"content": "the the the the", "tokens": [9] * 8}))[1], "judge: one token id repeated 8 times fails")
+check("repeated" in pr.judge(json.dumps({"content": " ".join(["ab"] * 8)}))[1], "judge: one word 8 times fails when the server sends no ids")
+check(pr.judge(json.dumps({"content": "ab ab ab", "tokens": [1, 2, 1]}))[0], "judge: a short repeat is not garbage (below 8 tokens)")
+check(not pr.judge("not json")[0] and not pr.judge("{}")[0], "judge: not JSON / no content fails")
+check(pr.judge(json.dumps({"content": "Lyon is not the capital", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}))[0], "judge: a wrong answer is not garbage (the content is never judged)")
+
+# --- request ---
+r8 = pr.request(2048); r4 = pr.request(4096)
+check(r8["prompt"] == pr.PROBE_PROMPT and r8["n_predict"] == 8 and r8["temperature"] == 0 and r8["cache_prompt"] is False and r8["ignore_eos"] is True, "request: short greedy 8-token request, no prompt cache, EOS ignored")
+check(r4["prompt"] == pr.PROBE_PROMPT and len(pr.PROBE_PROMPT.replace(",", " , ").split()) >= 80, "request: the same ~100-token prompt at -ub 4096 (above the plugin's 32 / 64 token block threshold, not a full chunk)")
+rl = pr.request(4096, long_chunk=True)
+check(len(rl["prompt"].split()) > 2000 and rl["prompt"].endswith(pr.PROBE_PROMPT), "request(long_chunk=True) (tools/long_prompt_ub_check.py only): a prompt of well over one 4096 chunk")
+check(pr.analyze(json.dumps(good))[0] == "ok" and pr.analyze(json.dumps({"content": "windows " * 8}))[0] == "garbage" and pr.analyze(json.dumps({"content": "log log log log.:", "tokens": [1, 2, 3, 4, 5, 6]}))[0] == "wrong",
+      "analyze: the count continues = ok; one word repeated = garbage; the 6-token 'log log log log.:' of issue 4 = wrong")
+
+# --- cache key ---
+m = os.path.join(tmp, "m.gguf"); open(m, "w").write("x"); srv = os.path.join(tmp, "llama-server"); open(srv, "w").write("s")
+c0 = [srv, "-m", m, "-ngl", "99", "--n-cpu-moe", "36", "-c", "36864", "-fa", "on", "-ub", "4096", "-b", "4096", "--port", "8093", "--cache-ram", "2048"]
+k0 = pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"})
+c1 = list(c0); c1[c1.index("--port") + 1] = "9999"; c1[c1.index("--cache-ram") + 1] = "0"
+check(pr.cache_key(m, c1, {"MOE_CACHE_PRELOAD": "1"}) == k0, "key: port and --cache-ram do not change it")
+c2 = list(c0); c2[c2.index("-ub") + 1] = "2048"
+check(pr.cache_key(m, c2, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: -ub changes it")
+c3 = list(c0); c3[c3.index("--n-cpu-moe") + 1] = "41"
+check(pr.cache_key(m, c3, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: --n-cpu-moe changes it")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_GPU_MIN_TOKENS": "0"}) != k0, "key: a plugin setting in the environment changes it")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_RAM_GIB": "17.3", "MOE_CACHE_PROFILE": "/x"}) == k0, "key: sizes that follow the free RAM do not change it")
+open(m, "w").write("xy")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: another model file (size) changes it")
+open(srv, "w").write("s2")
+k_srv = pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"})
+check(k_srv != k0, "key: another server build (size) changes it")
+
+# --- cache file ---
+cd = os.path.join(tmp, "cache"); pr.cache_put(cd, "a", "ok"); pr.cache_put(cd, "b", "bad", "x")
+check(pr.cache_get(cd, "a") == "ok" and pr.cache_get(cd, "b") == "bad" and pr.cache_get(cd, "zz") is None, "cache: ok, bad, unknown")
+for i in range(pr.CACHE_MAX + 20):
+    pr.cache_put(cd, f"k{i}", "ok")
+check(len(json.load(open(os.path.join(cd, pr.CACHE_NAME)))) <= pr.CACHE_MAX, "cache: bounded")
+open(os.path.join(cd, pr.CACHE_NAME), "w").write("{broken"); check(pr.cache_get(cd, "a") is None, "cache: a broken file reads as empty"); pr.cache_put(cd, "n", "ok"); check(pr.cache_get(cd, "n") == "ok", "cache: and is replaced")
+
+# --- retry_cmd / applies ---
+cl = [srv, "-m", m, "-ub", "4096", "-b", "4096", "-c", "1"]
+nr = pr.retry_cmd(cl, False, True)
+check(nr and nr[nr.index("-ub") + 1] == "2048" and nr[nr.index("-b") + 1] == "2048" and nr[nr.index("-c") + 1] == "1", "retry_cmd: -ub and -b to 2048, the rest stays")
+check(pr.retry_cmd(cl, True, True) is None and pr.retry_cmd(cl, False, False) is None, "retry_cmd: your own -ub, or no long-prompt mode: no restart")
+check(pr.retry_cmd([srv, "-ub", "2048"], False, True) is None and pr.retry_cmd([srv, "-m", m], False, True) is None, "retry_cmd: nothing to lower at -ub 2048 or with no -ub")
+check(pr.applies(cl, {}) and not pr.applies(cl, {}, disabled=True) and not pr.applies(cl, {"MOE_CACHE_PROBE": "0"}) and not pr.applies(cl + ["--embedding"], {}) and not pr.applies(cl + ["--reranking"], {}),
+      "applies: --no-probe, NJAE_PROBE=0, embedding and reranking servers are left alone")
+
+# --- run(): cache hit adds no request, a bad answer is stored, a failed request is no verdict ---
+calls = []
+def post_good(body, t): calls.append(1); return 200, json.dumps(good)
+def post_bad(body, t): calls.append(1); return 200, json.dumps({"content": "", "tokens": []})
+def post_500(body, t): calls.append(1); return 500, "x"
+cd2 = os.path.join(tmp, "cache2")
+check(pr.run(post_good, cd2, "k", 2048) == (True, "", False) and len(calls) == 1, "run: first start asks once and passes")
+check(pr.run(post_good, cd2, "k", 2048) == (True, "", True) and len(calls) == 1, "run: second start with the same key asks nothing (cached)")
+ok, why, cached = pr.run(post_bad, cd2, "k2", 4096)
+check(not ok and pr.cache_get(cd2, "k2") == "bad", f"run: a garbage answer fails and the key is stored bad ({why})")
+ok, why, cached = pr.run(post_500, cd2, "k3", 4096)
+check(ok and why.startswith("not checked") and pr.cache_get(cd2, "k3") is None, "run: an HTTP error is no verdict (starts, nothing stored)")
+
+# --- the wiring: a fake llama-server child through mc.run_child ---
+fake = os.path.join(tmp, "fake-server.py")
+open(fake, "w").write('''
+import os, sys, time, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+A = sys.argv; port, mode, mark, ub = (int(A[A.index('--port') + 1]), A[A.index('--mode') + 1], A[A.index('--mark') + 1], A[A.index('-ub') + 1])
+n = int(open(mark).read()) if os.path.exists(mark) else 0
+open(mark, "w").write(str(n + 1))
+open(mark + ".ub", "a").write(ub + "\\n")
+GOOD = {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+def answer():
+    if mode == "garbage_always" or (mode == "garbage_4096" and ub == "4096"): return {"content": "", "tokens": []}
+    if mode == "windows_4096" and ub == "4096": return {"content": " ".join(["windows"] * 8), "tokens": [9] * 8}
+    if mode == "log_4096" and ub == "4096": return {"content": "log log log log.:", "tokens": [5, 5, 5, 5, 6, 7]}
+    if mode == "quirk_always": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    if mode == "wrong_4096" and ub == "4096": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    if mode == "differs": return {"content": " Paris. The city of lights" if ub == "4096" else " Lyon. The old city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    return {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        open(mark + ".req", "a").write("1\\n")
+        if os.environ.get("FAKE_BLOCKLINE") == ub: print("moe-cache: long-prompt block for 112 tokens: uploading whole expert tensors (shown once)", file=sys.stderr, flush=True)
+        body = json.dumps(answer()).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+srv = HTTPServer(("127.0.0.1", port), H); srv.timeout = 0.2
+t0 = time.time()
+while time.time() - t0 < 3.0:
+    srv.handle_request()
+sys.exit(0)
+''')
+import socket
+def free_port():
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0)); return sk.getsockname()[1]
+def lines(path):
+    return open(path).read().split() if os.path.exists(path) else []
+
+EV = []
+class Args: pass
+def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x", replan=None):
+    mark = os.path.join(tmp, f"mark_{name}"); port = free_port(); cdir = cache or os.path.join(tmp, f"c_{name}")
+    cmd = [sys.executable, fake, "--port", str(port), "--mode", mode, "--mark", mark, "-m", m, "-ub", ub, "-b", ub]
+    env = dict(os.environ)
+    a = Args(); a.dry_run = False; a.plan_json = False; a.no_probe = not enabled; a.long_prompt = lp; a.ub = ub if ub_user else "auto"
+    if replan: a.start_check_replan = lambda: replan(port)
+    saved = mc.CACHE_DIR; mc.CACHE_DIR = cdir
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
+            cfg = mc.start_check_config(a, cmd, env, m, port, None, [], ub if ub_user else None)
+            kw = dict(probe=cfg["probe"], probe_retry=cfg["retry"]) if cfg else {}
+            cmd2 = cmd
+            if cfg:
+                mc.START_CHECK_DONE.clear()
+            rc = mc.run_child(cmd2, env, port=port, expect_plugin=False, allow_sleep=True, **kw)
+    finally:
+        mc.CACHE_DIR = saved
+    EV.append(mc.START_CHECK_DONE.is_set())
+    return rc, out.getvalue(), mark
+
+rc, out, mark = go("good", name="good")
+check(rc == 0 and len(lines(mark + ".req")) == 1 and "FAILED" not in out, f"good server: starts, one check request (rc {rc})")
+rc, out, mark = go("good", name="good", cache=os.path.join(tmp, "c_good"))
+check(rc == 0 and len(lines(mark + ".req")) == 1, "a second start with the same settings: no new request (cached; the count is still 1)")
+t0 = time.monotonic(); rc, out, mark = go("good", name="good", cache=os.path.join(tmp, "c_good"))
+check(len(lines(mark + ".req")) == 1, "cached start sends no request")
+
+rc, out, mark = go("garbage_4096", name="g4096")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "starting again once at -ub 2048" in out and "start check passed at -ub 2048" in out,
+      f"garbage at -ub 4096 in the long-prompt mode: restarts once at -ub 2048, says so, passes there (rc {rc}, ub {lines(mark + '.ub')})")
+
+rc, out, mark = go("garbage_always", name="gall")
+check(rc == 3 and lines(mark + ".ub") == ["4096", "2048"] and "start check FAILED" in out and "again, after the restart at -ub 2048" in out and "--exact" in out and "--no-start-check" in out,
+      f"garbage at both: refuses (exit 3) with the fix to try after exactly two starts (rc {rc})")
+
+rc, out, mark = go("garbage_4096", name="guser", ub_user=True)
+check(rc == 3 and lines(mark + ".ub") == ["4096"] and "start check FAILED" in out and "--no-start-check" in out,
+      f"your own -ub 4096 that gives garbage: no silent change, refused at once (rc {rc})")
+
+# ENGINE-1616 (issue 4): a failed start says which long-prompt block path it took; the refusal quotes the last start's block lines
+os.environ["FAKE_BLOCKLINE"] = "4096"
+rc, out, mark = go("garbage_always", name="gall_blk")
+check(rc == 3 and "the plugin's long-prompt block lines in that start: long-prompt block for 112 tokens: uploading whole expert tensors" in out,
+      f"block lines: the failed -ub 4096 start's block line is said before the restart (rc {rc})")
+check("printed no long-prompt block line in that start" in out.split("start check FAILED")[-1], "block lines: the refusal after the -ub 2048 start (no block line there) says the plugin printed none")
+del os.environ["FAKE_BLOCKLINE"]
+check(mc.block_path_note(["njae: a", "njae: b"]) == "njae: the plugin's long-prompt block lines in that start: a | b", "block_path_note: lines joined, prefix dropped")
+check("printed no long-prompt block line" in mc.block_path_note(None) and "printed no long-prompt block line" in mc.block_path_note([]), "block_path_note: none")
+check("plugin printed no long-prompt block line in that start" in mc.probe_refusal({}, "an empty answer", retried=False) and "Try: --exact" in mc.probe_refusal({}, "x", retried=False),
+      "probe_refusal: without block lines it still names the fix to try")
+
+# the two shapes of issue 4, review H1: pure repetition ("windows" x 8) and the 6-token "log log log log.:"
+rc, out, mark = go("windows_4096", name="windows"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "repeated" in out, f"issue 4 shape 1 (one word repeated): restart at 2048 passes (rc {rc})")
+rc, out, mark = go("log_4096", name="log"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out, f"issue 4 shape 2 (short incoherent 'log log log log.:'): restart at 2048 passes (rc {rc})")
+# a model's own wrong answer at both settings is not the mode (review H1): it passes, and the next start is cached ok at the planned setting
+rc, out, mark = go("quirk_always", name="quirk")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "this model's own answer" in out, f"the same wrong answer at both settings: the model, not the mode: passes (rc {rc})")
+check("the check passed" not in out and "not a pass" in out, "L1: the same-answer line says the check could not tell, not 'the check passed' (the cache says indeterminate)")
+rc2, out2, mark2 = go("quirk_always", name="quirk", cache=os.path.join(tmp, "c_quirk"))
+check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...and the next start goes back to the planned -ub 4096, no restart (ub list {lines(mark2 + '.ub')})")
+# wrong at 4096 only, right at 2048: the mode is broken on this file: stay at 2048, and the next start goes there at once
+rc, out, mark = go("wrong_4096", name="w4096"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out, f"a wrong answer only at 4096: restart at 2048 passes (rc {rc})")
+check(pr.cache_get(os.path.join(tmp, "c_w4096"), pr.cache_key(m, [sys.executable, fake, "--port", "0", "--mode", "wrong_4096", "--mark", "x", "-m", m, "-ub", "4096", "-b", "4096"], dict(os.environ))) in ("bad", None),
+      "(the cached bad key is read by start_check_known_bad: see below)")
+# two different wrong answers: no evidence against the mode: NOT cached bad, the next start uses 4096 again (review N6)
+rc, out, mark = go("differs", name="differs")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "NOT turned off" in out, f"two different wrong answers: a note, the mode stays on for the next start (rc {rc})")
+rc2, out2, mark2 = go("differs", name="differs", cache=os.path.join(tmp, "c_differs"))
+check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...the next start is back at -ub 4096 (ub list {lines(mark2 + '.ub')})")
+# your own -ub, a wrong (not garbage) answer: only a note
+rc, out, mark = go("quirk_always", name="quser", ub_user=True); check(rc == 0 and lines(mark + ".ub") == ["4096"] and "only a note" in out, f"your own -ub and a wrong answer: a note, no restart (rc {rc})")
+
+rc, out, mark = go("garbage_always", ub="2048", name="g2048", lp=False)
+check(rc == 3 and lines(mark + ".ub") == ["2048"] and "start check FAILED" in out, f"garbage without the long-prompt mode: refused, one start (rc {rc})")
+
+rc, out, mark = go("garbage_always", name="off", enabled=False)
+check(rc == 0 and not lines(mark + ".req"), "no check configured (--no-probe): the server just runs, no request")
+
+# --- start_check_config ---
+class A: pass
+a = A(); a.dry_run = False; a.plan_json = False; a.no_probe = False; a.long_prompt = True; a.ub = "auto"
+env0 = {"MOE_CACHE_PRELOAD": "1"}
+saved = (mc.CACHE_DIR,); mc.CACHE_DIR = os.path.join(tmp, "cfgc")
+try:
+    cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], None)
+    check(cfg and cfg["probe"]["run"] and cfg["retry"], "config: a plan with -ub 4096 gets a check and a restart")
+    outr = io.StringIO()
+    with contextlib.redirect_stdout(outr), contextlib.redirect_stderr(outr):
+        ret = cfg["retry"]("an empty answer")
+    check(ret and ret[0][ret[0].index("-ub") + 1] == "2048" and "starting again once at -ub 2048" in outr.getvalue() and "an empty answer" in outr.getvalue(),
+          "config: the restart is at -ub 2048 and one line says why")
+    a.no_probe = True; check(mc.start_check_config(a, c0, env0, m, 8093, None, [], None) is None, "config: --no-probe: none")
+    a.no_probe = False; a.dry_run = True; check(mc.start_check_config(a, c0, env0, m, 8093, None, [], None) is None, "config: --dry-run: none")
+    a.dry_run = False; check(mc.start_check_config(a, c0 + ["--embedding"], env0, m, 8093, None, [], None) is None, "config: an embedding server: none")
+    a.ub = "4096"; cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], "4096")
+    check(cfg["retry"]("x") is None, "config: your own --ub: no restart")
+    class Plan: pass
+    pl = Plan(); pl.cmd = c0; pl.env = list(env0.items()); pl.key_env = []; pl.extra = []; pl.model = m
+    a.ub = "auto"; a.dry_run = False; a.plan_json = False; a.no_probe = False; a.long_prompt = True
+    check(mc.start_check_known_bad(a, pl) is False, "known_bad: nothing cached: False")
+    k = pr.cache_key(m, c0, dict(os.environ, **env0)); pr.cache_put(mc.CACHE_DIR, k, "bad", "an empty answer")
+    check(mc.start_check_known_bad(a, pl) is True, "known_bad: this plan was found bad before: True (the caller plans it again as --ub 2048)")
+    a.ub = "4096"; check(mc.start_check_known_bad(a, pl) is False, "known_bad: your own --ub: False")
+    a.ub = "auto"; a.no_probe = True; check(mc.start_check_known_bad(a, pl) is False, "known_bad: --no-start-check: False")
+    a.no_probe = False; a.long_prompt = False; check(mc.start_check_known_bad(a, pl) is False, "known_bad: no long-prompt mode: False")
+finally:
+    mc.CACHE_DIR, = saved
+
+check(all(EV), "N1: START_CHECK_DONE is set again after every run (the slot restores wait for it and then go on)")
+mc.START_CHECK_DONE.clear(); import threading as _th, time as _tm
+_r = []; _t = _th.Thread(target=lambda: (mc.start_check_wait(5), _r.append(1))); _t.start(); _tm.sleep(0.3)
+check(not _r, "N1: start_check_wait blocks while a check is pending"); mc.START_CHECK_DONE.set(); _t.join(3); check(_r == [1], "N1: ...and goes on when it is done")
+rc, out, mark = go("good", name="n2line")
+check("start check passed (" in out and "remembered" in out, "N2: an uncached pass prints one line with its seconds")
+# N5: backend path and shards in the key
+bp = os.path.join(tmp, "backend.so"); open(bp, "w").write("1")
+kk = pr.cache_key(m, c0, {"GGML_BACKEND_PATH": bp}); open(bp, "w").write("12")
+check(pr.cache_key(m, c0, {"GGML_BACKEND_PATH": bp}) != kk, "N5: a plugin rebuilt at the same GGML_BACKEND_PATH changes the key")
+sh1 = os.path.join(tmp, "big-00001-of-00002.gguf"); sh2 = os.path.join(tmp, "big-00002-of-00002.gguf"); open(sh1, "w").write("a"); open(sh2, "w").write("b")
+k1 = pr.cache_key(sh1, [srv, "-m", sh1], {}); open(sh2, "w").write("bb")
+check(pr.cache_key(sh1, [srv, "-m", sh1], {}) != k1, "N5: a changed second shard changes the key")
+check(mc._with_ub_2048(["-m", "x.gguf", "--", "--reasoning-budget", "0"]) == ["-m", "x.gguf", "--ub", "2048", "--", "--reasoning-budget", "0"], "H1: --ub 2048 lands before the first bare --")
+check(mc._with_ub_2048(["-m", "x.gguf"]) == ["-m", "x.gguf", "--ub", "2048"], "H1: no -- : appended")
+a_, e_, _ = mc.parse_server(mc._with_ub_2048(["x.gguf", "--", "--reasoning-budget", "0"]))
+check(str(a_.ub) == "2048" and "--ub" not in e_, "H1: parsed: a.ub is 2048 and --ub is not in llama-server's extras")
+# review batch (outside review, R22): both answers wrong is NEVER cached "ok" (1), the restart is planned again when the launcher can (2), a stop we asked for is clean (LAUNCHER-1623)
+cdir = os.path.join(tmp, "c_differs")
+vals = {v.get("r") for v in json.load(open(os.path.join(cdir, "start-check.json"))).values()}
+check("indeterminate" in vals and "bad" not in vals, f"(1) wrong at both settings with different answers is cached 'indeterminate', not 'ok' and not 'bad' (values {sorted(vals)})")
+rc, out, mark = go("wrong_4096", name="replan", replan=lambda port: ([sys.executable, fake, "--port", str(port), "--mode", "good", "--mark", os.path.join(tmp, "mark_replan"), "-m", m, "-ub", "2048", "-b", "2048", "--n-cpu-moe", "20"], dict(os.environ)))
+check("planned again for -ub 2048" in out, f"(2) the restart uses the re-planned command when the launcher can plan again (out: {out[-200:]!r})")
+# ENGINE-1617c L2: a planner hook that gives nothing, raises or answers for another port falls back to the text swap and says so; the restart still runs at 2048
+def _boom(port): raise RuntimeError("planner broke")
+for nm, hook in (("none", lambda port: None), ("raises", _boom), ("otherport", lambda port: ([sys.executable, fake, "--port", str(port + 1), "--mode", "good", "--mark", os.path.join(tmp, "mark_otherport"), "-m", m, "-ub", "2048", "-b", "2048"], dict(os.environ)))):
+    rc, out, mark = go("wrong_4096", name="fb_" + nm, replan=hook)
+    check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "not re-planned" in out and "planned again for -ub 2048" not in out, f"L2: planner hook '{nm}': text swap at -ub 2048, 'not re-planned' (rc {rc}, ub {lines(mark + '.ub')})")
+# L2/L3: the real hook (make_replan_2048) on a fixture argv, launch_plan replaced by a recorder: -ub 2048 in the argv, no retune, no fresh fit budget, no measuring; a commit refusal gives None
+class _P3: pass
+_seen = []
+def _fake_plan(a3, e3, v3, machine=None, quiet=False):
+    _seen.append((a3, machine, quiet))
+    p = _P3(); p.cmd = ["llama-server", "--port", "8080", "-ub", str(a3.ub)]; p.env = [("K", "V")]; p.key_env = []; p.commit_refusal = _refusal[0]
+    return p
+_refusal = [None]
+class _Pl: pass
+_pl = _Pl(); _pl.a = Args(); _pl.a.fit_budget = mc.FitBudget([0.0]); _pl.machine = object()
+_saved_lp = mc.launch_plan; mc.launch_plan = _fake_plan
+try:
+    _hook = mc.make_replan_2048(["x.gguf", "--retune", "--ub", "4096"], _pl)
+    _res = _hook()
+    _refusal[0] = "no room"
+    _res_ref = _hook()
+finally:
+    mc.launch_plan = _saved_lp
+_a3 = _seen[0][0]
+check(str(_a3.ub) == "2048" and _a3.retune is False and _a3.autotune_probe is False and _a3.fit_budget is _pl.a.fit_budget and _seen[0][1] is _pl.machine and _seen[0][2] is True,
+      f"L3: the real replan hook plans at -ub 2048, retune False, no measuring, the first plan's fit budget, the first machine, quiet (ub {_a3.ub}, retune {_a3.retune})")
+check(_res and _res[0][-1] == "2048" and _res[1].get("K") == "V" and _res_ref is None, "L2: it returns (cmd, env), and None on a commit refusal")
+_refusal[0] = None; _seen.clear(); mc.launch_plan = _fake_plan
+try:
+    mc.make_replan_2048(mc._with_no_mtp(["x.gguf", "--ub", "4096"]), _pl)()      # DEFAULTS-1613 merge: server() hands the hook the argv of the final plan (argv_final)
+finally:
+    mc.launch_plan = _saved_lp
+check(_seen and _seen[0][0].mtp is False and str(_seen[0][0].ub) == "2048", "the -ub 2048 re-plan of a start planned without MTP (remembered mtp-bad) keeps MTP off")
+# critic 09e5f6a7 #6: drive server() itself: the --approx canary steps down, an earlier start was garbage at -ub 4096 and wrong only with MTP: the argv each re-plan and the
+# start check's -ub 2048 hook receive carries all three (the stepped-down --approx, --ub 2048, --no-mtp)
+import tempfile as _tf
+_names = ("launch_plan", "settle_first_start", "approx_canary", "start_check_known_bad", "start_check_mtp_bad", "make_replan_2048", "run_launch_plan", "plan_file_stage", "install_setup_sigterm")
+_saved = {k: getattr(mc, k) for k in _names}
+_got = {"plans": [], "hook": None}
+with _tf.TemporaryDirectory() as _td:
+    _gg = os.path.join(_td, "m.gguf"); open(_gg, "wb").write(b"GGUF" + b"\0" * 64)
+    class _FP: pass
+    def _flp(a_, e_, v_, quiet=False, machine=None):
+        _got["plans"].append((a_.approx, str(a_.ub), a_.mtp))
+        a_.approx_info = {"tier": a_.approx}
+        p = _FP(); p.a = a_; p.commit_refusal = None; p.machine = None; p.cmd = ["llama-server"]; p.env = []; p.key_env = []; p.model = _gg
+        return p
+    try:
+        mc.launch_plan = _flp
+        mc.settle_first_start = lambda plan, f: plan
+        mc.approx_canary = lambda plan: "safe"
+        mc.start_check_known_bad = lambda a_, plan: str(a_.ub) != "2048"
+        mc.start_check_mtp_bad = lambda a_, plan: a_.mtp is not False
+        mc.make_replan_2048 = lambda argv, plan: _got.__setitem__("hook", list(argv))
+        mc.run_launch_plan = lambda plan: 0
+        mc.plan_file_stage = lambda a_, plan: None
+        mc.install_setup_sigterm = lambda a_: None
+        _rc = mc.server([_gg, "--approx", "careful", "--ctx", "8192", "--", "-fa", "on"])
+    finally:
+        for k, v in _saved.items():
+            setattr(mc, k, v)
+_h = _got["hook"] or []
+check(_rc == 0 and [x[0] for x in _got["plans"]] == ["careful", "safe", "safe", "safe"] and _got["plans"][2][1] == "2048" and _got["plans"][3][1:] == ("2048", False),
+      f"server(): first plan, the canary's step-down, the -ub 2048 re-plan and the no-MTP re-plan, each from the one before ({_got['plans']})")
+check("--approx=safe" in _h and "--ub" in _h and _h[_h.index("--ub") + 1] == "2048" and "--no-mtp" in _h and _h.index("--no-mtp") < _h.index("--") and "careful" not in _h,
+      f"server(): the start check's -ub 2048 hook gets the final argv (stepped-down --approx, --ub 2048, --no-mtp before the bare --) ({_h})")
+rc, out, mark = go("wrong_4096", name="noreplan")
+check("not re-planned" in out, "(2) without a planner hook the line says the 4096 placement is kept")
+import signal as _sg
+_buf = io.StringIO()
+with contextlib.redirect_stderr(_buf):
+    mc.say_exit(1, {"ready": True, "last": "", "user_stop": True}, 1)
+    mc.say_exit(1, {"ready": True, "last": "", "user_stop": False}, 1)
+check(_buf.getvalue().count("exited after it was ready with code 1") == 1, "LAUNCHER-1623: exit code 1 after a stop we asked for prints nothing; without a stop it still does")
+check(pr.request(2048, True)["prompt"] != pr.PROBE_PROMPT and len(pr.request(2048, True)["prompt"]) > 4 * len(pr.PROBE_PROMPT), "(3) the optional long probe (NJAE_START_CHECK_LONG=1) is longer than one chunk at -ub 2048 too")
+check(mc.long_probe_fits(["-c", "8192"], 4096) and not mc.long_probe_fits(["-c", "4096"], 4096) and not mc.long_probe_fits(["-c", "16384", "-np", "4"], 4096)
+      and mc.long_probe_fits(["-c", "32768", "-np", "4"], 4096) and mc.long_probe_fits(["-c", "16384", "-np", "4", "-kvu"], 4096) and not mc.long_probe_fits(["-np", "2"], 4096),
+      "L4: the long probe needs one slot's context (-c / -np, not with -kvu) of at least -ub + 600")
+print("\nstart check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
+sys.exit(1 if fails else 0)
+# ==== end: start_check_test ====
+# ==== case: llama_flags_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1464 follow-up (critic finding 3): bin/moe_cache_llama_flags.py (the flags that take a value, which arg_after needs to tell a flag from a value)
+must not go stale.
+  - its LLAMA_FLAGS_PIN is the pinned base named in patches/llama.cpp/README.md (a pin move without a regeneration fails here, also on CI);
+  - where that llama.cpp tree is on disk (LLAMA_SRC, or ../llama-<pin> next to this checkout), regenerating gives the same file;
+  - the generator's rule on a small sample of common/arg.cpp forms: value, switch, --no- twin, int handler, help text with a markdown link."""
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(HERE, "bin"), os.path.join(HERE, "tools")]
+import moe_cache_llama_flags as lf      # noqa: E402
+import gen_llama_flags as gen           # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+readme = open(os.path.join(HERE, "patches", "llama.cpp", "README.md")).read()
+m = re.search(r"\*\*Pinned base:\*\* release `(b\d+)`", readme)
+pin = m.group(1) if m else None
+check(pin is not None, f"patches/llama.cpp/README.md names the pinned base ({pin})")
+check(lf.LLAMA_FLAGS_PIN == pin, f"bin/moe_cache_llama_flags.py was generated at the pin ({lf.LLAMA_FLAGS_PIN} vs {pin}): "
+      f"run tools/gen_llama_flags.py PATH/TO/llama.cpp-{pin} {pin}")
+
+src = os.environ.get("LLAMA_SRC") or os.path.join(os.path.dirname(HERE), f"llama-{pin}")
+if pin and os.path.isfile(os.path.join(src, "common", "arg.cpp")):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "tools", "gen_llama_flags.py"), src, pin, "--check"], capture_output=True, text=True)
+    check(r.returncode == 0, f"regenerating from {src} gives the same file [{r.stdout.strip()}]")
+else:
+    print(f"  skip regenerate-and-diff: no llama.cpp tree at {src} (set LLAMA_SRC); the pin check above still holds")
+
+sample = r'''
+    add_opt(common_arg(
+        {"-c", "--ctx-size"}, "N",
+        string_format("size of the prompt context (default: %d)", params.n_ctx),
+        [](common_params & params, int value) { params.n_ctx = value; }
+    ));
+    add_opt(common_arg(
+        {"--jinja"},
+        {"--no-jinja"},
+        "use jinja",
+        [](common_params & params, bool value) { params.use_jinja = value; }
+    ));
+    add_opt(common_arg(
+        {"--no-warmup"},
+        "skip warming up",
+        [](common_params & params) { params.warmup = false; }
+    ));
+    add_opt(common_arg(
+        {"-cram", "--cache-ram"}, "N",
+        string_format("cache size [(more info)](https://example.invalid/pull/1)"),
+        [](common_params & params, int value) { params.cache_ram_mib = value; }
+    ));
+    add_opt(common_arg(
+        {"-a", "--alias"}, "STRING",
+        "alias",
+        [](common_params & params, const std::string & value) { params.model_alias = value; }
+    ));
+'''
+check(gen.value_flags(sample) == ["--alias", "--cache-ram", "--ctx-size", "-a", "-c", "-cram"],
+      f"generator rule: values in, switches and --no- twins out, a markdown link in the help is not a handler [{gen.value_flags(sample)}]")
+check(len(lf.LLAMA_VALUE_FLAGS) > 300 and "-c" in lf.LLAMA_VALUE_FLAGS and "--jinja" not in lf.LLAMA_VALUE_FLAGS, "the stored set looks sane")
+
+print(f"\n{len(fails)} failed" if fails else "\nllama flags: all passed")
+sys.exit(1 if fails else 0)
+# ==== end: llama_flags_test ====
+# ==== case: kit_patch_line_test ====
+#!/usr/bin/env python3
+"""The kit's patched-build line has ONE source, tools/kit_patch_line.sh (critic e1a1ee3f F1, 12-23: the release and kit workflows grepped a copy of the
+old "switches all off" text, so a changed line would have failed the release). Model-free:
+  - the helper prints the line for the patch folder, naming the default-on patches 0108, 0111, 0117, 0118 and 0119 (and every patch whose README section title says "on by default" is in that list);
+  - the launcher parses that line (bin/moe_cache.py llama_patch_codes) to the same numbers;
+  - tools/bundle_llama_patched.sh writes the line through the helper, and no workflow or script keeps its own copy of the text;
+  - each workflow check of the line (release.yml x2, kit_patched.yml x1) builds the expected text with the helper.
+   python3 tests/kit_patch_line_test.py"""
+import glob, os, re, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import moe_cache as mc  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+helper = os.path.join(HERE, "tools", "kit_patch_line.sh")
+check(os.access(helper, os.X_OK), "tools/kit_patch_line.sh is executable (the workflows run it directly)")
+nums = ",".join(re.match(r"\d+", os.path.basename(p)).group(0) for p in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))))
+line = subprocess.run(["bash", helper, "b13565"], capture_output=True, text=True).stdout.strip()
+on = ",".join(n for n in nums.split(",") if n in ("0108", "0111", "0117", "0118", "0119", "0131"))
+# critic 2ff4abca F2: the list above must not miss a patch whose README section says it is on by default
+readme = open(os.path.join(HERE, "patches", "llama.cpp", "README.md"), encoding="utf-8").read()
+said_on = sorted(set(re.findall(r"^## (\d{4})-[^\n]*\(on by default", readme, re.M)))
+check(set(said_on) <= {"0108", "0111", "0117", "0118", "0119", "0131"}, f"every patch the README calls on by default is named in the kit line ({said_on})")
+check(line == f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except {on} (on by default)", f"the helper's line for the patch folder ({line})")
+check(subprocess.run(["bash", helper, "b1", "0004,0097"], capture_output=True, text=True).stdout.strip() == "llama.cpp b1 + moe-cache patches 0004,0097 built in, switches all off",
+      "with neither default-on patch: the old 'switches all off' line")
+
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(line + "\n")
+    got = mc.llama_patch_codes(os.path.join(d, "llama-server"))
+    check(got == nums.split(","), f"the launcher reads the helper's line back to the same numbers ({got})")
+
+# critic 8912fa1b: llama_patch_line() cuts the line at KIT_LINE_MAX; a cut patch list would hide 0111 / 0108 / 0097 from the start lines
+more = nums + "".join(f",{9000 + i}" for i in range(20))
+long_line = subprocess.run(["bash", helper, "b13565", more], capture_output=True, text=True).stdout.strip()
+check(len(long_line) < mc.KIT_LINE_MAX, f"the line with 20 more patches ({len(long_line)} characters) is under the launcher's cut ({mc.KIT_LINE_MAX})")
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(long_line + "\n")
+    got = mc.llama_patch_line(os.path.join(d, "llama-server"))
+    check(got == long_line, "llama_patch_line returns the whole long line (the start lines search its patch list)")
+
+bundle = open(os.path.join(HERE, "tools", "bundle_llama_patched.sh"), encoding="utf-8").read()
+check('LINE="$("$HERE/tools/kit_patch_line.sh" "$TAG" "$NUMS")"' in bundle, "the bundler writes the line through the helper")
+copies = []
+for f in glob.glob(os.path.join(HERE, ".github", "workflows", "*.yml")) + glob.glob(os.path.join(HERE, "tools", "*.sh")) + glob.glob(os.path.join(HERE, "tools", "*.ps1")):
+    if os.path.basename(f) == "kit_patch_line.sh":
+        continue
+    if re.search(r"built in, switches (all off|off except)", open(f, encoding="utf-8", errors="replace").read()):
+        copies.append(os.path.relpath(f, HERE))
+check(not copies, f"no workflow or tool keeps its own copy of the line text ({copies})")
+for wf, n in (("release.yml", 2), ("kit_patched.yml", 1)):
+    t = open(os.path.join(HERE, ".github", "workflows", wf), encoding="utf-8").read()
+    check(len(re.findall(r'grep -F[xq] "\$\(tools/kit_patch_line\.sh b13565[^)]*\)"', t)) == n, f"{wf}: its {n} check(s) of the line build the expected text with the helper")
+print("all ok" if not fails else f"{len(fails)} failed")
+sys.exit(1 if fails else 0)
+# ==== end: kit_patch_line_test ====
+# ==== case: ls_build_source_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1646 (floor-1, 12-24): where llama-server's build number comes from (bin/moe_cache.py ls_build, ls_build_note). A llama.cpp built from a shallow clone or a
+source tarball reports 'build 1' or a small count; before this, that meant 'unknown' and a looped model silently fell back to the old dense-bias rule (-ub 128, slower
+prompts) even on the pinned build. Fake llama-server scripts print each --version form; no model, no GPU. Standard library only.
+   python3 tests/ls_build_source_test.py"""
+import os, re, stat, sys, tempfile, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+import gguf_plan  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+tmp = tempfile.mkdtemp(prefix="lsbuild-")
+def fake(name, version_text, kit_note=None):
+    d = os.path.join(tmp, name); os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "llama-server")
+    with open(p, "w") as f:
+        f.write("#!/bin/sh\ncat <<'EOF' >&2\n" + version_text + "\nEOF\n")
+    os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+    if kit_note:
+        open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(kit_note + "\n")
+    return p
+
+def build(p):
+    mc._LS_BUILD.clear(); mc._LS_BUILD_SRC.clear()
+    return mc.ls_build_cached(p), mc.ls_build_note(p)
+
+os.environ.pop("MOE_CACHE_LS_BUILD", None)
+# 1. a real count: as before, no note
+p = fake("real", "version: 1.1.0-dev (build 12969, commit 74e7f4465)\nbuilt with GNU 11.4.0 for Linux x86_64")
+n, note = build(p)
+check(n == 12969 and note == "", f"--version build 12969: 12969, no note [got {n}, {note!r}]")
+# 2. a shallow clone of the pin: 'build 38' + the pin's commit -> named by the commit
+p = fake("shallow", "version: 1.1.0-dev (build 38, commit 74e7f4465)\nbuilt with GNU 16.2.1 for Linux x86_64")
+n, note = build(p)
+check(n == 12969 and "commit 74e7f4465 = b12969" in note and "build 38" in note, f"shallow clone of the pin (build 38): b12969 from its commit, printed [got {n}, {note!r}]")
+# 3. 'build 1' + an unknown commit: unknown, and the note says why and how to name it
+p = fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)")
+n, note = build(p)
+check(n is None and "build 1" in note and "5c1d42e" in note and "NJAE_LS_BUILD" in note, f"build 1, unknown commit: None, the note names the reason and the switch [got {n}, {note!r}]")
+# 4. the kit's own note next to it names the base tag
+p = fake("kit", "version: 1.1.0-dev (build 1, commit 0123456ab)", kit_note="llama.cpp b13565 + moe-cache patches 0004,0020 built in, switches off")
+n, note = build(p)
+check(n == 13565 and "PATCHES-moe-cache.txt (b13565)" in note, f"kit note b13565 with build 1: 13565 from the kit note [got {n}, {note!r}]")
+# 5. MOE_CACHE_LS_BUILD names it and wins
+os.environ["MOE_CACHE_LS_BUILD"] = "13000"
+n, note = build(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
+check(n == 13000 and "NJAE_LS_BUILD" in note, f"NJAE_LS_BUILD=13000: 13000, printed [got {n}, {note!r}]")
+os.environ["MOE_CACHE_LS_BUILD"] = "7"
+n, _ = build(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
+check(n is None, f"NJAE_LS_BUILD=7 (not a real count) is ignored [got {n}]")
+os.environ.pop("MOE_CACHE_LS_BUILD", None)
+# 6. the old '--version' form and a missing binary
+n, note = build(fake("old", "version: 4567 (abcdef1)"))
+check(n == 4567 and "untrusted" not in note and "under b12207" in note and "NJAE_LS_BUILD" in note,
+      f"old form 'version: 4567 (abcdef1)': 4567 is used, and the note says a number under the oldest pin with an unknown commit may be a short count [got {n}, {note!r}]")
+n, _ = build(os.path.join(tmp, "missing", "llama-server"))
+check(n is None, f"no binary: None [got {n}]")
+
+# 7. the table matches CI: every identity.yml row with a bNNNNN name, and llama_patched.yml's LLAMA_COMMIT with its 'release bNNNNN' comment
+rows = {}
+for line in open(os.path.join(HERE, ".github", "workflows", "identity.yml")):
+    m = re.search(r'name: "[^"]*-b(\d{4,6})-[^"]*", sha: "([0-9a-f]{40})"', line)
+    if m:
+        rows[m.group(2)[:9]] = int(m.group(1))
+m = re.search(r"LLAMA_COMMIT: ([0-9a-f]{40})\s+# llama\.cpp release b(\d+)", open(os.path.join(HERE, ".github", "workflows", "llama_patched.yml")).read())
+check(bool(m), "llama_patched.yml names LLAMA_COMMIT and its release tag")
+if m:
+    rows[m.group(1)[:9]] = int(m.group(2))
+missing = {k: v for k, v in rows.items() if mc.KNOWN_LLAMA_COMMITS.get(k) != v}
+check(rows and not missing, f"KNOWN_LLAMA_COMMITS holds every CI pin with its build ({len(rows)} pins; missing or wrong: {missing})")
+check(all(k in mc.KNOWN_LLAMA_COMMITS for k in mc.TESTED_COMMITS), "every TESTED_COMMITS entry has a known build")
+
+# 8. end to end: a looped model on Vulkan, the default switches; the shallow clone of the pin gets the compact-bias -ub, an unknown build says so
+META = {"general.architecture": "inkling2_loop", "inkling2_loop.block_count": 24, "inkling2_loop.loop.start": 6, "inkling2_loop.loop.end": 18, "inkling2_loop.loop.count": 3,
+        "inkling2_loop.attention.head_count": [24] * 24}
+gguf_plan.read_meta = lambda p: dict(META)
+MiB = 1048576
+gguf_plan.model_layout = lambda p: {"expert_bytes_by_layer": {i: 547 * MiB for i in range(24)}}
+mc.model_parts = lambda m: [m]
+said = []
+mc.say = lambda msg, *a, **k: said.append(msg)
+mc.FLOOR_DEFAULT_ON = False
+os.environ.pop("MOE_CACHE_LOOP_UB", None)
+def loop_ub(ls):
+    mc._LS_BUILD.clear(); mc._LS_BUILD_SRC.clear(); said.clear()
+    a = types.SimpleNamespace(exact=False, cpu_only=False, n_cpu_moe=None, ub="auto", loop_armed=True, vulkan_listing=True, cuda_listing=False)
+    extra = ["-ub", "512", "-b", "2048"]
+    r = mc.inkling_loop_stage(a, extra, "m.gguf", "512", "12", None, False, ctx=65536, tuned={"compute_mib": 4660}, ls=ls)
+    why = (mc.loop_compact_ub(a, ls, extra, mc.loop_meta("m.gguf")) or (None, None))[1] or ""
+    return r[0], why, list(said)
+ub, why, out = loop_ub(fake("shallow", "version: 1.1.0-dev (build 38, commit 74e7f4465)"))
+check(ub == "512" and "b12969" in why and "commit 74e7f4465" in why, f"shallow clone of the pin: compact-bias -ub 512, the source printed [got {ub}, {why[:160]!r}]")
+ub, why, out = loop_ub(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
+note = [m for m in out if "build is unknown" in m]
+check(ub == "128" and note and "dense-bias rule" in note[0] and "NJAE_LS_BUILD" in note[0], f"unknown build: -ub 128, and a start line says why (no silent fallback) [got {ub}, {note}]")
+ub, why, out = loop_ub(fake("real", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"))
+check(ub == "512" and not [m for m in out if "build is unknown" in m], f"real b12969: -ub 512, no unknown-build line [got {ub}]")
+
+# 9. critic b0985538 (L1-L5)
+said.clear()
+n, note = build(fake("short1000", "version: 1000 (74e7f44)"))
+check(n == 12969 and "commit 74e7f44 = b12969" in note and "build 1000" in note, f"L1: a shallow clone of 1000 commits of the pin: the pin wins over the number, printed [got {n}, {note!r}]")
+check(any(m.startswith("njae: llama-server build b12969 (build number from its commit") for m in said), f"L4: the start line names the source once [said {said[-2:]}]")
+said.clear()
+n, note = build(fake("short1000u", "version: 1.1.0-dev (build 1000, commit 0badc0de1)"))
+check(n == 1000 and "under b12207" in note and "NJAE_LS_BUILD" in note and any("llama-server build b1000 (from --version" in m for m in said),
+      f"L1: 1000 with an unknown commit is used but not silently: the start line says it may be a short count [got {n}, {said[-1:]}]")
+os.environ["MOE_CACHE_LS_BUILD"] = "13000"
+p_a, p_b = fake("rank_a", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"), fake("rank_b", "version: 1.1.0-dev (build 13565, commit 223a76a1f)")
+check(mc.ls_build(p_a) == 13000 == mc.ls_build(p_b) and mc.ls_build(p_a, use_env=False) == 12969 and mc.ls_build(p_b, use_env=False) == 13565,
+      "L2: NJAE_LS_BUILD names the server you run, the ranking of several servers reads their own numbers (use_env=False)")
+_rank_src = launcher_src.read_launcher_src()
+check(_rank_src.count("ls_build(c, use_env=False)") == 3 and "ls_build(c) or 0" not in _rank_src, "L2: the three server rankings call ls_build(c, use_env=False)")
+for bad in ("b12969", "7", "abc"):
+    os.environ["MOE_CACHE_LS_BUILD"] = bad; said.clear(); mc._LS_BUILD_WARNED.clear()
+    build(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
+    check(any(f"NJAE_LS_BUILD={bad}: not understood" in m for m in said), f"L3: NJAE_LS_BUILD={bad} is not ignored silently [said {said[:1]}]")
+os.environ.pop("MOE_CACHE_LS_BUILD", None)
+n, note = build(fake("swapped", "version: 1.1.0-dev (build 38, commit 74e7f4465)", kit_note="llama.cpp b13565 + moe-cache patches 0004,0020 built in, switches off"))
+check(n == 12969 and "kit note PATCHES-moe-cache.txt says b13565" in note, f"L5: a kit note that disagrees with the binary's commit: the commit wins, the conflict is printed [got {n}, {note!r}]")
+n, note = build(fake("kitreal", "version: 1.1.0-dev (build 13565, commit 223a76a1f)", kit_note="llama.cpp b13565 + moe-cache patches 0004,0020 built in, switches off"))
+check(n == 13565 and note == "", f"a CI kit whose note, number and commit agree: no note [got {n}, {note!r}]")
+
+print(f"ls build source test: {'PASS' if not fails else 'FAIL (' + str(len(fails)) + ')'}")
+sys.exit(1 if fails else 0)
+# ==== end: ls_build_source_test ====

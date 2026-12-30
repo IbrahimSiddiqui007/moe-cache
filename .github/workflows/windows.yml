@@ -161,7 +161,7 @@ jobs:
       - name: launch (fake machine) and the launcher's command line
         shell: bash
         run: |
-          python tests/launch_test.py
+          python tests/windows_run_test.py --case launch_test
           python bin/moe_cache.py launch --help
 
   windows:
@@ -434,25 +434,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "win_cores: no CPU cores found (pwsh fails a step only on its last command)" }
           python tests/picker_test.py   # model picker: fake machines, no download
           if ($LASTEXITCODE -ne 0) { throw "model picker test failed" }
-          python tests/connect_agents_test.py
+          python tests/windows_run_test.py --case connect_agents_test
           if ($LASTEXITCODE -ne 0) { throw "connect_agents test failed" }
-          python tests/connect_check_test.py
+          python tests/windows_run_test.py --case connect_check_test
           if ($LASTEXITCODE -ne 0) { throw "connect_check test failed" }
-          python tests/models_catalogue_test.py
+          python tests/windows_run_test.py --case models_catalogue_test
           if ($LASTEXITCODE -ne 0) { throw "models_catalogue test failed" }
           python tests/desktop_test.py --case model_parts_test
           if ($LASTEXITCODE -ne 0) { throw "model_parts test failed" }
-          python tests/multigpu_test.py
+          python tests/windows_run_test.py --case multigpu_test
           if ($LASTEXITCODE -ne 0) { throw "multigpu test failed" }
           python tests/planner_win_test.py --case commit_guard_test       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
           if ($LASTEXITCODE -ne 0) { throw "commit_guard test failed" }
           python tests/planner_win_test.py --case hw_win_test             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
           if ($LASTEXITCODE -ne 0) { throw "hw_win test failed" }
-          python tests/autotune_test.py           # LAUNCHER-994: measured auto-tune (fake timings, a fake llama-server script)
+          python tests/windows_run_test.py --case autotune_test           # LAUNCHER-994: measured auto-tune (fake timings, a fake llama-server script)
           if ($LASTEXITCODE -ne 0) { throw "autotune test failed" }
           python tests/planner_win_test.py --case room_test               # LAUNCHER-1133: the planner plans against the GPU room the card really gives (fake counters)
           if ($LASTEXITCODE -ne 0) { throw "room test failed" }
-          python tests/real_room_test.py          # LAUNCHER-1131: paging detector, learned GPU ceiling, load measurements (fake counters, recorded log lines)
+          python tests/windows_run_test.py --case real_room_test          # LAUNCHER-1131: paging detector, learned GPU ceiling, load measurements (fake counters, recorded log lines)
           if ($LASTEXITCODE -ne 0) { throw "real_room test failed" }
           python tests/planner_win_test.py --case vram_watch_test         # LAUNCHER-1744: the GPU spill watch (fake PDH readings; the real PDH path through the empty-counter case)
           if ($LASTEXITCODE -ne 0) { throw "vram_watch test failed" }
@@ -482,7 +482,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "monitor test failed" }
           python tests/desktop_test.py --case mini_hw_test  # GUI-044/046: the mini window and the hardware readings (Windows kernel32 calls)
           if ($LASTEXITCODE -ne 0) { throw "mini/hw test failed" }
-          python tests/audit_test.py    # GUI-043: the audit's scoring and orchestration against a fake server
+          python tests/windows_run_test.py --case audit_test    # GUI-043: the audit's scoring and orchestration against a fake server
           if ($LASTEXITCODE -ne 0) { throw "audit test failed" }
 
       - name: Free disk after the launcher tests
@@ -529,7 +529,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "doctor test failed" }
           python tests/planner_win_test.py --case desk_margin_test
           if ($LASTEXITCODE -ne 0) { throw "desk margin test failed" }
-          python tests/oom_retry_test.py
+          python tests/windows_run_test.py --case oom_retry_test
           if ($LASTEXITCODE -ne 0) { throw "oom retry test failed" }
           python tests/desktop_test.py --case diffusion_test
           if ($LASTEXITCODE -ne 0) { throw "diffusion test failed" }
@@ -538,9 +538,9 @@ jobs:
         run: |
           $env:MOE_CACHE_LIB = "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll"
           $ls = "$env:LLAMA_DIR\llama-server.exe"
-          python tests/on_demand_test.py
+          python tests/windows_run_test.py --case on_demand_test
           if ($LASTEXITCODE -ne 0) { throw "on-demand test failed" }
-          python tests/warm_test.py
+          python tests/windows_run_test.py --case warm_test
           if ($LASTEXITCODE -ne 0) { throw "warm-session test failed" }
           python tests/security_test.py
           if ($LASTEXITCODE -ne 0) { throw "security test failed" }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""plan_inputs_test suite (17 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""plan_inputs_test suite (20 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/plan_inputs_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: block_room_test ====
@@ -2478,3 +2478,424 @@ for m, other in (q, q[::-1]):
 print("FAILED" if fails else "all ok")
 sys.exit(1 if fails else 0)
 # ==== end: qwen4_test ====
+# ==== case: mtp_budget_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1389 / LAUNCHER-813 (mtp-budget): the plan counts the MTP draft's GPU memory at a long context, with the numbers the PC measured.
+
+Measured (PC, Qwen3.6-35B-A3B Q4_K_M, patched kit v0.3.10.1, MTP on, -ub 2048, server logs: 128k in chain31 records t1bisect_20261206/run1_A/server-1-mc.err.log:259 (also n1207_pf/run4_A), 256k in sp_1213/n1213sp_spill_draft_1_A and spill_20261206/run1_A (two loads), forecast for other models):
+  draft KV 512 MiB at 256k (256 MiB at 128k), draft compute buffer 1196.06 MiB at 256k and 682.06 MiB at 128k (514 MiB per 128k = 2 B x 2048 x 131072), h_nextn 16.03 MiB,
+  MTP head weights 525.4 MiB on the GPU (Vulkan1 model buffer 3820.12 with the head, 3294.74 without). The estimate used to be 660 MiB of compute at every context.
+Synthetic header of that model (sparse file: only the sizes of the tensors are in it)."""
+import os, struct, sys, tempfile
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(R, "planner"))
+import gguf_plan
+bad = 0
+MiB = 1 << 20
+
+
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+
+
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")
+
+
+def qwen36(path, mtp=True):
+    meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 41 if mtp else 40, "qwen35moe.nextn_predict_layers": 1 if mtp else 0,
+            "qwen35moe.context_length": 262144, "qwen35moe.embedding_length": 2048, "qwen35moe.attention.head_count": 16, "qwen35moe.attention.head_count_kv": 2,
+            "qwen35moe.attention.key_length": 256, "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8,
+            "qwen35moe.expert_feed_forward_length": 512, "qwen35moe.full_attention_interval": 4}
+    t = [("token_embd.weight", 150 * MiB), ("output.weight", 150 * MiB)]
+    for b in range(40):
+        t += [(f"blk.{b}.attn_q.weight", 12 * MiB), (f"blk.{b}.ffn_gate_exps.weight", 154 * MiB), (f"blk.{b}.ffn_up_exps.weight", 154 * MiB), (f"blk.{b}.ffn_down_exps.weight", 153 * MiB)]
+    if mtp:       # the MTP block: 525 MiB of non-expert tensors on the GPU (measured), its experts are counted like any layer's
+        t += [("blk.40.nextn.eh_proj.weight", 8 * MiB), ("blk.40.attn_q.weight", 517 * MiB), ("blk.40.ffn_gate_exps.weight", 154 * MiB), ("blk.40.ffn_up_exps.weight", 154 * MiB), ("blk.40.ffn_down_exps.weight", 153 * MiB)]
+    write_gguf(path, meta, t)
+    return path
+
+
+T = tempfile.mkdtemp()
+p = qwen36(os.path.join(T, "q36.gguf"))
+est = lambda ctx, ub=2048: gguf_plan.mtp_draft_estimate_mib(p, ctx, ub)
+MEAS = {131072: 256.0 + 682.06 + 16.03, 262144: 512.0 + 1196.06 + 16.03}      # the draft context's KV + compute + h_nextn, MiB (head weights are in the weights row)
+check(abs(gguf_plan.mtp_draft_kv_bytes(p, 262144) / MiB - 512.0) < 0.01 and abs(gguf_plan.mtp_draft_kv_bytes(p, 131072) / MiB - 256.0) < 0.01, "draft KV from the header: 512 MiB at 256k, 256 MiB at 128k (as the server logged)")
+for ctx, m in MEAS.items():
+    e, words = est(ctx)
+    check(m <= e <= m + 500, f"{ctx // 1024}k, -ub 2048: estimate {e:.0f} MiB covers the measured {m:.0f} (not under it, at most 500 MiB over)")
+before = 512 + 64.1 + 81.7 + 0.2826 * 2048
+check(est(262144)[0] - before > 800 and "attention mask" in est(262144)[1], f"256k: the old estimate ({before:.0f} MiB) was {MEAS[262144] - before:.0f} MiB under the measured figure; the new one adds the mask term and says so")
+check(abs(est(32768)[0] - 870.4) < 1 and "attention mask" not in est(32768)[1], "32k: unchanged (the 870 MiB floor), no mask term")
+check(est(262144, 512)[0] < est(262144, 2048)[0], "the mask term follows the draft micro-batch (-ub 512 reserves less than 2048)")
+# the plan: the draft's reserve is a row of the plan file with its source and words (R19), and it moves layers to the CPU
+GIB = 1 << 30
+kw = dict(free=int(14.6 * GIB), want_cache=False, plugin=True, mtp_head_loaded=True)
+on, off = gguf_plan.tune(p, 262144, mtp=True, **kw), gguf_plan.tune(qwen36(os.path.join(T, "q36_nomtp.gguf"), mtp=False), 262144, mtp=False, **kw)
+row = {r["setting"]: r for r in on["inputs"]}.get("mtp_draft_mib")
+check(row is not None and row["value"] > 1900 and row["source"] in ("constant", "estimate") and "attention mask" in row["why"] and "KV cache 512 MiB" in row["why"],
+      f"plan row mtp_draft_mib at 256k: {row and row['value']} MiB, source {row and row['source']}, words name the KV, compute and mask")
+check(on["n_cpu_moe"] >= off["n_cpu_moe"] + 3, f"256k, 14.6 GiB card: with the draft {on['n_cpu_moe']} expert layers stay on the CPU, without {off['n_cpu_moe']} (the draft's memory is not free)")
+check(on["n_cpu_moe"] >= 36, f"the plan keeps at least the 36 CPU expert layers of the measured arm (the sp_1213 arm, device peaks 13521 and 13491 MiB per n1213sp_spill_draft.log, spilled to shared memory): {on['n_cpu_moe']}")
+# LAUNCHER-1635: a llama.cpp build that shares the target's compute buffers with the draft (b13565): the draft is KV + h_nextn + a margin, without the 870 MiB floor
+sh, shw = gguf_plan.mtp_draft_estimate_mib(p, 32768, 512, shared=True)
+check(abs(sh - (gguf_plan.mtp_draft_kv_bytes(p, 32768) / MiB + gguf_plan.MTP_DRAFT_HNEXTN_MIB + gguf_plan.MTP_DRAFT_SHARED_MARGIN_MIB)) < 0.5 and sh < 300 and "shares the target's compute buffers" in shw
+      and "floor" not in shw, f"shared estimate at 32k: {sh:.0f} MiB (KV + h_nextn + margin, no floor), the words say why [{shw[:80]}]")
+check(gguf_plan.mtp_draft_estimate_mib(p, 32768, 512)[0] > 800, "not shared (older build): the 870 MiB floor stays")
+kw8 = dict(free=int(7.6 * GIB), want_cache=False, plugin=True, mtp_head_loaded=True, mtp_draft_ub=512)
+t_sh, t_old = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, **kw8), gguf_plan.tune(p, 8192, mtp=True, **kw8)
+rsh = {r["setting"]: r for r in t_sh["inputs"]}.get("mtp_draft_mib")
+check(t_sh["n_cpu_moe"] < t_old["n_cpu_moe"] and rsh and rsh["value"] < 300, f"8k, 7.6 GiB card: shared draft {rsh and rsh['value']} MiB keeps {t_sh['n_cpu_moe']} expert layers on the CPU, the old reserve {t_old['n_cpu_moe']}")
+# a GPU expert cache turns the sharing off (its borrow): the cache's room is the shared plan's room less the draft's own compute
+kwc = dict(free=int(14.6 * GIB), want_cache=True, plugin=False, mtp_head_loaded=True, mtp_draft_ub=512)
+c_sh, c_old = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, **kwc), gguf_plan.tune(p, 8192, mtp=True, **kwc)
+if c_sh.get("gpu_cache_mib") and c_old.get("gpu_cache_mib"):
+    check(c_sh["gpu_cache_mib"] <= c_old["gpu_cache_mib"] + 1, f"GPU expert cache plan: no more room than with the draft's own compute counted ({c_sh['gpu_cache_mib']} vs {c_old['gpu_cache_mib']} MiB)")
+else:
+    check(True, f"GPU expert cache plan not picked on this synthetic model ({c_sh.get('gpu_cache_mib')}, {c_old.get('gpu_cache_mib')}): the cache branch is checked with measured below")
+mc_ = {"drafts": {1024: 84.1, 2048: 84.1}, "drafts_shared_compute": {1024: 427.1, 2048: 427.1}}      # a cache plan runs -ub 1024
+c_m = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, measured=mc_, **dict(kwc, mtp_draft_ub=None))
+c_m0 = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, measured={"drafts": {1024: 84.1, 2048: 84.1}}, **dict(kwc, mtp_draft_ub=None))
+check(bool(c_m.get("gpu_cache_mib") and c_m0.get("gpu_cache_mib")), f"the measured case picks a GPU cache ({c_m.get('gpu_cache_mib')}, {c_m0.get('gpu_cache_mib')} MiB)")
+if c_m.get("gpu_cache_mib") and c_m0.get("gpu_cache_mib"):
+    check(c_m0["gpu_cache_mib"] - c_m["gpu_cache_mib"] >= 420, f"measured shared draft + GPU cache: the cache is {c_m0['gpu_cache_mib'] - c_m['gpu_cache_mib']} MiB smaller (the draft's own 427 MiB compute, the sharing is off)")
+# the launcher's build check: the log line in the llama library next to llama-server
+sys.path.insert(0, os.path.join(R, "bin"))
+import importlib.util
+_spec = importlib.util.spec_from_file_location("moe_cache_l1635", os.path.join(R, "bin", "moe_cache.py")); mcl = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(mcl)
+for name, body, want in (("new", b"x" * (5 << 20) + b"I sched_new: sharing the compute buffers of the parent context\n", True), ("old", b"no such line", False)):
+    d = tempfile.mkdtemp(prefix="share-" + name + "-")
+    open(os.path.join(d, "llama-server"), "wb").write(b"\x7fELF")
+    open(os.path.join(d, "libllama.so.0.0.1"), "wb").write(body)
+    got = mcl.draft_compute_shared(os.path.join(d, "llama-server"), [])
+    check(got is want, f"draft_compute_shared: {name} build -> {got} (the line found past a 4 MiB read block: {name == 'new'})")
+    if want:
+        check(mcl.draft_compute_shared(os.path.join(d, "llama-server"), ["--moe-cache-mib", "1024"]) is False, "draft_compute_shared: --moe-cache-mib (GPU expert cache borrow) -> False")
+# critic 94a80126 F1: b13565 shares only when sched_shareable() holds (src/llama-context.cpp): every other case keeps the full draft reserve
+dnew = [d for d in os.listdir(tempfile.gettempdir()) if d.startswith("share-new-")]
+lsn = os.path.join(tempfile.gettempdir(), sorted(dnew)[-1], "llama-server")
+for args, env, ndev, why in (([], {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"}, 1, "LLAMA_SHARE_COMPUTE_BUFFERS=0"), ([], {"LLAMA_SHARE_COMPUTE_BUFFERS": "abc"}, 1, "LLAMA_SHARE_COMPUTE_BUFFERS=abc (atoi reads 0)"),
+                             ([], {}, 2, "two devices (pipeline parallelism possible)"), (["-sm", "tensor"], {}, 1, "-sm tensor"), (["--split-mode=tensor"], {}, 1, "--split-mode=tensor"),
+                             (["--device", "Vulkan0,Vulkan1"], {}, 1, "--device with two GPUs")):
+    check(mcl.draft_compute_shared(lsn, args, n_devices=ndev, env=env) is False, f"draft_compute_shared: {why} -> False (the full draft reserve)")
+check(mcl.draft_compute_shared(lsn, ["-sm", "layer", "--device", "Vulkan1"], env={"LLAMA_SHARE_COMPUTE_BUFFERS": "1"}) is True, "draft_compute_shared: one device, layer split, the switch at 1 -> True")
+check(mcl.draft_compute_shared("/nonexistent/llama-server", []) is False, "draft_compute_shared: an unreadable build -> False (the old, larger reserve)")
+print("mtp_budget_test:", "ok" if not bad else f"{bad} failure(s)")
+sys.exit(1 if bad else 0)
+# ==== end: mtp_budget_test ====
+# ==== case: ram_cap_decision_test ====
+#!/usr/bin/env python3
+"""ram_cap_decision_test: the real decision function bin/moe_cache.ram_cap_decision / avail_reserve_gib (no stubs of the function itself; only the machine's probes are fixed numbers).
+The plugin's RAM is sized from the RAM available at start minus a reserve for the OS and the user's programs, on Windows and Linux; a model file bigger than the cache keeps
+extra back for its memory-mapped pages. The user's --ram, NJAE_RAM_GIB, stock, and a Linux cgroup limit are untouched. Numbers: the PC on 2026-11-17 (31.1 GiB, 17.4 GiB
+available with the owner's programs open, Flash-Next IQ3_XXS 70.6 GB file). Built, not measured: the stream term is an assumption until the PC re-run."""
+import os, sys, tempfile
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+sys.path.insert(0, os.path.join(HERE, "..", "planner"))
+import moe_cache as mc  # noqa: E402
+mc.nvidia_driver_present = lambda: False      # ENGINE-1863: no test asks this machine's NVIDIA driver (the exit library on LD_PRELOAD)
+
+GIB = 2 ** 30
+FAILS = []
+
+
+def check(c, w):
+    print(("  ok   " if c else "  FAIL ") + w)
+    if not c:
+        FAILS.append(w)
+
+
+D = mc.ram_cap_decision
+TOT = 31.1 * GIB
+# 1. the PC case, a model that does not fit: 17.4 - 4.0 - 2.0 stream = 11.4
+d = D(17.4 * GIB, TOT, windows=True, model_bytes=70.6e9)
+check(d and abs(d["gib"] - 11.4) < 0.01 and d["stream"] == 2.0 and "memory-mapped" in d["why"] and "Windows" in d["why"], f"PC, file bigger than the cache: 17.4 - 4 - 2 = 11.4 GiB ({d and d['gib']})")
+# 2. a model that fits next to the reserve: no stream term
+d = D(30 * GIB, TOT, windows=True, model_bytes=10e9)
+check(d and abs(d["gib"] - 26.0) < 0.01 and d["stream"] == 0 and "memory-mapped" not in d["why"], "small model: no stream term")
+# 3. Linux uses MemAvailable and says so
+d = D(17.4 * GIB, TOT, windows=False, model_bytes=70.6e9)
+check(d and abs(d["gib"] - 11.4) < 0.01 and "Linux MemAvailable" in d["why"], "Linux: same arithmetic, source named")
+# 4. reserve: max(4 GiB, 12.5 %) of the RAM, so 12.5 % on a 64 GiB machine and at least the owner's example max(3 GB, 10 %)
+check(mc.ram_keep_bytes(31.1 * GIB) == 4 * GIB and mc.ram_keep_bytes(64 * GIB) == 8 * GIB, "reserve 4 GiB at 31 GiB, 8 GiB at 64 GiB")
+check(all(mc.ram_keep_bytes(t * GIB) >= max(3e9, 0.10 * t * GIB) for t in (8, 16, 31.1, 64, 128)), "never below the brief's max(3 GB, 10 %)")
+# 5. untouched cases
+check(D(17.4 * GIB, TOT, windows=True, ram_flag="10") is None, "--ram wins")
+check(D(17.4 * GIB, TOT, windows=True, env_ram="9") is None, "NJAE_RAM_GIB wins")
+check(D(17.4 * GIB, TOT, windows=True, stock=True) is None, "stock: nothing set")
+check(D(17.4 * GIB, TOT, windows=False, cgroup_limit=20 * GIB) is None, "Linux cgroup limit: the plugin reads it itself")
+check(D(17.4 * GIB, TOT, windows=True, cgroup_limit=20 * GIB) is not None, "a cgroup figure means nothing on Windows")
+check(D(None, TOT, windows=True) is None and D(17.4 * GIB, None, windows=True) is None, "unknown figures: nothing")
+# 6. little RAM: floor 4 GiB (the plugin then floors its own cache at 1 GiB); never above what is available
+d = D(5 * GIB, TOT, windows=True, model_bytes=70e9)
+check(d is None or d["gib"] * GIB < 5 * GIB, "5 GiB available: never plans more than is available")
+d = D(6 * GIB, TOT, windows=True, model_bytes=70e9)
+check(d and d["gib"] == 4.0, "6 GiB available: the 4 GiB floor")
+# 7. through avail_reserve_gib with a real file on disk and fixed probes
+class M(mc.Machine):
+    def __init__(self, avail, windows, limit=None): self.avail, self._w, self.limit = avail, windows, limit
+    @property
+    def windows(self): return self._w
+    def mem_for_server(self, ram_gb): return self.avail
+    def mem_available(self): return self.avail
+    def mem_total(self): return TOT
+    def cgroup_limit(self): return self.limit
+a, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
+with tempfile.TemporaryDirectory() as td:
+    big = os.path.join(td, "m.gguf")
+    with open(big, "wb") as f:
+        sparsefile.truncate(f, 30 * GIB)             # sparse: 30 GiB file, bigger than 17.4 - 4
+    saved = os.environ.pop("MOE_CACHE_RAM_GIB", None)
+    try:
+        for win in (True, False):
+            r = mc.avail_reserve_gib(a, M(17.4 * GIB, win), model=big)
+            check(r and abs(r[0] - 11.4) < 0.01 and r[3]["stream"] == 2.0, f"avail_reserve_gib reads the file size ({'Windows' if win else 'Linux'}): {r and round(r[0], 2)}")
+        r = mc.avail_reserve_gib(a, M(17.4 * GIB, False, limit=20 * GIB), model=big)
+        check(r is None, "Linux with a cgroup limit: None")
+        ax, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--exact"])
+        check(mc.avail_reserve_gib(ax, M(17.4 * GIB, False), model=big) is None, "--exact on Linux: as before (none)")
+        rx = mc.avail_reserve_gib(ax, M(17.4 * GIB, True), model=big)
+        check(rx and abs(rx[0] - 13.4) < 0.01 and rx[3]["stream"] == 0, "--exact on Windows: as before (13.4, no stream term)")
+        class Clip(M):
+            def mem_for_server(self, r): return 28 * GIB          # clipped at the whole-server cap
+            def mem_available(self): return 30 * GIB
+        rc = mc.avail_reserve_gib(a, Clip(30 * GIB, True))
+        check(rc and abs(rc[0] - 26.0) < 0.01, f"the reserve is taken once: 30 GiB available -> 26, not the clipped 28 - 4 = 24 ({rc and rc[0]})")
+        os.environ["MOE_CACHE_STREAM_GIB"] = "0"
+        r = mc.avail_reserve_gib(a, M(17.4 * GIB, True), model=big)
+        check(r and abs(r[0] - 13.4) < 0.01, "NJAE_STREAM_GIB=0 gives the old 13.4")
+    finally:
+        os.environ.pop("MOE_CACHE_STREAM_GIB", None)
+        if saved is not None:
+            os.environ["MOE_CACHE_RAM_GIB"] = saved
+# 8. RAM-LIVE: the keep the launcher hands to the plugin
+K = mc.live_keep_decision
+check(abs(K(31.1 * GIB) - 4.0) < 1e-9 and abs(K(64 * GIB) - 8.0) < 1e-9, "live keep = the start reserve: 4 GiB at 31 GiB, 8 GiB at 64 GiB")
+check(K(31.1 * GIB, stock=True) is None and K(31.1 * GIB, exact=True) is None and K(31.1 * GIB, env_keep="6") is None and K(31.1 * GIB, off="0") is None and K(None) is None,
+      "live keep off: stock, --exact, the user's own value, NJAE_LIVE_FOLLOW=0, no RAM figure")
+check(K(31.1 * GIB, windows=True) is None and K(31.1 * GIB, windows=True, off="0") is None and abs(K(31.1 * GIB, windows=True, off="1") - 4.0) < 1e-9
+      and abs(K(31.1 * GIB, windows=False) - 4.0) < 1e-9 and K(31.1 * GIB, windows=True, off="1", stock=True) is None,
+      "0.3.9: Windows live follow is OFF by default, NJAE_LIVE_FOLLOW=1 turns it on, Linux unchanged")
+import contextlib, io
+class M2(M):
+    def load_env(self, ls, lib, method="auto"): return [("LD_PRELOAD", lib)], "preload"
+    def mem_cap(self): return TOT - 4 * GIB
+os.environ.pop("MOE_CACHE_AVAIL_KEEP_GIB", None); os.environ.pop("MOE_CACHE_LIVE_FOLLOW", None)
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    envd = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
+os.environ.pop("MOE_CACHE_LIVE_FOLLOW", None)
+check("MOE_CACHE_AVAIL_KEEP_GIB" not in envd and "live RAM follow: off (default on Windows" in out.getvalue(), "Windows default: no NJAE_AVAIL_KEEP_GIB, the plan line says off and names the switch")
+os.environ["MOE_CACHE_LIVE_FOLLOW"] = "1"
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    envd = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
+check(envd.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000" and "live RAM follow" in out.getvalue(), "Windows with NJAE_LIVE_FOLLOW=1: NJAE_AVAIL_KEEP_GIB is passed and the plan line is printed")
+os.environ.pop("MOE_CACHE_LIVE_FOLLOW", None)
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    envl = dict(mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, False))[3])
+check(envl.get("MOE_CACHE_AVAIL_KEEP_GIB") == "4.000", "Linux default unchanged: NJAE_AVAIL_KEEP_GIB is set")
+ax2, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--exact"])
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    envx = dict(mc.memory_env_stage(ax2, "llama-server", "lib.so", "m.gguf", "p", False, "off", M2(17.4 * GIB, True))[3])
+check("MOE_CACHE_AVAIL_KEEP_GIB" not in envx, "--exact: not set")
+# --- LAUNCHER-1277: the plan line says off exactly where the plugin's guard (mclive::follows) is off: Linux file-view (default), on with MOE_CACHE_LINUX_VIEW=0 and on Windows ---
+import re as _re
+_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "mc_livecap.h")).read()
+_m = _re.search(r"constexpr bool follows\(bool file_view, bool is_windows\) \{\s*return ([^;]+);", _src)
+check(bool(_m), "mc_livecap.h has the follows() rule")
+def _plugin_follows(file_view, is_windows):          # the header's expression, evaluated
+    return eval(_m.group(1).replace("!", " not ").replace("||", " or ").replace("&&", " and ").replace("file_view", str(file_view)).replace("is_windows", str(is_windows)))
+for _win in (False, True):
+    for _env in (None, "0", "1"):
+        if _env is None: os.environ.pop("MOE_CACHE_LINUX_VIEW", None)
+        else: os.environ["MOE_CACHE_LINUX_VIEW"] = _env
+        _mach = M2(17.4 * GIB, _win)
+        os.environ.pop("MOE_CACHE_AVAIL_KEEP_GIB", None)
+        _o = io.StringIO()
+        with contextlib.redirect_stdout(_o), contextlib.redirect_stderr(_o):
+            mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", _mach)
+        _says_off = "live RAM follow: off on Linux's default path" in _o.getvalue()
+        _file_view = (_env != "0")                     # Linux default = file view; the Windows default view does not matter (is_windows wins)
+        check(_says_off == (not _plugin_follows(_file_view, _win)), f"plan line matches the plugin guard (windows={_win}, NJAE_LINUX_VIEW={_env}): says off {_says_off}")
+os.environ.pop("MOE_CACHE_LINUX_VIEW", None)
+
+# the plugin's two use sites call the one rule (a copy of the old inline guard would not fail the truth table above); live_keep is set only where it follows (critic 2026-11-23: with it set and the probe skipped, growth stopped)
+_base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+_tune = open(os.path.join(_base, "mc_state_profile.inl")).read(); _init = open(os.path.join(_base, "mc_state.inl")).read()
+check("if (live_keep && mclive::follows(win_view, plat::is_windows))" in _tune, "tune(): the RAM-LIVE guard is mclive::follows()")
+_i = _init.index("if (!mclive::follows(win_view, plat::is_windows)) {"); _blk = _init[_i:_i + 1800]
+check(_blk.index("live RAM follow is OFF") < _blk.index("live_keep = k") if "live_keep = k" in _blk else False, "start-up: live_keep is set only in the branch where it follows (off branch leaves it 0)")
+check(_init.count("live_keep = k") == 1, "live_keep is assigned once, from the launcher's value")
+
+# LAUNCHER-1382: the user's own --ram is checked against the cgroup limit and the available RAM: warned, never changed
+N = mc.ram_flag_notes
+check(N("25", 19e9) and "more than the 19.0 GB" in N("25", 19e9)[0] and "plan is not changed" in N("25", 19e9)[0], "--ram above the available RAM: warned")
+check(N("25", 26e9) == [] and N("25", None) == [] and N(None, 1e9) == [], "--ram that fits, unknown RAM or no --ram: silent")
+check(len(N("25", 30e9, 16e9)) == 1 and "cgroup" in N("25", 30e9, 16e9)[0] and "16.0 GB" in N("25", 30e9, 16e9)[0], "--ram above the cgroup limit, RAM free: that line only")
+check(len(N("25", 19e9, 16e9)) == 2, "--ram above the cgroup limit and above the free RAM: both")
+r = N("32", 24e9, None, 30.1e9)
+check(len(r) == 1 and "even the memory cap of 30.1 GB" in r[0], "--ram above the cap, and the cap above the free RAM: one line that says both")
+check(N("32", 31e9, None, 30.1e9) == [], "--ram above the cap but the cap fits the free RAM: silent here (the cap line says it)")
+
+
+class _M:
+    def __init__(self, windows, cg, av, free=None):
+        self.windows, self.cg, self.av, self.free = windows, cg, av, free
+
+    def cgroup_limit(self): return self.cg
+
+    def mem_available(self): return self.av
+
+    def mem_free(self): return self.free
+
+    def mem_cap(self): return None
+
+
+class _A:
+    ram = "25"
+
+
+_said, _say = [], mc.say
+mc.say = lambda m, **k: _said.append(m)
+try:
+    mc.ram_flag_check(_A(), _M(False, 30e9, 30e9, 28e9))      # inside the limit and the free RAM
+    check(_said == [], "inside the cgroup limit and the free RAM: silent")
+    mc.ram_flag_check(_A(), _M(False, 64e9, 64e9, 14e9))      # a limit above physical RAM: the free RAM still counts
+    check(len(_said) == 1 and "14.0 GB" in _said[0], "cgroup limit above the free RAM: warned from the free RAM")
+    _said.clear()
+    mc.ram_flag_check(_A(), _M(True, 8e9, 19e9))        # Windows: no cgroup is read, the available RAM decides
+    check(len(_said) == 1 and "19.0 GB" in _said[0] and _A.ram == "25", "Windows: available RAM, --ram unchanged")
+finally:
+    mc.say = _say
+
+print("ram cap decision test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
+sys.exit(1 if FAILS else 0)
+# ==== end: ram_cap_decision_test ====
+# ==== case: seg_why_test ====
+#!/usr/bin/env python3
+"""DeepSeek 099eedcc note 4 (R22): every way gpu_segment() (src/mc_backend.inl) keeps a long-prompt block on the CPU names its reason, so the running fallback line
+("long-prompt blocks run on the CPU instead of the GPU ... latest reason: ...") never says "not recorded" where the plugin knows why. Source check, no build:
+every `return false;` of gpu_segment outside its lambdas must set c->seg_why just before it (or follow gpu_result_bad, which sets it), and every other exit
+goes through seg_fail(c, "<reason>").
+   python3 tests/seg_why_test.py"""
+import os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + what)
+    fails += 0 if ok else 1
+
+
+def code_only(line):
+    """The line without string / char literals and // comments (braces inside them do not count)."""
+    line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    line = re.sub(r"'(?:\\.|[^'\\])'", "''", line)
+    return line.split("//", 1)[0]
+
+
+def bare_returns(src, func_head, near=6):
+    """-> (body found, [(line number, text)] of `return false;` lines in the function outside lambdas that do not set a reason).
+    A reason counts only when it is set in the same block as the return (not inside a nested or an earlier sibling block), within the block's last `near` lines
+    of its own depth (the block's opening line included, so an `if (gpu_result_bad(...)) {` condition counts). DeepSeek 3a8fce84 note 4: the whole function
+    was the look-back before, so a bare return at the function's top level passed whenever any reason was set anywhere above it."""
+    lines = src.split("\n")
+    start = next((i for i, l in enumerate(lines) if l.startswith(func_head)), None)
+    if start is None:
+        return False, []
+    frames, bad = [], []          # one per open brace: {"lam": a lambda body, "own": lines at this block's own depth}
+    for i in range(start, len(lines)):
+        c = code_only(lines[i])
+        is_lambda_line = re.search(r"\[[&=][^\]]*\]\s*(\([^)]*\))?", c) is not None
+        if c.strip() == "return false;" and frames and not any(f["lam"] for f in frames[1:]):
+            back = "\n".join(lines[j] for j in frames[-1]["own"][-near:])
+            if "seg_why =" not in back and "gpu_result_bad(" not in back:
+                bad.append((i + 1, lines[i].strip()))
+        if frames:
+            frames[-1]["own"].append(i)
+        for ch in c:
+            if ch == "{":
+                frames.append({"lam": is_lambda_line, "own": [i]})
+                is_lambda_line = False       # only the first brace a lambda header opens is its body
+            elif ch == "}":
+                frames.pop()
+                if not frames:
+                    return True, bad
+    return False, bad
+
+src = open(os.path.join(ROOT, "src", "mc_backend.inl"), encoding="utf-8").read()
+found, bad = bare_returns(src, "bool gpu_segment(")
+check(found, "gpu_segment() found in src/mc_backend.inl and its body walked to the end")
+check(not bad, f"every CPU fallback of gpu_segment names its reason (seg_fail / seg_why); without one: {bad}")
+# the walker itself: a bare return outside a lambda is caught, one inside a lambda or after a reason is not
+toy = """bool gpu_segment(int c) {
+    auto f = [&](int x) {
+        return false;
+    };
+    if (c) {
+        c->seg_why = "x";
+        return false;
+    }
+    if (c > 1) {
+        return false;
+    }
+    return seg_fail(c, "y");
+}"""
+okf, badt = bare_returns(toy, "bool gpu_segment(")
+check(okf and [n for n, _ in badt] == [10], f"the walker flags a bare return (line 10) and skips the lambda's and the one after a reason ({badt})")
+# a bare return at the function's top level, with a reason set only far above it or inside a nested block, is flagged (note 4)
+toy2 = """bool gpu_segment(int c) {
+    c->seg_why = "set early, at the top";
+    int a = 1;
+    int b = 2;
+    int d = 3;
+    int e = 4;
+    int f = 5;
+    int g = 6;
+    if (a) {
+        c->seg_why = "inside a nested block";
+    }
+    return false;
+}"""
+okf2, badt2 = bare_returns(toy2, "bool gpu_segment(")
+check(okf2 and [n for n, _ in badt2] == [12], f"a top-level bare return is flagged even with reasons set far above or in a nested block ({badt2})")
+toy3 = """bool gpu_segment(int c) {
+    if (c) {
+        ctx_free(c);
+        c->seg_why = "x";
+        if (c->n++ == 0) {
+            fprintf(stderr, "said once");
+        }
+        return false;
+    }
+    return seg_fail(c, "y");
+}"""
+okf3, badt3 = bare_returns(toy3, "bool gpu_segment(")
+check(okf3 and not badt3, f"a reason set in the same block before a nested print block still counts ({badt3})")
+# note 2: every call of gpu_segment_guarded (the first try and the retry after hybrid_drop) starts with no reason and no out-of-memory flag, so a failure prints its own
+comp = open(os.path.join(ROOT, "src", "mc_compute.inl"), encoding="utf-8").read().split("\n")
+calls = [i for i, l in enumerate(comp) if "gpu_segment_guarded(c, s," in code_only(l)]
+unreset = [i + 1 for i in calls if not ("seg_why = nullptr" in "\n".join(comp[i - 4:i]) and "seg_nomem = false" in "\n".join(comp[i - 4:i]))]
+check(len(calls) >= 2 and not unreset, f"seg_why and seg_nomem are reset before each of the {len(calls)} gpu_segment_guarded calls (not reset before: {unreset})")
+n_fail = len(re.findall(r'return seg_fail\(c, "[^"]+"\);', src))
+check(n_fail >= 15, f"gpu_segment's exits use seg_fail with a reason ({n_fail} of them)")
+sys.exit(1 if fails else 0)
+# ==== end: seg_why_test ====

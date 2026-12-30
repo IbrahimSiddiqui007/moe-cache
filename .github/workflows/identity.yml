@@ -124,18 +124,18 @@ jobs:
           python3 tests/planner_test.py granite.gguf | tee launcher_planner.txt
           python3 tests/picker_test.py       # model picker (spec -> model table on fake machines, settings it writes); no model, no download
           python3 tools/check_model_links.py   # every model the picker can recommend still exists on Hugging Face (metadata only; an HF outage only warns)
-          python3 tests/gguf_hostile_test.py   # hostile GGUF headers are refused, not allocated (security fix S1)
+          python3 tests/windows_run_test.py --case gguf_hostile_test   # hostile GGUF headers are refused, not allocated (security fix S1)
           python3 tests/require_node_test.py   # AUD-094: without node ui_test skips its JavaScript checks and still exits 0
           REQUIRE_NODE=1 python3 tests/ui_test.py      # control page (GUI1): model list, plan reasons, start/stop, live stats; fake models and server
           python3 tests/security_test.py     # external-audit regressions: key race, key disclosure, chat saves, custom key, CORS loopback, wrong-model state
-          python3 tests/on_demand_test.py    # on-demand endpoint: key, CORS, start on first request, SSE pass-through, idle stop, restart; fake server
+          python3 tests/windows_run_test.py --case on_demand_test    # on-demand endpoint: key, CORS, start on first request, SSE pass-through, idle stop, restart; fake server
           python3 tests/desktop_test.py --case awake_test        # keep-awake lock (I47)
           python3 tests/ingest_safetensors_test.py   # TOOLS-1769: safetensors folder ingest (stub converter, no download)
           python3 tests/desktop_test.py --case doctor_test       # doctor/check overview (N34)
           python3 tests/planner_win_test.py --case desk_margin_test   # GPU margin scales with what the desktop holds
-          python3 tests/oom_retry_test.py   # GPU out of memory at load: one retry with a new plan
+          python3 tests/windows_run_test.py --case oom_retry_test   # GPU out of memory at load: one retry with a new plan
           python3 tests/desktop_test.py --case diffusion_test    # moe_cache.py diffusion: command, environment, asserts (S3)
-          python3 tests/warm_test.py         # warm-session saver (N27): waits by file size and change, restore, no save while busy; fake server
+          python3 tests/windows_run_test.py --case warm_test         # warm-session saver (N27): waits by file size and change, restore, no save while busy; fake server
           python3 tests/bench_report_test.py   # bench-report (R2-1): sections, backend line, privacy, fit rule, identity; fakes
           python3 tests/bench_record_test.py   # benchmark record (docs/reference/benchmark-template.md): probes, sampler, schema, card lines; fakes
           # bench-report for real (stock / moe-cache / moe-cache / stock on Granite, which fits: plugin forced; no systemd-run needed)
