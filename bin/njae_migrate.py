@@ -434,18 +434,23 @@ def link_target(path):
         return None
 
 
-def _same(path, cache_dir):
+_NT_PREFIXES = ("\\\\?\\", "\\??\\")
+
+
+def _plain(x):
+    """A junction reads back as \\\\?\\C:\\... (or \\??\\C:\\...): drop that prefix before comparing paths."""
+    for pre in _NT_PREFIXES:
+        if x.startswith(pre):
+            x = x[len(pre):]
+    return os.path.normcase(x)
+
+
+def _same(path, cache_dir, real=os.path.realpath):
     t = link_target(path)
     if t is None:
         return False
-    full = t if os.path.isabs(t) else os.path.join(os.path.dirname(os.path.abspath(path)), t)
-    def norm(x):      # a junction reads back as \\?\C:\... (or \??\): drop that prefix on both sides before comparing
-        x = os.path.realpath(x)
-        for pre in ("\\\\?\\", "\\??\\"):
-            if x.startswith(pre):
-                x = x[len(pre):]
-        return os.path.normcase(x)
-    return norm(full) == norm(cache_dir)
+    full = t if os.path.isabs(t) or t.startswith(_NT_PREFIXES) else os.path.join(os.path.dirname(os.path.abspath(path)), t)      # a prefixed target is absolute
+    return _plain(real(full)) == _plain(real(cache_dir))
 
 
 def make_link(cache_dir, out=print, windows=None, run=subprocess.run):

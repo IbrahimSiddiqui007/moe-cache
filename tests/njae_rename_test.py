@@ -358,6 +358,14 @@ with tempfile.TemporaryDirectory() as lk:
     _sh.rmtree(os.path.join(base, "njae")); os.symlink("elsewhere", os.path.join(base, "njae"))
     check(nm.make_link(real, ll.append) == 1 and nm.remove_link(real, ll.append) == 1 and os.readlink(os.path.join(base, "njae")) == "elsewhere", "link / unlink: another link called njae is left alone")
     os.unlink(os.path.join(base, "njae"))
+    # a junction reads back with a \\?\ or \??\ prefix and Windows realpath keeps it: both must match the plain path, either side, and a different path must not
+    for pre in ("\\\\?\\", "\\??\\"):
+        for a_pre, b_pre in ((pre, ""), ("", pre)):
+            nm.link_target = lambda p, _t=a_pre + "/u/moe-cache": _t
+            check(nm._same("/u/njae", b_pre + "/u/moe-cache", real=lambda x: x), "link: the prefix %r on the %s side still matches the plain path" % (pre, "link" if a_pre else "folder"))
+        nm.link_target = lambda p, _t=pre + "/u/other": _t
+        check(not nm._same("/u/njae", "/u/moe-cache", real=lambda x: x), "link: the prefix %r with a different path does not match" % pre)
+    del nm.link_target      # the module's own function is back (the test only shadowed it on the module object)
     calls = []
     class _R:
         returncode = 0; stdout = ""; stderr = ""
