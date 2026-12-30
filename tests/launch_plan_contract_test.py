@@ -111,11 +111,111 @@ def env_names():
     """C1b: every environment name the launcher and planner read (NJAE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
     (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
     import glob, re
-    out = {}
+    import ast
+    out, uses = {}, {}
     for f in sorted(glob.glob(os.path.join(HERE, "bin", "*.py")) + glob.glob(os.path.join(HERE, "planner", "*.py"))):
-        for name in set(re.findall(r"\b(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", open(f, encoding="utf-8").read())):
+        text = open(f, encoding="utf-8").read()
+        for name in set(re.findall(r"\b(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", text)):
             out.setdefault(name, []).append(os.path.relpath(f, HERE))
-    return {"schema": 1, "names": sorted(out)}
+        tree = ast.parse(text)
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", n.value):
+                uses.setdefault(n.value, set()).add(env_use(n, parents))
+    names = sorted(out)
+    return {"schema": 1, "names": names, "uses": {k: sorted(uses.get(k, ["named only in text"])) for k in names}}
+
+
+def env_use(node, parents):
+    """C1b parse rule of one place a name is used, as Python writes it (line moves do not change it): "written" (a key of an env dict, or env[NAME] = ...),
+    "read: <the whole expression that reads and parses it>", or "listed: <the statement>" for a name in a tuple or list that a loop then reads."""
+    import ast
+    p = parents.get(node)
+    if (isinstance(p, ast.Dict) and node in p.keys) or (isinstance(p, ast.Subscript) and isinstance(p.ctx, ast.Store)):
+        return "written"
+    if isinstance(p, ast.Call) and isinstance(parents.get(p), ast.Subscript) and isinstance(parents.get(p).ctx, ast.Store):
+        return "written"
+    if isinstance(p, (ast.Tuple, ast.List, ast.Set)):
+        s = p
+        while not isinstance(s, ast.stmt) and parents.get(s) is not None:
+            s = parents[s]
+        return "listed: " + ast.unparse(s).split("\n")[0][:240]
+    e = node
+    while isinstance(parents.get(e), (ast.Call, ast.Attribute, ast.BoolOp, ast.Compare, ast.UnaryOp, ast.Subscript, ast.IfExp, ast.BinOp)):
+        e = parents[e]
+    if e is node:
+        s = node
+        while not isinstance(s, ast.stmt) and parents.get(s) is not None:
+            s = parents[s]
+        return "named: " + ast.unparse(s).split("\n")[0][:240]
+    return "read: " + ast.unparse(e)[:400]
+
+
+class _Reads:
+    """C1a's 'not covered' list: what the golden runs read that the fakes do not replace (files opened, folders listed, programs started, which() and
+    os.cpu_count() calls, environment names), paths masked. Recorded during the runs only; contract/reads.v1.json holds it (--write-env)."""
+    on = False
+    subs = []
+    seen = {"env": set(), "open": set(), "listdir": set(), "run": set(), "which": set(), "cpu_count": set()}
+
+    @classmethod
+    def mask(cls, p):
+        import re
+        p = os.fsdecode(p) if isinstance(p, bytes) else str(p)
+        for a, b in cls.subs:
+            if a:
+                p = p.replace(a, b)
+        return re.sub(r"tmp[a-z0-9_]{8}", "<R>", p)
+
+    @classmethod
+    def hook(cls, ev, args):
+        if not cls.on:
+            return
+        if ev == "open" and isinstance(args[0], (str, bytes)):
+            p = os.fsdecode(args[0])
+            if not p.endswith((".py", ".pyc")) and not p.startswith((sys.prefix, sys.base_prefix)):
+                cls.seen["open"].add(cls.mask(p))
+        elif ev in ("os.listdir", "os.scandir") and args and args[0] is not None:
+            cls.seen["listdir"].add(cls.mask(args[0]))
+        elif ev == "subprocess.Popen":
+            prog = args[0] or (args[1][0] if isinstance(args[1], (list, tuple)) and args[1] else args[1])
+            cls.seen["run"].add(os.path.basename(cls.mask(prog)))
+        elif ev == "os.system":
+            cls.seen["run"].add("system: " + cls.mask(args[0])[:120])
+
+    @classmethod
+    def install(cls):
+        import shutil
+        sys.addaudithook(cls.hook)
+
+        class Env(type(os.environ)):
+            def __getitem__(self, k):
+                if _Reads.on:
+                    _Reads.seen["env"].add(k)
+                return super().__getitem__(k)
+
+            def copy(self):
+                if _Reads.on:
+                    _Reads.seen["env"].add("<the whole environment copied>")
+                return super().copy()
+        e = os.environ
+        os.environ = Env(e._data, e.encodekey, e.decodekey, e.encodevalue, e.decodevalue)
+        which, cpu = shutil.which, os.cpu_count
+
+        def rec_which(cmd, *a, **k):
+            if cls.on:
+                cls.seen["which"].add(str(cmd))
+            return which(cmd, *a, **k)
+
+        def rec_cpu():
+            if cls.on:
+                cls.seen["cpu_count"].add("called")
+            return cpu()
+        shutil.which, os.cpu_count = rec_which, rec_cpu
+
+    @classmethod
+    def result(cls):
+        return {"schema": 1, **{k: sorted(v) for k, v in cls.seen.items()}}
 
 
 class _Tee:
@@ -271,9 +371,11 @@ def main():
             f.write("\n")
         print("wrote", os.path.relpath(env_file, HERE))
     elif not os.path.exists(env_file) or json.load(open(env_file)) != got_env:
-        old = set(json.load(open(env_file))["names"]) if os.path.exists(env_file) else set()
+        old_env = json.load(open(env_file)) if os.path.exists(env_file) else {"names": [], "uses": {}}
+        old = set(old_env["names"])
         print("  NOTE env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
-              "dropped", sorted(old - set(got_env["names"])))
+              "dropped", sorted(old - set(got_env["names"])), "uses changed:", sorted(k for k, v in got_env["uses"].items() if old_env.get("uses", {}).get(k) != v))
+    _Reads.install()
     d = lp._mkdtemp()
     models = {"synth": os.path.join(d, "synthetic-moe.gguf"), "twin35b": os.path.join(d, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")}
     lp.make_synthetic_model(models["synth"])
@@ -292,6 +394,8 @@ def main():
                     key = f"{mk}/{mname}/{cname}"
                     # the dry run first, as in the golden test (the child-call list depends on the in-process memo and the case order: CONTRACT.md C4)
                     _Tee.log = []
+                    _Reads.subs, _Reads.on = [(model, "<MODEL>"), (tmp, "<TMP>"), (d, "<D>"), (HERE, "<HERE>"), (os.path.expanduser("~"), "<HOME>"),
+                                              (tempfile.gettempdir(), "<TEMP>")], True
                     dr = lp.run_case(mname, opts, extra, model, tmp)
                     dstream, _Tee.log = _Tee.log, None
                     gold = goldens[mk].get(f"{mname}/{cname}")
@@ -301,6 +405,7 @@ def main():
                     tied += gold is not None
                     _Tee.log = []
                     r = lp.run_case(mname, opts, extra, model, tmp, flag="--plan-json")
+                    _Reads.on = False
                     stream, _Tee.log = _Tee.log, None
                     masked = lambda t: t.replace(model, "<MODEL>").replace(tmp, "<TMP>").replace(HERE, "<HERE>")
                     if "".join(t for tag, t in stream if tag == "out") and masked("".join(t for tag, t in stream if tag == "out")) != r["stdout"]:
@@ -350,6 +455,18 @@ def main():
         if plans_by_key.get(k) is None or not field_identical(json.load(open(os.path.join(CONTRACT, "samples", f))), plans_by_key[k]):
             bad += 1
             print("  FAIL sample", f, "is not the current plan of", k, "(copy it again from an --emit bundle)")
+    reads_file, reads = os.path.join(CONTRACT, "reads.v1.json"), _Reads.result()
+    if write_env:
+        with open(reads_file, "w") as f:
+            json.dump(reads, f, indent=1)
+            f.write("\n")
+        print("wrote", os.path.relpath(reads_file, HERE))
+    elif not os.path.exists(reads_file) or json.load(open(reads_file)) != reads:
+        old = json.load(open(reads_file)) if os.path.exists(reads_file) else {}
+        print("  NOTE the golden runs' reads drifted from contract v1 (the Rust port owes them; --write-env records them):",
+              {k: {"added": sorted(set(v) - set(old.get(k, []))), "dropped": sorted(set(old.get(k, [])) - set(v))} for k, v in reads.items() if k != "schema"})
+        if not os.path.exists(reads_file):
+            print("  READS " + json.dumps(reads))
     bad += mask_test(plans_by_key, schema)
     bad += reader_check(emit_gguf, models)
     if emit:
