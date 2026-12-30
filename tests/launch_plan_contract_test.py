@@ -774,6 +774,7 @@ def reader_check(out_dir, models):
         bad += probe_check(d)
         bad += gpu_probe_check(d)
         bad += listing_probe_check(d)
+        bad += win_check(d)
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:
@@ -811,7 +812,68 @@ def read_back(d):
     return bad
 
 
+def _core_record(rel=0, eff=0, mask=1, group=0, size=48, flags=0):
+    import struct
+    head = struct.pack("<II", rel, size) + bytes([flags, eff]) + bytes(20) + struct.pack("<H", 1)      # GroupMask at offset 32
+    rec = head + struct.pack("<QH", mask, group) + bytes(6)
+    return rec + bytes(max(0, size - len(rec))) if size >= len(rec) else rec[:size]
+
+
+def core_cases():
+    """[(name, buffer)] for the Windows core-record parser: hand-made edge cases and seeded random layouts (GetLogicalProcessorInformationEx records)."""
+    import random
+    out = [("empty", b""), ("one", _core_record()), ("short_tail", _core_record() + b"\x00" * 47), ("size_small_stops", _core_record(size=40) + _core_record()),
+           ("other_relation_skipped", _core_record(rel=2, mask=0xff) + _core_record(mask=2)), ("group1", _core_record(mask=3, group=1) + _core_record(mask=4)),
+           ("hybrid", b"".join(_core_record(eff=1, mask=3 << (2 * i)) for i in range(4)) + b"".join(_core_record(eff=0, mask=1 << (8 + i)) for i in range(8))),
+           ("one_class", b"".join(_core_record(eff=2, mask=1 << i) for i in range(6))), ("bit63", _core_record(mask=1 << 63)), ("big_size", _core_record(size=80) + _core_record(mask=8)),
+           ("zero_mask", _core_record(mask=0)), ("three_classes", _core_record(eff=0, mask=1) + _core_record(eff=1, mask=2) + _core_record(eff=2, mask=12))]
+    rnd = random.Random(20261231)
+    for k in range(60):
+        recs = []
+        for _ in range(rnd.randint(0, 24)):
+            recs.append(_core_record(rel=rnd.choice([0, 0, 0, 1, 2, 3]), eff=rnd.randint(0, 3), mask=rnd.getrandbits(64) if rnd.random() < 0.2 else 1 << rnd.randint(0, 63),
+                                     group=rnd.choice([0, 0, 0, 1]), size=rnd.choice([48, 48, 48, 56, 64, 47, 200]), flags=rnd.randint(0, 255)))
+        buf = b"".join(recs)
+        if rnd.random() < 0.2:
+            buf = buf[:rnd.randint(0, len(buf))]
+        out.append((f"random{k:02d}", buf))
+    return out
+
+
+def win_check(out_dir):
+    """The Windows CPU and memory probes. On every OS: bin/mcinc_sysinfo.py parse_core_records and hybrid_masks over core_cases(), in
+    out_dir/win/cores.json. On Windows also the live readings (win_memory, win_commit, win_cores, physical_cores) in out_dir/win/live.json, for the Rust
+    probes' test on the same runner."""
+    import importlib.util
+    base = os.path.join(out_dir, "win")
+    os.makedirs(base, exist_ok=True)
+    spec = importlib.util.spec_from_file_location("moe_cache_win_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    res = []
+    for name, buf in core_cases():
+        groups = set()
+        cores = m.parse_core_records(buf, groups)
+        hm = m.hybrid_masks(cores)
+        res.append({"case": name, "buf": buf.hex(), "cores": cores, "groups": sorted(groups), "hybrid": [hm[0], hm[1]] if hm else None})
+    with open(os.path.join(base, "cores.json"), "w", encoding="utf-8") as f:
+        json.dump({"probes": "bin/mcinc_sysinfo.py parse_core_records, hybrid_masks", "cases": res}, f, indent=0)
+    print(f"  win cases: {len(res)} core-record buffers through parse_core_records and hybrid_masks; written to {base}")
+    if m.WINDOWS:
+        said = []
+        m.say = lambda msg, err=True: said.append([msg, err])
+        cores = m.win_cores()
+        live = {"win_memory": list(m.win_memory()), "win_commit": list(m.win_commit()), "win_cores": cores, "groups": getattr(m.win_cores, "groups", None),
+                "physical_cores": m.physical_cores(), "cpu_count": os.cpu_count(), "said": said}
+        with open(os.path.join(base, "live.json"), "w", encoding="utf-8") as f:
+            json.dump(live, f, indent=0)
+        print(f"  win live: {len(cores)} cores, memory {live['win_memory']}, commit {live['win_commit']}; written to {base}")
+    return 0
+
+
 def main():
+    if "--emit-win" in sys.argv:
+        return win_check(sys.argv[sys.argv.index("--emit-win") + 1])
     if "--read-back-gguf" in sys.argv:
         return 1 if read_back(sys.argv[sys.argv.index("--read-back-gguf") + 1]) else 0
     write_facts = "--write-facts" in sys.argv
