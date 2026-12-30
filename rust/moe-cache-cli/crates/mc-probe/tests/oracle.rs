@@ -52,6 +52,11 @@ fn probes_match_python() {
             // physical_cores is the only probe here that speaks: its one line, once (say_once), on stderr
             "said": json!(said.into_iter().map(|m| json!([m, true])).collect::<Vec<_>>()),
         });
+        for k in c.as_object().expect("case object").keys() {
+            if k != "case" && k != "args" && got.get(k).is_none() {
+                bad.push(format!("{name} {k}: python has it, the rust test does not compare it"));
+            }
+        }
         for (k, v) in got.as_object().unwrap() {
             if c[k] != *v {
                 bad.push(format!("{name} {k}: rust {v} python {}", c[k]));

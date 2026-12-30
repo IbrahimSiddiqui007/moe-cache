@@ -6,7 +6,11 @@
 //!
 //! Owed (no tree reaches them): a file that is not valid UTF-8 (Python raises UnicodeDecodeError, a ValueError, whose text names a byte position);
 //! Unicode digits in str.isdigit and int(); os.cpu_count is the caller's number (Python counts the system's logical CPUs); a CPU range of 2^24 or
-//! more, or a CPU number past 2^20, counts as unreadable here where Python would build it.
+//! more, or a CPU number past 2^20 or 2^64, counts as unreadable here where Python would build it; numbers past i128 saturate (Python's ints
+//! do not, and MemAvailable past a float raises OverflowError there); a digit string past 4300 digits is a ValueError in Python (its text
+//! names the limit; in a cgroup file it escapes cgroup_mem_limit), and a cgroup value Python's isdigit takes but int() refuses ("²") raises
+//! there; a NUL byte in a cgroup path raises ValueError in Python; `readable` opens the file (effective uid, a FIFO blocks) where os.access
+//! asks the kernel with the real uid. A `ram_gb` of 0 is the caller's to turn into None (Python's `if ram_gb:`).
 
 use mc_gguf::{Error, Result, py_int_value, py_isspace, py_repr};
 use std::path::{Path, PathBuf};
@@ -48,9 +52,9 @@ fn py_split(s: &str) -> Vec<&str> {
     s.split(py_isspace).filter(|x| !x.is_empty()).collect()
 }
 
-/// int(s), with Python's ValueError text
+/// int(s), with Python's ValueError text (CPython formats the literal with %.200R: its repr cut to 200 characters)
 fn py_int(s: &str) -> Result<i128> {
-    py_int_value(s).ok_or_else(|| Error::Value(format!("invalid literal for int() with base 10: {}", py_repr(s))))
+    py_int_value(s).ok_or_else(|| Error::Value(format!("invalid literal for int() with base 10: {}", py_repr(s).chars().take(200).collect::<String>())))
 }
 
 /// line.split()[1]
@@ -63,7 +67,7 @@ pub fn mem_total(r: &Root) -> Result<Option<i128>> {
     let Some(lines) = r.lines("/proc/meminfo") else { return Ok(None) };
     for line in lines {
         if line.starts_with("MemTotal:") {
-            return Ok(Some(py_int(second(&line)?)? * 1024));
+            return Ok(Some(py_int(second(&line)?)?.saturating_mul(1024)));
         }
     }
     Ok(None)

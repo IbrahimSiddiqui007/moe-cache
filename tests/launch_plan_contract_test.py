@@ -312,6 +312,8 @@ PROBE_MEMINFO = {
     "total_prefix_only": "MemTotalX: 7 kB\nMemAvailable: 3 kB\n",
     "unicode_space": "MemTotal:  12 kB\nMemAvailable:\x1c4 kB\n",
     "empty": "",
+    "long_token": "MemTotal: " + "a" * 300 + " kB\nMemAvailable: 1 kB\n",
+    "mid_token": "MemTotal: " + "b" * 190 + " kB\n",
     "dup": "MemTotal: 1 kB\nMemTotal: 2 kB\nMemAvailable: 3 kB\nMemAvailable: 4 kB\n",
     "crlf": "MemTotal: 5 kB\r\nMemAvailable: 6 kB\r\n",
 }
