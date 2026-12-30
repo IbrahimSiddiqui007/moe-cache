@@ -42,9 +42,17 @@ fn dec_float(v: &Value) -> f64 {
     }
 }
 
-fn oracle_dir(var: &str, sub: &str) -> String {
+/// os.path.join's separator: the paths are built as the Python oracle built them, so the masked texts match.
+const SEP: &str = if cfg!(windows) { "\\" } else { "/" };
+
+/// The oracle folder: $var, or os.path.join($var, sub).
+fn oracle_dir(var: &str, sub: Option<&str>) -> String {
     let d = std::env::var(var).unwrap_or_else(|_| panic!("{var} is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)"));
-    format!("{}{sub}", d.trim_end_matches('/'))
+    let d = d.trim_end_matches(['/', '\\']).to_string();
+    match sub {
+        Some(s) => format!("{d}{SEP}{s}"),
+        None => d,
+    }
 }
 
 fn mini_diffs(dir: &str, bad: &mut Vec<String>) -> usize {
@@ -54,7 +62,7 @@ fn mini_diffs(dir: &str, bad: &mut Vec<String>) -> usize {
     for fx in o["fixtures"].as_array().expect("no fixtures") {
         let Some(want) = fx.get("mini") else { continue };
         let name = fx["file"].as_str().expect("fixture without a file name");
-        let got = match mc_plan::mini_gguf(&format!("{dir}/{name}")) {
+        let got = match mc_plan::mini_gguf(&format!("{dir}{SEP}{name}")) {
             Ok(r) => json!({"ok": {
                 "fields": r.fields.iter().map(|(k, v)| json!([k, meta(v)])).collect::<Vec<_>>(),
                 "tensors": r.tensors.iter().map(|(k, s)| json!([k, int(*s)])).collect::<Vec<_>>(),
@@ -70,27 +78,34 @@ fn mini_diffs(dir: &str, bad: &mut Vec<String>) -> usize {
     n
 }
 
-#[test]
-#[cfg_attr(windows, ignore = "Linux fixtures (sparse headers): run by the Linux CI job")]
-fn mini_reader_matches_python() {
+fn mini_check(dir: &str, at_least: usize) {
     let mut bad = Vec::new();
-    let a = mini_diffs(&oracle_dir("MC_GGUF", ""), &mut bad);
-    let b = mini_diffs(&oracle_dir("MC_FUZZ", "/fuzz"), &mut bad);
+    let n = mini_diffs(dir, &mut bad);
     for l in &bad {
         eprintln!("  DIFF {l}");
     }
-    assert!(a > 100 && b > 0, "too few reader cases: {a} fixtures, {b} fuzz headers");
-    assert!(bad.is_empty(), "{} of {} reader cases differ from Python", bad.len(), a + b);
-    eprintln!("mini reader: {a} fixtures and {b} fuzz headers equal to Python");
+    assert!(n >= at_least, "only {n} reader cases in {dir}");
+    assert!(bad.is_empty(), "{} of {n} reader cases differ from Python", bad.len());
+    eprintln!("mini reader: {n} headers equal to Python");
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Linux fixtures (sparse headers): run by the Linux CI job")]
+#[cfg_attr(windows, ignore = "the reader fixtures (fake trees, shell scripts) are emitted by the Linux CI job; the fuzz headers run here too")]
+fn mini_reader_fixtures_match_python() {
+    mini_check(&oracle_dir("MC_GGUF", None), 100);
+}
+
+#[test]
+fn mini_reader_fuzz_headers_match_python() {
+    mini_check(&oracle_dir("MC_FUZZ", Some("fuzz")), 1);
+}
+
+#[test]
 fn plan_info_matches_python() {
-    let dir = oracle_dir("MC_FUZZ", "/fuzz");
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
     let mask = |t: &str| t.replace(&dir, "<DIR>");
     let o: Value = serde_json::from_str(&fs::read_to_string(format!("{dir}/cases.json")).expect("no cases.json")).expect("not JSON");
-    let home = format!("{dir}/home");
+    let home = format!("{dir}{SEP}home");
     let mach = Machine {
         smi_free: &|| panic!("the fuzz always gives vram_gib: nvidia-smi is never read"),
         amd_free: &|| panic!("the fuzz always gives vram_gib: the AMD files are never read"),
@@ -102,7 +117,7 @@ fn plan_info_matches_python() {
     for (i, c) in cases.iter().enumerate() {
         let p = &c["plan_info"];
         let a = PlanArgs {
-            model: format!("{dir}/{}", c["model"].as_str().expect("no model")),
+            model: format!("{dir}{SEP}{}", c["model"].as_str().expect("no model")),
             ctx: p["ctx"].as_i64().expect("ctx") as i128,
             kv: p["kv"].as_str().expect("kv").to_string(),
             mtp: p["mtp"].as_bool().expect("mtp"),

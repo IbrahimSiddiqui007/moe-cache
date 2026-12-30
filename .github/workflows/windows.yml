@@ -696,8 +696,8 @@ jobs:
 
   rust-windows:
     # The Rust launcher's crates on real Windows: cargo test, and the Windows memory, commit and core probes against the Python launcher's on the same runner.
-    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests skip on Windows; CI stays set,
-    # so a missing MC_WIN fails the Windows tests instead of skipping them.
+    # The Linux parity fixtures are not emitted here (their fake /proc trees and shell scripts are Linux-only): those tests are ignored on Windows. The planner
+    # fuzz is emitted here too (on the Python the Windows kit ships) and its tests run on Windows paths. A missing MC_WIN or MC_FUZZ fails a test, never skips it.
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -708,14 +708,24 @@ jobs:
       - name: Record the commit this job tests
         shell: bash
         run: git rev-parse HEAD
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.15.3"     # the Python the Windows kit ships (tools/win_python_pin.txt)
       - name: The Windows probe oracle (tests/launch_plan_contract_test.py --emit-win; core records and the live memory, commit and core readings)
         shell: pwsh
         run: python tests/launch_plan_contract_test.py --emit-win "$env:RUNNER_TEMP\mc_win"
+      - name: The planner fuzz on Windows paths (tests/launch_plan_contract_test.py --emit-fuzz; the Linux job's seed and size, sparse files)
+        shell: pwsh
+        run: |
+          python --version
+          python tests/launch_plan_contract_test.py --emit-fuzz "$env:RUNNER_TEMP\mc_fuzz" 20261230 10000
+          if ($LASTEXITCODE -ne 0) { throw "the fuzz oracle exit $LASTEXITCODE" }
       - name: cargo test, every crate of rust/moe-cache-cli (Linux-fixture tests skip here; the Windows probe tests run)
         shell: pwsh
         working-directory: rust/moe-cache-cli
         env:
           MC_WIN: ${{ runner.temp }}\mc_win
+          MC_FUZZ: ${{ runner.temp }}\mc_fuzz
         run: |
           cargo --version
           cargo test --workspace --locked
