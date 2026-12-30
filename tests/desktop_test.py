@@ -9,7 +9,7 @@ __import__("suite_loader").run(__file__)
 Linux: `systemd-inhibit --what=sleep:idle` (skipped quietly when systemd-inhibit/logind is not there, e.g. a container),
 a helper process holds the lock (shown in `systemd-inhibit --list`), llama-server itself is not wrapped, and the lock goes when the launcher releases it or is killed.
 Windows: SetThreadExecutionState is set (the returned release call clears it). --allow-sleep and NJAE_ALLOW_SLEEP=1 change nothing."""
-import os, re, subprocess, sys, time
+import os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -75,6 +75,44 @@ def wait_for(cond, limit=20.0):
     return cond()
 
 
+def diag(root):
+    """What a failed lock wait shows (LAUNCHER-1967: the CI failure printed nothing but FAIL): the raw `--list` and the helpers of `root`."""
+    try:
+        r = subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True, text=True, timeout=10)
+        lst = f"--list rc {r.returncode}: {r.stdout.strip()[-600:]!r} stderr {r.stderr.strip()[-200:]!r}"
+    except Exception as e:
+        lst = f"--list failed: {e!r}"
+    kids = subprocess.run(["ps", "-o", "pid,ppid,stat,args", "--ppid", str(root)], capture_output=True, text=True).stdout.strip()
+    print(f"  note: no lock of pid {root} listed; {lst}; children:\n{kids}")
+
+
+def listed_or_diag(root, what):
+    ok = wait_for(lambda: len(own_locks(root)) == 1)
+    if not ok:
+        diag(root)
+    check(ok, what)
+
+
+if sys.platform.startswith("linux"):
+    # LAUNCHER-1967: a systemd-inhibit that stays alive past the first 0.3 s and then fails (or stalls) without taking the lock must not be reported
+    # as "keeping the machine awake" (CI quick 52831029949 printed it and no lock was ever listed). Fakes on PATH stand in for it.
+    import tempfile
+    fk = tempfile.mkdtemp()
+    old_path = os.environ["PATH"]
+    for name, body in (("slow-refusal", "sleep 1; exit 1"), ("stalled", "exec cat")):
+        d = os.path.join(fk, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "systemd-inhibit"), "w") as fh:
+            fh.write('#!/bin/sh\nif [ "$1" = "--list" ]; then echo "WHO UID USER PID COMM WHAT WHY MODE"; exit 0; fi\n' + body + "\n")
+        os.chmod(os.path.join(d, "systemd-inhibit"), 0o755)
+    for name in ("slow-refusal", "stalled"):
+        os.environ["PATH"] = os.path.join(fk, name) + os.pathsep + old_path
+        t0 = time.time()
+        c, rel, note = mc.keep_awake(cmd)
+        check(note == "" and c == cmd, f"a helper that never takes the lock ({name}): said nothing, not 'keeping awake' (took {time.time() - t0:.1f} s)")
+    os.environ["PATH"] = old_path
+    shutil.rmtree(fk, ignore_errors=True)
+
 if lock_pids():
     print(f"  note: {len(lock_pids())} njae keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
 c, rel, note = mc.keep_awake(cmd)
@@ -85,7 +123,7 @@ if mc.WINDOWS:
 elif note:
     check(c == cmd and "keeping the machine awake" in note, "Linux: the command stays llama-server's own (not wrapped)")
     me = os.getpid()
-    check(wait_for(lambda: len(own_locks(me)) == 1), "the lock is listed while the server runs (one of ours)")
+    listed_or_diag(me, "the lock is listed while the server runs (one of ours)")
     mine = own_locks(me)
     rel()
     check(wait_for(lambda: not (mine & lock_pids())), "the lock is gone after release")
@@ -93,7 +131,7 @@ elif note:
     code = "import sys, time; sys.path.insert(0, %r); import moe_cache as mc; c, r, n = mc.keep_awake(['x']); print('up', flush=True); time.sleep(60)" % os.path.join(HERE, "bin")
     q = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
     q.stdout.readline()
-    check(wait_for(lambda: len(own_locks(q.pid)) == 1), "a second launcher holds a lock")
+    listed_or_diag(q.pid, "a second launcher holds a lock")
     mine = own_locks(q.pid)
     q.kill(); q.wait()
     check(wait_for(lambda: not (mine & lock_pids())), "killed launcher (kill -9): the lock is released by the closing pipe")

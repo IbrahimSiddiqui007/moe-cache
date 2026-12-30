@@ -341,8 +341,7 @@ def keep_awake(cmd, allow_sleep=False):
         try:
             h = subprocess.Popen([inh, "--what=sleep:idle", "--who=moe-cache", "--why=llama-server is running", "--mode=block", "cat"],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(0.3)
-            if h.poll() is None:
+            if _inhibit_registered(inh, h):
                 def release():
                     try:
                         h.stdin.close()
@@ -354,6 +353,41 @@ def keep_awake(cmd, allow_sleep=False):
         except Exception:
             pass
     return cmd, (lambda: None), ""
+
+
+def _inhibit_listed(inh, pid):
+    """True / False: is a lock held by process `pid` in `systemd-inhibit --list`? None when the list cannot be read (then the caller trusts a live helper)."""
+    try:
+        r = subprocess.run([inh, "--list", "--no-pager"], capture_output=True, text=True, timeout=3)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        if "llama-server is running" in line:
+            m = re.match(r"\S+\s+\d+\s+\S+\s+(\d+)\s", line)
+            if m and int(m.group(1)) == pid:
+                return True
+    return False
+
+
+def _inhibit_registered(inh, h, limit=3.0):
+    """TEST-awake flake (LAUNCHER-1967, rule 8): the helper can stay alive past a fixed 0.3 s look and then fail or stall without ever taking the lock (CI
+    quick 52831029949: the note said 'keeping the machine awake' and no lock was ever listed in 20 s). So: the helper must have exited -> not held;
+    otherwise wait (at most `limit` s) until its lock is listed. A list that cannot be read falls back to the old rule (alive after 0.3 s). A helper that
+    never registers is killed and the launcher says nothing, as it does when logind refuses at once."""
+    t0 = time.time()
+    while True:
+        if h.poll() is not None:
+            return False
+        listed = _inhibit_listed(inh, h.pid)
+        if listed or (listed is None and time.time() - t0 >= 0.3):
+            return True
+        if time.time() - t0 >= limit:
+            h.kill()
+            h.wait()
+            return False
+        time.sleep(0.1)
 
 
 # LAUNCHER-001: plugin lines that mean a long-prompt block ran the slow way. One plain sentence per kind, the first time it shows up in the server's output.
