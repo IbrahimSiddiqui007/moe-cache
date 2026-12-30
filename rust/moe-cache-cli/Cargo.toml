@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }      # floats read exactly as Python wrote them (the default parse can miss the last bit)
 
 [profile.release]
 opt-level = 3

@@ -391,6 +391,11 @@ fn win_gpu_parsers_match_python() {
     for c in o["float_repr"].as_array().unwrap() {
         let x = f64::from_bits(u64::from_str_radix(c[0].as_str().unwrap(), 16).unwrap());
         cmp(format!("repr {}", c[0]), json!(py_float_repr(x)), &c[1]);
+        if x.is_finite() {
+            // every JSON read of the launcher goes through serde_json: Python's text of a float must read back to the same bits
+            let back: f64 = serde_json::from_str(c[1].as_str().unwrap()).unwrap();
+            cmp(format!("serde_json reads {}", c[1]), json!(back.to_bits()), &json!(x.to_bits()));
+        }
     }
     for b in &bad {
         println!("  DIFF {b}");
