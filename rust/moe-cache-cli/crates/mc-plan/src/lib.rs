@@ -414,13 +414,16 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
         return Err(val_err("GGUF version 1 is not supported".to_string()));
     }
     let mut fields: Vec<(String, Meta)> = Vec::new();
+    let mut field_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for _ in 0..n_kv {
         let key = rstr(&mut f)?;
         let t = f.u32()?;
         let v = rval(&mut f, t)?;
-        match fields.iter_mut().find(|e| e.0 == key) {
-            Some(e) => e.1 = v,
-            None => fields.push((key, v)),
+        if let Some(&idx) = field_idx.get(&key) {
+            fields[idx].1 = v;
+        } else {
+            field_idx.insert(key.clone(), fields.len());
+            fields.push((key, v));
         }
     }
     let mut info: Vec<(String, u64)> = Vec::new();

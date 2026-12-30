@@ -215,12 +215,12 @@ pub fn parse_cpus(text: &str) -> Option<Vec<u64>> {
             if ab.len() != 2 {
                 return None;
             }
-            let (a, b) = (py_int_value(ab[0])?, py_int_value(ab[1])?);
+            let (a, b) = (u64::try_from(py_int_value(ab[0])?).ok()?, u64::try_from(py_int_value(ab[1])?).ok()?);
             if b >= a {
                 if b - a > 1 << 24 {
                     return None;        // a range no sysfs file holds: Python would build it, here it is refused (see the crate notes)
                 }
-                out.extend((a..=b).map(|c| c as u64));
+                out.extend(a..=b);
             }
         } else if !part.is_empty() {
             out.push(u64::try_from(py_int_value(part)?).ok()?);
