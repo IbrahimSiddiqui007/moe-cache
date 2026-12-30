@@ -480,7 +480,28 @@ def pick_gpu(listing):
     return g[:3] if g else None
 
 
-def pick_gpu_full(listing):
+USER_DEVICE = [None]      # LAUNCHER-1935: the ONE device the user typed (--device / -dev / LLAMA_ARG_DEVICE), set by gpu_stage for this plan; the re-reads after a failed load use it too
+
+
+def typed_device(extra):
+    """LAUNCHER-1935: the one device the user chose for llama-server (--device X, -dev X, --device=X, or LLAMA_ARG_DEVICE), else None.
+    A list (A,B), 'none' or 'auto' is not one card: None (as before: the largest discrete card is measured, and the dense margin skips)."""
+    extra = [str(x) for x in (extra or [])]
+    v = None
+    for i, x in enumerate(extra):
+        if x in ("--device", "-dev") and i + 1 < len(extra):
+            v = extra[i + 1]
+        elif x.startswith(("--device=", "-dev=")):
+            v = x.split("=", 1)[1]
+    if v is None:
+        v = os.environ.get("LLAMA_ARG_DEVICE")
+    v = (v or "").strip()
+    if not v or "," in v or v.lower() in ("none", "auto"):
+        return None
+    return v
+
+
+def pick_gpu_full(listing, want=None):
     """(device, name, free MiB, total MiB) of the GPU llama.cpp will use, from `llama-server --list-devices` output; None without a GPU.
     llama.cpp skips an integrated GPU when a discrete one exists, but --list-devices lists both (on a Ryzen 7000 desktop the built-in Radeon
     comes first and reports shared RAM as its memory). Windows: the adapter with the most dedicated VRAM in the registry wins; else the most free memory."""
@@ -488,6 +509,11 @@ def pick_gpu_full(listing):
     if not devs:
         m = re.search(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+)$", listing, re.M)     # a device line without memory figures
         return (m.group(1), m.group(2).strip(), 0, 0) if m else None
+    want = want or USER_DEVICE[0]
+    if want:      # LAUNCHER-1935: the card the user typed, when the list has it, is the card the server uses: its room is measured, not the largest card's (not listed: as before)
+        mine = [x for x in devs if x[0].lower() == str(want).strip().lower() and not is_igpu_name(x[1].strip())]      # an integrated card lists shared system RAM as its memory: not a room (as before, and LAUNCHER-1679 warns)
+        if mine:
+            return mine[0][0], mine[0][1].strip(), int(mine[0][3]), int(mine[0][2])
     ded = win_dedicated_vram()
     d = max(devs, key=lambda x: (not is_igpu_name(x[1].strip()), dedicated_for(x[1].strip(), ded), int(x[3])))      # LAUNCHER-983: a card that is not integrated (by name) first, then dedicated memory, then free memory
     return d[0], d[1].strip(), int(d[3]), int(d[2])
