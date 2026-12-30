@@ -907,6 +907,9 @@ fn py_home(env: &dyn Fn(&str) -> Option<String>, windows: bool) -> String {
         }
         let Some(hp) = env("HOMEPATH") else { return "~".to_string() };
         let drive = env("HOMEDRIVE").unwrap_or_default();
+        if hp.len() >= 2 && hp.as_bytes()[1] == b':' {
+            return hp;      // ntpath.join: a second part with its own drive replaces the first
+        }
         return if hp.starts_with(['\\', '/']) { format!("{drive}{hp}") } else { py_join(&drive, &hp, true) };
     }
     #[allow(deprecated)]
@@ -1255,7 +1258,7 @@ pub fn model_layout(path: &str) -> Result<Layout> {
         other_bytes: other,
         table_bytes: table,
         total_bytes: other + table + experts,
-        mtp_blocks: mtp.iter().filter(|b| layers.contains_key(b)).count(),
+        mtp_blocks: mtp.iter().filter(|b| layers.contains_key(*b)).count(),
         mtp_head_blocks: mtp.len(),
         mtp_other_bytes: mtp.iter().map(|b| other_by_block.get(b).copied().unwrap_or(0)).sum(),
         expert_bytes_by_layer: layers.into_iter().collect(),

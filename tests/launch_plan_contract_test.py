@@ -186,6 +186,24 @@ def mask_test(plans_by_key, schema):
     return bad
 
 
+def oracle_loop(entries, d, models, oracle):
+    """reader_check's pass over the fixtures: appends each fixture's oracle record, -> number of failures."""
+    bad = 0
+    for name, exists in entries:
+        res = gguf_build.oracle(gguf_plan, d, name)
+        for fn, r in res.items():
+            if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
+                bad += 1
+                print("  FAIL reader", name, fn, "raised", r["err"], r["msg"][:120])
+        want = gguf_build.EXPECT.get(name, "ok" if name in (os.path.basename(m) for m in models.values()) else None)
+        got = "ok" if "ok" in res["read_tensors"] else res["read_tensors"]["err"]
+        if want is not None and got != want:
+            bad += 1
+            print("  FAIL reader", name, "read_tensors gave", got, "not", want)
+        oracle.append({"file": name, "exists": exists, "size": os.path.getsize(os.path.join(d, name)) if exists else None, **res})
+    return bad
+
+
 def reader_check(out_dir, models):
     """The GGUF reader fixtures (tests/gguf_build.py) through planner/gguf_plan.py's reader, on every run: each function may raise only its allowed classes,
     the named fixtures give their fixed outcome, and the synthetic and twin headers read clean. With out_dir (--emit-gguf) the fixtures and the oracle are kept
@@ -206,21 +224,13 @@ def reader_check(out_dir, models):
         oracle = []
         off = os.environ.get("MOE_CACHE_GGUF_CACHE")
         os.environ["MOE_CACHE_GGUF_CACHE"] = "0"      # the oracle's readers never touch the user's disk cache (its own cases follow)
-        for name, exists in entries:
-            res = gguf_build.oracle(gguf_plan, d, name)
-            for fn, r in res.items():
-                if "err" in r and r["err"] not in gguf_build.ALLOWED[fn]:
-                    bad += 1
-                    print("  FAIL reader", name, fn, "raised", r["err"], r["msg"][:120])
-            want = gguf_build.EXPECT.get(name, "ok" if name in (os.path.basename(m) for m in models.values()) else None)
-            got = "ok" if "ok" in res["read_tensors"] else res["read_tensors"]["err"]
-            if want is not None and got != want:
-                bad += 1
-                print("  FAIL reader", name, "read_tensors gave", got, "not", want)
-            oracle.append({"file": name, "exists": exists, "size": os.path.getsize(os.path.join(d, name)) if exists else None, **res})
-        os.environ.pop("MOE_CACHE_GGUF_CACHE")
-        if off is not None:
-            os.environ["MOE_CACHE_GGUF_CACHE"] = off
+        try:
+            bad += oracle_loop(entries, d, models, oracle)
+        finally:
+            os.environ.pop("MOE_CACHE_GGUF_CACHE")
+            if off is not None:
+                os.environ["MOE_CACHE_GGUF_CACHE"] = off
+            gguf_plan._DISK_CACHE_LOADED, gguf_plan._DISK_CACHE_DATA = False, None
         paths = gguf_build.cache_path_cases(gguf_plan)
         disk = gguf_build.disk_cache_case(gguf_plan, d)
         if disk["real"] != [list(x) for x in gguf_plan._read_tensors(os.path.join(d, disk["gguf"]))]:

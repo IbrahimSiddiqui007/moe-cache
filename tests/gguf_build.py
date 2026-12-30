@@ -3,6 +3,7 @@ of gguf_hostile_test.py, and the reader fixture matrix with its Python oracle th
 with --emit-gguf for the Rust reader's parity test (track plan section 11, A.2a1). No model needed: every file is small or sparse."""
 import os
 import random
+import shutil
 import struct
 
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
@@ -221,7 +222,8 @@ def layout(arch="q", output=True, nextn=None, blocks=None, names=None):
 def cache_path_cases(gp):
     """gguf_plan._gguf_cache_file() under each environment (POSIX rules): [{"env": {...}, "own": launcher cache folder or None, "want": path or None}]."""
     keys = ("MOE_CACHE_GGUF_CACHE", "MOE_CACHE_LOAD_RECORD", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA")
-    cases = [({}, None), ({"HOME": "/h/"}, None), ({"HOME": ""}, None), ({"HOME": "/"}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "/x"}, None),
+    cases = [({"HOME": "/h/"}, None),      # HOME unset is left out: Python then reads the password database, Rust the process's HOME
+              ({"HOME": ""}, None), ({"HOME": "/"}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "/x"}, None),
              ({"HOME": "/h", "XDG_CACHE_HOME": "/x/moe-cache"}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "/x/moe-cache/"}, None),
              ({"HOME": "/h", "XDG_CACHE_HOME": ""}, None), ({"HOME": "/h", "XDG_CACHE_HOME": "rel"}, None), ({"HOME": "/h"}, "/o"), ({"HOME": "/h"}, "/o/"),
              ({"HOME": "/h"}, ""), ({"HOME": "/h", "MOE_CACHE_GGUF_CACHE": "0"}, "/o"), ({"HOME": "/h", "MOE_CACHE_LOAD_RECORD": "0"}, None),
@@ -252,6 +254,7 @@ def disk_cache_case(gp, d):
     big = write(d, "cache_big.gguf", layout(), 2 << 20)
     write(d, "cache_big2.gguf", layout(output=False), 2 << 20)
     cdir = os.path.join(d, "disk_cache")
+    shutil.rmtree(cdir, ignore_errors=True)         # a second --emit-gguf into the same folder starts from no cache file
     saved = (gp.launcher_cache_dir, gp._DISK_CACHE_LOADED, gp._DISK_CACHE_DATA, dict(gp._TENSORS), os.environ.pop("MOE_CACHE_GGUF_CACHE", None),
              os.environ.pop("MOE_CACHE_LOAD_RECORD", None))
     try:
