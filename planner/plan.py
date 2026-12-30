@@ -146,22 +146,27 @@ def _compute(a):
         if isinstance(v, (list, tuple)) or hasattr(v, "__len__") and not isinstance(v, str): v = max(v) if len(v) else default
         return v
     arch = str(val("general.architecture"))
+    def whole(key, v):
+        """LAUNCHER-1966: int() of the header's key, or a PlanError naming the key (a missing key or one that is not a number raised a raw TypeError or ValueError)."""
+        if v is None: raise PlanError(f"{a.model}: the header has no {key}: cannot plan this model")
+        try: return int(v)
+        except (TypeError, ValueError, OverflowError): raise PlanError(f"{a.model}: the header's {key} is {v!r}, not a whole number: cannot plan this model") from None
     if not val(f"{arch}.expert_count"):        # a dense model has no expert_count key at all (the old int(None) raised TypeError before the check below)
         raise PlanError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF")
-    n_blocks = int(val(f"{arch}.block_count")); n_exp = int(val(f"{arch}.expert_count"))
+    n_blocks = whole(f"{arch}.block_count", val(f"{arch}.block_count")); n_exp = whole(f"{arch}.expert_count", val(f"{arch}.expert_count"))
     n_used_v = val(f"{arch}.expert_used_count")
     if n_used_v is None:        # a MoE header without expert_used_count raised int(None) instead of a message
         raise PlanError(f"{a.model}: the header has no {arch}.expert_used_count: cannot plan the experts")
-    n_used = int(n_used_v)
-    nextn = int(val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
+    n_used = whole(f"{arch}.expert_used_count", n_used_v)
+    nextn = whole(f"{arch}.nextn_predict_layers", val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
     kv_heads_v = val(f"{arch}.attention.head_count_kv", 0) or val(f"{arch}.attention.head_count")
     if kv_heads_v is None:      # a malformed header with neither attention key raised a raw TypeError from int(None); say what is wrong instead
         raise PlanError(f"{a.model}: the header has no {arch}.attention.head_count[_kv]: cannot size the KV cache")
-    kv_heads = int(kv_heads_v)
-    heads = int(val(f"{arch}.attention.head_count")); embd = int(val(f"{arch}.embedding_length"))
+    kv_heads = whole(f"{arch}.attention.head_count_kv", kv_heads_v)
+    heads = whole(f"{arch}.attention.head_count", val(f"{arch}.attention.head_count")); embd = whole(f"{arch}.embedding_length", val(f"{arch}.embedding_length"))
     if heads <= 0: raise PlanError(f"{a.model}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache")
-    key_len = int(val(f"{arch}.attention.key_length", embd // heads)); val_len = int(val(f"{arch}.attention.value_length", key_len))
-    interval = int(val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
+    key_len = whole(f"{arch}.attention.key_length", val(f"{arch}.attention.key_length", embd // heads)); val_len = whole(f"{arch}.attention.value_length", val(f"{arch}.attention.value_length", key_len))
+    interval = whole(f"{arch}.full_attention_interval", val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
     n_attn = n_main // interval if interval else n_main
 
     def all_tensors():

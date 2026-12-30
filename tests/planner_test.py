@@ -815,6 +815,22 @@ except _plan.PlanError as e:
 except TypeError:
     check(False, "a missing expert_used_count still raises a raw TypeError")
 
+# LAUNCHER-1966: a number key that is missing or not a number gives a PlanError naming the key, never a raw TypeError / ValueError
+for _key, _t, _v, _what in [("block_count", None, None, "has no"), ("block_count", 8, _gg_str("x4"), "not a whole number"),
+                            ("expert_used_count", 8, _gg_str("two"), "not a whole number"), ("embedding_length", None, None, "has no"),
+                            ("embedding_length", 6, _struct.pack("<f", float("nan")), "not a whole number"),
+                            ("attention.head_count", 8, _gg_str("16x"), "not a whole number"), ("nextn_predict_layers", 8, _gg_str("one"), "not a whole number")]:
+    _kvs = [x for x in _kv() if x[0] != _ARCH + "." + _key]
+    if _t is not None:
+        _kvs.append((_ARCH + "." + _key, _t, _v))
+    _mb = os.path.join(_TMP, f"bad-{_key}-{_t}.gguf"); _write_gguf(_mb, _kvs)
+    try:
+        _plan._compute(_plan_ns(_mb)); check(False, f"LAUNCHER-1966: a bad {_key} raises PlanError")
+    except _plan.PlanError as e:
+        check(_key in str(e) and _what in str(e), f"LAUNCHER-1966: a bad {_key} names the key ({e})")
+    except (TypeError, ValueError) as e:
+        check(False, f"LAUNCHER-1966: a bad {_key} still raises a raw {type(e).__name__}: {e}")
+
 _m1 = os.path.join(_TMP, "moe-full.gguf"); _write_gguf(_m1, _kv())
 s1 = _plan._compute(_plan_ns(_m1))[1]
 _sh = os.path.join(_TMP, "moe-1-of-3.gguf")
