@@ -479,7 +479,7 @@ with tempfile.TemporaryDirectory() as tmp:
         start_in(_cased, True)                                    # normcase as it is here: marker under id A
         _before = set(os.listdir(notes))
         _real_nc = os.path.normcase
-        os.path.normcase = lambda p_: p_.upper()                  # a different folding than the one in use (Linux: none, Windows: lower case): the id changes to B
+        os.path.normcase = lambda p_: os.path.join(os.path.dirname(p_), os.path.basename(p_).swapcase()) if os.path.basename(p_) == 'CaseDir' else _real_nc(p_)      # a folding of this folder's name that is neither the one in use on Linux (none) nor on Windows (lower case): the id changes to B; every other path is folded as before
         try:
             start_in(_cased, True)
         finally:
