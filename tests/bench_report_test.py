@@ -225,7 +225,7 @@ try:
             ans = "word " * 60
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
             self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": ans}}]}).encode() + b"\n\n")
-            tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / s_.p * 1000, "prompt_per_second": s_.p, "predicted_n": 60, "predicted_ms": 60 / s_.d * 1000, "predicted_per_second": s_.d}
+            tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / s_.p * 1000, "prompt_per_second": s_.p, "predicted_n": 60, "predicted_ms": 59 / s_.d * 1000, "predicted_per_second": s_.d}
             self.wfile.write(b"data: " + json.dumps({"choices": [], "timings": tm, "usage": {"prompt_tokens": total, "completion_tokens": 60}}).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
             s_.last = msgs + [{"role": "assistant", "content": ans}]
