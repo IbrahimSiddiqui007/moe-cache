@@ -139,9 +139,18 @@ int main() {
         CHECK(parse_batch_args(V{ "s", "-ub", "128" }, nullptr, "1024").ubatch() == 128);                 // the command line beats it
         CHECK(parse_batch_args(V{ "s", "-ub", "128", "-ub", "2048" }, nullptr, nullptr).ubatch() == 2048);   // the last one wins
         CHECK(!parse_batch_args(V{ "s", "-ub", "x" }, nullptr, nullptr).ok);                              // llama.cpp refuses it: the caller's fallback
-        CHECK(!parse_batch_args(V{ "s", "-ub", "0" }, nullptr, nullptr).ok);
+        CHECK(!parse_batch_args(V{ "s", "-ub", "-5" }, nullptr, nullptr).ok);
+        CHECK(parse_batch_args(V{ "s", "-ub", "0" }, nullptr, nullptr).ubatch() == 2048);                 // 0 is n_batch, not a bad value
         CHECK(!parse_batch_args(V{ "s" }, nullptr, "junk").ok);
         CHECK(!parse_batch_args(V{}, nullptr, nullptr).read);                                            // no command line could be read
+        CHECK(!d.ub_given && l.ub_given && parse_batch_args(V{ "s" }, nullptr, "256").ub_given);        // the line says when the default 512 is used
+        CHECK(parse_batch_args(V{ "s", "--ubatch_size", "1024" }, nullptr, nullptr).ubatch() == 1024);    // llama.cpp turns _ into - in -- options
+        CHECK(parse_batch_args(V{ "s", "--batch_size", "256" }, nullptr, nullptr).ubatch() == 256);
+        CHECK(parse_batch_args(V{ "s", "-ub", "0", "-b", "1024" }, nullptr, nullptr).ubatch() == 1024);   // -ub 0: n_batch (llama-context.cpp)
+        {   // "--ubatch-size=2048" is an invalid argument to llama.cpp (common/arg.cpp, no = form): not read, the default stays
+            const auto e = parse_batch_args(V{ "s", "--ubatch-size=2048" }, nullptr, nullptr);
+            CHECK(e.ok && !e.ub_given && e.ubatch() == 512);
+        }
     }
     if (fails) {
         fprintf(stderr, "args_test: %d failure(s)\n", fails);

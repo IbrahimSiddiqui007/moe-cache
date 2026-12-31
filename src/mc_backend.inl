@@ -1220,7 +1220,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             snprintf(ub_note, sizeof(ub_note), " (as counted: this block's tokens are not known, so it could not be sized at the %d-token batch)", ub);
         } else {
             snprintf(ub_note, sizeof(ub_note), " (the block at %d tokens, %s; this first block had %lld tokens: %.0f MiB)", ub,
-                     ub_read ? "the batch llama-server sends (-ub and -b as it reads them)"
+                     ub_read ? (blk_ba.ub_given ? "the batch llama-server sends (its -ub and -b as it reads them)"
+                                                : "the batch llama-server sends (no -ub given: llama.cpp's default 512, capped by -b)")
                              : "a fallback rule of ours: llama-server's -ub / -b could not be read, so llama.cpp's default batch of 2048 tokens",
                      (long long) blk_tok, (need_fixed + need_tok) / 1048576.0);
         }
