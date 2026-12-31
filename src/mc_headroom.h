@@ -23,8 +23,9 @@ inline size_t for_need(size_t need) {
 // moved, with ~886 MiB of the card left after the 924 MiB block). So the VRAM-only buffer is used only where the card keeps at least margin() free after
 // the block and after other programs' use; otherwise the GPU's default buffer type, as before 0131. The margin is a rule of ours, from our one PC: even the
 // default buffer was moved out at ~1650 MiB left (kit 77bafb5f), so its floor sits above that. PLUGIN-1928 F4 (PC 12-31, RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS,
-// 64k, drafting off, kit 71b6f292, 3 windows, n=2 per arm each): the VRAM-only block made the 6-turn conversation 7-9 % shorter than the default buffer, same
-// answers, and stayed clean with 1563-1607 MiB of the card left; the bar written before the run gave 1664 MiB (the 1536 measured is under the floor). The
+// 64k, drafting off, kit 71b6f292, n=2 per arm): the VRAM-only block made the 6-turn conversation 7.3 % shorter than the default buffer (two more sets, void by
+// their bars: 5.7 %, 8.9 %), same answers, and stayed clean with 1563-1607 MiB of the card left (gtm card free; the check's 'left' is the stricter figure); the
+// bar written before the run gave 1664 MiB (the 1536 measured is under the floor, which is PLUGIN-1869's figure, itself from one run on one 16 GB card). The
 // 10 % part scales it for bigger cards and is NOT measured (it was 15 %, 2446 MiB on this card, before F4); too large only keeps the old buffer.
 namespace mcdl {
 
