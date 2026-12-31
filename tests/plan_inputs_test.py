@@ -218,8 +218,11 @@ try:
         check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], f"your {k} stands")
         del os.environ[k]
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "mc_backend.inl"), encoding="utf-8").read()
-    i = src.index("PLUGIN-1928 F3a (LAUNCHER-1685")
-    check("const size_t need = need_for(0);" in src[i:i + 900] and src.rfind("#ifdef _WIN32", 0, i) > i - 60, "the plugin's Windows check judges the full block (need_for(0)); Linux keeps the first block's size (F3b held)")
+    i = src.index("PLUGIN-1928 F3a: Windows judges the FULL block")
+    w = src.rfind("#ifdef _WIN32", 0, i)
+    check(0 < w and "constexpr bool fit_win = true;" in src[w:i] and "constexpr bool fit_win = false;" in src[w:i]
+          and "const size_t need = mcdl::fit_need(fit_win, need_for(0), need_for(pack_ids ? pack_used.size() : 0));" in src[i:i + 300],
+          "the plugin's check takes its size from mcdl::fit_need (the Windows full block; tests/headroom_test.cpp pins the numbers; Linux keeps the first block's size, F3b held)")
 finally:
     mc.REAL_ROOM.clear(); mc.REAL_ROOM.update(_rr)
 check(mc.block_cap_stage([("A", "1")], plan(TWIN, 65536, 14.0), False, None) == [("A", "1")], "64k: no cap (full room, as before)")
