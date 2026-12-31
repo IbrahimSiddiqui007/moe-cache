@@ -300,21 +300,12 @@ pub fn py_sum_nums(items: impl IntoIterator<Item = Num>) -> Result<Num> {
             Some(Num::Float(x)) => break x,
         }
     };
-    let (mut hi, mut lo) = (i_sum as f64 + first_float, 0.0f64);
-    for v in it {
-        let x = match v {
-            Num::Int(i) => i as f64,
-            Num::Float(f) => f,
-        };
-        let t = hi + x;
-        if hi.abs() >= x.abs() {
-            lo += (hi - t) + x;
-        } else {
-            lo += (x - t) + hi;
-        }
-        hi = t;
-    }
-    Ok(Num::Float(if lo != 0.0 && lo.is_finite() { hi + lo } else { hi }))
+    // the int sum + the first float (never -0.0: an int 0 plus -0.0 is 0.0), then kv's compensated float sum over it and the rest
+    let fl = |v: Num| match v {
+        Num::Int(i) => i as f64,
+        Num::Float(f) => f,
+    };
+    Ok(crate::py_sum_floats(std::iter::once(i_sum as f64 + first_float).chain(it.map(fl))))
 }
 
 /// gguf_plan.loop_heads(path): a looped model's head count, 0 when the header is not a looped model or cannot be read.
@@ -887,6 +878,19 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_rule_env_is_refused_as_python_turns_it_on() {
+        // plan_rule_on: any value but unset, "" and "0" turns the rule on (" " and "0 " too): refused before the file is read
+        for v in ["1", " ", "0 ", "yes"] {
+            let a = TuneArgs { env: TuneEnv { plan_rule: Some(v.into()), ..TuneEnv::default() }, ..TuneArgs::new() };
+            assert_eq!(tune("no-such-file.gguf", &a).unwrap_err().class, "Unsupported", "{v:?}");
+        }
+        for v in ["", "0"] {
+            let a = TuneArgs { env: TuneEnv { plan_rule: Some(v.into()), ..TuneEnv::default() }, ..TuneArgs::new() };
+            assert_ne!(tune("no-such-file.gguf", &a).map_err(|e| e.class), Err("Unsupported".to_string()), "{v:?}");
+        }
+    }
 
     #[test]
     fn text_and_number_rules_are_pythons() {
