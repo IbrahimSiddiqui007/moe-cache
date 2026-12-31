@@ -222,4 +222,67 @@ grep -q '^+                            const int32_t gap  = std::max({ params_ba
 grep -q '^+            SRV_INF("%s", mc_ckpt_tool_turns_on()' "$P119" || fail "0119: one start line"
 grep -q '^+    if (spans.is_user_start(pos)) {' "$P119" || fail "0119: USER starts still count"
 [ "$(grep -c '^+.*mc_ckpt_turn_start(spans' "$P119")" = 2 ] || fail "0119: both batch-break sites use the helper"
+# DECODE-1881 (0134): the speculative verify trace is off unless LLAMA_SPEC_TRACE names a file, only reads, and writes one line per verify step
+P134="$HERE/patches/llama.cpp/0134-server-spec-trace.patch"
+[ -f "$P134" ] || fail "0134 patch missing"
+grep -q 'getenv("LLAMA_SPEC_TRACE")' "$P134" || fail "0134: the switch must be LLAMA_SPEC_TRACE"
+grep -q '^+        if (path && \*path) {' "$P134" || fail "0134: off when LLAMA_SPEC_TRACE is unset or empty"
+grep -q '^+                if (server_spec_trace_file()) {' "$P134" || fail "0134: the verify step does the trace work only when the file is open"
+[ "$(grep -c '^+.*common_sampler_' "$P134")" = 0 ] || fail "0134: the trace must not call the sampler (it only reads logits)"
+[ "$(grep -c '^-' "$P134" | tr -d ' ')" = "$(grep -c '^--- ' "$P134" | tr -d ' ')" ] || fail "0134: the trace adds lines only, it removes none"
+T134="$(mktemp -d)"
+awk '/^\+\+\+ b\/tools\/server\/server-spec-trace.h/{on=1; next} on && /^diff --git/{exit} on && /^@@/{next} on {print substr($0, 2)}' "$P134" > "$T134/server-spec-trace.h"
+grep -q "server_spec_trace_line" "$T134/server-spec-trace.h" || fail "0134: could not take server-spec-trace.h out of the patch"
+cat > "$T134/t.cpp" <<'EOF'
+#include "server-spec-trace.h"
+#include <cstdio>
+#include <cstring>
+#include <limits>
+int main(int argc, char ** argv) {
+    int fails = 0;
+    // top 5: highest first, a tie keeps the lower id first, NaN never ranks
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float lg[8] = { 1.0f, 3.0f, nan, 3.0f, -2.0f, 7.5f, 0.5f, 2.0f };
+    server_spec_trace_pos p = server_spec_trace_top(lg, 8, SERVER_SPEC_TRACE_TOP);
+    const int32_t want[5] = { 5, 1, 3, 7, 0 };
+    if (p.n_top != 5) { printf("FAIL n_top %d\n", p.n_top); fails++; }
+    for (int i = 0; i < 5; ++i) if (p.top_id[i] != want[i]) { printf("FAIL top %d is %d, want %d\n", i, p.top_id[i], want[i]); fails++; }
+    server_spec_trace_pos q = server_spec_trace_top(lg, 2, SERVER_SPEC_TRACE_TOP);
+    if (q.n_top != 2 || q.top_id[0] != 1 || q.top_id[1] != 0) { printf("FAIL short vocab\n"); fails++; }
+    if (argc > 1 && strcmp(argv[1], "off") == 0) {          // run with LLAMA_SPEC_TRACE unset: off
+        if (server_spec_trace_file() != nullptr) { printf("FAIL on without LLAMA_SPEC_TRACE\n"); fails++; }
+        return fails ? 1 : 0;
+    }
+    // one step: draft [5, 9], position 0 accepted 5, position 1 rejected 9 (the target picked 1), position 2 past the accepted ones
+    server_spec_trace_in in;
+    in.task = 7; in.n_gen = 12; in.n_prompt = 300; in.rule = "match"; in.temp = 0.0f; in.ckpt = true;
+    in.draft = { 5, 9 }; in.accepted = { 5, 1 };
+    server_spec_trace_pos a = p; a.has_draft = true; a.draft_logit = 7.5f;
+    server_spec_trace_pos b = p; b.top_id[0] = 1; b.has_draft = true; b.draft_logit = -1.25f;
+    server_spec_trace_pos c = p; c.top_logit[1] = std::numeric_limits<float>::infinity();
+    in.pos = { a, b, c };
+    server_spec_trace_write(in);
+    return fails ? 1 : 0;
+}
+EOF
+g++ -std=c++17 -Wall -Wextra -Werror -I"$T134" "$T134/t.cpp" -o "$T134/t" || fail "0134: the trace header does not compile on its own"
+env -u LLAMA_SPEC_TRACE "$T134/t" off || fail "0134: the trace must be off without LLAMA_SPEC_TRACE"
+LLAMA_SPEC_TRACE= "$T134/t" off || fail "0134: an empty LLAMA_SPEC_TRACE must be off"
+LLAMA_SPEC_TRACE="$T134/trace.jsonl" "$T134/t" 2>"$T134/err.txt" || fail "0134: the driver failed"
+grep -q "spec trace: one line per verify step is appended to" "$T134/err.txt" || fail "0134: no start line when the trace is on"
+python3 - "$T134/trace.jsonl" <<'EOF' || fail "0134: the trace line is wrong"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1, rows
+r = rows[0]
+assert (r["task"], r["n_gen"], r["n_prompt"], r["rule"], r["temp"], r["ckpt"]) == (7, 12, 300, "match", 0, True), r
+assert r["draft"] == [5, 9] and r["accepted"] == [5, 1], r
+p0, p1, p2 = r["pos"]
+assert [t[0] for t in p0["top"]] == [5, 1, 3, 7, 0] and p0["top"][0][1] == 7.5 and p0["draft_logit"] == 7.5, p0
+assert p0["emitted"] == 5 and p0["argmax_is_emitted"] is True, p0
+assert p1["emitted"] == 1 and p1["argmax_is_emitted"] is True and p1["draft_logit"] == -1.25, p1
+assert p2["emitted"] == -1 and p2["argmax_is_emitted"] is False and p2["draft_logit"] is None, p2
+assert p2["top"][1][1] is None, p2          # a non-finite logit is written as null, so the line stays valid JSON
+EOF
+rm -rf "$T134"
 echo "apply_llama_patches_test: PASS"
