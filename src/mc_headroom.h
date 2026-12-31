@@ -5,6 +5,7 @@
 // caught (PLUGIN-1454) and the block goes to the CPU as before. Whole blocks that were fine keep at most the old headroom, so they are not affected.
 #pragma once
 #include <cstddef>
+#include <cstdint>
 
 namespace mchead {
 
@@ -64,6 +65,23 @@ inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, s
 // Windows: the driver's free figure there can leave other programs' GPU use in (Windows AMD, LAUNCHER-1133), so only a measured figure is trusted
 inline bool others_known(bool others_set, bool windows) {
     return others_set || !windows;
+}
+
+// PLUGIN-1928 F3d (rule 8): the block's bytes at the largest batch the server sends. fixed: what does not grow with the tokens (the expert weights, whole);
+// tok: what does (activations, token inputs), counted at the block's n_tok tokens. At ubatch tokens the token part grows in proportion; a batch no
+// bigger than the block keeps the counted size (the check never judges less than it counted). n1231fit1928: 280 MiB counted at 155 tokens, 502 MiB at 2048.
+inline size_t need_at_batch(size_t fixed, size_t tok, int64_t n_tok, int64_t ubatch) {
+    if (n_tok <= 0 || ubatch <= n_tok) {
+        return fixed + tok;
+    }
+    return fixed + (size_t) ((tok * (unsigned long long) ubatch + (unsigned long long) n_tok - 1) / (unsigned long long) n_tok);
+}
+
+// the batch the check judges at: llama.cpp's micro-batch when its settings were read; otherwise FALLBACK_UBATCH (printed: llama.cpp's default n_batch, the
+// largest batch its defaults send), never the first block's own tokens
+constexpr int FALLBACK_UBATCH = 2048;
+inline int judge_ubatch(bool read, bool ok, int ubatch) {
+    return read && ok && ubatch > 0 ? ubatch : FALLBACK_UBATCH;
 }
 
 // PLUGIN-1869 (main 12-29, rule 8): a block allocation from the VRAM-only type failed (out of GPU memory). That block runs on the CPU (PLUGIN-1454), and the

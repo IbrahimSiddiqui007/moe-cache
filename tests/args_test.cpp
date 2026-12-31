@@ -127,6 +127,22 @@ int main() {
         CHECK(!parse_server_args(V{ "s", "-mg" }, nullptr, nullptr, nullptr).main_gpu_set);                 // value missing
         CHECK(parse_server_args(V{ "s", "-mg", "-1" }, nullptr, nullptr, nullptr).main_gpu == -1);
     }
+    {   // PLUGIN-1928 F3d: llama.cpp's batch sizes for the fit check (n_batch 2048, n_ubatch 512 by default; the micro-batch is the smaller)
+        using mcargs::parse_batch_args;
+        const auto d = parse_batch_args(V{ "s", "-m", "x.gguf" }, nullptr, nullptr);
+        CHECK(d.read && d.ok && d.n_batch == 2048 && d.n_ubatch == 512 && d.ubatch() == 512);
+        const auto l = parse_batch_args(V{ "s", "-ub", "2048", "-b", "2048" }, nullptr, nullptr);      // the launcher's plan
+        CHECK(l.ok && l.ubatch() == 2048);
+        CHECK(parse_batch_args(V{ "s", "--ubatch-size", "4096", "--batch-size", "2048" }, nullptr, nullptr).ubatch() == 2048);   // capped by n_batch
+        CHECK(parse_batch_args(V{ "s", "-b", "256" }, nullptr, nullptr).ubatch() == 256);
+        CHECK(parse_batch_args(V{ "s" }, "1024", "1024").ubatch() == 1024);                                // environment
+        CHECK(parse_batch_args(V{ "s", "-ub", "128" }, nullptr, "1024").ubatch() == 128);                 // the command line beats it
+        CHECK(parse_batch_args(V{ "s", "-ub", "128", "-ub", "2048" }, nullptr, nullptr).ubatch() == 2048);   // the last one wins
+        CHECK(!parse_batch_args(V{ "s", "-ub", "x" }, nullptr, nullptr).ok);                              // llama.cpp refuses it: the caller's fallback
+        CHECK(!parse_batch_args(V{ "s", "-ub", "0" }, nullptr, nullptr).ok);
+        CHECK(!parse_batch_args(V{ "s" }, nullptr, "junk").ok);
+        CHECK(!parse_batch_args(V{}, nullptr, nullptr).read);                                            // no command line could be read
+    }
     if (fails) {
         fprintf(stderr, "args_test: %d failure(s)\n", fails);
         return 1;

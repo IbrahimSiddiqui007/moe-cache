@@ -78,6 +78,23 @@ int main() {
     CHECK(mcdl::device_local_fit(2215 * MiB, 16304 * MiB, 0, 502 * MiB).ok);
     CHECK(mcdl::device_local_fit(2100 * MiB, 16304 * MiB, 0, 123 * MiB).ok);
     CHECK(!mcdl::device_local_fit(2100 * MiB, 16304 * MiB, 0, 502 * MiB).ok);
+    // PLUGIN-1928 F3d (n1231fit1928, PC 12-31): the first block was the launcher's 155-token start check, counted 280 MiB; the 2048-token batches allocate
+    // 502 MiB. Split as in that run: about 262 MiB of whole expert weights plus about 0.117 MiB a token (18 MiB at 155 tokens)
+    {
+        const size_t fixed = 262 * MiB, tok155 = 18 * MiB;
+        const size_t at2048 = mcdl::need_at_batch(fixed, tok155, 155, 2048);
+        CHECK(at2048 > 495 * MiB && at2048 < 505 * MiB);                                   // 262 + 18 x 2048 / 155 = 499.8 MiB, the 502 that ran
+        CHECK(mcdl::need_at_batch(fixed, tok155, 155, 155) == fixed + tok155);           // a batch no bigger than the block: the counted size
+        CHECK(mcdl::need_at_batch(fixed, tok155, 2048, 512) == fixed + tok155);          // never less than counted
+        CHECK(mcdl::need_at_batch(fixed, tok155, 0, 2048) == fixed + tok155);            // tokens not known: the counted size
+        // that run's desktop (driver free 2234, others 262) at the 1664 margin: 280 MiB counted would PASS (1692 left), the real 2048-token block must FAIL
+        CHECK(mcdl::device_local_fit(2234 * MiB, 16304 * MiB, 262 * MiB, fixed + tok155).ok);
+        CHECK(!mcdl::device_local_fit(2234 * MiB, 16304 * MiB, 262 * MiB, at2048).ok);
+        // the batch judged: the server's micro-batch when read, else the printed fallback (2048), never the first block's own 155 tokens
+        CHECK(mcdl::judge_ubatch(true, true, 2048) == 2048 && mcdl::judge_ubatch(true, true, 512) == 512);
+        CHECK(mcdl::judge_ubatch(false, true, 512) == mcdl::FALLBACK_UBATCH && mcdl::judge_ubatch(true, false, 512) == mcdl::FALLBACK_UBATCH);
+        CHECK(mcdl::FALLBACK_UBATCH == 2048);
+    }
     printf("headroom_test: %s (%d failure(s))\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

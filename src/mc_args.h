@@ -244,6 +244,51 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
     return r;
 }
 
+// PLUGIN-1928 F3d (floor-1 12-31, rule 8): llama.cpp's batch sizes, so the plugin's fit check can judge the long-prompt block at the largest batch the
+// server sends (n1231fit1928: the check ran at the launcher's 155-token start check and judged 280 MiB where the 2048-token batches allocate 502 MiB).
+// common_params: n_batch 2048 (-b / --batch-size, LLAMA_ARG_BATCH), n_ubatch 512 (-ub / --ubatch-size, LLAMA_ARG_UBATCH); llama_context then uses
+// min(n_batch, n_ubatch) as the micro-batch. read: a command line was there to read; ok: every value given was a positive number (llama.cpp's std::stoi
+// refuses the rest, so a server with such a value does not start; the caller then uses its printed fallback, never the first block's size).
+struct batch_args {
+    int  n_batch  = 2048;
+    int  n_ubatch = 512;
+    bool read = false;
+    bool ok = true;
+    int  ubatch() const { return n_ubatch < n_batch ? n_ubatch : n_batch; }
+};
+
+inline bool batch_value(const char * txt, int & out) {
+    long long v = 0;
+    if (!txt || !stoi_like(txt, v) || v <= 0 || v > 1000000) {
+        return false;
+    }
+    out = (int) v;
+    return true;
+}
+
+inline batch_args parse_batch_args(const std::vector<std::string> & args, const char * env_batch, const char * env_ubatch) {
+    batch_args r;
+    r.read = !args.empty();
+    if (env_batch && *env_batch && !batch_value(env_batch, r.n_batch)) {
+        r.ok = false;
+    }
+    if (env_ubatch && *env_ubatch && !batch_value(env_ubatch, r.n_ubatch)) {
+        r.ok = false;
+    }
+    for (size_t i = 1; i + 1 < args.size(); i++) {
+        if (is_one_of(args[i], { "-b", "--batch-size" })) {
+            if (!batch_value(args[++i].c_str(), r.n_batch)) {
+                r.ok = false;
+            }
+        } else if (is_one_of(args[i], { "-ub", "--ubatch-size" })) {
+            if (!batch_value(args[++i].c_str(), r.n_ubatch)) {
+                r.ok = false;
+            }
+        }
+    }
+    return r;
+}
+
 // LAUNCHER-1464 follow-up: the CPUs llama.cpp's -C mask and -Cr range name, sorted (empty when neither is given or both are invalid). Mask: hex,
 // optional 0x, rightmost digit = CPUs 0-3 (common.cpp parse_cpu_mask, at most 128 digits); range: [lo]-[hi] (parse_cpu_range); bits past max_cpus dropped.
 inline std::vector<int> cpus_from_llama(const std::string & mask, const std::string & range, int max_cpus) {
