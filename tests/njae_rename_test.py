@@ -139,7 +139,24 @@ def _tree_state(root):
     return st, hashlib.sha256(df.encode("utf-8", "replace")).hexdigest()
 _before = _tree_state(HERE)
 def _rm(path):
-    shutil.rmtree(path, ignore_errors=True)
+    """Remove a throwaway copy. On Windows the files git writes under .git are read-only and a plain rmtree leaves the copy behind: each one is made writable and removed again,
+    and a file that is still locked is tried a few times before it is left (and said)."""
+    import stat
+    import time
+    def _force(func, p, *_exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    for _try in range(4):
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_force)
+        else:
+            shutil.rmtree(path, onerror=_force)
+        if not os.path.exists(path):
+            break
+        time.sleep(0.5)
     if os.path.exists(path):
         print("  note: could not remove the throwaway copy " + path + " (a Windows file lock); it is left behind")
 r = subprocess.run([sys.executable, "tools/njae_rename.py", "plan", "--root", HERE], capture_output=True, text=True, cwd=HERE, env=_NOBC)

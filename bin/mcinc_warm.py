@@ -65,7 +65,7 @@ def run_launch_plan(plan):
             except OSError:
                 left = []
             import hashlib
-            folder_id = hashlib.sha256(os.path.realpath(slotdir).encode("utf-8", "replace")).hexdigest()[:12]
+            folder_id = hashlib.sha256(os.path.normcase(os.path.realpath(slotdir)).encode("utf-8", "replace")).hexdigest()[:12]          # normcase: on Windows C:\Slots and c:/slots are one folder, so one marker (a no-op on Linux, where the case is part of the name)
             marker = os.path.join(CACHE_DIR, "notes", f"{old_tag}.{folder_id}.legacy-noted")      # the launcher's own state folder, never the folder of a --slot-save-path of yours; one marker per slot folder AND model, so one folder never hides or removes another's (critic e97fde4b N3)
             if not left:
                 try:

@@ -460,8 +460,15 @@ with tempfile.TemporaryDirectory() as tmp:
         m_after = sorted(os.listdir(notes))
     check(len(sa) == 1 and len(o1) == 1 and o2 == [] and len(m_both) == len(m_agent) + 1,
           f"two slot folders, one model: each says it once and has its own marker ({len(sa)}, {len(o1)}, {o2}, {m_agent} -> {m_both})")
-    check(len(m_after) == len(m_both) - 1 and any(n in m_after for n in m_both),
-          f"two slot folders: the folder with no old files removes only its own marker ({m_both} -> {m_after})")
+    # exactly the other folder's marker survives, and the cleaned folder's own marker is the one that went
+    only_other = sorted(set(m_both) - set(m_agent))
+    check(len(only_other) == 1 and m_after == only_other and not (set(m_agent) & set(m_after)),
+          f"two slot folders: the folder with no old files removes only its own marker; the other folder's marker stays ({m_both} -> {m_after})")
+    # the marker follows the folder, not how it is spelled (a trailing slash, a dotted path): one folder, one marker
+    import hashlib as _hl
+    _one = os.path.join(tmp, "cache", "slots", "agent")
+    _ids = {_hl.sha256(os.path.normcase(os.path.realpath(x)).encode()).hexdigest()[:12] for x in (_one, _one + os.sep, os.path.join(_one, "..", "agent"))}
+    check(len(_ids) == 1, f"one slot folder spelled three ways is one marker id ({_ids})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---
