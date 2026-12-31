@@ -980,6 +980,28 @@ with tempfile.TemporaryDirectory() as tmp:
             check(_ok, f"LAUNCHER-1982: block_count {_n}: kv_bytes, ckpt_bytes, swa_layers -> {_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None, None'})")
         except subprocess.TimeoutExpired:
             check(False, f"LAUNCHER-1982: block_count {_n} still runs past 30 s")
+    # LAUNCHER-2023 (Codex review b501df42 #5): a NextN count outside 0..block_count is not a layout. A negative one made blocks - nextn larger than the capped
+    # block count (Gemma 3 with a zero window then built per-layer lists that long: -1e6 here is about 8 MB, the header's i32 floor would be 16 GB), one past
+    # the blocks a zero or negative size. Every sizing path (plain, MLA, window, zero window, checkpoints, the MTP draft) answers None (the draft 0), in a 30 s
+    # process each. -1e6 is far past 512 layers, so the old code answered a size here, not None.
+    _mla = [("deepseek2.attention.kv_lora_rank", U32, 512), ("deepseek2.rope.dimension_count", U32, 64)]
+    for _arch, _win, _extra in (("gemma3", 0, ()), ("gemma3", 1024, ()), ("llama", None, ()), ("deepseek2", None, _mla)):
+        for _nx, _want in ((-1, None), (-10 ** 6, None), (49, None), (1, "a size")):
+            _g = os.path.join(tmp, f"nx-{_arch}-{_win}-{_nx}.gguf")
+            make(_g, _arch, 48, 16, 8, 256, window=_win, extra=tuple(_extra) + ((f"{_arch}.nextn_predict_layers", I32, _nx),))
+            _code = ("import sys; sys.path.insert(0, sys.argv[1]); import gguf_plan as gp\n"
+                     "print(gp.kv_bytes(sys.argv[2], 131072), gp.ckpt_bytes(sys.argv[2]), gp.mtp_draft_kv_bytes(sys.argv[2], 131072), gp.kv_is_mla(sys.argv[2]))")
+            try:
+                _r = subprocess.run([sys.executable, "-c", _code, os.path.join(HERE, "planner"), _g], capture_output=True, text=True, timeout=30)
+                _out = _r.stdout.split()
+                if _want is None:
+                    _ok = len(_out) == 4 and _out[0] == "None" and _out[1] in ("None", "0.0") and _out[2] in ("0", "0.0") and _out[3] == "False"
+                else:
+                    _ok = len(_out) == 4 and _out[0] != "None" and float(_out[0]) > 0 and _out[3] == str(_arch == "deepseek2")
+                check(_ok, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx}: kv_bytes, ckpt_bytes, mtp_draft_kv_bytes, kv_is_mla -> "
+                           f"{_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None or 0.0, 0, False'})")
+            except subprocess.TimeoutExpired:
+                check(False, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx} still runs past 30 s")
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
     # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is
