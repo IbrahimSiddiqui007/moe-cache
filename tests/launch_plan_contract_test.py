@@ -1090,6 +1090,52 @@ def _fuzz_inputs(rnd, n_main):
                                                     ("MOE_CACHE_ROOM_GAP_MIB", [None, None, "600", " 250 ", "0", "x"]),
                                                     ("MOE_CACHE_FLOOR_BLOCK_SHARE", [None, None, "0.9", "0.1", "abc"]),
                                                     ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""])) if w.random() < 0.3}
+    # the record lookup's other keys, as measured_loads builds them (drawn after the draws above, so those keep their values): the ready-time overhead's
+    # history, per -ub drafts and the draft's own compute, the floor's twin, the miss texts, and per buffer: its time, load count, the other engine's
+    # figure (plus a margin, or times the engines' ratio), another build's or another KV type's load, a store from before the engines were kept apart
+    if "measured" in t and w.random() < 0.6:
+        mm = t["measured"]
+        at = lambda: w.choice(["2027-01-01 10:00", "2026-12-31 23:59", "", None, "2027-01-01T10:00:00+00:00 é"])
+        fig = lambda: w.choice([0, 0.0, w.randint(1, 3000), round(w.uniform(1, 3000), 1)])
+        if "gap_mib" in mm and w.random() < 0.5:
+            mm["gap_mib_how"] = w.choice([["ready", w.randint(1, 8)], ["exit", 1], None])
+            mm["gap_mib_at"] = at()
+        ubs = [128, 512, 1024, 2048, 4096]
+        if w.random() < (0.8 if t["mtp"] else 0.3):
+            mm["drafts"] = {u: w.choice([fig(), round(w.uniform(50, 900), 1)]) for u in w.sample(ubs, w.randint(0, 4))}
+            if w.random() < 0.7:
+                mm["drafts_shared_compute"] = {u: w.choice([fig(), round(w.uniform(20, 400), 1)]) for u in (list(mm["drafts"]) if w.random() < 0.8 else w.sample(ubs, 2))}
+        if w.random() < 0.15:
+            mm["twin"] = True
+        miss_texts = ["no load at this context was recorded", "", "the GPU (no name) could not be identified é"]
+        if w.random() < 0.3:
+            mm["miss"] = w.choice(miss_texts)
+        if w.random() < 0.3:
+            mm["miss_by_ub"] = {u: w.choice(miss_texts) for u in w.sample(ubs, w.randint(0, 3))}
+        if w.random() < 0.3:
+            mm["miss_weights"] = w.choice(miss_texts)
+        for v in (mm.get("buffers") or {}).values():
+            if w.random() < 0.3:
+                v["compute_mib_at"] = at()
+            if w.random() < 0.3:
+                v["buffer_loads"] = w.choice([1, 2, 5, 8, 12])
+            kind = w.choice([None, None, "forecast", "gap", "engine", "build", "kv", "legacy"])
+            other = w.choice(["stock", "plugin", "stock"])
+            if kind == "forecast":
+                v["buffer_forecast"] = {"engine": other, "raw_mib": fig(), "margin_mib": fig(), **({"twin": True} if w.random() < 0.3 else {})}
+            if kind in ("gap", "engine", "forecast") and w.random() < 0.8:
+                v["buffer_engine"] = other
+            if kind == "gap":
+                v["buffer_gap"] = {"ratio": round(w.uniform(0.5, 2.5), 3), "mib": fig(), "n": w.randint(1, 4), "ctx": w.choice([8192, 65536]), "ub": w.choice(ubs)}
+            if kind == "build":
+                v["from_build"] = {"build": w.choice(["a1b2c3d4e5f6a7b8", "abc", "éèêëāăą0123"]), "at": at(), "raw_mib": fig(), "margin_mib": fig(),
+                                   "neutral_patches": w.choice([None, ["0108"], [], ["0108", "0201"]]),
+                                   **({"fit_text": w.choice(["llama-fit-params gives the same figure on both builds (900 vs 905 MiB, within 1 %)",
+                                                              "fit-figure rule not used: the donor's load has no fit figure stored", ""])} if w.random() < 0.6 else {})}
+            if kind == "kv":
+                v["from_kv"] = {"kv": w.choice(["q8_0/q8_0", "f16/f16", "q4_0/q8_0"]), "at": at(), "raw_mib": fig(), "margin_mib": fig()}
+            if kind == "legacy":
+                v["buffer_legacy"] = True
     # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: given here, or read from the stubbed machine below
     p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "f16", "q8_0", "q8_0", "q4_0", "bf16"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]),
          "ram_gib": rnd.uniform(4, 128), "profile": rnd.choice([None, None, None, "", "p.usage"])}   # bf16: plan.py refuses it (PlanError)
@@ -1380,6 +1426,13 @@ def fuzz_coverage(cases, models, n):
               ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
               ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
               ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
+              # the record lookup's own words (local 3.14 emit: 33 / 39 / 22 / 4 / 8 / 19 / 39 / 196 / 164 / 9 / 19 / 22 / 164)
+              *((f"tune cases whose rows say {txt!r}", sum(1 for t in tok if any(txt in r["why"] for r in t["inputs"])), need) for txt, need in (
+                  ("measured with KV type", 20), ("measured on build", 25), ("(none: the two builds differ only by patch", 14), ("; compute buffer only, the load itself", 2),
+                  ("forecast: the plugin", 5), ("forecast: plain llama-server", 12), ("times the ratio measured", 25), ("the largest of the last", 130),
+                  ("learned at ready time", 100), ("kept out of the GPU expert cache", 5), ("(KV and h_nextn", 12),
+                  ("the floor's comparison plan: no margin, so the floor errs strict)", 14))),
+              ("tune cases with a record_miss", sum(1 for t in tok if "record_miss" in t), 100),
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
@@ -1390,8 +1443,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "f67f5c93a7c7bfcd35c1287cd7d534614f86f18784ab0e65cb5e4e3cf6096d40",   # posix f67f5c93: the quick-rust emit of quick run 53046303108 (tip b588265e)
-            (20261230, 10000, "nt"): "d3ba7087a5e04bc700c87c606f887a6fb181271386f616eb4db603d98fb7e4f7"}      # nt d3ba7087: the rust-windows emit of windows run 53046318109 (tip b588265e); both moved with LAUNCHER-2023 (a split part number outside 1..N, a total of 0 and a count past 10,000 refused; NextN outside 0..block_count not sized; new reader fixtures) (were ddfe43c3 / d369a491)
+FUZZ_SHA = {(20261230, 10000, "posix"): "8eaf9d782bfec8153e493a0fc8ec7b13537ef78aab54664b29fb64d75ba4eba6",   # posix 8eaf9d78: the local 3.14 emit of the record lookup's keys (was f67f5c93); CI's quick-rust emit checks it
+            (20261230, 10000, "nt"): "d3ba7087a5e04bc700c87c606f887a6fb181271386f616eb4db603d98fb7e4f7"}      # nt: still d3ba7087 (tip b588265e); re-pinned from this branch's own windows emit
 
 
 def fuzz_sha(d):
