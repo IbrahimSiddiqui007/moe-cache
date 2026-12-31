@@ -318,9 +318,10 @@ with tempfile.TemporaryDirectory() as tmp:
         slotdir = os.path.join(tmp, "cache", "slots", "agent")
         if fresh:
             _sh2.rmtree(slotdir, ignore_errors=True)
+            _sh2.rmtree(os.path.join(tmp, "cache", "notes"), ignore_errors=True)      # the once-per-model marker lives in the launcher's own folder
         os.makedirs(slotdir, exist_ok=True)
         old_ident = mc.legacy_model_identity(mdl, 65536) if split else mc.model_identity(mdl, 65536)
-        if old_file and fresh:
+        if old_file:
             open(os.path.join(slotdir, re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{old_ident}").rstrip("-_") + "-s0.bin"), "wb").write(b"x")
         said = []
         saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
@@ -348,6 +349,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(s_d7) == 1 and "removed after 7 days" in s_d7[0], f"split model line: the clause says the number of days in use ({s_d7})")
     check(len(s_d0) == 1 and "removed" not in s_d0[0] and len(s_off) == 1 and "removed" not in s_off[0], f"split model line: cleanup off (0 / off): no removal promised ({s_d0}, {s_off})")
     check(len(s_first) == 1 and s_again == [], f"split model line: said once, not again at the next start ({len(s_first)}, {s_again})")
+    check(not [n for n in os.listdir(os.path.join(tmp, "cache", "slots", "agent")) if n.endswith(".legacy-noted")] and os.listdir(os.path.join(tmp, "cache", "notes")),
+          "split model line: the marker is in the launcher's own notes folder, never in the slot folder")
+    # critic acc72d09 N1: when no old file is left the marker goes, so the line comes back if old files appear again
+    with env_kv():
+        s_gone = split_start(False, fresh=False)                 # same folder, the old file removed below by hand
+    sdir = os.path.join(tmp, "cache", "slots", "agent")
+    for n in os.listdir(sdir):
+        os.remove(os.path.join(sdir, n))
+    with env_kv():
+        split_start(False, fresh=False)
+        s_back = split_start(True, fresh=False)                  # the old file is back, the marker was removed
+    check(len(s_back) == 1, f"split model line: comes back when old files reappear after they were gone ({s_back})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---

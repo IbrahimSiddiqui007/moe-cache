@@ -64,12 +64,18 @@ def run_launch_plan(plan):
                 left = [n for n in os.listdir(slotdir) if re.fullmatch(re.escape(old_tag) + r"-s\d+(\.new)?\.bin", n)]
             except OSError:
                 left = []
-            marker = os.path.join(slotdir, old_tag + ".legacy-noted")      # once per split model: the line is not repeated at every start while the old files wait for the cleanup
-            if left and not os.path.exists(marker):
+            marker = os.path.join(CACHE_DIR, "notes", old_tag + ".legacy-noted")      # the launcher's own state folder, never the folder of a --slot-save-path of yours
+            if not left:
+                try:
+                    os.remove(marker)      # no old file left: the line comes back if old files appear again
+                except OSError:
+                    pass
+            elif not os.path.exists(marker):
                 days = slot_save_days() if SLOT_DIR_OURS[0] == slotdir and not a.exact else 0      # the 30-day cleanup only runs in the folder the launcher chose, and only when it is on
                 clause = f"; they are removed after {days:g} days" if days else ""
                 say(f"njae: saved warm states for this split model were made by an older version and are not reused (they could match the wrong shards){clause}.", err=True)
                 try:
+                    os.makedirs(os.path.dirname(marker), exist_ok=True)
                     open(marker, "w", encoding="utf-8").write("noted\n")
                 except OSError:
                     pass

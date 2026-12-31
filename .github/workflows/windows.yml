@@ -166,6 +166,11 @@ jobs:
         run: |
           python tests/windows_run_test.py --case launch_test
           python bin/moe_cache.py launch --help
+      - name: "model identity, saved-state keys and the split-model notes on Windows (LAUNCHER-1981: the fingerprint is never cached here)"
+        shell: bash
+        run: |
+          python tests/launch_flow_test.py --case model_id_test
+          python tests/kv_keys_test.py
 
   windows:
     needs: dll
