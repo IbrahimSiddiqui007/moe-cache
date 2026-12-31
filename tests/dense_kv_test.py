@@ -579,22 +579,46 @@ with tempfile.TemporaryDirectory() as t:
     # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
     _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
     mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
-    def _shr(over_at):
-        mc.kv_fit_entry = lambda tr, *x, **k: dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
+    def _shr(over_at, argv=(), ctx=65536, tried=None):
+        def _kv(tr, *x, **k):
+            if tried is not None: tried.append(tr)
+            return dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
+        mc.kv_fit_entry = _kv
         out = []; mc.say = lambda x, **k: out.append(x)
         try:
-            a_h = mc.parse_server([m])[0]; a_h.model = m
-            return mc.dense_ctx_shrink(a_h, 65536, mach, "ls", ["llama-server", "-m", m, "-c", "65536"], 2.4), " ".join(out), a_h
+            a_h = mc.parse_server([m] + list(argv))[0]; a_h.model = m
+            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4), " ".join(out), a_h
         finally:
             mc.say = real_say
     try:
         g1, o1, h1 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2))
         g2, o2, h2 = _shr(lambda c: 2.4)
+        # critic-2 2cc84d88 F1: agent mode never below the agent's 64000 window (the first 4k step, 61440, is under it): kept, said
+        g3, o3, h3 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--agent"])
+        g3b, o3b, h3b = _shr(lambda c: 1.9 if c <= 64000 else 2.4, argv=["--agent"])
+        # N1: a --ctx you typed is not shortened; the line names the context that would fit
+        g4, o4, h4 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--ctx", "65536"])
+        # N2: a context that is not a multiple of 4096 tries the largest multiple below it first
+        tried5 = []; g5, o5, h5 = _shr(lambda c: 2.0, ctx=65000, tried=tried5)
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
     check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk == (65536, 49152) and "context shortened from 65536 to 49152" in o1
-          and "2.0 GiB over" in o1 and "--exact keeps your context" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
+          and "2.0 GiB over" in o1 and "--exact keeps a context of yours" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
     check(g2 is None and "no context down to 8192" in o2, f"LAUNCHER-2020: no ctx fits: None, said ({o2})")
+    check(g3 is None and getattr(h3, "dense_ctx_shrunk", None) is None and "no context down to 64000" in o3 and "agent" in o3, f"critic-2 F1: agent mode, 65536, nothing fits at 64000+: kept, the line names the agent floor ({o3})")
+    check(g3b and g3b[g3b.index("-c") + 1] == "64000" and "agent window" in o3b, f"critic-2 F1: agent mode: the floor 64000 itself is tried and taken ({g3b}, {o3b})")
+    check(g4 is None and getattr(h4, "dense_ctx_shrunk", None) is None and "--ctx 49152 would bring this plan" in o4 and "your --ctx 65536 is kept" in o4, f"critic-2 N1: a typed --ctx is kept, the hint names 49152 ({o4})")
+    check(tried5[:1] == [61440] and g5 and g5[g5.index("-c") + 1] == "61440", f"critic-2 N2: 65000 tries 61440 first ({tried5[:3]})")
+    # N3 + N4: the stage resets the shortened context of an earlier plan, and the later stages plan at the shortened one (ctx_after_dense, called right after the stage in _launch_plan)
+    a_n = mc.parse_server([m])[0]; a_n.dense_ctx_shrunk = (65536, 49152); a_n.exact = True
+    mc.dense_spill_stage(a_n, ["llama-server", "-m", m], "512", [], 65536, "ls", mach, True)
+    check(a_n.dense_ctx_shrunk is None and mc.ctx_after_dense(a_n, 65536) == 65536, "critic-2 N3: dense_spill_stage resets an earlier plan's shortened context")
+    a_n.dense_ctx_shrunk = (65536, 49152)
+    import inspect
+    _src = inspect.getsource(mc._launch_plan)
+    _i = _src.index("dense_spill_stage(")
+    check(mc.ctx_after_dense(a_n, 65536) == 49152 and _src.index("ctx = ctx_after_dense(a, ctx)") > _i and "commit_stage(" in _src[_src.index("ctx = ctx_after_dense(a, ctx)"):]
+          and _src.count("\n", _i, _src.index("ctx = ctx_after_dense(a, ctx)")) == 1, "critic-2 N4: _launch_plan takes the shortened context on the line after dense_spill_stage, before commit_stage")
     # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
     tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")
