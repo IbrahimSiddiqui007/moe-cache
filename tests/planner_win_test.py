@@ -1596,7 +1596,23 @@ det = vw.SpillDetector(p1869("host_visible"), room_mib=ROOM_1869)
 ev = feed_all(det, ARM_P)
 check(len(ev) == 1 and ev[0]["kind"] == "block_host_visible" and 985 <= ev[0]["moved"] <= 1000, f"arm P (host_visible block, residual ~990 MiB, block 7.85x slower): one warning ({[(e['kind'], round(e['moved'])) for e in ev]})")
 w = vw.warning_line(ev[0], None, "27") if ev else ""
-check("GPU block buffer (977.0 MiB) is in host-visible memory" in w and "rule of ours" in w and "--n-cpu-moe 28" in w, f"its line names the block, the rule label and the hint ({w[:160]})")
+check("GPU block buffer (977.0 MiB) is in host-visible memory" in w and "rule of ours" in w and "--n-cpu-moe 28" not in w and "NJAE_GPU_DEVICE_LOCAL=1" in w
+      and "would not move it" in w, f"its line names the block, the rule label and, with room left (12462 + 977 under 13701), the buffer-type hint, not a CPU layer (LAUNCHER-1685) ({w[:160]})")
+wf = vw.warning_line(dict(ev[0], ded=13000.0), None, "27") if ev else ""
+check("--n-cpu-moe 28" in wf and "NJAE_GPU_DEVICE_LOCAL" not in wf, "a block on a full card (13000 + 977 over 13701) keeps the one-more-layer hint")
+wn = vw.warning_line(dict(ev[0], room_mib=None), None, "27") if ev else ""
+check("--n-cpu-moe 28" in wn and "NJAE_GPU_DEVICE_LOCAL" not in wn, "room not known: the old hint")
+# LAUNCHER-1685 (PC 12-31, n1230night8h item 020, kit 71b6f292): the real readings, block reported host_visible, shared beyond the pinned buffers +505 MiB, card with room
+pn = vw.Pinned(); pn.set_llama(P1869_HOST, True)
+pn.feed("njae: pinned host buffer: +242.06 MiB for a hand-over compute buffer, plugin total 242.06 MiB")
+pn.feed("njae: GPU block buffer: 170.0 MiB in host_visible memory (Vulkan0)")      # the night's first blocks (113-170 MiB) sat in VRAM: no rise
+dn = vw.SpillDetector(pn, room_mib=13972)
+evn = feed_all(dn, [(12589.0, pn.total() + 64.0)] * 3)
+pn.feed("njae: GPU block buffer: 501.1 MiB in host_visible memory (Vulkan0)")      # the 8035-token turn grows it: shared rises ~505 MiB, dedicated does not fall
+evn += feed_all(dn, [(12589.0, pn.total() + 569.0)] * 4, t0=6.0)
+wl = vw.warning_line(evn[0], 1147, "7") if evn else ""
+check([e["kind"] for e in evn] == ["block_host_visible"] and "NJAE_GPU_DEVICE_LOCAL=1" in wl and "--n-cpu-moe 8" not in wl, f"the 12-31 night: a block warning with the buffer-type hint ({[e['kind'] for e in evn]}, {wl[-200:]})")
+check("did not report where" not in dn.summary(), f"the summary does not say the plugin did not report a block it reported ({dn.summary()[-220:]})")
 check(det.warnings == 1 and "GPU block buffer 977.0 MiB in host_visible memory" in det.summary(), "the summary names the block's placement")
 det = vw.SpillDetector(p1869(None), room_mib=ROOM_1869)
 ev = feed_all(det, ARM_P)
