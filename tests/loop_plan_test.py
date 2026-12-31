@@ -98,6 +98,13 @@ check(782.6 <= kv4 <= 782.6 * 1.02, f"4k f16: {kv4:.1f} MiB vs 768 KV + 14.6 sta
 check(2742.6 <= kv64 <= 2742.6 * 1.03, f"64k f16: {kv64:.1f} MiB vs 2742.6 MiB recorded on the PC (within +3 %, never under)")
 check(gguf_plan.kv_bytes(INK, 4096, True) / MiB < kv4 * 0.6, "q8_0 KV: about half")
 check(gguf_plan.kv_bytes(PLAIN, 4096) is None, "a sliding-window model that is not looped keeps the old answer (None: flat 40 KB per token), unchanged")
+# LAUNCHER-1983 (Codex review ded466e7 finding 11): the looped sliding-window cache follows the server's -ub and --swa-full, as the non-looped rule does
+k512, k128, k2048 = (gguf_plan.kv_bytes(INK, 65536, ub=u) for u in (512, 128, 2048))
+kfull = gguf_plan.kv_bytes(INK, 65536, swa_full=True)
+check(k512 == gguf_plan.kv_bytes(INK, 65536) and k128 < k512 < k2048 < kfull,
+      f"looped KV at 64k: -ub 128 < 512 (the default) < 2048 < --swa-full ({k128 / MiB:.1f}, {k512 / MiB:.1f}, {k2048 / MiB:.1f}, {kfull / MiB:.1f} MiB)")
+check(gguf_plan.kv_bytes(INK, 4096, ub=2048) == gguf_plan.kv_bytes(INK, 4096, swa_full=True) == gguf_plan.kv_bytes(INK, 4096),
+      "looped KV at 4k: the window already covers the whole context, so -ub and --swa-full change nothing")
 
 # 2. the bias is counted when asked (loop_plan's plans pass the header's head count), never twice
 free_pc = 15419 * MiB              # PC: Vulkan1 15419 MiB free at the 4k item (chain29 -lv 4)

@@ -875,7 +875,7 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     if isinstance(heads, list):         # LAUNCHER-741 (b): per-layer head counts (zero on layers without attention): the widest layer gives the head size
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
-    lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
+    lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq, ub=ub, swa_full=swa_full)
     if lk is not None:
         return lk
     mla = _mla_kv_bytes(g, blocks, ctx, kv_q8)          # LAUNCHER-741 (g): MLA (DeepSeek / GLM style): the latent + rope cache, not the flat 40 KB per token
@@ -931,7 +931,7 @@ def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
 SWA_KV_UB = 512          # the micro-batch the sliding-window cache size is counted with (llama.cpp adds n_ubatch; 512 errs high for the looped rule's -ub 128)
 
 
-def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
+def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """LAUNCHER-1303: KV cache + conv state of a LOOPED model with sliding-window layers (<arch>.loop.count > 1, attention.sliding_window_pattern per layer; Inkling 2 Mini),
     as llama.cpp sizes it: every pass through a loop layer has its own cache (loop.count caches for layers loop.start..loop.end-1), a full layer keeps ctx cells, a
     sliding-window layer min(ctx, pad256(window x n_seq + -ub)) cells (unified cache, n_seq slots), and every pass has a shortconv state (l_cache-1) x 3 n_embd f32 per slot.
@@ -947,7 +947,7 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
     if not k_len:
         return None
     ek, ev = kv_elems(kv_q8)
-    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
+    swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)      # LAUNCHER-1983: the server's -ub and --swa-full, as swa_kv_bytes counts them
     total = 0.0
     passes = 0
     for i in range(blocks):
