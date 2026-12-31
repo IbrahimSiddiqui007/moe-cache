@@ -101,4 +101,35 @@ inline bool verify_records(const std::function<size_t(uint64_t, void *, size_t)>
     return true;
 }
 
+// ---- the pack's model file check (ENGINE-2024, Codex b501df42 #1) ----
+// Format 2 records each model file's size and modification time (ns since 1970, st_mtime_ns) and samples 64 pages per file; format 1 had no times and 16
+// samples, so a model changed between its samples kept its old pack. Returns "" when the pack may be used for this file, else the reason to refuse it.
+constexpr uint32_t FORMAT = 2;
+constexpr uint64_t SAMPLES = 64;
+inline std::string source_mismatch(uint32_t version, uint64_t want_size, uint64_t want_mtime, uint64_t size, bool have_mtime, uint64_t mtime, const std::string & file) {
+    if (version == 1) {
+        return "it was made by an older njae pack that did not record the model file's time, so a changed model file could not be told apart; rebuild it with: njae pack --force " + file;
+    }
+    if (version != FORMAT) {
+        return "another format version (" + std::to_string(version) + "); rebuild it with: njae pack --force " + file;
+    }
+    if (size == 0 || size != want_size) {
+        return "pack built from a different model file (" + file + " has another size); rebuild it with: njae pack --force " + file;
+    }
+    if (!have_mtime) {
+        return "cannot read the time of the model file " + file + " to check the pack";
+    }
+    if (mtime != want_mtime) {
+        return "pack built from a different model file (" + file + " was changed, replaced or copied without its time since the pack was made); rebuild it with: njae pack --force " + file;
+    }
+    return "";
+}
+
+// offset of sample k (1..SAMPLES) of a file of `size` bytes: round_down(size * k / (SAMPLES + 1), page), the last page clamped to the file (bin/moe_cache_pack.py sample_offsets)
+inline uint64_t sample_offset(uint64_t size, uint64_t k, uint64_t page) {
+    const uint64_t last = size > page ? (size - page) / page * page : 0;
+    const uint64_t off = size * k / (SAMPLES + 1) / page * page;       // size * 64 fits in 64 bits for any file under 2^58 bytes
+    return off < last ? off : last;
+}
+
 }   // namespace mcpack

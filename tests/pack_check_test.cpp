@@ -79,6 +79,24 @@ int main() {
         CHECK(why.find("cannot read") != std::string::npos);
         CHECK(!payload_crc_ok(fn, P, 3 * P, 0u, buf.data(), buf.size(), why));            // a missing hash (0 in an old pack) never matches by accident
     }
+    {   // ENGINE-2024: the model file check of format 2 (size + file time), and format 1 refused with the rebuild line
+        const std::string f = "m.gguf";
+        CHECK(source_mismatch(2, 100, 7, 100, true, 7, f).empty());
+        const std::string old = source_mismatch(1, 100, 0, 100, true, 7, f);
+        CHECK(old.find("older njae pack") != std::string::npos && old.find("njae pack --force m.gguf") != std::string::npos);
+        CHECK(source_mismatch(3, 100, 7, 100, true, 7, f).find("another format version (3)") != std::string::npos);
+        const std::string t = source_mismatch(2, 100, 7, 100, true, 8, f);           // same size, another time: changed between the samples, or replaced
+        CHECK(t.find("pack built from a different model file") == 0 && t.find("rebuild it with: njae pack --force m.gguf") != std::string::npos);
+        CHECK(source_mismatch(2, 100, 7, 101, true, 7, f).find("another size") != std::string::npos);
+        CHECK(!source_mismatch(2, 0, 7, 0, true, 7, f).empty());                     // a missing or empty model file never matches
+        CHECK(source_mismatch(2, 100, 7, 100, false, 7, f).find("cannot read the time") != std::string::npos);
+        CHECK(!source_mismatch(2, 100, 0, 100, true, 7, f).empty());                 // a time of 0 in the header (unused slot) never passes for a real file
+        // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
+        CHECK(SAMPLES == 64);
+        CHECK(sample_offset(10000000, 1, P) == 151552 && sample_offset(10000000, 32, P) == 4919296 && sample_offset(10000000, 64, P) == 9842688);
+        CHECK(sample_offset(5000, 1, P) == 0 && sample_offset(5000, 64, P) == 0 && sample_offset(4096, 64, P) == 0);
+        CHECK(sample_offset(1ull << 40, 1, P) == 16915562496ull && sample_offset(1ull << 40, 32, P) == 541298028544ull && sample_offset(1ull << 40, 64, P) == 1082596061184ull);
+    }
     if (fails) return 1;
     printf("pack_check_test: ok\n");
     return 0;

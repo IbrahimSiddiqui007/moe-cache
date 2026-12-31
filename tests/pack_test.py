@@ -48,7 +48,9 @@ class PackTest(unittest.TestCase):
         data = open(out, "rb").read()
         self.assertEqual(data[:8], b"MOEPACK1")
         version, n_rec, n_files, hb, crc = struct.unpack_from("<IIIII", data, 8)
-        self.assertEqual((version, n_rec, n_files), (1, 3, 1))
+        self.assertEqual((version, n_rec, n_files), (2, 3, 1))
+        self.assertEqual(struct.unpack_from("<Q", data, 96)[0], os.stat(self.m).st_mtime_ns)          # ENGINE-2024: the model file's time, for the plugin's check
+        self.assertEqual(data[160:160 + 7], b"m.gguf\0")
         self.assertEqual(crc, mp.source_crc([self.m]))
         self.assertEqual(struct.unpack_from("<Q", data, 32)[0], os.path.getsize(self.m))
         src = open(self.m, "rb").read()
@@ -167,6 +169,19 @@ class PackTest(unittest.TestCase):
             mp.pack_main([self.m])                        # pack exists for another file: refuses to overwrite
         self.assertNotEqual(mp.source_crc([self.m]), struct.unpack_from("<I", open(os.path.join(self.d, "m.moepack"), "rb").read(32), 24)[0])
 
+    def test_model_time_changed_after_pack_is_not_complete(self):
+        """ENGINE-2024: format 2 records the model file's time; a model rewritten after the pack was made (same bytes, new time) is not "already complete":
+        the packer refuses to keep it without --force, and --force writes the new time"""
+        mp.pack_main([self.m])
+        out = os.path.join(self.d, "m.moepack")
+        st = os.stat(self.m)
+        os.utime(self.m, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
+        with self.assertRaises(SystemExit) as cm:
+            mp.pack_main([self.m])
+        self.assertIn("belongs to another file", str(cm.exception))
+        mp.pack_main([self.m, "--force"])
+        self.assertEqual(struct.unpack_from("<Q", open(out, "rb").read(104), 96)[0], st.st_mtime_ns + 1000)
+
     def _partial(self, journal_layers, damage=None):
         """A finished pack turned into a stopped one: the partial file with every layer's bytes, a journal (LAUNCHER-1980: "layer crc") for JOURNAL_LAYERS; returns
         (the finished bytes, out path, layer table). DAMAGE(f, lay, layers) may break the partial before the journal is written."""
@@ -246,6 +261,7 @@ class PackTest(unittest.TestCase):
     def test_resume_unsampled_source_change_is_not_mixed(self):
         """ENGINE-2024 (Codex b501df42 #1): a model file rewritten with other bytes OUTSIDE the 16 sampled pages (same size and layout, so the sampled CRC
         and the layout match) after layers 0 and 1 were written: the resume must not keep their old bytes beside layer 2's new ones; the result equals a fresh pack"""
+        make_gguf(self.m, ne1=32)                          # big enough that 64 samples leave pages unsampled
         want_old, out, layers = self._partial([0, 1])
         files, _ = mp.plan(self.m)
         crc0 = mp.source_crc(files)
@@ -275,7 +291,10 @@ class PackTest(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             mp.pack_main([self.m])
         self.assertNotIn("already written and checked", buf.getvalue())
-        self.assertEqual(open(out, "rb").read(), want)
+        got = open(out, "rb").read()
+        self.assertEqual(got[256:], want[256:])                                                          # the same bytes; only the header's file time is new
+        self.assertEqual(struct.unpack_from("<Q", got, 96)[0], os.stat(self.m).st_mtime_ns)
+        mp.pack_main([self.m, "--verify"])
 
     def test_source_changed_while_packing_is_not_published(self):
         """ENGINE-2024: a model file rewritten while the layers are copied: nothing is published, the journal is dropped"""

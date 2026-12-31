@@ -52,19 +52,28 @@
         auto rd64 = [&](const unsigned char * b, size_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; };
         const uint32_t version = rd32(8), n_rec = rd32(12), n_files = rd32(16), header_bytes = rd32(20), crc_want = rd32(24);
         const uint64_t pack_size = file_size_of(f);
-        if (version != 1 || n_files != shard_paths.size() || n_files > 8 || n_rec == 0 || n_rec > 100000 || header_bytes < 256 + 512ull * n_rec ||
+        if (version != mcpack::FORMAT) {                 // ENGINE-2024: format 1 recorded no model file times; it is refused with the rebuild line
+            fclose(f);
+            refuse(mcpack::source_mismatch(version, 0, 0, 0, false, 0, shard_paths[0]));
+            return;
+        }
+        if (n_files != shard_paths.size() || n_files > 8 || n_rec == 0 || n_rec > 100000 || header_bytes < 256 + 512ull * n_rec ||
             header_bytes > ((uint32_t) 64 << 20) || pack_size < header_bytes) {
             fclose(f);
-            refuse("another format version, another number of model files, or a damaged header");
+            refuse("another number of model files, or a damaged header");
             return;
         }
         for (uint32_t i = 0; i < n_files; i++) {
             FILE * g = plat::fopen_utf8(shard_paths[i].c_str(), "rb");
             const uint64_t sz = g ? file_size_of(g) : 0;
             if (g) { fclose(g); }
-            if (sz == 0 || sz != rd64(h, 32 + 8 * i)) {
+            uint64_t mt = 0;
+            const bool have_mt = plat::file_mtime_ns(shard_paths[i].c_str(), mt);
+            // ENGINE-2024 (Codex b501df42 #1): the size and the file time the packer recorded; a model changed between the sampled pages keeps its size but not its time
+            const std::string why = mcpack::source_mismatch(version, rd64(h, 32 + 8 * i), rd64(h, 96 + 8 * i), sz, have_mt, mt, shard_paths[i]);
+            if (!why.empty()) {
                 fclose(f);
-                refuse("the model file " + shard_paths[i] + " has another size than the one the pack was made from");
+                refuse(why);
                 return;
             }
         }
@@ -112,7 +121,7 @@
             }
             layers.push_back(std::move(L));
         }
-        // sample check: 16 pages per model file, the same offsets the packer used (a re-quantised model with the same tensor layout differs here)
+        // sample check: 64 pages per model file, the same offsets the packer used (a re-quantised model with the same tensor layout differs here)
         uint32_t crc = 0;
         char * pg = (char *) plat::aligned_alloc_page(PAGE);
         if (!pg) {
@@ -121,9 +130,8 @@
         }
         for (size_t si = 0; si < fds.size(); si++) {
             const uint64_t size = rd64(h, 32 + 8 * si);
-            const uint64_t last = size > PAGE ? (size - PAGE) / PAGE * PAGE : 0;
-            for (uint64_t k = 1; k <= 16; k++) {
-                const uint64_t off = std::min<uint64_t>(size * k / 17 / PAGE * PAGE, last);
+            for (uint64_t k = 1; k <= mcpack::SAMPLES; k++) {
+                const uint64_t off = mcpack::sample_offset(size, k, PAGE);
                 const size_t want = (size_t) std::min<uint64_t>(PAGE, size - off);
                 size_t got = 0;
                 int tries = 0;

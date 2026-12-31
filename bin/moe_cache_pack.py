@@ -5,22 +5,24 @@ Writes MODEL.moepack next to the model: for every (layer, expert) ONE contiguous
 0.9 MB ones (PC SSD, RESULTS 73: 896 KiB reads 1.90 GB/s, 2688 KiB reads 3.47 GB/s). The GGUF is never touched, so plain llama.cpp keeps working, and the
 bytes in the pack are copies of the GGUF's bytes, so the tokens are the same.
 
-File layout (little endian; format version 1; src/mc_state_pack.inl reads it):
+File layout (little endian; format version 2; src/mc_state_pack.inl reads it):
   0     char[8]  "MOEPACK1"
-  8     u32      version (1)
+  8     u32      version (2; ENGINE-2024: version 1 had no model file times and 16 samples, the plugin refuses it: rebuild with --force)
   12    u32      number of layer records
   16    u32      number of model files (shards)
   20    u32      header_bytes (header + layer records, rounded up to 4096; the first block starts at or after it)
   24    u32      CRC-32 of the sampled source bytes (see below)
   28    u32      hash flag: 1 = each layer record holds the CRC-32 of that layer's payload bytes (--hash, opt-in; the plugin checks it only when NJAE_PACK_VERIFY=1), 0 = no payload hash
   32    u64[8]   size of each model file (0 for unused)
-  96    char[160] base name of the first model file (informational)
+  96    u64[8]   modification time of each model file in ns since 1970 (os.stat st_mtime_ns; 0 for unused): the plugin refuses the pack when a model file
+                   has another time (changed, replaced, or copied without keeping its time): the sampled check below misses a change between the samples
+  160   char[96] base name of the first model file (informational)
   256   layer records, 512 bytes each, sorted by layer:
           u32 layer, u32 n_expert, u32 n_tensors (1..4), u32 layer CRC-32 of the payload bytes [base, base + stride*n_expert) (0 without --hash), u64 base (4096-aligned), u64 stride (4096-aligned, one block),
           4 x { char name[96]; u64 nb2 (bytes of one expert slice); u64 in_off (offset of the slice inside the block); u64 src_off (offset in its model file) }
   block e of a layer starts at base + e * stride; the slice of tensor k is at block + in_off[k], nb2[k] bytes, the same bytes as the GGUF's expert e of that tensor.
-Source check: the plugin compares every tensor's name, file offset and size with the model it loaded, the file sizes, and a CRC-32 over 16 samples of 4096
-bytes per file (offsets round_down(size * k / 17, 4096), k = 1..16, the last page clamped to the file) - a pack of another quantisation of the same model is refused.
+Source check: the plugin compares every tensor's name, file offset and size with the model it loaded, the file sizes, and the file times, and a CRC-32 over 64 samples of 4096
+bytes per file (offsets round_down(size * k / 65, 4096), k = 1..64, the last page clamped to the file) - a pack of another quantisation of the same model is refused.
 """
 import argparse, json, os, shutil, struct, sys, time, zlib
 
@@ -31,12 +33,12 @@ for _p in (os.path.join(HERE, "planner"), os.path.join(HERE, "..", "planner")):
 from gguf_plan import _FMT, _read_str, _skip_value, shards          # noqa: E402
 
 MAGIC = b"MOEPACK1"
-VERSION = 1
+VERSION = 2
 PAGE = 4096
 REC = 512
 MAX_T = 4
 NAME_LEN = 96
-SAMPLES = 16
+SAMPLES = 64
 HASH_FLAG = 1
 CRC_CHUNK = 64 << 20
 
@@ -202,8 +204,9 @@ def build_header(files, layers, lay, total, crc, model, layer_crcs=None):
     hb = round_up(256 + REC * len(layers))
     h = bytearray(hb)
     sizes = [os.path.getsize(p) for p in files] + [0] * (8 - len(files))
-    struct.pack_into("<8sIIIIII8Q", h, 0, MAGIC, VERSION, len(layers), len(files), hb, crc, HASH_FLAG if layer_crcs is not None else 0, *sizes)
-    h[96:96 + 160] = os.path.basename(model).encode()[:159].ljust(160, b"\0")
+    times = [max(0, os.stat(p).st_mtime_ns) for p in files] + [0] * (8 - len(files))
+    struct.pack_into("<8sIIIIII8Q8Q", h, 0, MAGIC, VERSION, len(layers), len(files), hb, crc, HASH_FLAG if layer_crcs is not None else 0, *sizes, *times)
+    h[160:160 + 96] = os.path.basename(model).encode()[:95].ljust(96, b"\0")
     for i, l in enumerate(sorted(layers)):
         L = layers[l]
         base, stride, offs = lay[l]

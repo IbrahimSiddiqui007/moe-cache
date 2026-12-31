@@ -197,6 +197,33 @@ inline FILE * fopen_utf8(const char * path, const char * mode) {
 #endif
 }
 
+// ENGINE-2024: modification time of a file in ns since 1970, the same number Python's os.stat(path).st_mtime_ns gives (bin/moe_cache_pack.py records it in the
+// pack header). Windows: the last-write FILETIME (100 ns steps since 1601), as CPython converts it. false: the file cannot be asked.
+inline bool file_mtime_ns(const char * path, uint64_t & out) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExW(widen(path).c_str(), GetFileExInfoStandard, &d)) {
+        return false;
+    }
+    const uint64_t ft = ((uint64_t) d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+    const uint64_t epoch = 116444736000000000ull;       // 1601-01-01 to 1970-01-01 in 100 ns steps
+    out = ft > epoch ? (ft - epoch) * 100 : 0;
+    return true;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return false;
+    }
+#  if defined(__APPLE__)
+    const int64_t ns = (int64_t) st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec;
+#  else
+    const int64_t ns = (int64_t) st.st_mtim.tv_sec * 1000000000ll + st.st_mtim.tv_nsec;
+#  endif
+    out = ns > 0 ? (uint64_t) ns : 0;
+    return true;
+#endif
+}
+
 // 64-bit seek / tell of a FILE (the pack file and the model shards are far over 2 GiB)
 inline int fseek64(FILE * f, long long off, int whence) {
 #ifdef _WIN32
