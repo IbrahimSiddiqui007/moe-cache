@@ -304,7 +304,7 @@ class PackTest(unittest.TestCase):
         def stamps(paths, fds=None):
             calls["n"] += 1
             v = real(paths, fds)
-            return v + ("x" if calls["n"] > 2 else "")      # the two stamps at the start are as they are, the checks before publishing see a change
+            return v + ("x" if calls["n"] > 4 else "")      # the stamps before the layout, after it, after the lock and of the open handles agree; the checks before publishing see a change
         mp.source_stamps = stamps
         try:
             with self.assertRaises(SystemExit) as cm:
@@ -314,6 +314,56 @@ class PackTest(unittest.TestCase):
         self.assertIn("changed while the pack was written", str(cm.exception))
         self.assertFalse(os.path.exists(out))
         self.assertFalse(os.path.exists(out + ".partial.progress"))
+
+    def _replace_model(self):
+        tmp = self.m + ".new"
+        with open(self.m, "rb") as f, open(tmp, "wb") as g:
+            g.write(f.read())
+        os.replace(tmp, self.m)                            # the same bytes under a new file: another generation
+
+    def test_model_replaced_while_waiting_for_the_lock_is_refused(self):
+        """critic-2 bf4df568 N1: the generation is taken before the layout is read; a model replaced while the packer waits for the lock is refused, not recorded
+        with its new generation against the old layout"""
+        real = mp._lock_file
+        def slow_lock(path, out):
+            self._replace_model()
+            return real(path, out)
+        mp._lock_file = slow_lock
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                mp.pack_main([self.m])
+        finally:
+            mp._lock_file = real
+        self.assertIn("while this packer waited for the lock", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "m.moepack")))
+
+    def test_model_replaced_while_its_layout_is_read_is_refused(self):
+        real = mp.plan
+        def plan_then_replace(model):
+            r = real(model)
+            self._replace_model()
+            return r
+        mp.plan = plan_then_replace
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                mp.pack_main([self.m])
+        finally:
+            mp.plan = real
+        self.assertIn("while its layout was read", str(cm.exception))
+
+    def test_non_ascii_digits_in_the_journal_are_ignored(self):
+        """critic-2 bf4df568 N3: '²'.isdigit() is True but int('²') raises: a damaged journal line with such a character is skipped, never a crash"""
+        want, out, layers = self._partial([0, 1])
+        prog = out + ".partial.progress"
+        lines = open(prog, encoding="utf-8").read().rstrip("\n").split("\n")
+        with open(prog, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines + ["2 1²3", "²", "١ 5", "2\u00b2 7"]) + "\n")
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mp.pack_main([self.m])
+        self.assertIn("2 of 3 layers already written and checked", buf.getvalue())
+        self.assertEqual(open(out, "rb").read(), want)
 
     def _linked_fixture(self, which):
         """a finished pack plus a scratch file (partial or journal) that is a hard link to it"""

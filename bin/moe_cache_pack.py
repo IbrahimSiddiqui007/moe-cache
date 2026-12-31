@@ -16,6 +16,7 @@ File layout (little endian; format version 2; src/mc_state_pack.inl reads it):
   32    u64[8]   size of each model file (0 for unused)
   96    u64[8]   modification time of each model file in ns since 1970 (os.stat st_mtime_ns; 0 for unused): the plugin refuses the pack when a model file
                    has another time (changed, replaced, or copied without keeping its time): the sampled check below misses a change between the samples
+                   (a tool that rewrites a model in place and sets its old time back is not caught: low risk, and the samples still apply)
   160   char[96] base name of the first model file (informational)
   256   layer records, 512 bytes each, sorted by layer:
           u32 layer, u32 n_expert, u32 n_tensors (1..4), u32 layer CRC-32 of the payload bytes [base, base + stride*n_expert) (0 without --hash), u64 base (4096-aligned), u64 stride (4096-aligned, one block),
@@ -231,7 +232,8 @@ def source_stamps(paths, fds=None):
     resume when any of it differs from the journal, and refuses to publish when it changed while packing: a model file replaced, or rewritten in place, after
     the bytes of some layers were copied (ENGINE-2024: the 16 sampled pages miss a change elsewhere, so the old layers were kept beside the new ones). The
     change time is set by the file system on every write and cannot be set back by a copy tool on POSIX; on Windows it is the creation time, and a replaced
-    file also has another file id."""
+    file also has another file id. Known gap (critic-2 bf4df568 N4, low risk): on Windows a tool that rewrites a model file IN PLACE and then sets its old
+    modification time back is not caught (size, time and file id all match); the 64 sampled pages remain the only check of the bytes there."""
     out = []
     for i, p in enumerate(paths):
         st = os.fstat(fds[i]) if fds is not None else os.stat(p)
@@ -261,7 +263,8 @@ def read_journal(prog, sig, layers):
     got, clash = {}, set()
     for ln in lines[1:]:
         w = ln.split()
-        if len(w) != 2 or not (w[0].isdigit() and w[1].isdigit()) or len(w[0]) > 10 or len(w[1]) > 10 or int(w[0]) not in layers:
+        # critic-2 bf4df568 N3: ASCII decimal digits only ('²'.isdigit() is True and int('²') raised ValueError on a damaged line)
+        if len(w) != 2 or not all(x.isascii() and x.isdecimal() for x in w) or len(w[0]) > 10 or len(w[1]) > 10 or int(w[0]) not in layers:
             continue
         l, want = int(w[0]), int(w[1])
         if l in got and got[l] != want:
@@ -347,6 +350,11 @@ def pack_main(argv):
     a = ap.parse_args(argv)
     model = a.model
     out = a.out or default_out(model)
+    # ENGINE-2024 (critic-2 bf4df568 N1): the model files' generation is taken BEFORE the layout is read, and compared after the header is built and again
+    # after the lock (which can wait minutes behind another packer): a file replaced in between would otherwise be recorded with its new generation against
+    # the old layout and sampled CRC, and every later check would pass
+    files0 = shards(model)
+    stamps = source_stamps(files0) if files0 and all(os.path.isfile(p) for p in files0) else None
     files, layers = plan(model)
     if not layers:
         raise SystemExit("njae pack: this model has no layer with two or more 3-D expert tensors: nothing to pack")
@@ -354,6 +362,7 @@ def pack_main(argv):
     lay, total = layout(layers, header_bytes)
     crc = source_crc(files)
     header = build_header(files, layers, lay, total, crc, model)
+    _same_generation(files0, files, stamps, "while its layout was read")
     n_exp = sum(L["n_expert"] for L in layers.values())
     gib = total / 2 ** 30
     if a.verify:
@@ -375,9 +384,15 @@ def pack_main(argv):
             raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
     lock = _lock_file(out + ".lock", out)
     try:
-        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
+        _same_generation(files0, files, stamps, "while this packer waited for the lock")
+        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, stamps)
     finally:
         _release_lock(lock)
+
+
+def _same_generation(files0, files, stamps, when):
+    if stamps is None or files != files0 or source_stamps(files) != stamps:
+        raise SystemExit(f"njae pack: a model file changed {when}; run again")
 
 
 def _release_lock(lock):
@@ -388,7 +403,7 @@ def _release_lock(lock):
     lock.close()
 
 
-def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib):
+def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, stamps):
     if os.path.exists(out) and not a.force:
         with open(out, "rb") as f:
             got = f.read(len(header))
@@ -407,7 +422,6 @@ def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, head
     _scratch_check(out, part, prog, out + ".lock")
     srcs = [open(p, "rb", buffering=0) for p in files]
     try:
-        stamps = source_stamps(files)
         fd_stamps = source_stamps(files, [x.fileno() for x in srcs])
         if os.name != "nt" and fd_stamps != stamps:     # POSIX: the open handles are the files the names point at (Windows stat and fstat may fill the file id differently)
             raise SystemExit("njae pack: a model file changed while it was being opened; run again")
@@ -489,14 +503,6 @@ def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header
             frac = (n_done + 1) / len(layers)
             print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
                   f"about {el * (1 - frac) / max(frac, 1e-9):.0f} s left", flush=True)
-        # ENGINE-2024: every layer must come from the model files as they were when the journal was started (or this run began): a file replaced or
-        # rewritten meanwhile (the open handle or the name now has another generation) is refused before anything is published
-        if source_stamps(files) != stamps or source_stamps(files, [x.fileno() for x in srcs]) != fd_stamps:
-            try:
-                os.remove(prog)           # its layers may be old: the next run starts again from the start
-            except OSError:
-                pass
-            raise SystemExit(f"njae pack: a model file changed while the pack was written; nothing was published (run again to write {out} from the start)")
         if a.hash:                        # over all layers, resume or not: the partial file now holds every layer's payload
             header = build_header(files, layers, lay, total, crc, model, layer_crcs=layer_payload_crcs(part, layers, lay))
         dst.seek(0)
@@ -504,6 +510,14 @@ def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header
         dst.truncate(total)
         dst.flush()
         os.fsync(dst.fileno())
+    # ENGINE-2024: right before publishing (critic-2 N2: after the header write too), every layer must come from the model files as they were before
+    # their layout was read: a file replaced or rewritten meanwhile (the open handle or the name now has another generation) is refused, nothing is published
+    if source_stamps(files) != stamps or source_stamps(files, [x.fileno() for x in srcs]) != fd_stamps:
+        try:
+            os.remove(prog)           # its layers may be old: the next run starts again from the start
+        except OSError:
+            pass
+        raise SystemExit(f"njae pack: a model file changed while the pack was written; nothing was published (run again to write {out} from the start)")
     os.replace(part, out)
     try:
         os.remove(prog)

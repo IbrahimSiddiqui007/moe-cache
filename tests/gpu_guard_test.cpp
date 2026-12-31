@@ -19,18 +19,9 @@ void * operator new(size_t n) { if (g_deny) { g_denied++; throw std::bad_alloc()
 void operator delete(void * p) noexcept { free(p); }
 void operator delete(void * p, size_t) noexcept { free(p); }
 
-// the hybrid group's transfer storage (src/mc_hybrid.inl hyb_xfer_t) and its unwind guard, with a wait that throws
+// the hybrid group's transfer storage (src/mc_hybrid.inl hyb_xfer_t), with the real unwind guard (mcguard::make_wait_guard) and a wait that throws
 struct xfer_t { std::vector<int> rid; std::vector<std::vector<unsigned char>> packs; std::vector<float> res; };
-struct wait_guard_t {
-    mcguard::xfer_hold_t<xfer_t> & hold; bool wait_throws; bool armed = true; bool & quarantined;
-    ~wait_guard_t() {
-        if (!armed) { return; }
-        bool done = false;
-        struct device_lost_t {};             // a wait that throws (a real one may also throw bad_alloc building its message: caught the same)
-        try { if (wait_throws) { throw device_lost_t{}; } done = true; } catch (...) {}
-        if (done) { hold.release(); } else { hold.abandon(); quarantined = true; }
-    }
-};
+struct device_lost_t {};                 // a wait that throws (a real one may also throw bad_alloc building its message: caught the same)
 
 static void xfer_hold_checks() {
     std::vector<std::shared_ptr<void>> keep;
@@ -58,7 +49,7 @@ static void xfer_hold_checks() {
         x.packs.emplace_back(64, (unsigned char) 0x5a);
         x.res.assign(32, 0.f);
         rid_at = x.rid.data(); pack_at = x.packs[0].data(); res_at = x.res.data();
-        wait_guard_t g{ h, true, true, quarantined };
+        auto g = mcguard::make_wait_guard(h, [] { throw device_lost_t{}; }, [&quarantined]() noexcept { quarantined = true; }, true);
         g_deny = true; g_denied = 0;                        // the CPU part then fails with memory exhausted
         throw std::bad_alloc();
     } catch (const std::bad_alloc &) {
@@ -72,15 +63,27 @@ static void xfer_hold_checks() {
         CHECK(k.rid.data() == rid_at && k.packs.size() == 1 && k.packs[0].data() == pack_at && k.res.data() == res_at);
         CHECK(k.rid[15] == 3 && k.packs[0][63] == 0x5a);
     }
-    // a wait that is confirmed during the unwind: released, nothing kept
+    // a wait that is confirmed during the unwind: released, nothing kept, no quarantine
+    bool waited = false;
+    quarantined = false;
     try {
         mcguard::xfer_hold_t<xfer_t> h;
         h.arm(keep);
-        wait_guard_t g{ h, false, true, quarantined };
+        auto g = mcguard::make_wait_guard(h, [&waited] { waited = true; }, [&quarantined]() noexcept { quarantined = true; }, true);
         throw std::runtime_error("cpu part");
     } catch (const std::runtime_error &) {
     }
-    CHECK(keep.size() == 2);
+    CHECK(waited && !quarantined && keep.size() == 2);
+    // disarmed (the code path waited and released itself): the guard neither waits nor touches the keep list
+    waited = false;
+    {
+        mcguard::xfer_hold_t<xfer_t> h;
+        h.arm(keep);
+        auto g = mcguard::make_wait_guard(h, [&waited] { waited = true; }, [&quarantined]() noexcept { quarantined = true; }, true);
+        h.release();
+        g.armed = false;
+    }
+    CHECK(!waited && !quarantined && keep.size() == 2);
     // arm() that cannot allocate throws before anything was submitted, and registers nothing
     bool threw = false;
     {

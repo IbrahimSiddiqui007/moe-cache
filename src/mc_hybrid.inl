@@ -737,22 +737,9 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     mcguard::xfer_hold_t<hyb_xfer_t> xhold;
     hyb_xfer_t xlocal;
     hyb_xfer_t & xf = aio ? xhold.arm(c->hb_keep) : xlocal;
-    struct async_guard_t {
-        moe_cache_backend_ctx * c; mcguard::xfer_hold_t<hyb_xfer_t> & hold; bool armed;
-        ~async_guard_t() {
-            if (!armed) {
-                return;
-            }
-            bool done = false;
-            try { ggml_backend_synchronize(c->gpu); done = true; } catch (...) {}
-            if (done) {
-                hold.release();
-            } else {
-                hold.abandon();             // the keep list holds the buffers until teardown; nothing is allocated here
-                c->hybrid_failed = true;    // quarantine: no later hybrid group submits to a GPU whose wait failed
-            }
-        }
-    } aguard{ c, xhold, aio };     // right after arm(): a throw below (nothing submitted yet) waits once and takes the owner out again
+    auto aguard = mcguard::make_wait_guard(xhold, [c] { ggml_backend_synchronize(c->gpu); },
+                                           [c]() noexcept { c->hybrid_failed = true; },      // quarantine: no later hybrid group submits to a GPU whose wait failed
+                                           aio);     // right after arm(): a throw below (nothing submitted yet) waits once and takes the owner out again
     xf.rid.swap(rid);
     xf.packs.reserve(uploads.size());               // no regrowth while earlier copies read the inner buffers (a move keeps them, but no allocation is simpler)
     xf.res.resize((size_t) ggml_nelements(seg.back()));

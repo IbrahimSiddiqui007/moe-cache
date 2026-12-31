@@ -70,6 +70,7 @@
             uint64_t mt = 0;
             const bool have_mt = plat::file_mtime_ns(shard_paths[i].c_str(), mt);
             // ENGINE-2024 (Codex b501df42 #1): the size and the file time the packer recorded; a model changed between the sampled pages keeps its size but not its time
+            // (known gap, critic-2 N4, low risk: a tool that rewrites the model in place and then sets its old time back passes; no ctime here: on NTFS it is the creation time)
             const std::string why = mcpack::source_mismatch(version, rd64(h, 32 + 8 * i), rd64(h, 96 + 8 * i), sz, have_mt, mt, shard_paths[i]);
             if (!why.empty()) {
                 fclose(f);

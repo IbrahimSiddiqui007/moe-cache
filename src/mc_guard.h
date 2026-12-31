@@ -135,4 +135,32 @@ struct xfer_hold_t {
     ~xfer_hold_t() { held.reset(); }    // never takes the owner out of the keep list on its own: only a confirmed wait (release) does
 };
 
+// ENGINE-2026: the unwind guard of the async hybrid copies (src/mc_hybrid.inl), here so tests/gpu_guard_test.cpp runs the real one (critic-2 bf4df568 N5).
+// Declared after the hold and destroyed first on every exit. Armed (copies were queued and not yet waited for): waits once; a confirmed wait releases the
+// owner, a wait that throws leaves it with the keep list and calls failed() (the quarantine). Nothing in here allocates; failed() must not either.
+template <class T, class Wait, class Failed>
+struct wait_guard_t {
+    xfer_hold_t<T> & hold;
+    Wait wait;
+    Failed failed;
+    bool armed;
+    ~wait_guard_t() {
+        if (!armed) {
+            return;
+        }
+        bool done = false;
+        try { wait(); done = true; } catch (...) {}
+        if (done) {
+            hold.release();
+        } else {
+            hold.abandon();
+            failed();
+        }
+    }
+};
+template <class T, class Wait, class Failed>
+wait_guard_t<T, Wait, Failed> make_wait_guard(xfer_hold_t<T> & h, Wait w, Failed f, bool armed) {
+    return wait_guard_t<T, Wait, Failed>{ h, std::move(w), std::move(f), armed };
+}
+
 }  // namespace mcguard
