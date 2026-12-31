@@ -17,9 +17,9 @@ BROKEN_SWAP = re.compile(r"\b(?:of|in) kept outside|repository,[0-9]|kept \(kept
 # The Rust crates and their contract are public text (rule: no row codes or critic ids there): a ledger code (PREFIX-1234), a critic id, a slice
 # name of the private plan (A.2d, Track A) in any file under rust/moe-cache-cli/ fails. Standard names with a number (IEEE-754, UTF-8) are not codes.
 RUST_PUBLIC = "rust/moe-cache-cli/"
-RUST_PRIVATE = re.compile(r"\b(?!(?:IEEE-754|UTF-\d+|ISO-\d+|SHA-\d+|AVX-512)\b)[A-Z]{3,}-\d{3,6}\b"      # a ledger code (LAUNCHER-1747, six digits too)
+RUST_PRIVATE = re.compile(r"\b(?!(?:IEEE-754|UTF-(?:8|16|32)|ISO-(?:8601|8859)|SHA-(?:224|256|384|512)|AVX-512)\b)[A-Z]{3,}-\d{3,6}\b"      # a ledger code (LAUNCHER-1747, six digits too)
                           r"|\bE-\d{3,}\b"                                                        # an owner-answer code (E-582)
-                          r"|(?i:\bcritic[ -](?:(?=[0-9a-f]*\d)[0-9a-f]{6,}|[a-z]+-\d+)\b)"        # a critic id or session (critic 176c9259, Critic ab12cd, critic-commit-1)
+                          r"|(?i:\bcritic[ -](?:(?=[0-9a-f]*\d)[0-9a-f]{6,}|[a-z]+-\d+|\d+)\b)"    # a critic id or session (critic 176c9259, Critic ab12cd, critic-commit-1, critic-2)
                           r"|(?i:\btrack plan\b)|\bTrack A\b|\bA\.[1-9][a-z0-9]*(?:\.[0-9a-z]+)?\b")      # the private plan and its slices (A.2d)
 EXEMPT_FILES = {
     "tests/public_names_test.py",      # this file names them
@@ -77,7 +77,8 @@ if __name__ == "__main__":
     for planted, hit in (("(LAUNCHER-1747)", True), ("PREFIX-1234", True), ("TOOLS-123456", True), ("Track A scaffold", True), ("critic 176c9259 F10", True),
                          ("Critic ab12cd", True), ("critic-commit-1", True), ("the Track Plan says", True), ("see the track plan", True), ("owner E-582", True),
                          ("(A.2d)", True), ("A.2e5 checks", True), ("IEEE-754 bits", False), ("UTF-8 text", False), ("AVX-512 cores", False), ("C1a machine facts", False),
-                         ("contract/facts/linux.v1.json", False), ("version 0.4.1", False), ("a critic deface", False), ("the critics' view", False)):
+                         ("contract/facts/linux.v1.json", False), ("critic-2 said", True), ("Critic 3", True), ("SHA-1234", True), ("SHA-256 sums", False),
+                         ("UTF-16 names", False), ("ISO-8601 dates", False), ("UTF-1234", True), ("version 0.4.1", False), ("a critic deface", False), ("the critics' view", False)):
         assert bool(RUST_PRIVATE.search(planted)) == hit, planted
     bad = find_bad(files)
     for f in files:
