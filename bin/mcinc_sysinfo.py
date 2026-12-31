@@ -453,9 +453,9 @@ def win_driver_version(name):
     return ""
 
 
-DED_SAME = {"graphics", "series", "amd", "nvidia", "intel", "geforce"}   # the only left-over words that keep the same adapter (with parenthesised driver
+DED_SAME = {"graphics", "series", "gpu", "amd", "nvidia", "intel", "geforce"}   # the only left-over words that keep the same adapter (with parenthesised driver
 # text): Graphics and Series, and a vendor or brand word one of the names leaves out (Radeon RX 7800 XT against AMD Radeon RX 7800 XT)
-DED_LAPTOP = {"laptop", "mobile", "max-q", "gpu"}           # the laptop form of the same chip: the same adapter only when it is the one figure
+DED_LAPTOP = {"laptop", "mobile", "max-q"}           # the laptop form of the same chip: the same adapter only when it is the one figure
 
 
 def dedicated_for(name, ded):

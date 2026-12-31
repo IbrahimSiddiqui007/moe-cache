@@ -762,12 +762,12 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
             continue;
         }
         // inside by letters only (a model letter glued on), or by words: Python's within(), then the left-over words
-        let lap = ["laptop", "mobile", "max-q", "gpu"];
+        let lap = ["laptop", "mobile", "max-q"];
         let short = if within(&n, &nk).is_some() { &n } else { &nk }; // the name with fewer words: a laptop word left over counts only when this one is a laptop part
         let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
         let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
-        let same_w = |w: &&str| ["graphics", "series", "amd", "nvidia", "intel", "geforce"].contains(w);
+        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "geforce"].contains(w);
         if words.iter().all(same_w) {
             same.push(*v);
         } else if py_split(short).iter().any(|w| lap.contains(w)) && words.iter().all(|w| same_w(w) || lap.contains(w)) {
