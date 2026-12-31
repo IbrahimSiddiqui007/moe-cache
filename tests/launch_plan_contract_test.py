@@ -1065,7 +1065,7 @@ def _fuzz_inputs(rnd, n_main):
          "env_gap": rnd.choice([None, "", " 600 ", "5000", "-3", "1e3", "inf", "nan", "x", "2_5", "4096.0", "\x1f600", "\x1c 700 \x1f", "\t800\r", "\x0b900"]),
          # float sums whose plain and compensated results differ (the KV sums are dyadic and cannot tell them apart): mixed magnitudes, 0.1, -0.0,
          # the smallest and largest floats, +inf (no nan, no -inf: a nan's bits are not compared)
-         "floats": [rnd.choice([rnd.uniform(-1e3, 1e3), rnd.uniform(-1, 1) * 10.0 ** rnd.randint(-300, 300), 0.1, -0.0, 5e-324, 1e308, -1e308, 1e16, 1.0,
+         "floats": [rnd.choice([rnd.uniform(-1e3, 1e3), rnd.uniform(-1, 1) * float(f"1e{rnd.randint(-300, 300)}"), 0.1, -0.0, 5e-324, 1e308, -1e308, 1e16, 1.0,
                                 float("inf")]) for _ in range(rnd.randint(0, 9))],
          "mbuf": (t.get("measured") or {}).get("buffers") or rnd.choice([{}, {512: {"compute_mib": rnd.uniform(50, 3000)}, 2048: {"compute_mib": 0}},
                                                                        {0: {"compute_mib": rnd.choice([rnd.uniform(50, 3000), rnd.randint(50, 3000)])}},
@@ -1283,7 +1283,8 @@ def fuzz_coverage(cases, models, n):
     kv = [c["kv_out"]["kv_bytes"] for c in cases]
     big = {m for m in models if int(m[4:7]) % 50 == 7}       # gguf_build.fuzz_model: header i % 50 == 7 claims 513 or 600 blocks (fuzz007, fuzz057)
     tbl = [v for c in cases for v in c["tbl_out"].values()]
-    floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 3),                 # CI: PlanError, TypeError, ValueError
+    floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 3 if os.name != "nt" else 2),
+              # CI: PlanError, TypeError, ValueError; no TypeError on Windows, where a failed memory query assumes 8 GiB (Linux: None, a crash to fix)
               ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
               ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 38 // 100),          # CI: 7709
@@ -1302,7 +1303,7 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "eba6882f00a7961a7be5c44ce486945c5a64413a57cbc1d7ef23ff43f8f25331"}      # nt: recorded from this generator's first Windows emit
+FUZZ_SHA = {(20261230, 10000, "posix"): "447af7ecc503bc35949a8d994129595286d44706b4c61240a35099d9694d38f8"}      # nt: recorded from this generator's first Windows emit
 
 
 def fuzz_sha(d):
