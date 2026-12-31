@@ -740,6 +740,24 @@ def gpu_cache_room_check(gcmib, tuned):
     return str(room)
 
 
+def gpu_cache_borrow(a, env):
+    """CACHE-1835 U2b (patch 0116): llama.cpp's GPU expert cache may keep the experts of its last layers in the compute buffer between prompt ubatches. Upstream does
+    not lend a compute buffer that has a size limit, and every Vulkan device has one, so on Vulkan it is off unless LLAMA_MOE_CACHE_BORROW_LIMITED=1; the patch then
+    tracks the banks by buffer id (a reallocation makes the cache fill them again, never read a stale bank). On by default where the cache runs on Vulkan; off with
+    --exact or --no-gpu-cache-borrow; your own LLAMA_MOE_CACHE_BORROW_LIMITED is kept. Measured: laptop RTX 4060 (CACHE-1835 N1, one run, no timing): the compute
+    buffer keeps its size, 15-40 percent more cache slots for small graphs, the same answers; the speed check is the PC test n1229c1835k."""
+    own = os.environ.get("LLAMA_MOE_CACHE_BORROW_LIMITED")
+    if own is not None:
+        say(f"njae: GPU expert cache: your LLAMA_MOE_CACHE_BORROW_LIMITED={own!r} is kept (1 lends the compute buffer to the cache, 0 does not)")
+        return
+    if getattr(a, "exact", False) or getattr(a, "no_gpu_cache_borrow", False):
+        say("njae: GPU expert cache: the compute buffer is not lent to the cache (" + ("--exact" if getattr(a, "exact", False) else "--no-gpu-cache-borrow") + ")")
+        return
+    env.append(("LLAMA_MOE_CACHE_BORROW_LIMITED", "1"))
+    say("njae: GPU expert cache: the compute buffer is lent to the cache between prompt chunks (on by default on Vulkan: more experts stay on the GPU for decode; "
+        "llama-server's log says 'the banks are tracked by buffer id'); --no-gpu-cache-borrow turns it off")
+
+
 def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, stock, profile, machine, ctx=None):
     """ENGINE-029, stage "GPU expert cache and hybrid bank": the size of llama.cpp's GPU expert cache (--gpu-cache auto/MiB, capped by one Vulkan device buffer), or the hybrid bank (--hybrid); both put every expert on the CPU side (n_cpu_moe 999). env and extra grow in place. Returns n_cpu_moe as text."""
     LAUNCHER_CACHE[0] = False
@@ -749,6 +767,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
         ncmoe = "0"                       # every expert fits the GPU: no cache needed (the old plan.py "0" did this)
     if gcache != "off" and ncmoe != "0":
         gcmib = gcache
+        lim = None                        # CACHE-1835 U2b: the Vulkan device's buffer size limit when the cache runs on Vulkan (None: not Vulkan, or not read)
         if gcache == "auto":
             gcmib = str(tuned["gpu_cache_mib"]) if tuned and tuned["gpu_cache_mib"] else ""
             for w in (tuned or {}).get("why", []):
@@ -770,6 +789,8 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             ncmoe = static                # "using the planner's static GPU layers": the placement's own answer
         if gcmib:
             ncmoe = "999"; extra += ["--moe-cache-mib", gcmib]; env.append(("MOE_CACHE_GPU_CACHE", "1")); LAUNCHER_CACHE[0] = True
+            if lim is not None:
+                gpu_cache_borrow(a, env)
             say(f"njae: GPU expert cache of {gcmib} MiB; " + ("llama.cpp keeps the hottest experts on the GPU" if stock else "all experts are managed by the plugin (RAM) and the hottest ones are computed on the GPU"))
     a.hybrid_applied = None if not a.hybrid else ncmoe != "0"          # LAUNCHER-1790: read by the tests and the plan record
     a.hybrid_not_applied_why = None                                    # LAUNCHER-1866: set below when --hybrid is not applied (reset: a plan pass may run again)

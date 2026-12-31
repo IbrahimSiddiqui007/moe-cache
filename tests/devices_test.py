@@ -354,6 +354,36 @@ for n, ex0 in (("12", []), ("0", OT), ("0", [])):
     a, out, env, ex = stage(False, n, ex0)
     check(not lines("hybrid") and out == n and not env and a.hybrid_applied is None, f"no --hybrid (ncmoe {n}, extra {bool(ex0)}): no hybrid line, nothing asked for")
 
+# ---- CACHE-1835 U2b (patch 0116, rule 6): on Vulkan the GPU expert cache borrows the compute buffer by default; its own off flag; --exact; your own value kept ----
+class _VkMachine:
+    def __init__(self, lim): self.lim = lim
+    def vk_cache_cap(self, ls, model, listing=None): return (None, None) if self.lim is None else (100000, self.lim)
+def _gc(lim, own=None, **kw):
+    said.clear()
+    saved = os.environ.pop("LLAMA_MOE_CACHE_BORROW_LIMITED", None)
+    if own is not None:
+        os.environ["LLAMA_MOE_CACHE_BORROW_LIMITED"] = own
+    try:
+        a = types.SimpleNamespace(hybrid=False, n_cpu_moe=None, **kw); env, ex = [], []
+        out = mc.gpu_cache_stage(a, ex, env, "ls", "m.gguf", "", "3000", "12", {"cache_room_mib": 6000}, True, __file__, _VkMachine(lim))
+    finally:
+        os.environ.pop("LLAMA_MOE_CACHE_BORROW_LIMITED", None)
+        if saved is not None:
+            os.environ["LLAMA_MOE_CACHE_BORROW_LIMITED"] = saved
+    return out, env, ex
+out, env, ex = _gc(2 << 30)
+check(out == "999" and "--moe-cache-mib" in ex and ("LLAMA_MOE_CACHE_BORROW_LIMITED", "1") in env and len(lines("the compute buffer is lent to the cache")) == 1
+      and "--no-gpu-cache-borrow turns it off" in lines("is lent")[0][0], f"U2b: --gpu-cache 3000 on Vulkan: borrow on by default, one line naming its off flag [env {env}]")
+out, env, ex = _gc(None)
+check("--moe-cache-mib" in ex and not any(k == "LLAMA_MOE_CACHE_BORROW_LIMITED" for k, _ in env) and not lines("compute buffer"),
+      f"U2b: not Vulkan (no device limit, CUDA lends anyway): no switch, no line [env {env}]")
+for kw, why in (({"no_gpu_cache_borrow": True}, "--no-gpu-cache-borrow"), ({"exact": True}, "--exact")):
+    out, env, ex = _gc(2 << 30, **kw)
+    check(not any(k == "LLAMA_MOE_CACHE_BORROW_LIMITED" for k, _ in env) and len(lines(f"is not lent to the cache ({why})")) == 1, f"U2b: {why}: off, said once [env {env}]")
+out, env, ex = _gc(2 << 30, own="0")
+check(not any(k == "LLAMA_MOE_CACHE_BORROW_LIMITED" for k, _ in env) and len(lines("your LLAMA_MOE_CACHE_BORROW_LIMITED='0' is kept")) == 1, "U2b: your own value is kept, said")
+check("--no-gpu-cache-borrow" in open(os.path.join(HERE, "bin", "mcinc_planobj.py")).read(), "U2b: the off flag is a launcher option")
+
 # ---- the wiring: the default order runs the looped-model stage (which can set the -ot placement) before gpu_cache_stage ----
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import launcher_src  # noqa: E402  (the launcher as one text, include files spliced in)
