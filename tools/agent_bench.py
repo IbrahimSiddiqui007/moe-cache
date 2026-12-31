@@ -338,6 +338,8 @@ def replay(a):
     heapq.heapify(heap)
     cv = threading.Condition()
     left = [n]
+    idle = [0]          # workers waiting for work
+    ths = []
 
     def release(j, kind, at):
         with cv:
@@ -370,20 +372,39 @@ def replay(a):
                     if heap:
                         wait = heap[0][0] - time.perf_counter()
                         if wait <= 0:
-                            _, i = heapq.heappop(heap)
+                            due, i = heapq.heappop(heap)
+                            res[i]["due"] = due
                             left[0] -= 1
                             break
+                        idle[0] += 1
                         cv.wait(wait)
+                        idle[0] -= 1
                     else:
+                        idle[0] += 1
                         cv.wait(1.0)
+                        idle[0] -= 1
             run_one(i)
             with cv:
                 cv.notify_all()
 
-    ths = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, _peak_overlap(reqs)))]
-    for t in ths:
+    def spawn():
+        t = threading.Thread(target=worker, daemon=True)
+        ths.append(t)
         t.start()
-    for t in ths:
+
+    def grower():          # a request is due and every worker is busy (a slower server than the recording): add a worker, so no request waits for a thread
+        with cv:
+            while left[0] > 0:
+                if heap and heap[0][0] <= time.perf_counter() - 0.005 and idle[0] == 0:
+                    spawn()
+                cv.wait(0.01)
+
+    for _ in range(max(1, _peak_overlap(reqs))):
+        spawn()
+    g = threading.Thread(target=grower, daemon=True)
+    g.start()
+    g.join()
+    for t in list(ths):
         t.join()
     T1 = time.perf_counter()
     rows = []
@@ -400,6 +421,9 @@ def replay(a):
     summ = summarize(rows, T1 - T0, sum(d for _, _, d in sched) * a.gap_scale)
     summ["pauses_recorded_s"] = round(sum(d for _, _, d in sched), 2)          # TOOLS-2027: pauses_s is what the replay waited (recorded x --gap-scale); this is the recording's
     summ["gap_scale"] = a.gap_scale
+    lates = [max(0.0, r["t_start"] - r["due"]) for r in res if "due" in r]
+    summ["late_count"] = sum(1 for x in lates if x > 0.05)          # a request that started more than 50 ms after it was due (the schedule was not kept)
+    summ["late_s"] = round(sum(x for x in lates if x > 0.05), 2)
     summ["idle_s"] = _idle_seconds(rows, T1 - T0)          # wall-clock time with no request in flight
     warn = []
     for r in rows:
@@ -448,7 +472,7 @@ def print_summary(out):
         ttft = "-" if r["ttft"] is None else f"{r['ttft']:.2f}"
         tps = "-" if not r["predicted_per_second"] else f"{r['predicted_per_second']:.1f}"
         print(f"| {r['i']} | {r['at']:.1f} | {ttft} | {r['prompt_n']} | {r['cache_n']} | {r['predicted_n']} | {tps} | {r['total']:.1f} |")
-    print(f"task {s['task_s']} s (of which {s['pauses_s']} s agent pauses, recorded {s.get('pauses_recorded_s', s['pauses_s'])} s x gap scale {s.get('gap_scale', 1.0)}; {s.get('idle_s', '-')} s idle); first TTFT {s['first_ttft_s']} s; follow-up TTFT median "
+    print(f"task {s['task_s']} s (of which {s['pauses_s']} s agent pauses, recorded {s.get('pauses_recorded_s', s['pauses_s'])} s x gap scale {s.get('gap_scale', 1.0)}; {s.get('idle_s', '-')} s idle; {s.get('late_count', 0)} late starts, {s.get('late_s', 0)} s); first TTFT {s['first_ttft_s']} s; follow-up TTFT median "
           f"{s['followup_ttft_median_s']} s, sum {s['followup_ttft_sum_s']} s; prompt {s['prompt_processed']} processed / {s['prompt_reused']} reused; "
           f"{s['generated']} generated, decode median {s['decode_tps_median']} tok/s; errors {s['errors']}")
 

@@ -1172,7 +1172,7 @@ check(k == "" and "no API key is sent" in buf.getvalue() and "did not answer" in
 if saved is not None:
     sys.modules["moe_cache"] = saved
 # TOOLS-2027: the replay starts a small pool (as many workers as requests overlapped in the recording), not one thread per request, and says what it waited
-import http.server, json as _json, tempfile, threading as _th
+import contextlib, io, http.server, json as _json, tempfile, threading as _th, time
 class _H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
@@ -1201,9 +1201,33 @@ try:
 finally:
     ab.threading = _real_threading
 _o = _json.load(open(_out, encoding="utf-8"))
-check(_rc == 0 and _CountThread.made == 2 and len(_o["rows"]) == 62, f"agent_bench: 62 requests (60 in a row + 2 overlapping) replayed by {_CountThread.made} worker threads, not 62 (rc {_rc})")
+check(_rc == 0 and _CountThread.made <= 6 and len(_o["rows"]) == 62, f"agent_bench: 62 requests (60 in a row + 2 overlapping) replayed by {_CountThread.made} threads (workers and the grower), not 62 (rc {_rc})")
 check(_o["summary"]["pauses_s"] == 0 and _o["summary"]["pauses_recorded_s"] > 0 and _o["summary"]["gap_scale"] == 0.0 and _o["summary"]["idle_s"] >= 0,
       f"agent_bench: at gap scale 0 the summary says it waited 0 s of the recorded {_o['summary']['pauses_recorded_s']} s, and gives the idle time")
+# a pool too small for the server (the recording overlapped 2, the pool starts with 1): a worker is added when a request is due and none is free, so nothing starts late
+_slow = [{"method": "GET", "path": "/slow", "t_start": 0.0, "t_end": 0.6}, {"method": "GET", "path": "/x", "t_start": 0.1, "t_end": 0.2}]
+_sf2 = os.path.join(os.path.dirname(_sf), "s2.json")
+with open(_sf2, "w", encoding="utf-8") as _f:
+    _json.dump({"name": "t2", "requests": _slow}, _f)
+class _H2(_H):
+    def do_GET(self):
+        if self.path == "/slow":
+            time.sleep(0.8)          # slower than the recorded 0.6 s: the first request is still running when the second is due
+        super().do_GET()
+_srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H2); _srv2.daemon_threads = True
+_th.Thread(target=_srv2.serve_forever, daemon=True).start()
+_real_peak = ab._peak_overlap
+ab._peak_overlap = lambda r_: 1
+_out2 = os.path.join(os.path.dirname(_sf), "o2.json")
+_ns2 = types.SimpleNamespace(session=_sf2, url=f"http://127.0.0.1:{_srv2.server_address[1]}", wait_health=0, api_key="k", all_requests=True, gap_scale=1.0, timeout=10,
+                             label="", json=_out2, model="", no_cap=False)
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        _rc2 = ab.replay(_ns2)
+finally:
+    ab._peak_overlap = _real_peak
+_o2 = _json.load(open(_out2, encoding="utf-8"))
+check(_rc2 == 0 and _o2["summary"]["late_count"] == 0 and _o2["rows"][1]["at"] < 0.3, f"agent_bench: a pool that starts too small grows, the second request starts on time ({_o2['rows'][1]['at']} s, late {_o2['summary']['late_count']}, rc {_rc2}, errors {[r_.get('error') or r_.get('status') for r_ in _o2['rows']]})")
 print("bench key lookup test: " + ("FAIL" if fails else "PASS"))
 sys.exit(1 if fails else 0)
 # ==== end: bench_key_lookup_test ====
