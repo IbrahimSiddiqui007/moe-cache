@@ -118,6 +118,23 @@ def head_cpu_on(a):
     return True
 
 
+def dense_ctx_fit_hint(a, ctx, machine, ls, cmd):
+    """LAUNCHER-2020 (main 12-31): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it keeps on the CPU). The launcher does not shorten
+    the context by itself (that overrides "never a shorter context": the owner decides); it names the largest --ctx, in 4k steps, whose plan fits the GPU room. Returns it, or None."""
+    try:
+        c = (int(ctx) // 4096 - 1) * 4096
+        while c >= 8192:
+            tr = dense_gpu_fit_pair(a, a.model, c, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+            fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
+            if fo and fo.get("fits"):
+                say(f"njae: --ctx {c} would fit the GPU room with this plan ({fo['need_gib']:.1f} GiB of {fo['free_gib']:.1f} GiB); the launcher keeps your context {int(ctx)} and does not shorten it by itself", err=True)
+                return c
+            c -= 4096
+    except Exception:
+        pass
+    return None
+
+
 def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, rule=False, swa_full=False, n_seq=4, head=False):
     """LAUNCHER-982: (f16 fit, q8_0 fit) of a model without experts at `ctx` from planner/gguf_plan.py dense_gpu_fit(); None when the layout or the GPU memory is unknown.
     with_q4 (LAUNCHER-1063): the whole ladder (f16, q8_0, K q8_0 / V q4_0, q4_0 fit).

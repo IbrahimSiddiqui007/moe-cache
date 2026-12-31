@@ -433,23 +433,6 @@ DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
 
-def dense_ctx_fit_hint(a, ctx, machine, ls, cmd):
-    """LAUNCHER-2020 (main 12-31): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it keeps on the CPU). The launcher does not shorten
-    the context by itself (that overrides "never a shorter context": the owner decides); it names the largest --ctx, in 4k steps, whose plan fits the GPU room. Returns it, or None."""
-    try:
-        c = (int(ctx) // 4096 - 1) * 4096
-        while c >= 8192:
-            tr = dense_gpu_fit_pair(a, a.model, c, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
-            fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
-            if fo and fo.get("fits"):
-                say(f"njae: --ctx {c} would fit the GPU room with this plan ({fo['need_gib']:.1f} GiB of {fo['free_gib']:.1f} GiB); the launcher keeps your context {int(ctx)} and does not shorten it by itself", err=True)
-                return c
-            c -= 4096
-    except Exception:
-        pass
-    return None
-
-
 def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 default (owner decision 2026-12-20: on, with its checks; after a plan review): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
     by any amount (LAUNCHER-2020: the DENSE_MARGIN_MAX_OVER_GIB cap is gone), on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
