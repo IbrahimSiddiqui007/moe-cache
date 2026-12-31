@@ -1093,7 +1093,7 @@ def fuzz_machine(d, m):
     # nvidia-smi: two GPUs give the first one's figure; text that is not a number, or no output, gives None (plan.py's smi() catches the error)
     mem_ok = m.get("mem", "ok") == "ok"
     want = {"smi_free": float(mib) * 2**20 if m["smi"] in ("rows", "cli", "cli_two") else None, "amd_free": best[1] if best else None,
-            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else None)}     # Windows: a failed query assumes 8 GiB
+            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else 1024)}     # Windows: a failed query assumes 8 GiB; Linux: MemFree + Buffers + Cached (1 kB)
     meminfo = f"MemTotal:       99999999 kB\nMemAvailable:   {m['mem_kib']} kB\n" if mem_ok else "MemTotal:       99999999 kB\nMemFree:        1 kB\n"
 
     def check_output(cmd, **kw):
@@ -1283,8 +1283,7 @@ def fuzz_coverage(cases, models, n):
     kv = [c["kv_out"]["kv_bytes"] for c in cases]
     big = {m for m in models if int(m[4:7]) % 50 == 7}       # gguf_build.fuzz_model: header i % 50 == 7 claims 513 or 600 blocks (fuzz007, fuzz057)
     tbl = [v for c in cases for v in c["tbl_out"].values()]
-    floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 3 if os.name != "nt" else 2),
-              # CI: PlanError, TypeError, ValueError; no TypeError on Windows, where a failed memory query assumes 8 GiB (Linux: None, a crash to fix)
+    floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 2),                 # CI: PlanError, ValueError
               ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
               ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 38 // 100),          # CI: 7709
@@ -1301,9 +1300,9 @@ def fuzz_coverage(cases, models, n):
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a pin, so a planner answer that changes fails the emit (a generator or planner
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
-# its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB; backslashes in its texts).
+# its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "447af7ecc503bc35949a8d994129595286d44706b4c61240a35099d9694d38f8",
+FUZZ_SHA = {(20261230, 10000, "posix"): "cf30ee5ff14247489af0a2116e1d6d2ad912ddec59ed251b8e951e93ad944157",
             (20261230, 10000, "nt"): "565d0602b47c00fbef4948ce3a66ad709561f752d84bd35912e03f110075c728"}      # nt: windows run 52888094887 (rust-windows, febd0828)
 
 
@@ -1343,8 +1342,8 @@ def compare_fuzz(a, b):
     diff, text, own, osd = {}, {}, [], []
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
         mems = [((c.get("plan_info") or {}).get("machine") or {}).get("mem_avail", 0) for c in (x, y)]
-        if cross and sorted(mems, key=str) == sorted([None, 8 * 2**30], key=str) and x != y:
-            osd.append(i)                             # fuzz_machine mem "no_line": no MemAvailable on Linux (None), a failed memory query on Windows (8 GiB assumed)
+        if cross and sorted(mems) == [1024, 8 * 2**30] and x != y:
+            osd.append(i)                             # fuzz_machine mem "no_line": Linux's MemFree + Buffers + Cached (1 kB), a failed Windows query (8 GiB assumed)
             continue
         for k in sorted(set(x) | set(y)):
             xv, yv = x.get(k), y.get(k)

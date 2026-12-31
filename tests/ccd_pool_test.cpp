@@ -5,6 +5,10 @@
 #include "../src/moe_cache_plugin.cpp"
 #include <cstdio>
 #include <random>
+#include <string>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -84,9 +88,10 @@ int main() {
         fbns.start(cpus, 5);
         bw.start(std::vector<int>(5, -1), 5);
         long plain_ecore = 0;               // critic-2 N4: the positive control, rows the plain pool (no skip) computes on faked E-core workers
+        long tok4_ecore = 0;                // rows on faked E-core workers with n_tok 4 passed (auto must not skip a multi-token op, even one-column tasks)
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
-            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a, pv = a;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a, pv = a, t1 = a, t4 = a;
             std::vector<uint8_t> flag((size_t) ntask, 0);
             auto build = [&](std::vector<float> & out, bool late, bool multi = false) {
                 std::vector<exec_task_t> v((size_t) ntask);
@@ -126,7 +131,26 @@ int main() {
             if (it == 0) {
                 std::vector<float> bv(a.size(), 0.f);
                 auto tbw = build(bv, false);
+#ifndef _WIN32
+                // critic-2 616507fc #3: the note's own text, read back from stderr
+                const char * tdir = getenv("TMPDIR");
+                std::string path = std::string(tdir && *tdir ? tdir : "/tmp") + "/ccd_pool_note_XXXXXX";
+                const int fd = mkstemp(&path[0]);
+                fflush(stderr);
+                const int saved = dup(2);
+                dup2(fd, 2);
                 bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                fflush(stderr);
+                dup2(saved, 2);
+                close(saved);
+                std::string note(4096, '\0');
+                note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
+                close(fd);
+                unlink(path.c_str());
+                CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
+#else
+                bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+#endif
                 CHECK(bw.opt_said && bv == a);
             }
             split.run(tb.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "split");
@@ -144,6 +168,17 @@ int main() {
             fb.run(tf2.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fast2");    // the next iteration's first refills this one while stragglers may be inside
             if (ncol == 1 && !(it % 3 == 0)) { CHECK(ecore_dots.load() == 0); }     // auto: single-token ops skip E-core workers (fb runs: no multi here)
             fbns.run(tg.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "fastns");
+            // critic-2 616507fc #2: the real token count (n_tok) decides, not the tasks' columns: n_tok 1 skips E-core workers even for multi-column tasks,
+            // n_tok 4 keeps them even when every task has one column (disjoint experts of a 4-token batch)
+            auto tt1 = build(t1, false), tt4 = build(t4, false);
+            ecore_dots = 0;
+            fb.run(tt1.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "tok1", 1);
+            CHECK(ecore_dots.load() == 0);
+            ecore_dots = 0;
+            fb.run(tt4.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "tok4", 4);
+            tok4_ecore += ecore_dots.load();
+            CHECK(a == t1);
+            CHECK(a == t4);
             CHECK(a == f);
             CHECK(a == f2);
             CHECK(a == g);
@@ -157,7 +192,8 @@ int main() {
             CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
-        CHECK(plain_ecore > 0);             // so the == 0 checks of p_only and auto are not empty: E-core workers do take rows without the skip
+        CHECK(plain_ecore > 0);
+        CHECK(tok4_ecore > 0);              // n_tok 4: E-core workers took rows             // so the == 0 checks of p_only and auto are not empty: E-core workers do take rows without the skip
         printf("%d groups: %llu chunks taken from another group (split), %llu (pinned)\n", groups, (unsigned long long) split.ccd_stolen.load(),
                (unsigned long long) pinned.ccd_stolen.load());
     }

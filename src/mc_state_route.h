@@ -10,6 +10,8 @@ struct state_route_t {
     int  route_keep = -1;                               // MOE_CACHE_ROUTE_KEEP: picks always honoured (default: all but the last route_drop)
     int  route_drop = 2;                                // MOE_CACHE_ROUTE_DROP: lowest-ranked picks that may be skipped (--fast=2: 4)
     uint64_t route_skipped = 0, route_considered = 0;
+    uint64_t route_kept_tiled = 0;                      // ENGINE-1969: groups whose ops llama.cpp computes itself (tiled): no pick dropped there
+    uint64_t exec_check_routed = 0;                     // ENGINE-1969: MOE_CACHE_EXEC_CHECK ops not compared: their picks were changed by the routing
     // fewer experts (MOE_CACHE_FEWER=N, approximate, B3): on layers the executor computes (CPU-held), decode and small batches use only the top n_used-N picks
     // (never fewer than half), whether they are in RAM or not. Prompt batches keep all picks. The router's weights are not renormalised (the dropped
     // experts are the lowest-ranked ones); MOE_CACHE_FEWER_RENORM=1 is not implemented, quality is judged by the gate (docs/reference/quality-gate.md, level fewer).

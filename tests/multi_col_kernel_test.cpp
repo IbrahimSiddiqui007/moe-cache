@@ -289,6 +289,22 @@ int main(int argc, char ** argv) {
         snprintf(name, sizeof(name), "q4_k multi vs llama.cpp nb %d", nb);
         bad += check(name, q4k_ref, fastk4::multi_q4_k_avx2, d, rows, n, 16);
     }
+    // a row shorter than one superblock (n 0 and 128): no whole block, so every column gets 0, as the library; a column left unwritten keeps -12345
+    {
+        raw_t d = raw_q4k(1, 1, rng);
+        for (int n : {0, 128}) {
+            float got[16], one = -12345.0f;
+            float * outs[16];
+            const void * cols[16];
+            for (int k = 0; k < 16; k++) { got[k] = -12345.0f; outs[k] = &got[k]; cols[k] = d.y[(size_t) k].data(); }
+            fastk4::multi_q4_k_avx2(n, 16, outs, d.w.data(), cols);
+            fastk4::dot_q4_k_avx2(n, &one, d.w.data(), cols[0]);
+            int b = one != 0.0f || ref_q4k_llama(n, d.w.data(), cols[0]) != 0.0f;
+            for (int k = 0; k < 16; k++) { b += got[k] != 0.0f; }
+            printf("q4_k n %d (under one block): %s\n", n, b ? "FAIL" : "all 0");
+            bad += b;
+        }
+    }
     if (do_bench) {
         bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, 8, rng), 256, 2048);
     }
