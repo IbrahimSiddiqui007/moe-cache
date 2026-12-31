@@ -1479,6 +1479,7 @@ check(fc.closed, "the PDH query is closed when the server ends")
 s = vw.summary_line(st)
 check(s and s.startswith("njae: GPU spill watch:") and "1 warning(s)" in s and "readings" in s, f"exit summary line ({s})")
 check(vw.summary_line({}) is None, "no summary before the first reading")
+check("no reading taken" in (vw.summary_line({"said": True}) or ""), "main 12-31 (rule 8): ready, then ended before the first reading: one line, not silence")
 
 print("slow samples move the interval to 10 s")
 fc = FakeCounters([(13100, 663.0)] * 8)

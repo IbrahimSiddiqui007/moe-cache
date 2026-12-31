@@ -483,9 +483,15 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
 
 
 def summary_line(state):
-    """The exit line from a run()'s state, or None when the watch never started reading."""
-    det = (state or {}).get("det")
-    return det.summary() if det is not None else None
+    """The exit line from a run()'s state, or None when the watch never started (the server ended before ready). main 12-31 (rule 8, a silent gap): a server that was
+    ready but ended before the first reading (SETTLE_S after ready) says so, instead of printing nothing."""
+    st = state or {}
+    det = st.get("det")
+    if det is not None:
+        return det.summary()
+    if st.get("said"):
+        return f"njae: GPU spill watch: no reading taken (llama-server ended within {SETTLE_S} s of ready, before the first reading)"
+    return None
 
 
 def start(pid, say, alive, ready, pinned, thread=True, **kw):
