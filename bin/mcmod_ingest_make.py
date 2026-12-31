@@ -56,6 +56,13 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         tools["converter_sha256"] = converter_sha256(conv)
     if qz:
         tools["quantize_sha256"] = sha256_file(qz)
+    im_tool = None
+    if build:          # LAUNCHER-1989: found and hashed BEFORE the cache is asked, so a cached file made by another llama-imatrix is not reused for this one (the hash is of one binary: cheap)
+        exe = "llama-imatrix" + (".exe" if os.name == "nt" else "")
+        sib = os.path.join(os.path.dirname(qz), exe) if qz and not os.environ.get("MOE_CACHE_IMATRIX") else None      # the same build as the quantize tool
+        im_tool = sib if sib and os.path.isfile(sib) else find_tool("MOE_CACHE_IMATRIX", exe, "llama-imatrix")
+        if im_tool:
+            tools["imatrix_tool_sha256"] = sha256_file(im_tool)
     if imx:
         tools["imatrix_sha256"] = None            # filled below once the matrix is hashed with the other inputs
     calib = None
@@ -111,13 +118,25 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                 say(f"njae ingest: the cached GGUF is not used: {reason}; converting again")
         return None
 
+    def early_want():
+        """LAUNCHER-1989: the tools that ARE found are compared with the cached file's record, each on its own (a missing quantize tool no longer switches the converter's and the
+        matrix tool's comparison off); a tool that is not found is said, never skipped in silence (a moved llama.cpp must not lose a made GGUF)."""
+        return {k: v for k, v in tools.items() if v is not None}
+
+    def early_said(got):
+        missing = [w for w, ok in (("the converter", bool(conv)), ("llama-quantize", bool(native or qz)), ("llama-imatrix", bool(im_tool) or not build)) if not ok]
+        if missing:
+            say(f"njae ingest: {', '.join(missing)} not found, so the tool(s) that made the cached file could not be compared with the installed ones; reusing {got}")
+        if build and im_tool:
+            say(f"njae ingest: the matrix tool compared with the cached file's record: {im_tool} (sha256 {tools['imatrix_tool_sha256'][:12]}); only this binary is hashed, not a wrapper script or the "
+                "shared libraries it loads")
+
     # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
     known = None if force else hash_inputs(folder, models, memo_only=True)
     if known:
-        got = reuse(known[1], {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        got = reuse(known[1], early_want())
         if got:
-            if not conv:
-                say("njae ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
+            early_said(got)
             return got
     if lookup_only and STALE[0]:
         raise Refuse(f"{folder} is made but stale ({STALE[0]}): a `server` start (or `njae ingest {folder}`) makes it again; check and doctor never convert")
@@ -126,8 +145,9 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     if not known and not force and not dry_run and glob.glob(os.path.join(glob.escape(models), "*", glob.escape(model_stem(cfg, folder)) + "-*.ingest.json")):
         say("njae ingest: a file made from a folder with this name exists in the cache; hashing the inputs to look for it before anything else is checked")
         hashes, key = hash_inputs(folder, models)
-        got = reuse(key, {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        got = reuse(key, early_want())
         if got:
+            early_said(got)
             return got
     if not conv:
         raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set NJAE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
@@ -147,14 +167,9 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                          + "Use the unquantized weights (bf16, f16, f32) or a source in a form it unpacks, or a GGUF of this model")
     if not native and not qz:
         raise Refuse("llama-quantize not found: set NJAE_QUANTIZE=/path/llama-quantize, or put it next to llama-server or on the PATH")
-    im_tool = None
     if build:
-        exe = "llama-imatrix" + (".exe" if os.name == "nt" else "")
-        sib = os.path.join(os.path.dirname(qz), exe) if qz and not os.environ.get("MOE_CACHE_IMATRIX") else None      # the same build as the quantize tool
-        im_tool = sib if sib and os.path.isfile(sib) else find_tool("MOE_CACHE_IMATRIX", exe, "llama-imatrix")
         if not im_tool:
             raise Refuse("--imatrix build needs llama-imatrix: set NJAE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
-        tools["imatrix_tool_sha256"] = sha256_file(im_tool)
         eta = max(1, round(5 + params / 1e9 * 0.5))
         say(f"njae ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one: about 30,000 tokens of our own prose, code, tables and a few languages, of which at most 20,480 are used'}; "
             f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "

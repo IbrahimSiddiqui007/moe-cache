@@ -10,7 +10,7 @@
 #                                                      or hybcpu (ENGINE-1971..1974, needs a GPU device: DEVICE=Vulkan0 on lavapipe): a first run without the switch writes a usage
 #                                                               profile, then MOE_CACHE_HYBRID=HYB_MIB (default 256) with MOE_CACHE_HYBRID_PERSIST=1 and MOE_CACHE_TEST_HYB_CPU_FAIL:
 #                                                               the Nth CPU step between a hybrid group's projections fails; that graph must fail (not be reported complete), later
-#                                                               requests run on with the kept GPU graphs (prompt and decode shapes alternate: rebuilt entries free the old ones)
+#                                                               requests run on with the kept GPU graphs (prompt and decode shapes alternate: replaced entries free the old ones), and NJAE_TEST_HYB_PG_BAD (PG_N, default 40) sends one reuse down the rebuild path
 # Starts the server with the plugin and the experts on the CPU (private memory, so reads go through the buffers), sends 12 requests one after another.
 # PASS: the server is still alive at the end, the log carries the plugin's own line for the failure (and no "stopping before" / abort line), and the LAST
 # requests are answered (200): the failed request did not poison the next ones. The plugin's failure line must come AFTER the server is listening (the switch fired during a request, not while loading).
@@ -23,7 +23,7 @@ XSW=""; XARG=""; GLINE="this graph is failed"
 case "$MODE" in alloc) SW="MOE_CACHE_TEST_FAIL_ALLOC=${FAIL_N:-40}"; WANT="out of memory for";; id) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; WANT="expert pick(s) outside the expert tensor";;
   idreal) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; XSW="MOE_CACHE_TEST_BAD_ID_REAL=1 MOE_CACHE_TEST_DUP_IDS=8"; XARG="-b 4 -ub 4"; WANT="expert pick(s) outside the expert tensor";;
   reffail) SW="MOE_CACHE_TEST_REF_FAIL=${FAIL_N:-6}"; XSW="MOE_CACHE_EXEC_CHECK=1"; WANT="reference compute failed"; GLINE="not counted as a comparison";;
-  hybcpu) SW="MOE_CACHE_TEST_HYB_CPU_FAIL=${FAIL_N:-6}"; XSW="NJAE_HYBRID=${HYB_MIB:-256} NJAE_HYBRID_PERSIST=1"; WANT="the CPU part of a hybrid group failed"; GLINE="this graph is failed, not reported complete";;
+  hybcpu) SW="MOE_CACHE_TEST_HYB_CPU_FAIL=${FAIL_N:-6}"; XSW="NJAE_HYBRID=${HYB_MIB:-256} NJAE_HYBRID_PERSIST=1 NJAE_TEST_HYB_PG_BAD=${PG_N:-40}"; WANT="the CPU part of a hybrid group failed"; GLINE="this graph is failed, not reported complete";;
   *) echo "MODE alloc|id|idreal|reffail|hybcpu"; exit 1;; esac
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; [ -n "$IDENT_KEEP" ] && mkdir -p "$IDENT_KEEP" && cp "$TMP"/* "$IDENT_KEEP"/ 2>/dev/null; rm -rf "$TMP"' EXIT
 if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then echo "port $PORT is already in use (a leftover server?)"; exit 1; fi
@@ -69,6 +69,10 @@ kill $SPID 2>/dev/null || true; wait $SPID 2>/dev/null || true
 if [ "$MODE" = hybcpu ]; then       # the bank ran (groups split between GPU and CPU), and the failed group is counted
   grep -q "njae: hybrid: GPU bank of" "$TMP/plugin.log" || { echo "FAIL: no hybrid bank (the test measured the plain plugin)"; ok=0; }
   grep -qE "njae: hybrid: [1-9][0-9]* groups whose CPU part failed" "$TMP/plugin.log" || { echo "FAIL: the end line does not count the failed CPU part"; ok=0; }
+  # critic-2 a691a7ac N3: NJAE_TEST_HYB_PG_BAD sends one kept graph down the rebuild path (ENGINE-1973); prompt and decode shapes alternate, so entries
+  # of the old shape are freed and replaced (ENGINE-1974, with the async guard of ENGINE-1972 on every call); the end line counts both
+  grep -qE "[1-9][0-9]* kept GPU graphs rebuilt because the block's inputs changed" "$TMP/plugin.log" || { echo "FAIL: the rebuild path did not run (NJAE_TEST_HYB_PG_BAD)"; ok=0; }
+  grep -qE "[1-9][0-9]* kept GPU graphs replaced for a new shape" "$TMP/plugin.log" || { echo "FAIL: no kept graph was replaced for a new shape (prompt and decode did not alternate?)"; ok=0; }
 fi
 if [ "$MODE" = reffail ]; then      # ENGINE-1977: the end line counts the failed reference apart, and the comparisons that did run all agreed
   grep -qE "checked [0-9]+, mismatches 0, the reference failed 1" "$TMP/plugin.log" || { echo "FAIL: the end line does not count one failed reference apart"; ok=0; }

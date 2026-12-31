@@ -930,7 +930,7 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     if isinstance(heads, list):         # LAUNCHER-741 (b): per-layer head counts (zero on layers without attention): the widest layer gives the head size
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
-    lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
+    lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq, ub=ub, swa_full=swa_full)
     if lk is not None:
         return lk
     mla = _mla_kv_bytes(g, blocks, ctx, kv_q8)          # LAUNCHER-741 (g): MLA (DeepSeek / GLM style): the latent + rope cache, not the flat 40 KB per token
@@ -986,7 +986,7 @@ def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
 SWA_KV_UB = 512          # the micro-batch the sliding-window cache size is counted with (llama.cpp adds n_ubatch; 512 errs high for the looped rule's -ub 128)
 
 
-def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
+def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """LAUNCHER-1303: KV cache + conv state of a LOOPED model with sliding-window layers (<arch>.loop.count > 1, attention.sliding_window_pattern per layer; Inkling 2 Mini),
     as llama.cpp sizes it: every pass through a loop layer has its own cache (loop.count caches for layers loop.start..loop.end-1), a full layer keeps ctx cells, a
     sliding-window layer min(ctx, pad256(window x n_seq + -ub)) cells (unified cache, n_seq slots), and every pass has a shortconv state (l_cache-1) x 3 n_embd f32 per slot.
@@ -1002,7 +1002,7 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
     if not k_len:
         return None
     ek, ev = kv_elems(kv_q8)
-    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
+    swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)      # LAUNCHER-1983: the server's -ub and --swa-full, as swa_kv_bytes counts them
     total = 0.0
     passes = 0
     for i in range(blocks):
@@ -1163,6 +1163,16 @@ def smi_gap_gib(free_source=None):
     return SMI_FREE_GAP_GIB if free_source == "nvidia-smi-free" else SMI_GAP_GIB
 
 
+_SMI_TIMEOUT_SAID = []
+
+
+def _smi_timeout_said():
+    """LAUNCHER-1987: a nvidia-smi that does not answer in time is said once per process (stderr), never an empty answer in silence; the Rust twin says the same line."""
+    if not _SMI_TIMEOUT_SAID:
+        _SMI_TIMEOUT_SAID.append(1)
+        sys.stderr.write("njae: nvidia-smi did not answer in 5 s; the GPU memory is unknown\n")
+
+
 SMI_TTL_S = 2.0          # LAUNCHER-1752: how long one nvidia-smi reading is shared by the stages of one plan
 _SMI = []                # [(time, rows)] of the last shared query, or empty
 
@@ -1194,6 +1204,9 @@ def smi_rows():
             rows.append({"total": float(tot), "free": float(free), "used": float(used), "name": name.strip(), "driver": driver.strip()})
         if out.returncode != 0 or not rows:
             return None
+    except subprocess.TimeoutExpired:
+        _smi_timeout_said()
+        return None
     except Exception:
         return None
     _SMI[:] = [(time.monotonic(), rows)]      # replaced in one step, never appended (two threads asking at once keep one entry)
@@ -1211,6 +1224,9 @@ def nvidia_total_free_bytes():
             out = subprocess.run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"], capture_output=True, text=True, errors="replace", timeout=5).stdout
             row = out.strip().splitlines()[0].split(",")      # one line per GPU: the first, as plan.py
             tot, b = float(row[0]), float(row[1])
+        except subprocess.TimeoutExpired:
+            _smi_timeout_said()
+            continue
         except Exception:
             continue
         return tot * 1048576, ((b if how == "memory.free" else tot - b) * 1048576), how

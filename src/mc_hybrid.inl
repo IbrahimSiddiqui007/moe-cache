@@ -602,6 +602,9 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
                 uploads.emplace_back(src, gi);
             }
         }
+        if (!pg_bad && mcreadfail::hyb_pg_bad_inject_now()) {
+            pg_bad = true;              // test switch MOE_CACHE_TEST_HYB_PG_BAD (CI only)
+        }
         if (pg_bad || k_in != pg->in.size()) {      // the kept graph does not fit this call: it is built again (the old entry is freed when the new one replaces it)
             s.hyb_pg_rebuilds++;
             uploads.clear();
@@ -704,6 +707,9 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             auto & e = c->hpg[layer];
             // ENGINE-1974 (Codex ded466e7 #14): the entry built for this layer's old shape: its allocator and context were dropped unfreed here. Its last use ended
             // with the synchronize at the end of the call that used it (or that call's release), so they are freed before the new entry takes the place.
+            if (e.g) {
+                s.hyb_pg_replaced++;        // critic-2 a691a7ac N3: an entry of the old shape is freed here (counted so a run shows this path ran)
+            }
             if (e.ga) { ggml_gallocr_free(e.ga); }
             if (e.ctx) { ggml_free(e.ctx); }
             e = {};
