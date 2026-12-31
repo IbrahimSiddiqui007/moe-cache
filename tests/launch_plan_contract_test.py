@@ -7,7 +7,7 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
 (the input half of the contract, read by the Rust side). CPU only, no download.
    python3 tests/launch_plan_contract_test.py                 check
    python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
-   python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a drift NOTE otherwise)
+   python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a new or dropped name fails otherwise)
    python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness,
                                                               and DIR/_manifest.json with the run counts
    python3 tests/launch_plan_contract_test.py --emit-gguf DIR also write the GGUF reader fixtures and DIR/oracle.json (what planner/gguf_plan.py's reader gives
@@ -111,7 +111,7 @@ def field_identical(a, b):
 
 def env_names():
     """C1b: every environment name the launcher and planner read (NJAE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
-    (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
+    (critic b6568ea4 F6: a file list failed every branch that moved code); a name added or dropped fails the run (record it with --write-env, and the Rust port owes it); a changed parse rule alone is a NOTE."""
     import glob, re
     import ast
     out, uses = {}, {}
@@ -1430,7 +1430,9 @@ def main():
     elif not os.path.exists(env_file) or json.load(open(env_file)) != got_env:
         old_env = json.load(open(env_file)) if os.path.exists(env_file) else {"names": [], "uses": {}}
         old = set(old_env["names"])
-        print("  NOTE env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
+        moved = sorted(set(got_env["names"]) ^ old)
+        bad += 1 if moved else 0                  # a name added or dropped fails: the Rust port must know every name; a changed parse rule alone is a NOTE
+        print(f"  {'FAIL' if moved else 'NOTE'} env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
               "dropped", sorted(old - set(got_env["names"])), "uses changed:", sorted(k for k, v in got_env["uses"].items() if old_env.get("uses", {}).get(k) != v))
     _Reads.install()
     d = lp._mkdtemp()
