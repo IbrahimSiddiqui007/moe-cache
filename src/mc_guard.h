@@ -5,9 +5,11 @@
 #pragma once
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 #include "mc_env.h"
 
 namespace mcguard {
@@ -93,5 +95,44 @@ struct scope_undo {
 };
 template <class Undo>
 scope_undo<Undo> make_undo(Undo u) { return scope_undo<Undo>(std::move(u)); }
+
+// ENGINE-2026 (Codex b501df42 #3): host buffers an async GPU copy still reads or writes. arm() puts ONE owner of all of them in the backend's keep list
+// BEFORE the first submission: that is the only allocation, and if it throws nothing is outstanding yet. release() drops the registration only after a
+// confirmed wait (erase moves shared pointers: no allocation). A wait that fails or cannot run leaves the owner registered, so the unwind path allocates
+// nothing and no buffer is freed under the GPU; the keep list frees it at teardown. (Before, the failed-wait path moved each buffer into a new shared
+// pointer: a bad_alloc there was swallowed and the buffer was destroyed while the GPU might still use it.)
+template <class T>
+struct xfer_hold_t {
+    std::vector<std::shared_ptr<void>> * keep = nullptr;
+    std::shared_ptr<T> held;
+    xfer_hold_t() = default;
+    xfer_hold_t(const xfer_hold_t &) = delete;
+    xfer_hold_t & operator=(const xfer_hold_t &) = delete;
+    T & arm(std::vector<std::shared_ptr<void>> & k) {
+        auto p = std::make_shared<T>();
+        k.push_back(p);                 // may throw: nothing was submitted yet
+        keep = &k;
+        held = std::move(p);
+        return *held;
+    }
+    bool armed() const noexcept { return keep != nullptr; }
+    void release() noexcept {           // the GPU is confirmed done with the buffers
+        if (!keep) {
+            return;
+        }
+        for (auto it = keep->end(); it != keep->begin();) {
+            --it;
+            if (it->get() == (void *) held.get()) {
+                keep->erase(it);
+                break;
+            }
+        }
+        keep = nullptr;                 // `held` stays: the caller still reads the result; the destructor lets go of it
+    }
+    void abandon() noexcept {           // completion not confirmed: the keep list owns the buffers until teardown
+        keep = nullptr;
+    }
+    ~xfer_hold_t() { held.reset(); }    // never takes the owner out of the keep list on its own: only a confirmed wait (release) does
+};
 
 }  // namespace mcguard
