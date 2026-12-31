@@ -863,6 +863,14 @@ try:
         mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(rc)
         t, out = quiet(mc.list_devices, "/x/ls")
         check("crashed" not in out, f"1471: exit code {rc} is not a crash")
+    # LAUNCHER-1987 (critic b796c90b): a probe that does not answer in time is said once, never an empty list in silence
+    def hung(cmd, **kw):
+        raise mc.subprocess.TimeoutExpired(cmd, 60)
+    mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_TIMEOUT_SHOWN.clear(); mc.subprocess.run = hung
+    t, out = quiet(mc.list_devices, "/x/llama-server")
+    t2, out2 = quiet(mc.list_devices, "/x/llama-server")
+    check(t == "" and out.strip() == "njae: llama-server --list-devices did not answer in 60 s; the GPU list is unknown" and out2 == "",
+          f"1987: a --list-devices probe that times out says so once, naming the tool and the limit ({out!r}, {out2!r})")
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(3221225477)
     t, out = quiet(mc.list_devices, "/x/ls")
     check("exit code 0xC0000005" in out, "1471: a Windows access violation code is named in hex")

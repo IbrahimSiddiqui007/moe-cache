@@ -709,6 +709,11 @@ def list_devices(ls, ttl=60.0):
                              env=dict(os.environ, **dict(sycl_sysman_env(ls))))
         text = out.stdout + out.stderr
         _LIST_DEVICES_STDOUT[ls] = (text, out.stdout)
+    except subprocess.TimeoutExpired:
+        if ls not in _LIST_DEVICES_TIMEOUT_SHOWN:          # said once per program, never an empty list in silence (the Rust twin says the same line)
+            _LIST_DEVICES_TIMEOUT_SHOWN.add(ls)
+            say(f"njae: {os.path.basename(ls)} --list-devices did not answer in 60 s; the GPU list is unknown", err=True)
+        return ""
     except Exception:
         return ""
     rc_ = getattr(out, "returncode", 0)
@@ -725,6 +730,7 @@ def list_devices(ls, ttl=60.0):
 
 
 _LIST_DEVICES_CRASH_SHOWN = set()
+_LIST_DEVICES_TIMEOUT_SHOWN = set()
 _LIST_DEVICES_RC = {}          # llama-server path -> exit code of its last --list-devices probe
 
 
