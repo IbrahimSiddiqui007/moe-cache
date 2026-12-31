@@ -390,6 +390,24 @@ inline int split_mode(const char * v, int def) {
     return mcenv::flag_value(s.c_str(), def != SPLIT_OFF) ? SPLIT_PINNED : SPLIT_OFF;
 }
 
+// MOE_CACHE_HYBRID_PHASE (opt-in, default off; ENGINE-1965): on a CPU with efficiency cores, keep executor work off the worker threads pinned to
+// one (core_kind_now() == kCoreEff). "auto" / "phase" (or on, 1, true, yes): single-token ops only; "p-only" / "p_only" / "ponly" / "p": every op;
+// off, 0, false, no, unset or blank: off. Any other text is off too, and *bad is set so the caller can say so (critic-2 F1: never a silent guess).
+// Not measured: whether it helps is for a run on a hybrid CPU.
+enum { HYBRID_OFF = 0, HYBRID_AUTO = 1, HYBRID_P_ONLY = 2 };
+
+inline int hybrid_phase_mode(const char * v, int def = HYBRID_OFF, bool * bad = nullptr) {
+    if (bad) { *bad = false; }
+    std::string s = mcenv::trimmed(v);
+    for (char & ch : s) ch = (char) tolower((unsigned char) ch);
+    if (s.empty()) { return def; }
+    if (s == "auto" || s == "phase" || s == "on" || s == "1" || s == "true" || s == "yes") { return HYBRID_AUTO; }
+    if (s == "p-only" || s == "p_only" || s == "ponly" || s == "p") { return HYBRID_P_ONLY; }
+    if (s == "off" || s == "0" || s == "false" || s == "no") { return HYBRID_OFF; }
+    if (bad) { *bad = true; }
+    return HYBRID_OFF;
+}
+
 inline std::string describe(const plan_t & p) {
     std::string s;
     for (int g = 0; g < p.n_groups(); g++) {

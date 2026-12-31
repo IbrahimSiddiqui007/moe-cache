@@ -513,6 +513,17 @@ int main() {
     CHECK(split_mode("split", SPLIT_PINNED) == SPLIT_LOAD && split_mode("LOAD", SPLIT_PINNED) == SPLIT_LOAD);
     CHECK(split_mode("Pinned", SPLIT_OFF) == SPLIT_PINNED && split_mode("pin", SPLIT_OFF) == SPLIT_PINNED);
 
+    // MOE_CACHE_HYBRID_PHASE words (ENGINE-1965; critic-2 F1: p_only is P-only, unknown text is off and flagged, never a silent auto)
+    {
+        bool bad = true;
+        CHECK(hybrid_phase_mode(nullptr, HYBRID_OFF, &bad) == HYBRID_OFF && !bad && hybrid_phase_mode("") == HYBRID_OFF && hybrid_phase_mode("off") == HYBRID_OFF);
+        CHECK(hybrid_phase_mode("0") == HYBRID_OFF && hybrid_phase_mode(" No ") == HYBRID_OFF && hybrid_phase_mode("false") == HYBRID_OFF);
+        CHECK(hybrid_phase_mode("auto") == HYBRID_AUTO && hybrid_phase_mode("PHASE") == HYBRID_AUTO && hybrid_phase_mode("on") == HYBRID_AUTO && hybrid_phase_mode("1") == HYBRID_AUTO);
+        CHECK(hybrid_phase_mode("p-only") == HYBRID_P_ONLY && hybrid_phase_mode("p_only") == HYBRID_P_ONLY && hybrid_phase_mode("P_ONLY") == HYBRID_P_ONLY && hybrid_phase_mode("P") == HYBRID_P_ONLY);
+        CHECK(hybrid_phase_mode("auot", HYBRID_OFF, &bad) == HYBRID_OFF && bad);
+        CHECK(hybrid_phase_mode("p-only", HYBRID_OFF, &bad) == HYBRID_P_ONLY && !bad);
+    }
+
 #if defined(__linux__)
     // the running machine: whatever it is, the groups partition the CPUs this process may use; the caller's mask comes back
     const topo_t here = read_topology();

@@ -112,6 +112,7 @@ struct exec_job_t {
     struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
     // ENGINE-1873 P4: lists 0..ng-1 = each group's hot tasks (own threads only), ng..2ng-1 = its shared ones; steal_hot = the guard opened (once per op)
     bool     nosteal = false;
+    bool     skip_ecore = false;   // MOE_CACHE_HYBRID_PHASE=auto|p_only: keep single-token decode off E-cores
     int      l3pf = 0;             // ENGINE-1873 P5b: 0 = today (T0 2 rows ahead, every row); 1 = cold rows (home < 0) T0 4 rows ahead, hot rows none; 2 = the same with NTA
     int      gthreads[mcccd::MAXG] = {};
     alignas(64) std::atomic<bool> steal_hot{false};
@@ -127,6 +128,18 @@ struct exec_pool_t {
     std::atomic<exec_job_t *> cur{nullptr};
     std::atomic<bool> stop{false};
     alignas(64) std::atomic<int> inside{0};
+    // Sub-operator fast barrier (MOE_CACHE_POOL_FAST_BARRIER=1, opt-in default off): track active workers per double-buffered job slot
+    // so run() returns as soon as j->done == j->total (every output float written & release-fenced) without waiting for straggler workers
+    // on other CCDs to decrement `inside`. Only the recycled slot's counter is waited on before refilling jobs[which].
+    struct alignas(64) slot_ref_t { std::atomic<int> v{0}; } slot_inside[2];
+    const bool fast_barrier = mcenv::env_on("MOE_CACHE_POOL_FAST_BARRIER");
+    bool hybrid_bad = false;           // MOE_CACHE_HYBRID_PHASE holds a word it does not know: off, and said at the first job
+    const std::string hybrid_word = [] { const char * v = njae_getenv("MOE_CACHE_HYBRID_PHASE"); return std::string(v ? v : ""); }();   // read once: the note quotes it
+    const int hybrid_mode = mcccd::hybrid_phase_mode(hybrid_word.c_str(), mcccd::HYBRID_OFF, &hybrid_bad);
+    std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
+    std::atomic<int> n_typed{0};       // workers past their pin and core-type read (critic-2 F2: the start line waits for them, so its count is whole)
+    bool opt_said = false;             // the fast-barrier line and the bad-word note, once, at the first pool job
+    bool hybrid_said = false;          // the E-core line, once, at the first pool job after every worker read its core type
     alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
@@ -149,10 +162,14 @@ struct exec_pool_t {
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
+    std::vector<exec_task_t> slot_tasks[2];         // per job slot task copies for fast_barrier so stragglers never read caller-owned vectors
     std::vector<int> gweight;
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
 
     static void work(exec_job_t * j, exec_pool_t * pool = nullptr, bool worker = false, int home = 0) {
+        if (worker && j->skip_ecore && !j->nosteal && t_core_kind == 2) {     // ENGINE-1965: with hot lists (nosteal) only a group's own threads may take
+            return;                                                         // them, so an all-E-core group must still run its own work (else a hang)
+        }
 #ifdef _WIN32
         exec_where_t & wh = g_exec_where;
         wh.op = j->name;
@@ -324,7 +341,7 @@ struct exec_pool_t {
         for (int i = 0; i < n_workers; i++) {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
             const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
-            th.emplace_back([this, cpu, home] {
+            th.emplace_back([this, cpu, home, i] {
                 mcthr::mark_own();
                 // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
                 // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
@@ -350,9 +367,20 @@ struct exec_pool_t {
 #if defined(MC_X86_KERNELS)
                 if (pinned) {
                     t_core_kind = (int) fastk3::core_kind_now();     // ENGINE-1773: the type of this one core
+                    if (t_core_kind == 2) {
+                        n_ecore.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
 #endif
                 (void) pinned;
+                (void) i;
+#ifdef MC_POOL_FAKE_CORE_KIND     // tests only (ccd_pool_test): give worker i a core type, so the E-core skip runs on a machine without E-cores
+                t_core_kind = MC_POOL_FAKE_CORE_KIND(i);
+                if (t_core_kind == 2) {
+                    n_ecore.fetch_add(1, std::memory_order_relaxed);
+                }
+#endif
+                n_typed.fetch_add(1, std::memory_order_release);
                 static const int spin_limit = [] {
                     const char * e = njae_getenv("MOE_CACHE_POOL_SPIN");
                     int v = e && *e ? atoi(e) : 40000;
@@ -382,12 +410,21 @@ struct exec_pool_t {
                         }
                     }
                     seen = gen.load(std::memory_order_acquire);
-                    inside.fetch_add(1, std::memory_order_acq_rel);
-                    exec_job_t * j = cur.load(std::memory_order_acquire);
-                    if (j) {
-                        work(j, this, true, home);
+                    if (fast_barrier) {
+                        const int s = (int) ((seen - 1u) & 1u);
+                        slot_inside[s].v.fetch_add(1, std::memory_order_seq_cst);
+                        if (gen.load(std::memory_order_seq_cst) == seen) {
+                            work(&jobs[s], this, true, home);
+                        }
+                        slot_inside[s].v.fetch_sub(1, std::memory_order_release);
+                    } else {
+                        inside.fetch_add(1, std::memory_order_acq_rel);
+                        exec_job_t * j = cur.load(std::memory_order_acquire);
+                        if (j) {
+                            work(j, this, true, home);
+                        }
+                        inside.fetch_sub(1, std::memory_order_release);
                     }
-                    inside.fetch_sub(1, std::memory_order_release);
                 }
             });
         }
@@ -395,7 +432,7 @@ struct exec_pool_t {
 
     // runs the job on the pool and the calling thread; returns when every chunk is done and no worker is inside the job any more.
     // One caller only (the backend's compute thread).
-    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name) {
+    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name, int n_tok = 0) {
         if (n_tasks <= 0 || rows <= 0) {     // idea D17: no chunks, so no publish, no wake-up, no barrier
             return;
         }
@@ -414,15 +451,49 @@ struct exec_pool_t {
             work(&lj, nullptr, false);
             return;
         }
+        if (!opt_said && (fast_barrier || hybrid_bad)) {
+            opt_said = true;
+            if (fast_barrier) {
+                fprintf(stderr, "njae: NJAE_POOL_FAST_BARRIER=1: an executor op returns once its last chunk is written, without waiting for idle "
+                                "worker threads to leave it (unset or 0 turns it off)\n");
+            }
+            if (hybrid_bad) {
+                fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s is not a value it knows (auto, p-only or off): it stays off\n", hybrid_word.c_str());
+            }
+        }
+        // critic-2 F2: the E-core line is printed only once every worker has read its core type (checked at each job until then), so its count is whole
+        if (!hybrid_said && hybrid_mode != mcccd::HYBRID_OFF && n_typed.load(std::memory_order_acquire) >= (int) th.size()) {
+            hybrid_said = true;
+            const int ne = n_ecore.load(std::memory_order_relaxed);
+            const bool hot_lists = l3hot_on && l3_nosteal && ccd.pin_experts && ccd.n_groups() > 0;
+            fprintf(stderr, "njae: NJAE_HYBRID_PHASE=%s: %s (%d of %d executor threads are on efficiency cores%s; unset or 0 turns it off)\n",
+                    hybrid_mode == mcccd::HYBRID_P_ONLY ? "p-only" : "auto",
+                    hot_lists ? "skip not applied: the L3 hot set is on, and its hot lists must be run by their own group's threads"
+                    : hybrid_mode == mcccd::HYBRID_P_ONLY ? "no executor op runs on efficiency-core threads"
+                                                        : "single-token executor ops do not run on efficiency-core threads",
+                    ne, (int) th.size(), ne == 0 && !hot_lists ? ": nothing changes here (no hybrid CPU, or the threads are not pinned)" : "");
+        }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):
         // wait for it to leave before this job slot is rewritten, so no worker ever reads a job while it is being filled
-        while (inside.load(std::memory_order_acquire) > 0) {
-            cpu_relax();
+        if (fast_barrier) {
+            while (slot_inside[which].v.load(std::memory_order_seq_cst) > 0) {
+                cpu_relax();
+            }
+        } else {
+            while (inside.load(std::memory_order_acquire) > 0) {
+                cpu_relax();
+            }
         }
-        exec_job_t * j = &jobs[which];
+        const int slot = which;
+        exec_job_t * j = &jobs[slot];
         which ^= 1;
         j->name = name;
-        j->tasks = tasks;
+        if (fast_barrier) {
+            slot_tasks[slot].assign(tasks, tasks + n_tasks);
+            j->tasks = slot_tasks[slot].data();
+        } else {
+            j->tasks = tasks;
+        }
         j->nch = (int) ((rows + chunk - 1) / chunk);
         j->total = n_tasks * j->nch;
         j->chunk = chunk;
@@ -432,8 +503,18 @@ struct exec_pool_t {
         j->next.store(0, std::memory_order_relaxed);
         j->done.store(0, std::memory_order_relaxed);
         j->ngroups = ccd.n_groups();
+        j->skip_ecore = false;
+        if (hybrid_mode != mcccd::HYBRID_OFF) {
+            int eff_tok = n_tok;
+            if (eff_tok <= 0) {
+                eff_tok = 1;
+                for (int ti = 0; ti < n_tasks; ti++) {
+                    if (tasks[ti].ncol > eff_tok) { eff_tok = tasks[ti].ncol; }
+                }
+            }
+            j->skip_ecore = (hybrid_mode == mcccd::HYBRID_P_ONLY) || (hybrid_mode == mcccd::HYBRID_AUTO && eff_tok <= 1);
+        }
         if (j->ngroups) {
-            const int slot = (int) (j - jobs);
             gweight.resize((size_t) n_tasks);
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
@@ -472,8 +553,14 @@ struct exec_pool_t {
         }
         work(j, this, false, ccd.n_groups() ? ccd.group[0] : 0);
         const uint64_t w1 = times ? exec_now_ns() : 0;
-        while (j->done.load(std::memory_order_acquire) < j->total || inside.load(std::memory_order_acquire) > 0) {
-            cpu_relax();
+        if (fast_barrier) {
+            while (j->done.load(std::memory_order_acquire) < j->total) {
+                cpu_relax();
+            }
+        } else {
+            while (j->done.load(std::memory_order_acquire) < j->total || inside.load(std::memory_order_acquire) > 0) {
+                cpu_relax();
+            }
         }
         if (times) {
             t_disp_ns += w0 - j->t_pub_ns;     // publish + wake-up call

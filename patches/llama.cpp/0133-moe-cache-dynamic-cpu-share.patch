@@ -1,0 +1,53 @@
+moe-cache patch 0133 (ENGINE-1962): opt-in dynamic cpu_share for llama.cpp's GPU expert cache. With LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (default off; unset or 0 = upstream behaviour) and --moe-cache-cpu-share above 0, ubatches looked up on the host change: 8 or more tokens leave no misses to the CPU, and single-token steps raise the share by up to 2x when the rolling miss rate is over 35 %. Ubatches of up to 8 tokens looked up inside the graph keep the fixed share. Whether a small ubatch is looked up inside the graph depends on the setup: it goes to the host when in-graph lookup is off, when an eval callback is set, when its experts do not fit the cache slots, or when the context's threads leave fewer than 2 hardware threads spare (for example -t at or near all hardware threads); see the README. One start line when the variable is set. Acts only with --moe-cache-mib, which the njae launcher's default does not use.
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 0a28784..ea63a52 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1126,4 +1126,6 @@ struct llama_moe_cache::impl {
+     float    cpu_share = 0.0f;
+     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
++    bool     dyn_cpu_share = false; // LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 (opt-in)
++    float    miss_ema = 0.25f;      // rolling miss-rate EMA for dynamic cpu_share
+     int32_t  n_zero    = 0; // zero slots per group
+ 
+@@ -1444,4 +1446,14 @@ struct llama_moe_cache::impl {
+             write_trace_header(split_sum);
+         }
++        if (const char * v = std::getenv("LLAMA_MOE_CACHE_DYN_CPU_SHARE")) {
++            dyn_cpu_share = (std::strcmp(v, "1") == 0 || std::strcmp(v, "on") == 0 || std::strcmp(v, "true") == 0);
++        }
++        if (dyn_cpu_share) {
++            if (cpu_share_q > 0) {
++                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1: dynamic cpu_share on (base %.1f%%) for ubatches looked up on the host (8 or more tokens: share 0; single tokens: raised by up to 2x while misses are over 35%%); ubatches of up to 8 tokens looked up inside the graph keep the fixed share; unset or 0 turns it off\n", __func__, 100.0*cpu_share);
++            } else {
++                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_DYN_CPU_SHARE=1 changes nothing here: no --moe-cache-cpu-share above 0\n", __func__);
++            }
++        }
+         // small ubatches look up and fill the cache within the graph (see build_lookup), but not with Hadamard-folded experts,
+         // and the trace needs the selected experts on the host
+@@ -2557,5 +2569,14 @@ struct llama_moe_cache::impl {
+ 
+         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
+-        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
++        uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
++        if (dyn_cpu_share && share_q > 0) {
++            if (n_tokens >= 8) {
++                share_q = 0;
++            } else if (n_tokens == 1 && miss_ema > 0.35f) {
++                const float boost = 1.0f + std::min(1.0f, (miss_ema - 0.35f) * 2.0f);
++                const uint64_t scaled = (uint64_t) std::lround((double) share_q * (double) boost);
++                share_q = (uint32_t) std::min<uint64_t>(65536ull, scaled);
++            }
++        }
+         auto n_cpu = [&](size_t n_miss) {
+             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
+@@ -2567,4 +2588,8 @@ struct llama_moe_cache::impl {
+             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
+         }
++        if (dyn_cpu_share && n_tokens == 1 && n_used > 0) {
++            const float cur_miss = 1.0f - (float) n_hit / (float) std::max<size_t>(1, ids.size());
++            miss_ema = 0.9375f * miss_ema + 0.0625f * std::clamp(cur_miss, 0.0f, 1.0f);
++        }
+         if (has_cpu) {
+             int32_t * cpu_map = (int32_t *) l.cpu_map->data;
