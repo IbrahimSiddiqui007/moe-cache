@@ -1347,8 +1347,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "bc650103f05c63d281034ac99be31539220bafcd432097ed314cdeb05fefb995",
-            (20261230, 10000, "nt"): "24fb638e7fe0f54b3dfe7a3d05925ccaeb5c38fbf868113b9d0a71fa5388ac0e"}      # nt 24fb638e: the rust-windows emit of windows run 52980078042 (tip 9330ee37: shard list checked in one place + the looped KV following -ub and --swa-full); it failed on the older pin 54cbb57c
+FUZZ_SHA = {(20261230, 10000, "posix"): "50e3badcba35364de5bd9401dce7e032aa8d89f16824a01d2610aa98d9bc2c98",   # posix 50e3badc: the quick-rust emit of quick run 52993059008 (tip 3559a745)
+            (20261230, 10000, "nt"): "067ea9350c61082f80472405f6c55810f123d7aabc1b847b75e721b43ebf208b"}      # nt 067ea935: the rust-windows emit of windows run 52993057046 (tip 3559a745); both moved with the old-kernel and no-line meminfo cases (were bc650103 / 24fb638e)
 
 
 def fuzz_sha(d):
