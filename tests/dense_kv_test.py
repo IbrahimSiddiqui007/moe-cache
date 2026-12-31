@@ -549,9 +549,12 @@ with tempfile.TemporaryDirectory() as t:
     _sr = next((r for r in _rec["settings"] if r.get("setting") == "slots"), None)
     check(_sr is not None and "dense spill margin" in str(_sr.get("why", "")), f"the plain start: the plan file's slots row says the margin set -np 1 ({_sr})")
     check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
-    unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
-    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
-    check("-np" not in n7 and "GiB over" in t7, "over the cap: the warn-only notice prints, not the default's line")
+    # LAUNCHER-2020 (rule 8, main 12-31): above the old 2.5 GiB cap the margin applies too (it only warned there, past the crash mark), with the beyond-range line
+    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6, need_gib=16.1))
+    check("-np" in n7 and getattr(a7, "dense_margin_mib", None) and "beyond the measured range" in t7 and "not applied" not in t7,
+          f"LAUNCHER-2020: 2.6 GiB over (above the old 2.5 cap): the margin applies, beyond-range line ({t7[:120]})")
+    t7b, n7b, a7b = run(optin=False, fit=dict(SPILL, over_gib=4.0, need_gib=17.5))
+    check("-np" in n7b and a7b.dense_margin_mib <= int(16304 * 0.20), f"LAUNCHER-2020: 4.0 GiB over: applied, margin still at most 20 % of the card ({a7b.dense_margin_mib} MiB)")
     # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
     mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
