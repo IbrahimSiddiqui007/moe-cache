@@ -1182,13 +1182,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
     if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
-#ifdef _WIN32
-        constexpr bool fit_win = true;
-#else
-        constexpr bool fit_win = false;
-#endif
-        // PLUGIN-1928 F3a: Windows judges the FULL block, elsewhere the first block's size (mcdl::fit_need; tests/headroom_test.cpp pins the numbers)
-        const size_t need = mcdl::fit_need(fit_win, need_for(0), need_for(pack_ids ? pack_used.size() : 0));
+        // PLUGIN-1928 F3a (Windows) + F3b (every OS, owner E-584 12-31): the check judges the FULL block (whole expert tensors, as a 2048-token batch uploads them:
+        // 502 MiB on the PC 12-31), not the first block's size (123 MiB that night), so a VRAM-only block never leaves the card under the margin later
+        const size_t need = need_for(0);
         const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
@@ -1201,9 +1197,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
                 !oth_known ? ", others not known, so counted as 0 in the room above: NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
-                f.ok ? "The block buffer stays in VRAM (on Windows it cannot be moved to shared memory)."
+                f.ok ? "The block buffer stays in VRAM (the driver cannot move it to system memory; on Windows that is shared memory)."
                 : !oth_known ? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run."
-                : "On a nearly full card a VRAM-only buffer can make Windows move llama-server's other GPU memory to shared memory instead (slower).");
+                : "On a nearly full card a VRAM-only buffer can make the driver move llama-server's other GPU memory to system memory instead (slower; seen on Windows, not measured on Linux).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
             ggml_gallocr_free(c->galloc);
             c->galloc = ggml_gallocr_new(block_buft(c->gpu));
