@@ -45,6 +45,24 @@ int main() {
       for (auto & k : p) { for (int v : k.victims) { CHECK(res[v] && !evicted[v]); evicted[v] = 1; res[v] = false; held--; } CHECK(!res[k.cand]); res[k.cand] = true; held++; CHECK(held <= 30); }
       double after = 0; for (int i = 0; i < 100; i++) if (res[i]) after += u[i].score;
       CHECK(after > before * 3); CHECK(held == 30); }
+    // DECODE-1741: gapwatch_t counts the pauses between two short graphs (fake clock, ns)
+    { const uint64_t MS = 1000000ull;
+      auto graph = [](gapwatch_t & w, uint64_t & t, uint64_t gap_ms, uint64_t run_ms, int64_t ntok) { t += gap_ms * 1000000ull; w.enter(t); t += run_ms * 1000000ull; w.leave(t, ntok); };
+      gapwatch_t w; uint64_t t = 1000 * MS;
+      graph(w, t, 0, 5, 8000);       // a prompt chunk
+      graph(w, t, 3000, 5, 1);       // 3 s after a prompt graph: the start of decoding, not counted
+      graph(w, t, 2, 5, 1);          // a normal decode step: 2 ms, under 100 ms
+      graph(w, t, 250, 5, 48);       // 250 ms before a draft check: counted >= 100 ms, not >= 1 s
+      graph(w, t, 2000, 5, 1);       // the PC stall: 2 s between two short graphs
+      graph(w, t, 4000, 5, 4500);    // 4 s, then the next request's prompt: between requests, not counted
+      graph(w, t, 1500, 5, 1);       // after a prompt graph again: not counted
+      graph(w, t, 1200, 5, -1);      // a graph with no expert group: no size, not counted, the last size stays
+      graph(w, t, 300, 5, 1);        // short after short (the unknown graph in between kept size 1): counted
+      CHECK(w.n_100ms == 3); CHECK(w.n_1s == 1);
+      CHECK(w.ns_100ms == (250 + 2000 + 300) * MS); CHECK(w.ns_1s == 2000 * MS); CHECK(w.max_ns == 2000 * MS);
+      gapwatch_t w2; uint64_t t2 = 0;          // the first graph ever has no gap before it, even at clock 0 of a fake clock
+      graph(w2, t2, 0, 5, 1); graph(w2, t2, 0, 0, 1);
+      CHECK(w2.n_100ms == 0); }
     if (fails) { fprintf(stderr, "%d failures\n", fails); return 1; }
     printf("rebalance_test: ok\n");
     return 0;
