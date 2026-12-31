@@ -1,4 +1,4 @@
-//! Contract v1 of the moe-cache launch plan (LAUNCHER-1747 A.1; the words are in `CONTRACT.md`).
+//! Contract v1 of the moe-cache launch plan (the words are in `CONTRACT.md`).
 //!
 //! * [`LaunchPlan`]: what `moe_cache.py server --plan-json` prints (`LaunchPlan.to_dict()` in bin/moe_cache.py).
 //! * [`MachineFacts`]: every answer the plan path asks the machine (C1a), as `contract/facts/*.v1.json` hold them.
@@ -64,7 +64,7 @@ pub enum KvCache {
     Q8_0,
 }
 
-/// `LaunchPlan.autotune_dict()`: the auto-tune result. The values a real tune stores are kept as JSON (A.2e4 types them).
+/// `LaunchPlan.autotune_dict()`: the auto-tune result. The values a real tune stores are kept as JSON (typed when the tune is ported).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Autotune {
@@ -126,7 +126,7 @@ pub enum SettingClass {
     Quality,
 }
 
-/// The never-slower floor's record (LAUNCHER-1646). Keys other than `applied` appear only when the floor compared plans.
+/// The never-slower floor's record. Keys other than `applied` appear only when the floor compared plans.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floor {
@@ -166,7 +166,7 @@ mod present_or_null {
     }
 }
 
-/// C1a: what the machine answers. Contract v1 is the fake machines' set; A.2b/A.2c fill it from real probes.
+/// C1a: what the machine answers. Contract v1 is the fake machines' set; the probes fill it from a real machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineFacts {
@@ -217,7 +217,7 @@ pub struct Bundle {
     pub facts: String,
     pub argv: Vec<String>,
     pub old_plugin: bool,
-    /// the Python that recorded it (the oracle's version, F22)
+    /// the Python that recorded it (the oracle's version)
     pub python: String,
     /// the --plan-json run
     pub expected: Expected,
@@ -259,7 +259,7 @@ pub fn field_identical(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Exact, as Python compares int and float (critic b6568ea4 F10: through f64, 2^53 + 1 would equal 2^53.0).
+/// Exact, as Python compares int and float (through f64, 2^53 + 1 would equal 2^53.0).
 fn numbers_equal(x: &Number, y: &Number) -> bool {
     fn int(n: &Number) -> Option<i128> {
         n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
