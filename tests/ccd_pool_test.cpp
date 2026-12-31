@@ -87,8 +87,8 @@ int main() {
         po.start(cpus, 5);
         fbns.start(cpus, 5);
         bw.start(std::vector<int>(5, -1), 5);
-        long plain_ecore = 0;
-        long tok4_ecore = 0;                // rows on faked E-core workers with n_tok 4 passed (auto must not skip a multi-token op, even one-column tasks)               // critic-2 N4: the positive control, rows the plain pool (no skip) computes on faked E-core workers
+        long plain_ecore = 0;               // critic-2 N4: the positive control, rows the plain pool (no skip) computes on faked E-core workers
+        long tok4_ecore = 0;                // rows on faked E-core workers with n_tok 4 passed (auto must not skip a multi-token op, even one-column tasks)
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
             std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a, d = a, h = a, q = a, f = a, g = a, f2 = a, pv = a, t1 = a, t4 = a;
@@ -133,8 +133,9 @@ int main() {
                 auto tbw = build(bv, false);
 #ifndef _WIN32
                 // critic-2 616507fc #3: the note's own text, read back from stderr
-                char path[] = "/tmp/ccd_pool_note_XXXXXX";
-                const int fd = mkstemp(path);
+                const char * tdir = getenv("TMPDIR");
+                std::string path = std::string(tdir && *tdir ? tdir : "/tmp") + "/ccd_pool_note_XXXXXX";
+                const int fd = mkstemp(&path[0]);
                 fflush(stderr);
                 const int saved = dup(2);
                 dup2(fd, 2);
@@ -145,7 +146,7 @@ int main() {
                 std::string note(4096, '\0');
                 note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
                 close(fd);
-                unlink(path);
+                unlink(path.c_str());
                 CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
 #else
                 bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
