@@ -817,6 +817,14 @@ except gguf_plan.SplitModelError as e:
     _refused = str(e)
 check(_refused is not None and "Big [Q4]-00002-of-00003.gguf" in _refused and "not found next to it" in _refused and len(gguf_plan.shards_found(first)) == 2,
       f"shards() refuses a split model with part 2 missing and names it; shards_found() lists the 2 that are there ({_refused})")
+# main's addition: the page shows a split model with a part missing as incomplete, never as a smaller model
+try:
+    import moe_cache_ui as _ui
+    _pm = _ui.plan_model(first, ram="8")
+    check(_pm.get("kind") == "error" and "incomplete" in _pm.get("verdict", "") and any("Big [Q4]-00002-of-00003.gguf" in r for r in _pm["reasons"]),
+          f"the page: a split model with a part missing is incomplete, naming the part ({_pm.get('verdict')})")
+except Exception as e:
+    check(False, f"the page check raised {e!r}")
 open(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"), "wb").write(b"x")
 check([os.path.basename(x) for x in gguf_plan.shards_found(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
       "shards(): the sibling quant's own parts are found from its name")
