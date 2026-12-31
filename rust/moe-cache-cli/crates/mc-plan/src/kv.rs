@@ -128,6 +128,14 @@ fn int_or0(v: Option<&Meta>) -> Result<i128> {
     if truthy(v) { py_int(v) } else { Ok(0) }
 }
 
+/// gguf_plan.main_blocks: blocks - nextn, or None unless 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS (512), checked
+/// before the subtraction: a negative nextn made the derived count larger than the capped block count (a zero-window Gemma 3 header then built per-layer lists
+/// that long), one past blocks a zero or negative estimate. nextn is read as Python's int(nextn or 0): a value int() refuses raises, as before.
+pub(crate) fn main_blocks(blocks: i128, nextn: Option<&Meta>) -> Result<Option<i128>> {
+    let nx = int_or0(nextn)?;
+    Ok(if 0 <= nx && nx <= blocks && blocks <= 512 { Some(blocks - nx) } else { None })
+}
+
 /// Python's sum() of floats from Python 3.12 on (the shipped 3.15.3): it starts at int 0 (an empty sum is the int 0), the first float makes 0 + x, and the
 /// rest are added with Neumaier's compensation, the compensation added at the end when it is not zero and finite.
 pub fn py_sum_floats(items: impl IntoIterator<Item = f64>) -> Num {
@@ -235,7 +243,7 @@ fn mla_kv_bytes(g: &G, blocks: Option<&Meta>, ctx: i128, kv: &KvType) -> Result<
     if !(int_gt(lora, 0) && int_gt(rope, 0) && int_gt(blocks, 0)) {
         return Ok(None);
     }
-    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
+    let Some(n_main) = main_blocks(int_of(blocks.unwrap()), g.g("nextn_predict_layers"))? else { return Ok(None) };
     let (ek, ev) = kv_elems(kv);
     let lr = add(Num::Int(int_of(lora.unwrap())), Num::Int(int_of(rope.unwrap())))?;
     let mut per_tok = mul(mul(Num::Int(n_main), lr)?, Num::Float(ek))?;
@@ -300,7 +308,7 @@ fn swa_kv_bytes(arch: &str, g: &G, blocks: Option<&Meta>, heads: Option<&Meta>, 
         Some(Meta::Int(w)) if *w >= 0 => *w,
         _ => return Ok(None),
     };
-    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
+    let Some(n_main) = main_blocks(int_of(blocks.unwrap()), g.g("nextn_predict_layers"))? else { return Ok(None) };
     let is_swa = if win == 0 {
         if arch != "gemma3" {
             return Ok(None);
@@ -414,7 +422,7 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
         Some(l) => Kl::N(Num::Int(l.iter().copied().max().unwrap_or(heads))),
         None => kl_or(kvh, Kl::N(Num::Int(heads))),
     };
-    let n_main = isub(int_of(blocks.unwrap()), int_or0(g.g("nextn_predict_layers"))?)?;
+    let Some(n_main) = main_blocks(int_of(blocks.unwrap()), g.g("nextn_predict_layers"))? else { return Ok(None) };
     let k_len = k_len_of(&g, heads)?;
     let v_len = kl_or(g.g("attention.value_length"), k_len);
     let interval = int_or0(g.g("full_attention_interval"))?;

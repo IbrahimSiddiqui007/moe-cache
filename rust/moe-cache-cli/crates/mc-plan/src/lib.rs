@@ -576,7 +576,7 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
     let nv = g("nextn_predict_layers");
     let n_next = if truthy(nv) { py_int(nv)? } else { 0 };
     let (heads, kvh) = (g("attention.head_count"), g("attention.head_count_kv"));
-    if !is_int(blocks) || n_next <= 0 {
+    if !is_int(blocks) || n_next <= 0 || kv::main_blocks(int_of(blocks.unwrap()), nv)?.is_none() {     // more NextN layers than blocks is not a layout
         return Ok(Num::Int(0));
     }
     let blocks = int_of(blocks.unwrap());
@@ -778,23 +778,6 @@ fn expanduser(rest: &str, home: Option<&str>) -> Result<String> {
     }
 }
 
-/// The split-name pattern of plan.py: re.search(r"-(\d+)-of-(\d+)\.gguf$", path) -> (start, first digits, second digits).
-fn split_name(p: &str) -> Option<(usize, &str, &str)> {
-    for (i, _) in p.match_indices('-') {
-        let r = &p[i + 1..];
-        let d1 = r.len() - r.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        if d1 == 0 || !r[d1..].starts_with("-of-") {
-            continue;
-        }
-        let r2 = &r[d1 + 4..];
-        let d2 = r2.len() - r2.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        if d2 > 0 && (&r2[d2..] == ".gguf" || &r2[d2..] == ".gguf\n") { // Python's `$` also matches before a final newline
-            return Some((i, &r[..d1], &r2[..d2]));
-        }
-    }
-    None
-}
-
 fn py_max_meta(l: &[Meta]) -> Meta {
     let gt = |a: &Meta, b: &Meta| match (a, b) {
         (Meta::Float(x), Meta::Float(y)) => x > y,
@@ -863,28 +846,18 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let ssm = val(&k("ssm.inner_size"), None).is_some();
     let n_attn = if interval != 0 { int_floordiv(n_main, interval)? } else { n_main };
 
-    // model_parts() and all_tensors(): every shard of a split name, in order
+    // model_parts() and all_tensors(): every shard of a split name, in order: mc_gguf::shards, the one bounded list
+    // (a count past MAX_SHARDS is refused before any name is built; a part missing is refused with its name, plan.py's PlanError)
     let mut tensors: Vec<(String, i128)> = Vec::new();
-    let mut parts: Vec<String> = Vec::new();
-    match split_name(&a.model) {
-        None => {
+    let parts: Vec<String> = match mc_gguf::shards(&a.model) {
+        Ok(v) => v,
+        Err(e) => return raise("PlanError", e.msg()),
+    };
+    for part in &parts {
+        if *part == a.model {
             tensors.extend(r.tensors.iter().cloned());
-            parts.push(a.model.clone());
-        }
-        Some((start, d1, d2)) => {
-            let count: u128 = d2.parse().unwrap_or(u128::MAX);
-            let width = d1.chars().count();
-            let mut i: u128 = 1;
-            while i <= count {
-                let part = format!("{}-{:0width$}-of-{d2}.gguf", &a.model[..start], i);
-                if part == a.model {
-                    tensors.extend(r.tensors.iter().cloned());
-                } else {
-                    tensors.extend(mini_gguf(&part)?.tensors);
-                }
-                parts.push(part);
-                i += 1;
-            }
+        } else {
+            tensors.extend(mini_gguf(part)?.tensors);
         }
     }
     // plan.py: a count larger than the files can hold is refused (every block has tensors; every expert, head and embedding value stores a weight)
@@ -1080,16 +1053,6 @@ mod tests {
         for (p, b) in cases {
             assert_eq!(basename(p), b, "{p}");
         }
-    }
-
-    #[test]
-    fn split_names_as_the_regex() {
-        assert_eq!(split_name("/m/a-00001-of-00003.gguf"), Some((4, "00001", "00003")));
-        assert_eq!(split_name("/m/a-1-2-of-3.gguf"), Some((6, "2", "3")));
-        assert_eq!(split_name("/m/a-1-of-3.gguf.part"), None);
-        assert_eq!(split_name("/m/a.gguf"), None);
-        assert_eq!(split_name("/m/a-1-of-2.gguf\n"), Some((4, "1", "2"))); // Python's `$` also matches before a final newline
-        assert_eq!(split_name("/m/a-1-of-2.gguf\n\n"), None);
     }
 
     #[test]
