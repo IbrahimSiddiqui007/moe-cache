@@ -773,7 +773,12 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 st = GGML_STATUS_ABORTED;
                 break;
             }
-            if (s.exec_check) {
+            // ENGINE-1969: the reference (llama.cpp on the original ids) would read the experts of dropped picks, which were never read; such ops are not compared
+            const bool routed_op = (s.route_mode || s.fewer > 0) && s.route_ids.count(nd->src[2]) > 0;
+            if (s.exec_check && routed_op) {
+                s.exec_check_routed++;
+            }
+            if (s.exec_check && !routed_op) {
                 const size_t nb = ggml_nbytes(nd);
                 std::vector<char> mine((const char *) nd->data, (const char *) nd->data + nb);
                 memset(nd->data, 0, nb);
@@ -1113,6 +1118,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     size_t exec_jobs = 0;          // reads queued for this graph
+    bool route_dropped = false;    // ENGINE-1969: approximate routing dropped a pick in this graph (its expert may be unread: only the executor knows to skip it)
     bool piped = false;            // N23-F3: some group's reads were queued for the reader threads (long-prompt block)
     bool exec_heavy = false;       // weights whose dot product is compute-bound (IQ types, Q2_0)
     if (s.cache_on) {
@@ -1154,6 +1160,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             }
             tidx.clear();
             used.assign((size_t) node->src[0]->ne[2], 0);
+            int64_t n_exp_min = node->src[0]->ne[2];     // ENGINE-1970: the smallest expert count of the group's weights (an id must be valid for every one)
             int last_j = i;
             for (int j = i; j < n_nodes; j++) {
                 ggml_tensor * n2 = ggml_graph_node(cg, j);
@@ -1167,6 +1174,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 if (std::find(tidx.begin(), tidx.end(), it2->second) == tidx.end()) {
                     tidx.push_back(it2->second);
                 }
+                n_exp_min = std::min<int64_t>(n_exp_min, n2->src[0]->ne[2]);
                 done[j] = 1;
                 last_j = j;
                 s.ops++;
@@ -1175,20 +1183,30 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
             // G3: this scan runs only with the expert cache on (cache off: llama.cpp's own kernels see the ids)
             const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, the ids are not changed)
+            // ENGINE-1970 (Codex review ded466e7 P0 #2): with MOE_CACHE_TEST_BAD_ID_REAL=1 the switch writes a real id past the last expert into the last pick of
+            // token 0, so the paths after the scan (tiled ops left to llama.cpp, the GPU block) meet a real bad id, not only a count
+            static const bool inj_real = mcenv::env_on("MOE_CACHE_TEST_BAD_ID_REAL");
+            const bool inj_written = inj_bad && inj_real && ids->type == GGML_TYPE_I32 && n_used > 0 && n_tok > 0;
+            if (inj_written) {
+                *(int32_t *) ((char *) ids->data + (n_used - 1) * ids->nb[0]) = (int32_t) n_exp_min;
+            }
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
                     const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
-                    const bool in_range = e >= 0 && e < (int32_t) used.size();
+                    const bool in_range = e >= 0 && e < (int32_t) n_exp_min && e < (int32_t) used.size();
                     if (in_range) {
                         used[(size_t) e]++;
                     }
-                    if ((!in_range && e != -1) || (inj_bad && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
+                    if ((!in_range && e != -1) || (inj_bad && !inj_written && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
                         if (pre_bad_ids++ == 0) {
                             fprintf(stderr, "njae: expert id %d out of range (0..%d) in %s%s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
-                                    (int) e, (int) used.size() - 1, node->src[0]->name, in_range ? " (test switch: the id itself is valid)" : "");
+                                    (int) e, (int) n_exp_min - 1, node->src[0]->name, in_range ? " (test switch: the id itself is valid)" : "");
                         }
                     }
                 }
+            }
+            if (pre_bad_ids > 0) {
+                break;      // ENGINE-1970: this graph is failed below, right after the scan: no reads queued, no routing, no op run for it
             }
             groups_found.push_back({ i, 0, (int) n_tok });
             groups_found.back().last = last_j;
@@ -1239,7 +1257,14 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 exec_heavy = exec_heavy || wt == GGML_TYPE_IQ1_S || wt == GGML_TYPE_IQ1_M || wt == GGML_TYPE_IQ2_XXS || wt == GGML_TYPE_IQ2_XS ||
                              wt == GGML_TYPE_IQ2_S || wt == GGML_TYPE_IQ3_XXS || wt == GGML_TYPE_IQ3_S || wt == GGML_TYPE_Q2_0;
             }
-            if ((s.route_mode || s.fewer > 0) && exec_graph && n_tok <= s.exec_maxcol && !tidx.empty() && n_used >= 3) {
+            // ENGINE-1969 (Codex review ded466e7 P0 #1): an op that llama.cpp computes itself (tiled: one expert with 8+ rows, or GGML_CPU_TILED_MM_FORCE)
+            // reads the ORIGINAL ids, so no pick of its group may be dropped here: a dropped pick's expert is never read, and llama.cpp would compute
+            // with whatever bytes its slot holds. Decided from the original ids, before any drop, without the per-run memo (see stock_uses_tiled).
+            const bool group_to_stock = (s.route_mode || s.fewer > 0) && exec_graph && stock_uses_tiled(node, false);
+            if (group_to_stock) {
+                s.route_kept_tiled++;
+            }
+            if ((s.route_mode || s.fewer > 0) && exec_graph && !group_to_stock && n_tok <= s.exec_maxcol && !tidx.empty() && n_used >= 3) {
                 const tinfo_t & t0 = *s.tensors[(size_t) tidx[0]];
                 // MOE_CACHE_ROUTE_DROP (default 2; --fast=2 sets 4, RESULTS 53): the lowest-ranked picks that may be skipped; at least half are always honoured
                 const int keep = s.route_keep >= 0 ? (int) std::min<int64_t>(s.route_keep, n_used) : (int) std::max<int64_t>(n_used - s.route_drop, (n_used + 1) / 2);
@@ -1275,7 +1300,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                 }
                 s.step_add((uint32_t) blk_changed);
-                s.route_ids[ids] = std::move(eff);
+                route_dropped = route_dropped || blk_changed > 0;
+                if (blk_changed > 0) {      // ENGINE-1969: an entry only when a pick changed (no entry: the executor reads the original ids, the same picks)
+                    s.route_ids[ids] = std::move(eff);
+                }
             }
             // N23-F3: a long-prompt block's misses are read by the reader threads while gpu_segment uploads the experts already in RAM (it waits for
             // each expert's flag before copying it); before this the whole fill finished first (34k prompt, PC: fill 32 s, then upload 22 s, serial).
@@ -1293,10 +1321,18 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
 
+    // CACHE-693 / ENGINE-1970 (Codex review ded466e7 P0 #2): a bad id fails the graph here, right after the scan and before any op runs on any path (the
+    // executor below returns from exec_run_graph and the GPU block dispatches before the old check further down; a tiled op left to llama.cpp would reach
+    // its GGML_ASSERT on the bad id). llama.cpp's own kernels assert on an id past the last expert; the executor would zero the row.
+    if (pre_bad_ids > 0) {
+        mcreadfail::bad_id_count() += pre_bad_ids;      // be_compute takes the count and returns GGML_STATUS_FAILED
+        return GGML_STATUS_FAILED;
+    }
     // everything is resident and the weights are bandwidth-bound (K-quants, legacy types): llama.cpp's own path is as fast and has less overhead.
     // LAUNCHER-1798 (rule 8): not with --hybrid / MOE_CACHE_HYBRID asked for: the GPU bank lives in the executor path, so stepping aside here dropped it without a word
     // (PC 12-26: Inkling-2-Mini UD-IQ4_XS resident in RAM, no 'hybrid:' line at all). The first step-aside above already keeps the executor for it.
-    if (exec_graph && exec_jobs == 0 && !exec_heavy && !s.exec_force && !hybrid_asked) {
+    // ENGINE-1969: not after a dropped pick either: llama.cpp's path reads the original ids, and the dropped pick's expert was never read
+    if (exec_graph && exec_jobs == 0 && !exec_heavy && !s.exec_force && !hybrid_asked && !route_dropped) {
         exec_graph = false;
         if (CPU().set_n_threads) {
             CPU().set_n_threads(c->cpu, c->n_threads);
@@ -1425,10 +1461,6 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 exec_wait_loaded(s, nd);
             }
         }
-    }
-    if (pre_bad_ids > 0) {         // CACHE-693: fail before any op runs: llama.cpp's own kernels GGML_ASSERT on an id past the last expert (prompt batches, steps aside, tiled), the executor would zero the row
-        mcreadfail::bad_id_count() += pre_bad_ids;      // be_compute takes the count and returns GGML_STATUS_FAILED
-        return GGML_STATUS_FAILED;
     }
     if (mcabort::stop_requested(mcabort::global())) {      // PLUGIN-1430 (audit 13): cancelled while waiting for experts a reader is still writing: llama.cpp's CPU path must not read them
         return GGML_STATUS_ABORTED;

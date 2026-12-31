@@ -162,7 +162,8 @@ struct exec_pool_t {
     mcccd::budget_t l3budget;
     int l3hot_first = -1;                           // the expert tensor whose op advances the token clock (the first one seen: once per forward pass)
     std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
-    std::vector<exec_task_t> slot_tasks[2];         // per job slot task copies for fast_barrier so stragglers never read caller-owned vectors
+    std::vector<exec_task_t> slot_tasks[2];         // fast barrier: per job slot copies of the task array, so a late worker never reads the caller's array after run()
+                                                    // returns (the weights, columns, outputs and flags it points to stay the caller's; a late worker finds no chunk to compute)
     std::vector<int> gweight;
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
 

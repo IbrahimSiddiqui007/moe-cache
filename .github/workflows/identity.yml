@@ -392,6 +392,34 @@ jobs:
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_tiled_force.txt
           grep -q "GGML_CPU_TILED_MM_FORCE=1: every expert op is left to llama.cpp" ident_tiled_force/plugin.log
 
+      - name: Identity with approximate routing and forced tiling (ENGINE-1969, Codex P0 1 - no pick of an op llama.cpp computes may be dropped, so stock's tokens) - API 3 rows
+        if: matrix.api == '3'
+        env:
+          LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          MOE_CACHE_STATS: "1"
+          GGML_CPU_TILED_MM_FORCE: "1"    # both servers
+          IDENT_EXTRA: "--no-repack"
+          IDENT_KEEP: ident_route_tiled
+          IDENT_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_EXEC=2 MOE_CACHE_LINUX_VIEW=0 MOE_CACHE_ROUTE=skip"
+        run: |
+          tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_route_tiled.txt
+          grep -q "expert groups kept every pick: llama.cpp computes them itself" ident_route_tiled/plugin.log || { echo "FAIL: no group was kept whole for llama.cpp"; exit 1; }
+
+      - name: Approximate routing with the executor check (ENGINE-1969 - ops with dropped picks are not compared with llama.cpp, which reads every pick) - API 3 rows
+        if: matrix.api == '3'
+        env:
+          LLAMA_PERPLEXITY: ${{ github.workspace }}/llama.cpp/build/bin/llama-perplexity
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          MOE_CACHE_STATS: "1"
+          KL_EXTRA: "--no-repack"
+          KL_KEEP: kl_route_check
+          KL_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_EXEC=2 MOE_CACHE_LINUX_VIEW=0 MOE_CACHE_ROUTE=skip MOE_CACHE_EXEC_CHECK=1"
+        run: |
+          tests/kl_batch.sh granite.gguf --chunks 2 | tee kl_route_check.txt || true      # approximate: the logits differ from stock by design
+          grep -E "executor ran [1-9][0-9]* expert ops itself, checked [0-9]+, mismatches 0" kl_route_check/plugin.txt || { echo "FAIL: the executor check reported mismatches (or the executor did not run)"; exit 1; }
+          grep -q "picks changed by approximate routing were not compared" kl_route_check/plugin.txt || { echo "FAIL: no routed op was left out of the check"; exit 1; }
+
       - name: Identity with different thread counts for prompts and decode (-t 2 -tb 3; the plugin switches between two threadpools)
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
@@ -651,6 +679,8 @@ jobs:
         run: |
           IDENT_KEEP=alloc_fail tests/read_alloc_fail.sh granite.gguf alloc | tee alloc_fail.txt
           IDENT_KEEP=id_fail tests/read_alloc_fail.sh granite.gguf id | tee id_fail.txt
+          # ENGINE-1970 (Codex P0 #2): a REAL id past the last expert in an op llama.cpp tiles itself (repeated picks, 4-token ubatches on the executor path)
+          IDENT_KEEP=idreal_fail tests/read_alloc_fail.sh granite.gguf idreal | tee idreal_fail.txt
 
       - name: Mutant check - the old direct read over the pages shared with neighbouring experts must fail the poisoned-reads step
         env:
