@@ -1480,6 +1480,24 @@ s = vw.summary_line(st)
 check(s and s.startswith("njae: GPU spill watch:") and "1 warning(s)" in s and "readings" in s, f"exit summary line ({s})")
 check(vw.summary_line({}) is None, "no summary before the first reading")
 check("no reading taken" in (vw.summary_line({"said": True}) or ""), "main 12-31 (rule 8): ready, then ended before the first reading: one line, not silence")
+# critic-2 N1 (rule 8): the counters cannot be built after the settle (PdhSampler raises): the exit line names the stop, never "ended within N s of ready"
+_real_pdh = vw.PdhSampler
+class _NoPdh:
+    def __init__(self, *a, **k):
+        raise OSError("PDH not here")
+vw.PdhSampler = _NoPdh
+try:
+    said, st = [], {"said": True}
+    r = vw.run(9, said.append, lambda: True, lambda: True, pc_pinned(), sleep=lambda s: None, clock=lambda: 0.0, state=st)
+finally:
+    vw.PdhSampler = _real_pdh
+s = vw.summary_line(st) or ""
+check(r is None and st.get("settled") and "OSError: PDH not here" in st.get("stopped", ""), f"N1: the watch marks the settle and its stop ({st})")
+check("the watch stopped before its first reading: OSError: PDH not here" in s and "within" not in s, f"N1: the exit line names the stop, no 5 s claim ({s})")
+check(any("GPU spill watch: stopped (OSError: PDH not here)" in m for m in said), "N1: the stop itself is still said once")
+s = vw.summary_line({"said": True, "settled": True}) or ""
+check("no reading taken" in s and "within" not in s, f"N1: past the settle with no reading: no time claim ({s})")
+check("within %d s of ready" % vw.SETTLE_S in (vw.summary_line({"said": True}) or ""), "N1: ended inside the settle: the time claim stays")
 
 print("slow samples move the interval to 10 s")
 fc = FakeCounters([(13100, 663.0)] * 8)
