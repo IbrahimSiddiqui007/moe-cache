@@ -57,7 +57,8 @@ def run_launch_plan(plan):
                 prune_old_slot_saves(slotdir, now_tag)      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
         tag = warm_tag()
         prune_old(tag)          # at launch, as before
-        # LAUNCHER-1985: after an f16 KV retry the name changes: the cleanup runs again with the final name (it keeps that name's files), from the keeper once the server is up
+        # LAUNCHER-1985: after an f16 KV retry the name changes: the cleanup runs again with the final name (it keeps that name's files), from the keeper once the server is up.
+        # This second run also deletes the saves of the quantized-KV name that are older than the usual 30 days, as the 30-day rule always did for any other name (critic 29094d4e N1): kept on purpose.
         if tag: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag), kwargs={"tag_fn": warm_tag, "on_tag": prune_old}, daemon=True).start()
     if a.agent:
         def snippets():
