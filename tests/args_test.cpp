@@ -40,6 +40,14 @@ int main() {
           d = false; m = -1;
           mcargs::ini_drafting("# only a comment\n[ * ]\nspec-type=mtp\n", d, m);
           CHECK(!d); }                                                       // "[ * ]" keeps the blank before "]": not the "*" section (as the server)
+        // DECODE-1741 N3 (critic-2 565166c7): the config.ini files, as the pinned server finds them; empty = unset; the passwd home when HOME is unset
+        { using P = std::vector<std::string>;
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, "/x", "/h", "/p") == P({ "/etc/llama.cpp/config.ini", "/x/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, "", "/h", "/p") == P({ "/etc/llama.cpp/config.ini", "/h/.config/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, nullptr, nullptr, "/p") == P({ "/etc/llama.cpp/config.ini", "/p/.config/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, nullptr, "", nullptr) == P({ "/etc/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(true, "C:\\PD", "C:\\AD", "/x", "/h", "/p") == P({ "C:\\PD\\llama.cpp\\config.ini", "C:\\AD\\llama.cpp\\config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(true, nullptr, "", nullptr, nullptr, nullptr).empty()); }
         CHECK(!parse_server_args(V{ "s", "--no-repack" }, nullptr, nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "0", nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "disabled", nullptr, nullptr).repack);

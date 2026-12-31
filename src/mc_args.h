@@ -332,6 +332,25 @@ inline bool prompt_cache_unlimited_default(const std::vector<std::string> & args
 // DECODE-1741 N2 (critic-2 7ff3dfe6): drafting set up in a llama.cpp config.ini (the server applies it before env and CLI: common/preset.cpp). The same
 // parser rules as the launcher's parse_llama_ini (bin/mcinc_loads.py): lines before any header are section "default", a header resets its section, a repeated
 // key keeps its last value, a value ends at the first ';' or '#', blanks around keys and values dropped. Sections "*" then "default"; spec types add up.
+// DECODE-1741 N3 (critic-2 565166c7): the config.ini files the pinned llama-server reads, in its order (common/arg.cpp, the system file then the user
+// file; common.cpp fs_get_config_directory / get_home_directory). An empty variable counts as unset, as in its common_get_path_from_env. Not on Windows:
+// XDG_CONFIG_HOME, else HOME, else the passwd entry's home (pw_home; the server's getpwuid fallback), each + /.config except XDG.
+inline std::vector<std::string> llama_config_ini_paths(bool windows, const char * programdata, const char * appdata, const char * xdg, const char * home,
+                                                       const char * pw_home) {
+    auto set = [](const char * v) { return v && *v; };
+    std::vector<std::string> r;
+    if (windows) {
+        if (set(programdata)) { r.push_back(std::string(programdata) + "\\llama.cpp\\config.ini"); }
+        if (set(appdata)) { r.push_back(std::string(appdata) + "\\llama.cpp\\config.ini"); }
+        return r;
+    }
+    r.push_back("/etc/llama.cpp/config.ini");
+    if (set(xdg)) { r.push_back(std::string(xdg) + "/llama.cpp/config.ini"); }
+    else if (set(home)) { r.push_back(std::string(home) + "/.config/llama.cpp/config.ini"); }
+    else if (set(pw_home)) { r.push_back(std::string(pw_home) + "/.config/llama.cpp/config.ini"); }
+    return r;
+}
+
 inline void ini_drafting(const std::string & text, bool & drafting, int & draft_max) {
     std::map<std::string, std::map<std::string, std::string>> ini;
     std::string sec = "default";
