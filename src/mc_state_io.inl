@@ -476,6 +476,14 @@
             if (fewer > 0) {
                 fprintf(stderr, "njae: approximate: fewer experts (NJAE_FEWER=%d): %llu of the lowest-ranked picks on executor layers dropped\n", fewer, (unsigned long long) fewer_dropped);
             }
+            if ((route_mode || fewer > 0) && route_kept_tiled > 0) {      // ENGINE-1969
+                fprintf(stderr, "njae: approximate: %llu expert groups kept every pick: llama.cpp computes them itself (one expert with 8+ rows, or forced tiling) and reads every pick\n",
+                        (unsigned long long) route_kept_tiled);
+            }
+            if (exec_check && exec_check_routed > 0) {
+                fprintf(stderr, "njae: executor check: %llu ops with picks changed by approximate routing were not compared (the reference reads every pick)\n",
+                        (unsigned long long) exec_check_routed);
+            }
             if (small_mapped || small_over) {
                 fprintf(stderr, "njae: cache smaller than one op: %llu experts mapped from the model file, %llu loaded over the cache size\n",
                         (unsigned long long) small_mapped, (unsigned long long) small_over);
