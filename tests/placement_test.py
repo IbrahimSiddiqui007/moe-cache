@@ -290,6 +290,38 @@ PC_DRIVER, PC_TOTAL, PC_OTHERS, PC_COMPUTE = 15419, 16304, 2458, 864.03     # RX
 old_pc = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=PC_DRIVER / 1024, ram_gib=48)["n_cpu_moe"]
 need0 = weights + gguf_plan.gpu_expert_bytes(lay, 0) / MIB + 891.25 + PC_COMPUTE
 check(old_pc == 0 and need0 > PC_TOTAL - PC_OTHERS - 300, f"old first placement (plan.py) on the PC: --n-cpu-moe {old_pc}, needing {need0:.0f} MiB of the {PC_TOTAL - PC_OTHERS} the card leaves: the spill")
+
+# ---- 5b. Linux free RAM without MemAvailable (kernels before 3.14, some sandboxes): the planner crashed on None; now the kernel's older estimate, said so ----
+if os.name != "nt":
+    import contextlib, io as _io   # noqa: E402
+    def _with_meminfo(text):
+        real = plan_mod.__dict__.get("open")
+        def fake(f, *a, **kw):
+            if f == "/proc/meminfo":
+                if text is None:
+                    raise PermissionError(13, "Permission denied", f)
+                return _io.StringIO(text)
+            return open(f, *a, **kw)
+        plan_mod.open, err = fake, _io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                got = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=8)["cache_GiB"]
+        finally:
+            if real is None:
+                del plan_mod.open
+            else:
+                plan_mod.open = real
+        return got, err.getvalue()
+    same = lambda gib: plan_mod.plan_info(TWIN, ctx=32768, vram_gib=8, ram_gib=gib)["cache_GiB"]
+    got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:   10485760 kB\nBuffers:    1048576 kB\nCached:     5242880 kB\n")
+    check(got == same(16) and "no MemAvailable" in said and "16.0 GiB" in said, f"no MemAvailable line: MemFree + Buffers + Cached (16 GiB), said once: {got} against {same(16)}, {said!r}")
+    got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:    4194304 kB\n")
+    check(got == same(4) and "MemFree + Buffers + Cached = 4.0 GiB" in said, f"no MemAvailable, no Buffers or Cached: MemFree alone: {got}, {said!r}")
+    for text, why in ((None, "unreadable"), ("", "empty"), ("garbage\n", "no figures")):
+        got, said = _with_meminfo(text)
+        check(got == same(8) and "assuming 8 GiB" in said, f"/proc/meminfo {why}: 8 GiB assumed, said so (never a crash): {got}, {said!r}")
+    got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:   1 kB\nMemAvailable:   20971520 kB\n")
+    check(got == same(20) and said == "", f"MemAvailable present: used as before, nothing said: {got}, {said!r}")
 import moe_cache as mc   # noqa: E402
 mc.say = lambda *a, **k: None
 _ra = types.SimpleNamespace()

@@ -279,8 +279,21 @@ def _compute(a):
                 return m.ullAvailPhys
             print("njae: the memory query failed: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
             return 8 * GIB
-        for l in open("/proc/meminfo", encoding="utf-8"):
-            if l.startswith("MemAvailable"): return int(l.split()[1]) * 1024
+        # Linux: MemAvailable; a kernel before 3.14 (or a sandbox) has none: its own older estimate MemFree + Buffers + Cached, said so; an unreadable
+        # or empty file: 8 GiB assumed, said so (as Windows' failed query). Never None: the cache sum below would crash on it.
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                kib = {l.split(":")[0]: int(l.split()[1]) for l in f if ":" in l and len(l.split()) >= 2 and l.split()[1].isdigit()}
+        except (OSError, ValueError):
+            kib = {}
+        if "MemAvailable" in kib:
+            return kib["MemAvailable"] * 1024
+        if "MemFree" in kib:
+            est = (kib["MemFree"] + kib.get("Buffers", 0) + kib.get("Cached", 0)) * 1024
+            print(f"njae: /proc/meminfo has no MemAvailable: free RAM taken as MemFree + Buffers + Cached = {est / GIB:.1f} GiB (pass --ram-gib to set it)", file=sys.stderr)
+            return est
+        print("njae: /proc/meminfo unreadable or without a free-memory line: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
+        return 8 * GIB
     ram = a.ram_gib * GIB if a.ram_gib is not None else mem_avail()
     cpu_experts = ncmoe * per_layer + (mtp_experts if a.mtp else 0)
     cache = max(1.0 * GIB, min(cpu_experts * 1.02, ram - 3.0 * GIB))

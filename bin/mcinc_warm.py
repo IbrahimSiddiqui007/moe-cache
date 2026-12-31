@@ -26,13 +26,16 @@ def run_launch_plan(plan):
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
         say(f"njae: {pl}")
-    if a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and not project_id_ok(slotdir, a.project):
-        say(f"njae: not restoring the saved state of project {a.project}: it has no record of the model, context and cache types it was made with, "
-            "or they differ from this server's (a state is only valid for the same model file); save it again with `njae project save`", err=True)
-    elif a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")):
+    live = {"cmd": cmd}          # the command the server really runs: kv_retry (below) replaces it with the f16 one (LAUNCHER-1985)
+    if a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")):
         def restore():
             for _ in range(900):
                 if healthy(port, api_key):
+                    # LAUNCHER-1985: judged now, when the server is up: the f16 KV retry rewrites server.id, and a state saved with the quantized cache is not this server's
+                    if not project_id_ok(slotdir, a.project):
+                        say(f"njae: not restoring the saved state of project {a.project}: it has no record of the model, context and cache types it was made with, "
+                            "or they differ from this server's (a state is only valid for the same model file); save it again with `njae project save`", err=True)
+                        return
                     start_check_wait()          # ENGINE-1617 N1
                     st, body = http(f"http://127.0.0.1:{port}/slots/0?action=restore", {"filename": a.project + ".bin"}, api_key, timeout=600)
                     if st == 200:
@@ -44,11 +47,19 @@ def run_launch_plan(plan):
         threading.Thread(target=restore, daemon=True).start()
     if a.agent and not a.no_warm and not a.project and slotdir:
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
-        ident = model_identity(model, ctx, *kv_given(cmd))          # the final command, and your LLAMA_ARG_CACHE_TYPE_K / _V: a state is never reused across KV types (DeepSeek c203654e note 4)
-        tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
-        if ident and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
-            prune_old_slot_saves(slotdir, tag.rstrip("-_"))      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
-        if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
+        def warm_tag():
+            """The saved-state name of the command that runs NOW: file name + size + content fingerprint + ctx + KV types (your LLAMA_ARG_CACHE_TYPE_K / _V too: a state is never
+            reused across KV types, DeepSeek c203654e note 4); "" when the model cannot be read. After the f16 KV retry it names f16, not the quantized cache that failed (LAUNCHER-1985)."""
+            ident = model_identity(model, ctx, *kv_given(live["cmd"]))
+            return re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}").rstrip("-_") if ident else ""
+        def prune_old(now_tag):
+            if now_tag and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
+                prune_old_slot_saves(slotdir, now_tag)      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
+        tag = warm_tag()
+        prune_old(tag)          # at launch, as before
+        # LAUNCHER-1985: after an f16 KV retry the name changes: the cleanup runs again with the final name (it keeps that name's files), from the keeper once the server is up.
+        # This second run also deletes the saves of the quantized-KV name that are older than the usual 30 days, as the 30-day rule always did for any other name (critic 29094d4e N1): kept on purpose.
+        if tag: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag), kwargs={"tag_fn": warm_tag, "on_tag": prune_old}, daemon=True).start()
     if a.agent:
         def snippets():
             for _ in range(1800):
@@ -171,6 +182,7 @@ def run_launch_plan(plan):
         new, was = kv_retry_cmd(cmd)
         if not was:
             return None
+        live["cmd"] = new          # LAUNCHER-1985: the warm keeper names its saved states after the command that runs now
         if a.project and slotdir:
             write_server_id(slotdir, model, ctx, new)      # the retry runs with the f16 KV cache: server.id must say so
         # LAUNCHER-1222 (3): the 'fatal error' line just above comes from llama.cpp and reads like a crash of the whole start; say first that it is handled
@@ -452,7 +464,7 @@ def prune_old_slot_saves(slotdir, keep_tag, days=None, now=None, emit=None):
     return n, freed
 
 
-def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2048, keep=2):
+def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2048, keep=2, tag_fn=None, on_tag=None):
     """Ideas I29 / I34: at start, restore the saved conversations (one file per slot, at most `keep`, longest first) into the slots they came from; afterwards
     save every idle slot of min_tokens or more (with its context checkpoints) once it has been unchanged for warm_save_wait() seconds (N27: longer for
     big files and for small changes). Each agent keeps
@@ -469,6 +481,11 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
     else:
         return
     start_check_wait()          # ENGINE-1617 N1: the start check uses a slot; a restore must not race it
+    if tag_fn:                  # LAUNCHER-1985: the server is up, so any KV retry is over: the name of the command that really runs
+        new_tag = tag_fn() or tag
+        if new_tag != tag and on_tag:
+            on_tag(new_tag)     # the cleanup of old saves with the final name (it ran at launch with the first one)
+        tag = new_tag
     clean_stale_saves(slotdir, tag)
     saved_tokens = {}           # slot -> token count of its file on disk (N27)
     bytes_per_token = None      # from the last save or restore (file size / tokens); sets the waits of warm_save_wait()

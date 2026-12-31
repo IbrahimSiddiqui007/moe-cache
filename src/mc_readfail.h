@@ -86,7 +86,7 @@ inline bool test_armed() {
     fclose(h);
     return true;
 }
-// test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert group of the process counts one pick as past the last expert (the ids are not changed); checked once per group
+// test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert group of the process counts one pick as past the last expert (the ids are not changed, unless MOE_CACHE_TEST_BAD_ID_REAL=1 writes a real bad id: see mc_compute.inl); checked once per group
 inline bool bad_id_inject_now() {
     static std::atomic<long> left = [] { const char * e = njae_getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
     long v = left.load(std::memory_order_relaxed);
