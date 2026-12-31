@@ -307,7 +307,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
           "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
     # --- LAUNCHER-1981 F1: a split model's warm states made under the old key (first shard only) are named once at the start, only when such files exist ---
-    def split_start(old_file, split=True):
+    def split_start(old_file, split=True, fresh=True, days=None):
         import shutil as _sh2
         mdl = os.path.join(tmp, "spl", "sp-00001-of-00002.gguf") if split else model
         if split:
@@ -316,9 +316,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 if not os.path.lexists(os.path.join(tmp, "spl", nm)):
                     os.symlink(model, os.path.join(tmp, "spl", nm))
         slotdir = os.path.join(tmp, "cache", "slots", "agent")
-        _sh2.rmtree(slotdir, ignore_errors=True); os.makedirs(slotdir)
+        if fresh:
+            _sh2.rmtree(slotdir, ignore_errors=True)
+        os.makedirs(slotdir, exist_ok=True)
         old_ident = mc.legacy_model_identity(mdl, 65536) if split else mc.model_identity(mdl, 65536)
-        if old_file:
+        if old_file and fresh:
             open(os.path.join(slotdir, re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{old_ident}").rstrip("-_") + "-s0.bin"), "wb").write(b"x")
         said = []
         saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
@@ -326,7 +328,8 @@ with tempfile.TemporaryDirectory() as tmp:
         mc.say = lambda m, err=False: said.append(str(m))
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], mdl, tmp, flag="--agent")
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], mdl, tmp, flag="--agent",
+                            call=(lambda: os.environ.update({"MOE_CACHE_SLOT_SAVE_DAYS": days})) if days is not None else None)      # run_case clears MOE_CACHE_* first and restores it after
         except SystemExit:
             pass
         finally:
@@ -337,6 +340,14 @@ with tempfile.TemporaryDirectory() as tmp:
         s_yes, s_no, s_single = split_start(True), split_start(False), split_start(True, split=False)
     check(len(s_yes) == 1 and "split model" in s_yes[0] and "removed after 30 days" in s_yes[0], f"split model with an old-key warm state: one line says it is not reused ({s_yes})")
     check(not s_no and not s_single, f"no old-key file, or a single-file model: no line ({s_no}, {s_single})")
+    # critic c303efb9 F1: the clause follows the days the cleanup really uses; F2: said once per split model (a marker next to the old files)
+    with env_kv():
+        s_d7, s_d0 = split_start(True, days="7"), split_start(True, days="0")
+        s_off = split_start(True, days="off")
+        s_first = split_start(True); s_again = split_start(True, fresh=False)
+    check(len(s_d7) == 1 and "removed after 7 days" in s_d7[0], f"split model line: the clause says the number of days in use ({s_d7})")
+    check(len(s_d0) == 1 and "removed" not in s_d0[0] and len(s_off) == 1 and "removed" not in s_off[0], f"split model line: cleanup off (0 / off): no removal promised ({s_d0}, {s_off})")
+    check(len(s_first) == 1 and s_again == [], f"split model line: said once, not again at the next start ({len(s_first)}, {s_again})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---

@@ -124,9 +124,9 @@ _FP_CACHE = {}
 
 
 def _file_fp(path):
-    """sample_hash of one file, cached per (path, size, modification time) like identity(): a launch reads each shard once."""
+    """sample_hash of one file, cached per (path, size, modification time, change time, inode): a launch reads each shard once, and a same-size rewrite with the modification time put back is still seen."""
     st = os.stat(path)
-    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)      # ctime and inode: cp -p, rsync -t and tar set the modification time back, not these
     if k not in _FP_CACHE:
         _FP_CACHE[k] = sample_hash(path, st.st_size)
     return _FP_CACHE[k]

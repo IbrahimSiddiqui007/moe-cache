@@ -1834,6 +1834,15 @@ check(mm.slot_id(m1, 8192) == old_model_identity(m1, 8192), "a split model with 
 t1, t2 = p("t", "two-00001-of-00002.gguf"), p("t", "two-00002-of-00002.gguf")
 make_gguf(t1, n_layers=3); make_gguf(t2, n_layers=2, seed=3)
 check(mm.legacy_slot_id(t1, 8192) == old_model_identity(t1, 8192) and mm.slot_id(t1, 8192) != mm.legacy_slot_id(t1, 8192), "a split model's legacy key is the first-shard-only key")
+# critic c303efb9 F3: a same-size rewrite of a sampled region with the modification time put back is not served from the cache (change time and inode are in its key)
+r1 = p("r", "rewrite.gguf"); make_gguf(r1, seed=7)
+k_r1 = mm.slot_id(r1, 8192)
+st_r = os.stat(r1)
+with open(r1, "r+b") as fh:
+    fh.seek(st_r.st_size // 2); b0 = fh.read(1); fh.seek(st_r.st_size // 2); fh.write(bytes([b0[0] ^ 0xFF]))
+os.utime(r1, ns=(st_r.st_atime_ns, st_r.st_mtime_ns))
+check(os.stat(r1).st_mtime_ns == st_r.st_mtime_ns and os.path.getsize(r1) == st_r.st_size and mm.slot_id(r1, 8192) != k_r1,
+      "a sampled byte rewritten with the same size and the old modification time gives another key (the cache does not return the old fingerprint)")
 # LAUNCHER-1981: a split model's key covers the later shards: another second file of the same name and size gives another key; the same bytes the same key
 k_a = mm.slot_id(t1, 8192)
 mm._CACHE.clear(); sf_a = mm.identity(t1).sample_fp
