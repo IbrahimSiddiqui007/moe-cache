@@ -197,6 +197,8 @@ int main() {
             CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
+        // ENGINE-1978: hot lists wait for every worker to have read the job generation; the count must reach the workers, or no-steal would be off for good
+        CHECK(ns.n_ready.load() == 5 && fbns.n_ready.load() == 5);
         CHECK(plain_ecore > 0);
         CHECK(tok4_ecore > 0);              // n_tok 4: E-core workers took rows             // so the == 0 checks of p_only and auto are not empty: E-core workers do take rows without the skip
         printf("%d groups: %llu chunks taken from another group (split), %llu (pinned)\n", groups, (unsigned long long) split.ccd_stolen.load(),
