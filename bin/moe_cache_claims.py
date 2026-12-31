@@ -527,6 +527,13 @@ def cmd_claim(a, bdir):
     return 0
 
 
+def decode_basis(rec):
+    """TEST-1184: how a run file's decode tok/s is counted. 'n-1' = (generated tokens - 1) / decode time, the server's per-turn basis (conversation-bench records from
+    2026-12-31 on, which keep the older figure as runs[].decode_tps_incl_first); 'incl-first' = generated tokens / decode time (every older record), about 1 % higher
+    at 100-token answers. Two decode figures on different bases are never compared."""
+    return "n-1" if any("decode_tps_incl_first" in r for r in rec.get("runs") or []) else "incl-first"
+
+
 def show_claim(c, runs, st):
     lines = [f"# {c['title']}", f"id: {c['id']}    status: {st[0]}" + (f" ({st[1]})" if st[1] else ""), "", c["statement"], ""]
     first = runs[c["cells"][0]["run"]] if c["cells"] else None
@@ -542,7 +549,8 @@ def show_claim(c, runs, st):
         vs = ""
         if cell.get("vs"):
             vs = f"{cell['vs']}: {pct(m, arm_stats(rec, cell['vs'], cell['metric'])[0])}"
-        lines.append(f"| {cell['arm']} | {METRICS[cell['metric']]} | {fmt(cell['metric'], m)} | {n} | {sp:.1f} % | {vs} | {cell['run']} |")
+        label = METRICS[cell["metric"]] + (f" ({decode_basis(rec)} basis)" if cell["metric"] == "decode_tps" else "")
+        lines.append(f"| {cell['arm']} | {label} | {fmt(cell['metric'], m)} | {n} | {sp:.1f} % | {vs} | {cell['run']} |")
     gaps = sorted({g for r in c["runs"] for g in rr.not_recorded_fields(runs[r])})
     for line in dict.fromkeys(filter(None, (rr.env_line_for(runs[cell["run"]], cell["arm"]) for cell in c["cells"]))):
         lines += ["", f"Measured on a {line}"]
@@ -587,7 +595,9 @@ def board_text(claims, runs, version=None, pin=None):
            f"{'b' + str(pin) if pin else NR}. Every number is the mean of the runs in a run file ([runs/](runs/)) and links to the claim that publishes it ([claims/](claims/)).", "",
            "One row is a machine, model, setting and arm. The number shown is the one from the newest claim for that cell. **Status** is computed: *current* = valid for this "
            "version and pin; *stale* = the njae version or llama.cpp pin has moved past what the claim is valid for (the number may still hold, nobody has re-measured); "
-           "*superseded* = a newer claim covers the same cell. `not recorded` = nobody measured it. Change figures are against the arm named, my arithmetic from the means.", ""]
+           "*superseded* = a newer claim covers the same cell. `not recorded` = nobody measured it. Change figures are against the arm named, my arithmetic from the means.", "",
+           "Decode figures marked (n-1) count (generated tokens - 1) / decode time, the server's own basis; unmarked ones count every generated token (records before "
+           "2026-12-31), about 1 % higher at 100-token answers. Compare decode figures only on the same basis.", ""]
     rows = {}
     for (machine, model, setting, arm, metric), (d, cid, cell) in win.items():
         rows.setdefault((machine, model, setting, arm), {})[metric] = (d, cid, cell)
@@ -604,7 +614,8 @@ def board_text(claims, runs, version=None, pin=None):
                 d, cid, cell = cells[metric]
                 rec = runs[cell["run"]]
                 m = arm_stats(rec, cell["arm"], metric)[0]
-                parts[metric] = fmt(metric, m) + (f" ({pct(m, arm_stats(rec, cell['vs'], metric)[0])} vs {md(cell['vs'])})" if cell.get("vs") else "")
+                parts[metric] = fmt(metric, m) + (" (n-1)" if metric == "decode_tps" and decode_basis(rec) == "n-1" else "") \
+                    + (f" ({pct(m, arm_stats(rec, cell['vs'], metric)[0])} vs {md(cell['vs'])})" if cell.get("vs") else "")
             ids = sorted({v[1] for v in cells.values()})
             sts = sorted({status[i][0] for i in ids})
             out.append(f"| {md(key[1])} | {md(key[2])} | {md(key[3])} | {parts['prompt_tps']} | {parts['decode_tps']} | {max(v[0] for v in cells.values())} | {', '.join(sts)} | "
