@@ -3550,8 +3550,10 @@ sys.exit(1 if fails else 0)
 
 # ==== case: shard_list_one_place_test ====
 #!/usr/bin/env python3
-"""LAUNCHER-1984 F1 (main's decision): the list of parts of a split model is built in ONE place (planner/gguf_plan.py shards / shards_found; Rust mc-gguf shards /
-shards_found). A file that builds a list from a "-of-" name by glob, listing or a counted range must be on this allowlist with its reason; a new one fails here."""
+"""LAUNCHER-1984 F1 (main's decision, critic d74a75ab c): the list of parts of a split model is built in ONE place (planner/gguf_plan.py shards / shards_found /
+missing_parts; Rust mc-gguf the same). The check is by pattern, over every code file (Python, Rust, C++, shell, PowerShell, batch): a line that GLOBS or FORMATS a part
+name ("-{i:05d}-of-{n}", "-%05d-of-%05d", "-?????-of-", "-*-of-", "-[0-9]..-of-", "-$i-of-") must be on this list by file and by a text of the line, with its reason. A new
+builder, or a new line in an old file, fails here: use gguf_plan.shards / shards_found (Rust: mc_gguf::shards / shards_found) or add the line with its reason."""
 import os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3561,32 +3563,44 @@ def check(ok, what):
     if not ok:
         fails.append(what)
 
+# (file, text the hit line contains): why it is allowed
 ALLOW = {
-    "planner/gguf_plan.py": "the one place (shards, shards_found, missing_parts)",
-    "rust/moe-cache-cli/crates/mc-gguf/src/lib.rs": "the one place in Rust (shards, shards_found, missing_parts)",
-    "bin/moe_cache_model.py": "the identity key: reads the parts' sizes and prints for the saved-state key (shard_paths)",
-    "bin/moe_cache_probe.py": "probe cache key: the signatures of the parts that exist",
-    "bin/mcmod_pick_find.py": "picker listing: counts parts present of the total and shows a part-missing line",
-    "tools/expert_mix.py": "checks every part itself and refuses with its own message",
+    ("planner/gguf_plan.py", ""): "the one place (shards, shards_found, missing_parts)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", ""): "the one place in Rust (shards, shards_found, missing_parts)",
+    ("planner/plan.py", "-{i:0{len(m[1])}d}-of-"): "the standalone planner's own model_parts: it refuses a missing part with its own PlanError",
+    ("rust/moe-cache-cli/crates/mc-plan/src/lib.rs", "-{:0width$}-of-{d2}.gguf"): "the Rust twin of that model_parts (same refusal)",
+    ("bin/mcinc_draftwrap.py", "-{i:05d}-of-{m.group(2)}"): "model_file_bytes: exactly parts 1..N by name, and it compares them with what is on disk itself",
+    ("bin/mcmod_pick_find.py", "-{i:05d}-of-{n:05d}"): "picker listing: counts the parts present of the total and shows 'incomplete'",
+    ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
+    ("bin/moe_cache_probe.py", "-?????-of-"): "probe cache key: the signatures of the parts that exist",
+    ("src/mc_state.inl", "-%05d-of-%05d.gguf"): "the plugin opens every part and stops with 'cannot read <part>' on a missing one",
+    ("src/mc_state.inl", "sscanf"): "reads the index and count out of the name (the lines below build the parts: see the entry above)",
+    ("tools/expert_mix.py", "NAME-00001-of-{n:05d}"): "the text of its refusal message, not a list",
+    ("tools/expert_mix.py", "-{i:05d}-of-{n:05d}"): "checks every part itself and refuses with its own message",
+    ("tools/quality_gate.py", "-%05d-of-%s.gguf"): "the gate hashes and opens every part: a missing part fails on open (no silent fallback)",
+    ("tools/agent_bench_pair.sh", "-*-of-"): "bench helper: lists the parts to copy; the launcher run it starts refuses a gap",
+    ("tools/conversation_bench_pair.sh", "-*-of-"): "bench helper: lists the parts to copy; the launcher run it starts refuses a gap",
 }
-files = subprocess.check_output(["git", "ls-files", "bin", "planner", "tools", "rust"], cwd=ROOT, text=True).split()
-fs = re.compile(r"glob\.glob\(|os\.listdir|isfile\(|\.exists\(|path\.exists|read_dir|is_file\(|Path::new")
-found = {}
+EXT = (".py", ".rs", ".cpp", ".cc", ".c", ".h", ".hpp", ".inl", ".sh", ".ps1", ".bat", ".cmd")
+SKIP = ("tests/", "third_party/", "archive/", "benchmarks/", "patches/", "docs/")
+BUILD = re.compile(r"(\{[^{}0-9\\][^{}]*\}|%0?\d*[ds]|\?{3,}|\*|\[0-9\]|\$\{?\w+\}?)-of-|-of-(\{|%|\*|\[0-9\]|\$)")
+files = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split("\n")
+hits = []
 for f in files:
-    if not f.endswith((".py", ".rs")):
+    if not f.endswith(EXT) or f.startswith(SKIP):
         continue
     try:
-        lines = open(os.path.join(ROOT, f), encoding="utf-8").read().splitlines()
-    except Exception:
+        lines = open(os.path.join(ROOT, f), encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
         continue
-    for i, l in enumerate(lines):
-        if "-of-" in l and not l.strip().startswith(("#", "//")) and "mixture-of-experts" not in l:
-            if fs.search("\n".join(lines[max(0, i - 3):i + 4])):
-                found.setdefault(f, []).append(i + 1)
-extra = sorted(set(found) - set(ALLOW))
-check(not extra, f"no file outside the allowlist builds a shard list from a -of- name ({extra}): use gguf_plan.shards / shards_found (Rust: mc_gguf::shards / shards_found)")
-gone = sorted(set(ALLOW) - set(found))
-check(not gone, f"every allowlist entry still builds one (remove the stale ones: {gone})")
+    for n, l in enumerate(lines, 1):
+        t = l.strip()
+        if "-of-" in l and not t.startswith(("#", "//", "*", "///", "//!")) and BUILD.search(l) and "mixture-of-experts" not in l:
+            hits.append((f, n, l))
+unlisted = [(f, n) for f, n, l in hits if not any(f == af and at in l for (af, at) in ALLOW)]
+check(not unlisted, f"every line that globs or formats a part name is on the list ({unlisted}): use gguf_plan.shards / shards_found, or add the line with its reason")
+used = {(af, at) for (af, at) in ALLOW if any(f == af and at in l for f, n, l in hits)}
+check(used == set(ALLOW), f"every list entry still matches a line (remove the stale ones: {sorted(set(ALLOW) - used)})")
 sys.exit(1 if fails else 0)
 
 # ==== end: shard_list_one_place_test ====

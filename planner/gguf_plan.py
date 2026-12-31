@@ -395,6 +395,9 @@ def mtp_layers(path):
 MAX_SHARDS = 10000        # a split count past this is not real (model_file_bytes uses the same bound); shards() and missing_parts() treat such a name as a single file / refuse it
 
 
+_SPLIT_SAID = set()
+
+
 class SplitModelError(OSError):
     """A split model with a part missing: shards() refuses it (LAUNCHER-1984), so no reader takes a later part's header for the model's or sizes a model from some of its parts."""
 
@@ -404,7 +407,11 @@ def shards(path):
     SplitModelError naming the part(s), the same text the launcher stops with. Readers that only print names or sizes use shards_found()."""
     gone = missing_parts(path)
     if gone:
-        raise SplitModelError(f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}")
+        msg = f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}"
+        if msg not in _SPLIT_SAID:         # no silent fallback: a caller that turns the refusal into "unknown" still leaves this line (once per model and process)
+            _SPLIT_SAID.add(msg)
+            sys.stderr.write("njae: " + msg + "\n")
+        raise SplitModelError(msg)
     return shards_found(path)
 
 

@@ -491,7 +491,19 @@ pub fn missing_parts(path: &str) -> Vec<String> {
 /// gguf_plan.shards (the checked list, the one place that builds it): shards_found(), but a split model with a part missing is refused with SplitModelError naming the part(s).
 pub fn shards(path: &str) -> Result<Vec<String>> {
     let gone = missing_parts(path);
-    if gone.is_empty() { Ok(shards_found(path)) } else { Err(Error::Split(format!("{path}: one part of a split model, but not found next to it: {}", gone.join(", ")))) }
+    if gone.is_empty() {
+        return Ok(shards_found(path));
+    }
+    let msg = format!("{path}: one part of a split model, but not found next to it: {}", gone.join(", "));
+    // no silent fallback: a caller that turns the refusal into "unknown" still leaves this line (once per model and process)
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut said) = SAID.lock() {
+        if !said.contains(&msg) {
+            eprintln!("njae: {msg}");
+            said.push(msg.clone());
+        }
+    }
+    Err(Error::Split(msg))
 }
 
 /// gguf_plan.shards_found: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
