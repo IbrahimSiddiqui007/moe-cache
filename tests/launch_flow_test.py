@@ -2318,7 +2318,8 @@ def _ded(name, d):
     with contextlib.redirect_stderr(io.StringIO()) as e:
         return mc.dedicated_for(name, d), e.getvalue()
 PC_REG = {"NVIDIA GeForce RTX 4060 Laptop GPU": 8585740288, "AMD Radeon(TM) Graphics": 536870912, "AMD Radeon RX 9070 XT": 17095983104}
-for nm, want, line in (("AMD Radeon RX 9070 XT (RADV GFX1201)", 17095983104, ""), ("AMD Radeon Graphics", 536870912, ""), ("NVIDIA GeForce RTX 4060", 8585740288, ""),
+for nm, want, line in (("AMD Radeon RX 9070 XT (RADV GFX1201)", 17095983104, ""), ("AMD Radeon Graphics", 536870912, ""), ("NVIDIA GeForce RTX 4060", -1, "only other cards (NVIDIA GeForce RTX 4060 Laptop GPU)"),
+                       ("NVIDIA GeForce RTX 4060 Laptop GPU", 8585740288, ""),
                        ("AMD Radeon RX 9070", -1, "only other cards (AMD Radeon RX 9070 XT)")):
     got, said = _ded(nm, PC_REG)
     check(got == want and (line in said if line else said == ""), f"dedicated VRAM on the PC's registry (a stale RTX 4060 Laptop GPU entry): {nm!r} -> {got}, {said!r}")
@@ -2326,7 +2327,24 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 16 << 30, "NVIDIA GeForce RTX 4060": 8 << 30}, 8 << 30, "", "the exact name beside a Ti"),
                                ("NVIDIA GeForce RTX 3060", {"NVIDIA GeForce RTX 3060 8GB": 8 << 30}, -1, "only other cards", "a size word is another card"),
                                ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8 << 30, "NVIDIA GeForce RTX 4060 Max-Q": 6 << 30}, -1,
-                                "laptop entries with different sizes", "two laptop entries with different sizes"),
+                                "only other cards", "laptop entries never answer for a desktop listing (LAUNCHER-2015)"),
+                               ("NVIDIA GeForce RTX 3080", {"NVIDIA GeForce RTX 3080 Laptop GPU": 16 << 30}, -1, "only other cards",
+                                "a stale laptop entry is not the desktop card (LAUNCHER-2015; was 16 GiB for a 10 GiB card)"),
+                               ("NVIDIA GeForce RTX 3080 Laptop GPU", {"NVIDIA GeForce RTX 3080": 10 << 30}, -1, "only other cards",
+                                "a desktop entry is not the laptop card (LAUNCHER-2015; an 8 GiB laptop 3080 read 10)"),
+                               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop": 8 << 30}, 8 << 30, "", "both laptop parts: the same adapter"),
+                               ("Intel Arc 140V", {"Intel Arc 140V GPU (16GB)": 16 << 30}, 16 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Intel Arc 140V GPU (16GB)", {"Intel Arc 140V": 16 << 30}, 16 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Qualcomm Adreno 750", {"Qualcomm Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm Adreno(TM) 750 GPU", {"Qualcomm Adreno 750": 4 << 30}, 4 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Qualcomm Snapdragon X1-85", {"Qualcomm Snapdragon X1-85 GPU": 4 << 30}, 4 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm Snapdragon X1-85 GPU", {"Qualcomm Snapdragon X1-85": 4 << 30}, 4 << 30, "", "a GPU word on one side only, the other way"),
+                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XTX GPU": 24 << 30}, 24 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("AMD Radeon RX 7900 XTX GPU", {"AMD Radeon RX 7900 XTX": 24 << 30}, 24 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Adreno (TM) 750", {"Qualcomm(R) Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm(R) Adreno(TM) 750 GPU", {"Adreno (TM) 750": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only, the other way"),
+                               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU Max-Q": 8 << 30, "NVIDIA GeForce RTX 4060 Laptop GPU Mobile": 6 << 30}, -1,
+                                "laptop entries with different sizes", "a laptop listing with two laptop entries of different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
                                ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter"),
                                ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "only other cards", "XT is not a part of XTX (whole words; was 24 GiB)"),
