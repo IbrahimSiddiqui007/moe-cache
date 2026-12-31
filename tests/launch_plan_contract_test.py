@@ -611,7 +611,7 @@ DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 1717986
               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU Max-Q": 8, "NVIDIA GeForce RTX 4060 Laptop GPU Mobile": 6}),
               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop": 8}), ("NVIDIA GeForce RTX 4060 Max-Q", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8}),
               ("Intel Arc 140V", {"Intel Arc 140V GPU (16GB)": 16}), ("Intel Arc 140V GPU (16GB)", {"Intel Arc 140V": 16}), ("Qualcomm Adreno 750", {"Qualcomm Adreno(TM) 750 GPU": 4}), ("Qualcomm Adreno(TM) 750 GPU", {"Qualcomm Adreno 750": 4}), ("Qualcomm Snapdragon X1-85", {"Qualcomm Snapdragon X1-85 GPU": 4}), ("Qualcomm Snapdragon X1-85 GPU", {"Qualcomm Snapdragon X1-85": 4}), ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XTX GPU": 24}), ("AMD Radeon RX 7900 XTX GPU", {"AMD Radeon RX 7900 XTX": 24}),
-              ("NVIDIA GeForce RTX 3080 Laptop GPU", {"NVIDIA GeForce RTX 3080 GPU": 10}), ("NVIDIA GeForce RTX 4060 Laptop GPU (CUDA)", {"NVIDIA GeForce RTX 4060": 8}),
+              ("NVIDIA GeForce RTX 3080 Laptop GPU", {"NVIDIA GeForce RTX 3080 GPU": 10}), ("Adreno (TM) 750", {"Qualcomm(R) Adreno(TM) 750 GPU": 4}), ("Qualcomm(R) Adreno(TM) 750 GPU", {"Adreno (TM) 750": 4}), ("NVIDIA GeForce RTX 4060 Laptop GPU (CUDA)", {"NVIDIA GeForce RTX 4060": 8}),
               ("AMD  Radeon RX 7900 (gfx1100) XT", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"x AMD Radeon RX 7900 y": 20, "AMD Radeon RX 7900 ZZ": 21})]
 CRASH_TEXTS = {
     "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",

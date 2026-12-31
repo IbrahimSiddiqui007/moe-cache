@@ -2313,6 +2313,8 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("Qualcomm Snapdragon X1-85 GPU", {"Qualcomm Snapdragon X1-85": 4 << 30}, 4 << 30, "", "a GPU word on one side only, the other way"),
                                ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XTX GPU": 24 << 30}, 24 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
                                ("AMD Radeon RX 7900 XTX GPU", {"AMD Radeon RX 7900 XTX": 24 << 30}, 24 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Adreno (TM) 750", {"Qualcomm(R) Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm(R) Adreno(TM) 750 GPU", {"Adreno (TM) 750": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only, the other way"),
                                ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU Max-Q": 8 << 30, "NVIDIA GeForce RTX 4060 Laptop GPU Mobile": 6 << 30}, -1,
                                 "laptop entries with different sizes", "a laptop listing with two laptop entries of different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
