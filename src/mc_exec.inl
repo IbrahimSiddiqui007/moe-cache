@@ -544,8 +544,10 @@ static thread_local uint64_t g_tiled_run = 0;
 // Counted for every batch size: a token can list the same expert more than once (likely a GPU top-k fed NaN router scores, which can repeat an index), so
 // 2 tokens can already give one expert 8+ rows. Such an op must not reach the executor either: its tasks hold at most EXEC_MAXCOL columns
 // (Windows crash at request 2, 2026-10-27: Qwen3.5-122B on the GPU router, a 4-token prompt tail, a pool worker writing through a garbage pointer).
+// memo_ok false (ENGINE-1969): no D19 memo, for a caller that runs before exec_run_graph bumps g_tiled_run (the graph scan): a memo entry of the
+// previous graph could still match a reused ids tensor there
 bool stock_tiled_scan(const ggml_tensor * ids);
-bool stock_uses_tiled(const ggml_tensor * nd) {
+bool stock_uses_tiled(const ggml_tensor * nd, bool memo_ok = true) {
     const ggml_tensor * ids = nd->src[2];
 #ifdef MOE_CACHE_TEST_MUTANT_DUP_IDS    // CI only: the old count (batches of 8+ tokens only); with the no-split below it must fail tests/dup_ids.sh
     if (ids->ne[1] < 8) {
@@ -574,7 +576,7 @@ bool stock_uses_tiled(const ggml_tensor * nd) {
     static thread_local tiled_memo_t memo[4];
     static thread_local unsigned memo_next = 0;
     tiled_memo_t * slot = nullptr;
-    if (g_tiled_cache) {
+    if (g_tiled_cache && memo_ok) {
         for (auto & m : memo) {
             if (m.ids == ids && m.data == ids->data && m.n0 == ids->ne[0] && m.n1 == ids->ne[1] && m.run == g_tiled_run) {
                 return m.v;
