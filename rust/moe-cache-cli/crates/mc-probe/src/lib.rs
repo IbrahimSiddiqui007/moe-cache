@@ -558,7 +558,14 @@ pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, en
         resume_process(&child);
         j
     };
-    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return Err(CaptureError::NotStarted("no output pipe".to_string())) };
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        // the child is running (it was resumed): it is stopped with what it started, never left behind
+        #[cfg(windows)]
+        kill_tree(&mut child, job);
+        #[cfg(not(windows))]
+        kill_tree(&mut child);
+        return Err(CaptureError::NotStarted("no output pipe".to_string()));
+    };
     let (otx, orx) = std::sync::mpsc::channel();
     let (etx, erx) = std::sync::mpsc::channel();
     fn drain(mut r: impl Read, tx: std::sync::mpsc::Sender<(Vec<u8>, bool)>) {
