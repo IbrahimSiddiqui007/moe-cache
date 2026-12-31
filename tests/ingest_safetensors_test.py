@@ -491,6 +491,17 @@ check(pbb.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "imatrix-bui
 check("LONG" in out_.getvalue() and "min extra" in out_.getvalue(), "--imatrix build prints the expected extra time and says it is long, before it starts")
 json_ = json.load(open(pbb[:-5] + ".ingest.json"))
 check(json_["imatrix"].startswith("built here") and json_["calibration_sha256"], "the record says the matrix was built here and with which calibration text")
+# LAUNCHER-1989: the cache look-up compares the matrix tool too: the same inputs reuse the file; another llama-imatrix binary does not (it used to be reused on the early path)
+n1 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    again = ing.ingest(bb, cache_dir=cache, imatrix="build")
+check(again == pbb and calls()[n1:] == [] and "reusing the cached GGUF" in out_.getvalue(), f"--imatrix build again with the same tools: the cached file is reused, nothing runs ({calls()[n1:]})")
+with open(imt, "a") as f_:
+    f_.write("# another build of the matrix tool\n")
+n1 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(bb, cache_dir=cache, imatrix="build")
+check("imatrix-build" in calls()[n1:] and "is not used" in out_.getvalue(), f"--imatrix build with another llama-imatrix binary: the cached file is not reused, the matrix is built again ({calls()[n1:]})")
 solo = os.path.join(tmp, "solo"); os.makedirs(solo); shutil.copy(qz, os.path.join(solo, "llama-quantize"))
 real_dirs, real_which = ing.llama_dirs, shutil.which
 ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
