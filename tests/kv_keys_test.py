@@ -163,7 +163,7 @@ seen_env = [(c, e) for c, e in seen_env if c[0] == "fp-x"]; check(len(seen_env) 
 with env_kv("q4_0", None):
     bl = bench.plan_summary(LS + " -m m.gguf --cache-type-k q8_0 --cache-type-v q8_0")
 check("-ctk q8_0" in bl and "q4_0" not in bl, f"bench plan summary: --cache-type-k q8_0 wins over LLAMA_ARG_CACHE_TYPE_K=q4_0 ({bl})")
-ui = open(os.path.join(HERE, "ui", "index.html")).read()
+ui = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
 check('includes("not known")' in ui and "kv_source" in ui and '"not known"' in ui, "UI: the KV label reads kv_source and shows 'not known' when llama-server's environment is not readable")
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -314,7 +314,10 @@ with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.dirname(mdl), exist_ok=True)
             for nm in ("sp-00001-of-00002.gguf", "sp-00002-of-00002.gguf"):      # links: the synthetic model is a big sparse file, a copy would fill the disk
                 if not os.path.lexists(os.path.join(tmp, "spl", nm)):
-                    os.symlink(model, os.path.join(tmp, "spl", nm))
+                    try:
+                        os.symlink(model, os.path.join(tmp, "spl", nm))
+                    except OSError:                  # Windows without the symlink right: a hard link is the same file, nothing copied
+                        os.link(model, os.path.join(tmp, "spl", nm))
         slotdir = os.path.join(tmp, "cache", "slots", "agent")
         if fresh:
             _sh2.rmtree(slotdir, ignore_errors=True)
