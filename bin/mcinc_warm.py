@@ -64,7 +64,9 @@ def run_launch_plan(plan):
                 left = [n for n in os.listdir(slotdir) if re.fullmatch(re.escape(old_tag) + r"-s\d+(\.new)?\.bin", n)]
             except OSError:
                 left = []
-            marker = os.path.join(CACHE_DIR, "notes", old_tag + ".legacy-noted")      # the launcher's own state folder, never the folder of a --slot-save-path of yours
+            import hashlib
+            folder_id = hashlib.sha256(os.path.realpath(slotdir).encode("utf-8", "replace")).hexdigest()[:12]
+            marker = os.path.join(CACHE_DIR, "notes", f"{old_tag}.{folder_id}.legacy-noted")      # the launcher's own state folder, never the folder of a --slot-save-path of yours; one marker per slot folder AND model, so one folder never hides or removes another's (critic e97fde4b N3)
             if not left:
                 try:
                     os.remove(marker)      # no old file left: the line comes back if old files appear again

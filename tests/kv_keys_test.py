@@ -364,6 +364,44 @@ with tempfile.TemporaryDirectory() as tmp:
         split_start(False, fresh=False)
         s_back = split_start(True, fresh=False)                  # the old file is back, the marker was removed
     check(len(s_back) == 1, f"split model line: comes back when old files reappear after they were gone ({s_back})")
+    # critic e97fde4b N3: two slot folders, one model: each folder has its own marker; the clean one never removes the other's
+    with env_kv():
+        sa = split_start(True)                                    # folder "agent": the line, its marker written
+        notes = os.path.join(tmp, "cache", "notes")
+        m_agent = sorted(os.listdir(notes))
+        other = os.path.join(tmp, "cache", "slots", "other")
+        os.makedirs(other, exist_ok=True)
+    def start_in(folder, with_old):
+        said = []
+        saved2 = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
+        mc.run_child, mc.port_busy, mc.warm_keeper = (lambda cmd, env, **kw: 1), (lambda port: False), (lambda *a_, **k_: None)
+        mc.say = lambda m, err=False: said.append(str(m))
+        mdl = os.path.join(tmp, "spl", "sp-00001-of-00002.gguf")
+        old_tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{mc.legacy_model_identity(mdl, 65536)}").rstrip("-_")
+        for n in os.listdir(folder):
+            os.remove(os.path.join(folder, n))
+        if with_old:
+            open(os.path.join(folder, old_tag + "-s0.bin"), "wb").write(b"x")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], ["--slot-save-path", folder], mdl, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.say = saved2
+        return [x for x in said if "older version" in x]
+    with env_kv():
+        o1 = start_in(other, True)                                # folder "other" has old files too: its own line, its own marker
+        m_both = sorted(os.listdir(notes))
+        o2 = start_in(other, True)                                # said once there
+        for n in os.listdir(os.path.join(tmp, "cache", "slots", "agent")):
+            os.remove(os.path.join(tmp, "cache", "slots", "agent", n))
+        a_clean = split_start(False, fresh=False)                 # folder "agent" without old files: removes ITS marker only
+        m_after = sorted(os.listdir(notes))
+    check(len(sa) == 1 and len(o1) == 1 and o2 == [] and len(m_both) == len(m_agent) + 1,
+          f"two slot folders, one model: each says it once and has its own marker ({len(sa)}, {len(o1)}, {o2}, {m_agent} -> {m_both})")
+    check(len(m_after) == len(m_both) - 1 and any(n in m_after for n in m_both),
+          f"two slot folders: the folder with no old files removes only its own marker ({m_both} -> {m_after})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---
