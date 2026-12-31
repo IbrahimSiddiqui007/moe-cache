@@ -6,7 +6,7 @@ SERVER_HELP = """\
            also a q8_0 KV cache (half the KV memory; KL on its own: 0.0120 on our test PC's Vulkan GPU, 0.0045 on our test laptop's CUDA GPU).
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012 on our test laptop).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
---exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub, --cache-ram and CPU pinning, and one start line names them; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
+--exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub and --cache-ram, and one start line names them; it also turns off every speed feature of the default plan (MTP and n-gram drafting, the hand-over, the looped-model compact bias, the dense spill margin, the floor, the long-prompt mode, the auto-tune, pinning to the performance cores and the efficiency cores of the expert executor), so it is slower on a hybrid CPU (intended: rule 6, --exact turns every speed feature off); pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
            llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and drafting (prompt n-gram for any dense, non-recurrent model, measured only on Qwen3-4B wholly on the GPU); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
@@ -68,6 +68,9 @@ SERVER_HELP = """\
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
 --no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its compute and output host buffers (and the plugin's pinned buffers when it is on) is read every 2 s and a move of
            +128 MiB with the card near full is said, a rule of ours; warn only; NJAE_VRAM_WATCH=0 does the same)
+--no-loop-compact  looped models: the dense relative-position bias instead of the compact one (the same as NJAE_LOOP_UB=dense)
+--no-dense-margin  dense models: no spill margin (-np 1 and a fit margin) when the plan is a little over the GPU room (the same as NJAE_DENSE_SPILL_MARGIN=0)
+--no-autotune  do not tune -ub / placement at the first start, and do not use a stored pick (the same as NJAE_NO_AUTOTUNE=1)
 --no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as NJAE_HANDOVER=0 and wins over NJAE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
            a slow machine, is said, and a GPU device lost; it never stops the server; NJAE_STALL_WATCH=0 does the same)
@@ -521,6 +524,8 @@ def server_parser():
     ap.add_argument("--no-deep-checkpoints", dest="no_deep_ckpt", action="store_true")     # SERVER-1743: llama-server's own checkpoint spacing
     ap.add_argument("--no-ckpt-reserve", dest="no_ckpt_reserve", action="store_true")      # LAUNCHER-1650: agent mode keeps 1 GiB, not the checkpoints' size
     ap.add_argument("--cache-policy", dest="cache_policy", choices=["lru", "classlru"], default=None)      # CACHE-1874: the plugin RAM cache's eviction rule (opt-in classlru)
+    for _fl, (_dest, _env, _val) in FEATURE_OFF_FLAGS.items():          # rule 6: every speed feature has its own off flag (the old environment switch still works)
+        ap.add_argument(_fl, dest=_dest, action="store_true")
     ap.add_argument("--no-floor", dest="no_floor", action="store_true")      # LAUNCHER-1646: do not hold the plan to plain llama.cpp's own plan
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
@@ -573,6 +578,9 @@ def parse_server(argv):
             raise SystemExit("--preset max does not go with --stock: its speed-ups need the plugin (--preset exact gives plain llama.cpp's output)")
         if a.preset == "exact":
             a.exact = True
+    for _fl, (_dest, _env, _val) in FEATURE_OFF_FLAGS.items():
+        if getattr(a, _dest, False):
+            os.environ[_env] = _val          # the flag is the environment switch the feature already reads (one code path for both)
     HANDOVER_FLAG_OFF[0] = bool(getattr(a, "no_handover", False))      # DEFAULTS-1613: read by handover_switch (phase A and B)
     return a, extra, argv
 
@@ -606,6 +614,30 @@ def switch_conflicts(argv):
             why = f"the last one ({win}) wins" if rule == "last" else f"{win} wins (whatever the order)"
             out.append(f"njae: both {on} and {off} given: {why}, so {what} is {'on' if win == on else 'off'}")
     return out
+
+
+# Rule 6 (owner 12-21 "Yes, all ON"): every built speed feature is ON for users where its own check passes, prints one line at start and has its own off flag;
+# --exact turns all of them off. tests/default_plan_features_test.py reads this list: a *_DEFAULT_ON constant that is not here, a feature without a CLI off
+# flag or without its start line in this file, or a plan that prints a feature's ON line under its off flag or --exact, fails CI.
+#   name: what it is; const: its *_DEFAULT_ON switch (None: decided per model or machine); flag: its own off flag; on: the start line when it is on (regex
+#   on one "moe-cache: ..." line); env: the old environment switch the flag sets (None: the flag is read directly)
+FEATURE_OFF_FLAGS = {          # flag -> (argparse dest, the environment switch the feature reads, its off value)
+    "--no-loop-compact": ("no_loop_compact", "MOE_CACHE_LOOP_UB", "dense"),
+    "--no-dense-margin": ("no_dense_margin", "MOE_CACHE_DENSE_SPILL_MARGIN", "0"),
+    "--no-autotune": ("no_autotune", "MOE_CACHE_NO_AUTOTUNE", "1"),
+}
+SPEED_FEATURES = (
+    {"name": "MTP drafting", "const": None, "flag": "--no-mtp", "on": r"^njae: MTP on:"},      # the decision line; "MTP on by the per-machine forecast" / "MTP on (dense): ..." are notes beside it
+    {"name": "n-gram drafting", "const": "NGRAM_DEFAULT_ON", "flag": "--no-ngram", "on": r"^njae: n-gram drafting on\b"},
+    {"name": "hand-over (decode graphs handed to the plugin)", "const": "HANDOVER_DEFAULT_ON", "flag": "--no-handover", "on": r"^njae: hand-over ON\b"},
+    {"name": "looped-model compact bias", "const": "LOOP_COMPACT_DEFAULT_ON", "flag": "--no-loop-compact", "on": r"^njae: micro-batch -ub \d+ for the looped model \(source: (?:compact-bias default|the compact-bias micro-batch|MOE_CACHE_LOOP_UB=compact)"},
+    {"name": "dense spill margin", "const": "DENSE_MARGIN_DEFAULT_ON", "flag": "--no-dense-margin", "on": r"^njae: dense model at \d+k: the plan needs .* so llama\.cpp would place everything"},
+    {"name": "never-slower floor", "const": "FLOOR_DEFAULT_ON", "flag": "--no-floor", "on": r"^njae: floor: placement, -ub and KV at least llama\.cpp's own plan"},
+    {"name": "long-prompt mode (-ub 4096)", "const": None, "flag": "--no-long-prompt", "on": r"^njae: long-prompt mode \(the default"},
+    {"name": "auto-tune", "const": None, "flag": "--no-autotune", "on": r"^njae: auto-tune: (?:first start for this model|--retune: measuring again|cached result\b)"},
+    {"name": "pinning to the performance cores", "const": None, "flag": "--no-pin", "on": r"^njae: hybrid CPU(?:, dense model)?: (?:pinning llama-server threads|\d+ decode threads)"},
+    {"name": "expert executor on efficiency cores", "const": None, "flag": "--no-ecores", "on": r"^njae: expert executor will also use \d+ efficiency cores"},
+)
 
 
 FAST_LEVELS = ("1", "2", "kv", "fewer")
