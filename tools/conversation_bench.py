@@ -30,7 +30,7 @@ MIN_PREDICTED_N = 16        # the same for decode speed
 # TEST-1184: decode tok/s of a run or band is sum(predicted_n - 1) / sum(predicted_ms) over its turns of >= MIN_PREDICTED_N tokens, the same basis as the
 # server's own per-turn predicted_per_second (the first token comes out of the prompt pass, so predicted_ms holds n - 1 decode steps). Records before this
 # change used sum(predicted_n) / sum(predicted_ms): about 1 % higher at 100-token answers, up to 3 % at 32; decode_tps_incl_first keeps that figure.
-DECODE_BASIS = "(predicted_n - 1) / predicted_ms over turns of >= %d tokens (the server's per-turn basis; TEST-1184)" % MIN_PREDICTED_N
+DECODE_BASIS = "(predicted_n - 1) / predicted_ms over turns of >= %d tokens (the server's per-turn basis)" % MIN_PREDICTED_N     # TEST-1184
 SYSTEM = "You are a careful coding assistant working in the user's repository. Answer briefly."
 # TEST-699 fix (2026-11-07): with the old settings (thinking on, 128 tokens) the thinking block used the answer length and, from about turn 11, the model copied its own
 # earlier 1-2 token replies, so the deep turns decoded a handful of tokens. The command line now asks for a visible answer: thinking off, 256 tokens, and every user
@@ -1073,7 +1073,7 @@ def _run_args(p):
     p.add_argument("--hint", help="the sentence added to every user message instead of the default one")
     p.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0, greedy)")
     p.add_argument("--empty-marker", default="(no visible answer)", help="what goes into the history when an answer has no visible text (default '(no visible answer)'; '' stores an empty answer)")
-    p.add_argument("--no-cache-prompt", action="store_true", help="TEST-1184: send cache_prompt false, so the server re-reads the whole history every turn (slow; a check that a deep turn's answer is the same without the cached state, not a speed run)")
+    p.add_argument("--no-cache-prompt", action="store_true", help="send cache_prompt false, so the server re-reads the whole history every turn (slow; a check that a deep turn's answer is the same without the cached state, not a speed run)")
     p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); assemble leaves it out of the record. Unlike --save-answers (one answers file of a reference run, to force later runs), this keeps EVERY run's own answers beside its result, so the same-meaning gate can read each A/B arm. --no-keep-answers wins")
     p.add_argument("--no-keep-answers", action="store_true", help="do not save the first 400 characters of every answer in the run")
     p.add_argument("--min-median-answer", type=int, default=MIN_MEDIAN_ANSWER, help="warn when the median answer is under this many tokens (default %d)" % MIN_MEDIAN_ANSWER)
