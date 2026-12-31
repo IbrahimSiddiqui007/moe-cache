@@ -282,6 +282,21 @@ def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False, extr
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(cap))]
 
 
+def gpu_others_stage(env, stock):
+    """PLUGIN-1928 F3a/F3c (LAUNCHER-1685, PC 12-31; re-added after d5f84227 dropped it for golden churn): the plugin keeps its long-prompt block buffer VRAM-only (patch 0131)
+    only where the card keeps a margin free after the block and after other programs' GPU memory; on Windows with no figure it fails safe to the default buffer, which on
+    our test PC sat in system memory (n1230night8h item 020: +505 MiB shared, the card 2.1 GiB free). The launcher measures the others for the room (REAL_ROOM["others_mib"],
+    Windows counters, this card only) and passes the part llama-server's free figure does not already leave out: the start figure is a fixed budget there (15419 MiB of
+    16304 at others 2665 and at 1191, PC 12-31), so card minus that figure is already held back and only the others above it count: max(0, others - (card - free figure)).
+    Not for stock, not over a value you set; without a reading (Linux, no counters) nothing is passed and the plugin keeps its own rule. Returns env."""
+    oth = REAL_ROOM.get("others_mib")
+    if stock or oth is None or os.environ.get("MOE_CACHE_GPU_OTHERS_MIB") or os.environ.get("NJAE_GPU_OTHERS_MIB") or env_has(env, "MOE_CACHE_GPU_OTHERS_MIB"):
+        return env
+    tot, drv = REAL_ROOM.get("total_mib"), REAL_ROOM.get("driver_mib")
+    baked = max(0.0, float(tot) - float(drv)) if tot is not None and drv is not None else 0.0      # no start figure: the full others (the careful side)
+    return env + [("MOE_CACHE_GPU_OTHERS_MIB", str(max(0, int(float(oth) - baked))))]
+
+
 def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
     """critic b29399c1 R1, b55c0972 S1: True when the CPU expert layers that really run are the planner's count (tuned n_cpu_moe). Only the launcher's own placement counts:
     with no launcher-made -ot, --n-cpu-moe alone (as before R1); a looped model's stage places the layers by its own -ot with --n-cpu-moe 0, so then its -ot layers plus
