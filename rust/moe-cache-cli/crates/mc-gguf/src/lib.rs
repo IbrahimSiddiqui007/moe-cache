@@ -408,7 +408,7 @@ pub fn read_tensor_shapes(path: &str) -> Result<Vec<(String, Vec<u64>)>> {
 
 /// The `(.*)-(\d+)-of-(\d+)\.gguf$` match of gguf_plan.shards, ASCII digits only: (everything before "-NNNNN-of-", the total).
 fn split_name(p: &str) -> Option<(&str, &str)> {
-    let s = p.strip_suffix(".gguf")?;
+    let s = p.strip_suffix(".gguf").or_else(|| p.strip_suffix(".gguf\n"))?; // `$` also matches before a final newline
     let d3 = s.len() - s.bytes().rev().take_while(|b| b.is_ascii_digit()).count();
     if d3 == s.len() {
         return None;
@@ -426,18 +426,63 @@ fn split_name(p: &str) -> Option<(&str, &str)> {
     Some((prefix, total))
 }
 
+/// The length of a Windows path's drive, as ntpath.splitroot: "C:" (when the path does not start with a separator) or a UNC "\\\\host\\share",
+/// also behind the "\\\\?\\UNC\\" prefix (checked against ntpath on every path of up to 8 characters from `\ / a U : ?`).
+pub fn win_drive_len(p: &str) -> usize {
+    let b = p.as_bytes();
+    let sep = |c: u8| c == b'/' || c == b'\\';
+    if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
+        let norm = p.replace('/', "\\");
+        let s = if norm.len() >= 8 && norm.as_bytes()[..8].eq_ignore_ascii_case(b"\\\\?\\UNC\\") { 8 } else { 2 };
+        let Some(i) = norm[s..].find('\\').map(|i| i + s) else { return p.len() };
+        return norm[i + 1..].find('\\').map_or(p.len(), |j| i + 1 + j);
+    }
+    if b.len() >= 2 && !sep(b[0]) && b[1] == b':' {
+        return 2;
+    }
+    0
+}
+
+fn path_sep(c: char) -> bool {
+    c == '/' || (cfg!(windows) && c == '\\')
+}
+
+/// os.path.split(p)[0], the folder glob lists: trailing separators dropped unless the folder is a root (posixpath and ntpath; checked against both).
+fn path_head(p: &str) -> &str {
+    let d = if cfg!(windows) { win_drive_len(p) } else { 0 };
+    let r = usize::from(p[d..].starts_with(path_sep));
+    let rest = &p[d + r..];
+    let i = rest.rfind(path_sep).map_or(0, |i| i + 1);
+    let head = rest[..i].trim_end_matches(path_sep);
+    if !cfg!(windows) && head.is_empty() && i > 0 {
+        return &p[..r + i]; // a POSIX root of slashes only stays as it is
+    }
+    &p[..d + r + head.len()]
+}
+
+/// os.path.join(head, name) for a plain name, as glob builds its answers: a backslash on Windows, none after a drive like "C:".
+fn path_join(head: &str, name: &str) -> String {
+    let (d, sep) = if cfg!(windows) { (win_drive_len(head), "\\") } else { (0, "/") };
+    let r = usize::from(head[d..].starts_with(path_sep));
+    let rest = &head[d + r..];
+    let unc = cfg!(windows) && rest.is_empty() && r == 0 && d > 0 && !head[..d].ends_with([':', '/', '\\']);
+    if head.is_empty() || (rest.is_empty() && !unc) || (!rest.is_empty() && rest.ends_with(path_sep)) {
+        format!("{head}{name}")
+    } else {
+        format!("{head}{sep}{name}")
+    }
+}
+
 /// gguf_plan.shards: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
-/// split name. Like Python's glob, a folder that cannot be listed gives no parts. On Windows the folder ends at the last / or \\ and names match
-/// case-insensitively (glob's os.path.normcase), as Python's glob there.
+/// split name. Like Python's glob, a folder that cannot be listed gives no parts, and each part is os.path.join(folder, name). On Windows names match
+/// case-insensitively (glob's os.path.normcase). Owed: a folder name with glob's special characters (*?[: Python then lists the folder by pattern),
+/// and a Windows model path that is a bare UNC share.
 pub fn shards(path: &str) -> Vec<String> {
     let Some((prefix, total)) = split_name(path) else {
         return vec![path.to_string()];
     };
-    let cut = if cfg!(windows) { prefix.rfind(['/', '\\']) } else { prefix.rfind('/') };
-    let (dir, base) = match cut {
-        Some(i) => (&prefix[..i + 1], &prefix[i + 1..]),
-        None => ("", prefix),
-    };
+    let dir = path_head(prefix);
+    let base = &prefix[prefix.rfind(path_sep).map_or(if cfg!(windows) { win_drive_len(prefix).min(prefix.len()) } else { 0 }, |i| i + 1)..];
     let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
     let head = fold(&format!("{base}-"));
     let tail = fold(&format!("-of-{total}.gguf"));
@@ -448,7 +493,7 @@ pub fn shards(path: &str) -> Vec<String> {
             let Some(n) = n.to_str() else { continue };
             let f = fold(n);
             if f.len() >= head.len() + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) {
-                out.push(format!("{dir}{n}"));
+                out.push(if dir.is_empty() { n.to_string() } else { path_join(dir, n) });
             }
         }
     }
@@ -1325,8 +1370,52 @@ pub fn draft_gguf_is_mtp(path: &str) -> bool {
     f().unwrap_or(false)
 }
 
+/// Python's repr() of a float: the shortest digits that read back to the same number, in fixed notation from 1e-4 up to below 1e16, else as d.ddde+XX.
+pub fn py_float_repr(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    let e = format!("{:e}", x.abs());                         // Rust's shortest round-trip digits, as "d.ddde<exp>"
+    let (mant, exp) = e.split_once('e').unwrap();
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let exp: i32 = exp.parse().unwrap();
+    let decpt = exp + 1;                                     // the value is 0.<digits> times 10^decpt
+    let n = digits.len() as i32;
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    if decpt <= -4 || decpt > 16 {
+        let tail = if n > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        let es = if exp < 0 { '-' } else { '+' };
+        return format!("{sign}{}{tail}e{es}{:02}", &digits[..1], exp.abs());
+    }
+    if decpt <= 0 {
+        format!("{sign}0.{}{digits}", "0".repeat((-decpt) as usize))
+    } else if decpt >= n {
+        format!("{sign}{digits}{}.0", "0".repeat((decpt - n) as usize))
+    } else {
+        format!("{sign}{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paths_as_python() {
+        // (path, os.path.split(path)[0], os.path.join(that, "n")) from Python's posixpath and ntpath
+        #[cfg(not(windows))]
+        let cases = [("a/b/c", "a/b", "a/b/n"), ("a//b", "a", "a/n"), ("/x", "/", "/n"), ("//x", "//", "//n"), ("///x", "///", "///n"), ("x", "", "n"), ("a/", "a", "a/n"), ("", "", "n")];
+        #[cfg(windows)]
+        let cases = [("C:/m/x", "C:/m", "C:/m\\n"), ("C:x", "C:", "C:n"), ("C:\\x", "C:\\", "C:\\n"), ("\\\\h\\s\\x", "\\\\h\\s\\", "\\\\h\\s\\n"), ("\\\\h\\s", "\\\\h\\s", "\\\\h\\s\\n"), ("\\\\?\\UNC\\h\\s\\x", "\\\\?\\UNC\\h\\s\\", "\\\\?\\UNC\\h\\s\\n"), ("a\\\\b", "a", "a\\n"), ("\\x", "\\", "\\n"), ("//h/s/d/x", "//h/s/d", "//h/s/d\\n"), ("", "", "n")];
+        for (p, head, joined) in cases {
+            assert_eq!(path_head(p), head, "{p}");
+            if !head.is_empty() {
+                assert_eq!(path_join(head, "n"), joined, "{p}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

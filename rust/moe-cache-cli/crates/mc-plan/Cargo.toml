@@ -8,7 +8,6 @@ description = "The placement planner: a port of the moe-cache launcher's planner
 
 [dependencies]
 mc-gguf = { path = "../mc-gguf" }
-mc-probe = { path = "../mc-probe" }
 
 [dev-dependencies]
 serde_json.workspace = true
