@@ -1171,6 +1171,39 @@ s0.close()
 check(k == "" and "no API key is sent" in buf.getvalue() and "did not answer" in buf.getvalue(), "agent_bench._key_for: an owned server that does not answer says no key was sent (got %r)" % buf.getvalue())
 if saved is not None:
     sys.modules["moe_cache"] = saved
+# TOOLS-2027: the replay starts a small pool (as many workers as requests overlapped in the recording), not one thread per request, and says what it waited
+import http.server, json as _json, tempfile, threading as _th
+class _H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
+    def log_message(self, *a_):
+        pass
+_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H); _srv.daemon_threads = True
+_th.Thread(target=_srv.serve_forever, daemon=True).start()
+_reqs = [{"method": "GET", "path": "/x", "t_start": float(i), "t_end": i + 0.5} for i in range(60)]
+_reqs += [{"method": "GET", "path": "/x", "t_start": 60.0, "t_end": 62.0}, {"method": "GET", "path": "/x", "t_start": 61.0, "t_end": 63.0}]      # two that overlap
+_sf = os.path.join(tempfile.mkdtemp(), "s.json")
+with open(_sf, "w", encoding="utf-8") as _f:
+    _json.dump({"name": "t", "requests": _reqs}, _f)
+check(ab._peak_overlap(_reqs) == 2 and ab._peak_overlap([]) == 1, "agent_bench: the worker pool is as big as the recorded overlap (2 here, 1 for none)")
+class _CountThread(_th.Thread):
+    made = 0
+    def __init__(self, *a_, **k_):
+        _CountThread.made += 1; super().__init__(*a_, **k_)
+_real_threading = ab.threading
+ab.threading = types.SimpleNamespace(**{k_: getattr(_real_threading, k_) for k_ in dir(_real_threading) if not k_.startswith("__")}); ab.threading.Thread = _CountThread
+_out = os.path.join(os.path.dirname(_sf), "o.json")
+_ns = types.SimpleNamespace(session=_sf, url=f"http://127.0.0.1:{_srv.server_address[1]}", wait_health=0, api_key="k", all_requests=True, gap_scale=0.0, timeout=10,
+                            label="", json=_out, model="", no_cap=False)
+try:
+    with contextlib.redirect_stdout(io.StringIO()) as _buf:
+        _rc = ab.replay(_ns)
+finally:
+    ab.threading = _real_threading
+_o = _json.load(open(_out, encoding="utf-8"))
+check(_rc == 0 and _CountThread.made == 2 and len(_o["rows"]) == 62, f"agent_bench: 62 requests (60 in a row + 2 overlapping) replayed by {_CountThread.made} worker threads, not 62 (rc {_rc})")
+check(_o["summary"]["pauses_s"] == 0 and _o["summary"]["pauses_recorded_s"] > 0 and _o["summary"]["gap_scale"] == 0.0 and _o["summary"]["idle_s"] >= 0,
+      f"agent_bench: at gap scale 0 the summary says it waited 0 s of the recorded {_o['summary']['pauses_recorded_s']} s, and gives the idle time")
 print("bench key lookup test: " + ("FAIL" if fails else "PASS"))
 sys.exit(1 if fails else 0)
 # ==== end: bench_key_lookup_test ====
