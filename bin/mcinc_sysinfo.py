@@ -460,7 +460,7 @@ DED_LAPTOP = {"laptop", "mobile", "max-q", "gpu"}           # the laptop form of
 def dedicated_for(name, ded):
     """DOCS-058 item 19: dedicated VRAM of the adapter `name` that llama.cpp lists, from win_dedicated_vram()'s {registry name: bytes}. Exact name first,
     then the same name after dropping (R), (TM), (C) and extra blanks. Otherwise the registry name and the listed name may differ by a suffix (the
-    Vulkan name carries the driver, the registry adds "Graphics"): a name contained in the other (at least 8 letters) is the same adapter when the words
+    Vulkan name carries the driver, the registry adds "Graphics"): a name whose words are a run of the other's words (at least 8 letters) is the same adapter when the words
     left over, outside parentheses, are no model words; the largest such match wins. A left-over laptop word (Laptop GPU, Mobile, Max-Q) counts only
     when those matches give one figure. A left-over Ti, Super, XT, XTX, GRE or a word with a digit is another card (LAUNCHER-2012: a desktop RTX 4060
     read a stale RTX 4060 Ti entry's 16 GiB): not used, and one line says the memory is unknown. -1 = not found."""
@@ -473,13 +473,23 @@ def dedicated_for(name, ded):
     exact = [v for k, v in ded.items() if norm(k) == n]
     if exact:
         return max(exact)
+    def within(short, long):          # the words of one name as a run of the other's words (critic-2: "rx 7900 xt" is not inside "rx 7900 xtx")
+        s, w = short.split(), long.split()
+        for i in range(len(w) - len(s) + 1):
+            if w[i:i + len(s)] == s:
+                return w[:i] + w[i + len(s):]
+        return None
     same, laptop, other = [], [], []
     for k, v in ded.items():
         nk = norm(k)
-        if len(nk) < 8 or len(n) < 8 or not (n in nk or nk in n):
+        if len(nk) < 8 or len(n) < 8:
             continue
-        rest = nk.replace(n, " ", 1) if n in nk else n.replace(nk, " ", 1)
-        words = re.sub(r"\([^)]*\)", " ", rest).split()
+        rest = within(n, nk)
+        if rest is None:
+            rest = within(nk, n)
+        if rest is None:
+            continue
+        words = re.sub(r"\([^)]*\)", " ", " ".join(rest)).split()
         if any(w in DED_OTHER_CARD or any(c in "0123456789" for c in w) for w in words):
             other.append(k)
         elif any(w in DED_LAPTOP for w in words):
@@ -492,7 +502,8 @@ def dedicated_for(name, ded):
         return laptop[0]
     if other or laptop:
         say_once(("dedicated_for", name), f"njae: the registry has no entry for the GPU '{name}', only {'other cards' if other else 'laptop entries with different sizes'}"
-                 f" ({', '.join(sorted(other) if other else [str(x) for x in sorted(set(laptop))])}): its dedicated memory is unknown and is not used")
+                 f" ({', '.join(sorted(other) if other else [f'{x / 2**30:.1f} GiB' for x in sorted(set(laptop))])}): its dedicated memory is unknown,"
+                 " so the plan uses the free memory llama.cpp reports for it")
     return -1
 
 

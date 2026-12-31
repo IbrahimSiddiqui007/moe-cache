@@ -597,7 +597,10 @@ DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 1717986
               ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8, "NVIDIA GeForce RTX 4060 Mobile": 8}),
               ("AMD Radeon RX 7900 (x) (y", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900 ((a) b)", {"AMD Radeon RX 7900": 20}),
               ("AMD Radeon RX 7900 GRE", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"AMD Radeon RX 7900 XTX": 24, "AMD Radeon RX 7900 XT": 20}),
-              ("amd radeon(r) rx 7900", {"AMD Radeon RX 7900": 20, "AMD Radeon(TM) RX 7900": 21}), ("Intel Arc A770 graphics extra", {"Intel Arc A770": 16})]
+              ("amd radeon(r) rx 7900", {"AMD Radeon RX 7900": 20, "AMD Radeon(TM) RX 7900": 21}), ("Intel Arc A770 graphics extra", {"Intel Arc A770": 16}),
+              ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24}), ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20}),
+              ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12}), ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16}),
+              ("AMD  Radeon RX 7900 (gfx1100) XT", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"x AMD Radeon RX 7900 y": 20, "AMD Radeon RX 7900 ZZ": 21})]
 CRASH_TEXTS = {
     "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",
     "crlf_blank": "Available devices:  \r\n\r\n \t\r\n  CUDA0: X (1 MiB, 1 MiB free)\r\n",

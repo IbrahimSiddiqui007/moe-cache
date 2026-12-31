@@ -743,7 +743,7 @@ fn ded_norm(t: &str) -> String {
 }
 
 /// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes}, as bin/mcinc_sysinfo.py: the exact name, then
-/// the same name after dropping trademark signs and extra blanks (the largest), then a name contained in the other (at least 8 letters) whose left-over
+/// the same name after dropping trademark signs and extra blanks (the largest), then a name whose words are a run of the other's (at least 8 letters), whose left-over
 /// words outside parentheses are no model words (the largest); a left-over laptop word only when those give one figure; a left-over Ti, Super, XT,
 /// XTX, GRE or a word with a digit is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
 /// matched; the line is the launcher's, not this reader's.)
@@ -758,11 +758,11 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
     let (mut same, mut laptop) = (Vec::new(), Vec::new());
     for (k, v) in ded {
         let nk = ded_norm(k);
-        if nk.chars().count() < 8 || n.chars().count() < 8 || !(nk.contains(&n) || n.contains(&nk)) {
+        if nk.chars().count() < 8 || n.chars().count() < 8 {
             continue;
         }
-        let rest = if nk.contains(&n) { nk.replacen(&n, " ", 1) } else { n.replacen(&nk, " ", 1) };
-        let words = drop_parens(&rest);
+        let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
+        let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
         if words.iter().any(|w| ["ti", "super", "xt", "xtx", "gre"].contains(w) || w.chars().any(|c| c.is_ascii_digit())) {
             continue; // another card of the family: never this adapter's figure
@@ -779,6 +779,12 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
     laptop.sort_unstable();
     laptop.dedup();
     if laptop.len() == 1 { laptop[0] } else { -1 }
+}
+
+/// The words of `short` as a run of the words of `long`: the words of `long` left around the first such run, or None.
+fn within<'a>(short: &str, long: &'a str) -> Option<Vec<&'a str>> {
+    let (s, w) = (py_split(short), py_split(long));
+    (0..(w.len() + 1).saturating_sub(s.len())).find(|&i| w[i..i + s.len()] == s[..]).map(|i| [&w[..i], &w[i + s.len()..]].concat())
 }
 
 /// Python's re.sub(r"\([^)]*\)", " ", s): each "(" with a ")" after it, through the first such ")", becomes one blank.

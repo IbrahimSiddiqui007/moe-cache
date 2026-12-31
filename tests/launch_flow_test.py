@@ -2300,7 +2300,11 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8 << 30, "NVIDIA GeForce RTX 4060 Max-Q": 6 << 30}, -1,
                                 "laptop entries with different sizes", "two laptop entries with different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
-                               ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter")):
+                               ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter"),
+                               ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "", "XT is not a part of XTX (whole words; was 24 GiB)"),
+                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20 << 30}, -1, "", "XTX is not XT plus a letter (was 20 GiB)"),
+                               ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12 << 30}, -1, "", "6800 is not a part of 6800M (was 12 GiB)"),
+                               ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16 << 30}, -1, "", "6800M is not 6800 plus a letter (was 16 GiB)")):
     got, said = _ded(nm, d)
     check(got == want and (line in said if line else said == ""), f"dedicated VRAM: {why}: {got}, {said!r}")
 lst = "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
