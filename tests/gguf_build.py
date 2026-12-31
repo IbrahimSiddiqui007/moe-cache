@@ -338,12 +338,13 @@ def enc(v):
 # What Python itself must give (checked on every run of the contract test, so a change to the reader or to a fixture shows there first):
 # the exception classes each function may raise on any fixture (the fuzz and cut files included)
 ALLOWED = {"kv_index": {"ValueError", "FileNotFoundError"}, "model_key": {"ValueError", "error", "FileNotFoundError"},
-           "read_tensors": {"ValueError", "FileNotFoundError"}, "read_tensor_shapes": {"ValueError", "error", "FileNotFoundError"}, "shards": set(),
-           "read_meta": {"ValueError", "error", "FileNotFoundError"}, "sampling_meta": {"ValueError", "error", "FileNotFoundError", "IndexError"},
-           "head_shape": {"ValueError", "error", "FileNotFoundError", "IndexError"}, "ngram_header_facts": set(), "mtp_has_indexer": set(),
-           "model_shape": set(), "kv_is_mla": set(), "mtp_layers": {"ValueError", "error", "FileNotFoundError", "IndexError"},
-           "model_layout": {"ValueError", "FileNotFoundError"}, "nextn_bytes": set(), "draft_gguf_is_mtp": set(),
+           "read_tensors": {"ValueError", "FileNotFoundError"}, "read_tensor_shapes": {"ValueError", "error", "FileNotFoundError"}, "shards": {"SplitModelError"},
+           "read_meta": {"ValueError", "error", "FileNotFoundError"}, "sampling_meta": {"ValueError", "error", "FileNotFoundError", "IndexError", "SplitModelError"},
+           "head_shape": {"ValueError", "error", "FileNotFoundError", "IndexError", "SplitModelError"}, "ngram_header_facts": set(), "mtp_has_indexer": set(),
+           "model_shape": set(), "kv_is_mla": set(), "mtp_layers": {"ValueError", "error", "FileNotFoundError", "IndexError", "SplitModelError"},
+           "model_layout": {"ValueError", "FileNotFoundError", "SplitModelError"}, "nextn_bytes": set(), "draft_gguf_is_mtp": set(),
            "mini": {"ValueError", "FileNotFoundError", "TypeError", "OverflowError"}}
+# SplitModelError: a split model with a part missing is refused by shards() (LAUNCHER-1984); Rust answers the same class
 # and named fixtures whose read_tensors outcome is fixed: "ok", or the error class
 EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "ValueError", "absent.gguf": "FileNotFoundError", "v1.gguf": "ok",
           "align_u32_64.gguf": "ok", "align_u32_65536.gguf": "ok", "align_u32_65537.gguf": "ValueError", "align_u32_0.gguf": "ValueError",
