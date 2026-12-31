@@ -515,7 +515,9 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
                         f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
                     if crash:
-                        dense_ctx_fit_hint(a, ctx, machine, ls, cmd)
+                        new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"])
+                        if new:
+                            return new, ub
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:

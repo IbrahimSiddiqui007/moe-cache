@@ -626,6 +626,8 @@ def _launch_plan(a, extra, argv, machine):
             pass
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
+    if getattr(a, "dense_ctx_shrunk", None):
+        ctx = a.dense_ctx_shrunk[1]          # LAUNCHER-2020: the later stages (commit, auto-tune, plan file) plan at the shortened context
     cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command
     cmd, warm_line = drafting_warmup(cmd, list(argv) + user_extra)          # DECODE-1520: drafting skips llama-server's load-time probe graph
     if warm_line:

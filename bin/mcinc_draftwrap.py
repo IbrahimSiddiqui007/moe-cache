@@ -118,20 +118,25 @@ def head_cpu_on(a):
     return True
 
 
-def dense_ctx_fit_hint(a, ctx, machine, ls, cmd):
-    """LAUNCHER-2020 (main 12-31): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it keeps on the CPU). The launcher does not shorten
-    the context by itself (that overrides "never a shorter context": the owner decides); it names the largest --ctx, in 4k steps, whose plan fits the GPU room. Returns it, or None."""
+def dense_ctx_shrink(a, ctx, machine, ls, cmd, over):
+    """LAUNCHER-2020 (owner E-596 12-31, "yes"): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it keeps on the CPU), so the context
+    is shortened in 4k steps until the plan is at most DENSE_OVER_LOUD_GIB over the GPU room, with a line. Returns the new command, or None (said) when no ctx down to 8k gets there."""
     try:
         c = (int(ctx) // 4096 - 1) * 4096
         while c >= 8192:
             tr = dense_gpu_fit_pair(a, a.model, c, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
             fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
-            if fo and fo.get("fits"):
-                say(f"njae: --ctx {c} would fit the GPU room with this plan ({fo['need_gib']:.1f} GiB of {fo['free_gib']:.1f} GiB); the launcher keeps your context {int(ctx)} and does not shorten it by itself", err=True)
-                return c
+            if fo and (fo.get("fits") or round(fo.get("over_gib", 99), 1) <= DENSE_OVER_LOUD_GIB):
+                a.dense_ctx_shrunk = (int(ctx), c)
+                say(f"njae: context shortened from {int(ctx)} to {c} tokens: the plan was {over:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash "
+                    f"on our test PC, and no RAM is left to keep layers on the CPU; at {c} it is " + ("within the room" if fo.get("fits") else f"{fo['over_gib']:.1f} GiB over") +
+                    "; --exact keeps your context, closing programs gives more room", err=True)
+                return set_cmd_flag(list(cmd), "-c", str(c), ("--ctx-size",))
             c -= 4096
-    except Exception:
-        pass
+    except Exception as e:
+        say(f"njae: context not shortened ({type(e).__name__}: {e})", err=True)
+        return None
+    say(f"njae: no context down to 8192 brings this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room: it runs as planned (see the warning below)", err=True)
     return None
 
 

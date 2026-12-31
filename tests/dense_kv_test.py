@@ -564,23 +564,37 @@ with tempfile.TemporaryDirectory() as t:
           f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
     t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
-    _hint = []; _real_hint = mc.dense_ctx_fit_hint; mc.dense_ctx_fit_hint = lambda *x, **k: _hint.append(x[1])
+    # LAUNCHER-2020 (owner E-596 12-31 yes): over the crash mark with no RAM left, the context is shortened in 4k steps to at most 2.0 GiB over, with a line
     mc.mem_available_now = lambda: _mb + 2**30 - 2 * 2**30           # no RAM left for the CPU layers at all
-    t10, n10, a10 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
-    mc.dense_ctx_fit_hint = _real_hint
-    check("-np" not in n10 and "dense spill margin not applied" in t10 and _hint == [65536], f"LAUNCHER-2020: over the crash mark with no RAM left: not applied, the --ctx hint is asked for ({_hint})")
+    _sh = []; _real_sh = mc.dense_ctx_shrink
+    mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_: (_sh.append((c_, o_)), mc.set_cmd_flag(list(cmd_), "-c", "49152", ("--ctx-size",)))[1]
+    try:
+        t10, n10, a10 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9), cmd=["llama-server", "-m", m, "-c", "65536", "-ub", "512", "-fitt", "256"])
+        t12, n12, a12 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
+    finally:
+        mc.dense_ctx_shrink = _real_sh
+    check(_sh == [(65536, 2.4)] and n10[n10.index("-c") + 1] == "49152" and "-np" not in n10, f"LAUNCHER-2020: no RAM left, 2.4 GiB over: the shrink is called and its command runs ({_sh}, {n10})")
+    check("-c" not in n12, "LAUNCHER-2020: no RAM left but under the crash mark: no shrink, the context is kept")
     mc.mem_available_now = lambda: 64 * 2**30
-    # the hint itself: the largest --ctx in 4k steps whose plan fits; the context is not changed
+    # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
     _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
     mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
-    mc.kv_fit_entry = lambda tr, *x, **k: dict(SPILL, fits=tr <= 40960, need_gib=12.0 if tr <= 40960 else 15.9, free_gib=13.5)
-    out = []; mc.say = lambda x, **k: out.append(x)
+    def _shr(over_at):
+        mc.kv_fit_entry = lambda tr, *x, **k: dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
+        out = []; mc.say = lambda x, **k: out.append(x)
+        try:
+            a_h = mc.parse_server([m])[0]; a_h.model = m
+            return mc.dense_ctx_shrink(a_h, 65536, mach, "ls", ["llama-server", "-m", m, "-c", "65536"], 2.4), " ".join(out), a_h
+        finally:
+            mc.say = real_say
     try:
-        a_h = mc.parse_server([m])[0]; a_h.model = m
-        got = mc.dense_ctx_fit_hint(a_h, 65536, mach, "ls", ["llama-server", "-m", m])
+        g1, o1, h1 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2))
+        g2, o2, h2 = _shr(lambda c: 2.4)
     finally:
-        mc.say = real_say; mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
-    check(got == 40960 and any("--ctx 40960 would fit" in o and "keeps your context 65536" in o for o in out), f"LAUNCHER-2020: hint names --ctx 40960 and keeps 65536 ({got}, {out})")
+        mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
+    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk == (65536, 49152) and "context shortened from 65536 to 49152" in o1
+          and "2.0 GiB over" in o1 and "--exact keeps your context" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
+    check(g2 is None and "no context down to 8192" in o2, f"LAUNCHER-2020: no ctx fits: None, said ({o2})")
     # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
     tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")
