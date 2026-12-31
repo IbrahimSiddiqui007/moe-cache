@@ -87,7 +87,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         build = build_id(ls)
     except Exception:
         build = ""
-    if getattr(a, "autotune_probe", False) and autotune_id_is_sample(model) and model not in _SAMPLE_SAID:          # a real start only: a dry run / plan-json text stays as the golden plan          # said once per model and process: not silent about what the stored pick is keyed by
+    # said once per model and process, and only on a real start (a dry run / --plan-json text stays the golden plan): not silent about what the stored pick is keyed by
+    if getattr(a, "autotune_probe", False) and autotune_id_is_sample(model) and model not in _SAMPLE_SAID:
         _SAMPLE_SAID.add(model)
         say_fn("njae: auto-tune: the stored pick is keyed by the model's name, size and a sample of its bytes (the file is above 256 MiB, so it is not hashed whole): "
                "a different file that agrees on size and every sampled spot would share the pick; --retune measures again")
