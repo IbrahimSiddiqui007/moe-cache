@@ -504,20 +504,18 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if avail and mbytes:
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
             crash = round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB
-            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and left >= 0 and not asked:
+            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and not asked:      # LAUNCHER-2022 (main 01-01, A): also under 0 GiB: driver paging is the crash path, CPU layers in RAM the stable one
                 # LAUNCHER-2020 (rule 8, main 12-31): over the crash mark a plan left as it is can hang the GPU (the 12-29 PC bluescreen ran 2.4 GiB over); the layers the margin keeps
                 # on the CPU only make RAM tighter, which the RAM guards (commit, memory cap) still watch. So the RAM floor gives way there, and the line says so
                 say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
                     f"held in RAM: the plan is {fit['over_gib']:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a "
-                    f"tight RAM (the RAM guards still apply); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+                    f"tight RAM" + (" (under 0: Windows pages RAM, and without the margin the same bytes would sit in shared GPU memory, which is system RAM too)" if left < 0 else "") +
+                    f" (the commit check still decides); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+                dense_room_cause_line(a)
             elif left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
                         f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
-                    if crash:
-                        new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"])
-                        if new:
-                            return new, ub
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:

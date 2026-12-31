@@ -567,7 +567,7 @@ with tempfile.TemporaryDirectory() as t:
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
     t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     # LAUNCHER-2020 (rule 8, main 12-31): over the 2.0 GiB crash mark the RAM floor gives way (PC plan-only 12-31: 27B UD-IQ4_XS 64k, 2.3 GiB over, 1.7 GiB of RAM left: warned only)
-    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "the RAM guards still apply" in t8 and "not applied" not in t8,
+    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "the commit check still decides" in t8 and "not applied" not in t8,
           f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
     t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
@@ -580,7 +580,8 @@ with tempfile.TemporaryDirectory() as t:
         t12, n12, a12 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     finally:
         mc.dense_ctx_shrink = _real_sh
-    check(_sh == [(65536, 2.4)] and n10[n10.index("-c") + 1] == "49152" and "-np" not in n10, f"LAUNCHER-2020: no RAM left, 2.4 GiB over: the shrink is called and its command runs ({_sh}, {n10})")
+    check(_sh == [] and "-np" in n10 and "applied although about" in t10 and "under 0" in t10 and "not applied" not in t10,
+          f"LAUNCHER-2022 (main A, 01-01): no RAM left, 2.4 GiB over: the margin applies past the mark (no shrink on this path), said ({_sh}, {t10[-200:]})")
     check("-c" not in n12, "LAUNCHER-2020: no RAM left but under the crash mark: no shrink, the context is kept")
     mc.mem_available_now = lambda: 64 * 2**30
     # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
@@ -642,12 +643,13 @@ with tempfile.TemporaryDirectory() as t:
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
     # LAUNCHER-2022 (main 01-01): the PC case with no RAM left (room 3.6, 11.8 over, agent 65536; the uncapped margin's CPU-layer KV takes RAM under 0): no ctx down to the
-    # agent's 64000 fits, so it warns, and a line names the cause a user can act on (other programs hold the card)
+    # margin applies anyway past the mark (main A: shared GPU memory is system RAM too), said, with the cause line (other programs hold the card)
     mc.mem_available_now = lambda: _mb + 2**30 - 1 * 2**30
     t5c, n5c, a5c = run(optin=False, user=["--agent"], room_gib=3.6, room_used_gib=11.2, fit=dict(SPILL, over_gib=11.8, need_gib=15.3))
     mc.mem_available_now = lambda: 64 * 2**30
-    check("dense spill margin not applied" in t5c and "no context down to 64000" in t5c and "other programs hold 11.2 GiB of the GPU" in t5c and "close them or use a smaller --ctx" in t5c
-          and "-c" not in n5c, f"LAUNCHER-2022: room 3.6, 11.8 over, no RAM, agent 65536: warns and names the cause ({t5c[-260:]})")
+    check("applied although about" in t5c and "under 0" in t5c and "other programs hold 11.2 GiB of the GPU" in t5c and "close them or use a smaller --ctx" in t5c
+          and a5c.dense_margin_mib == int(15408 - 3.6 * 1024) and "not capped" in t5c and "-c" not in n5c,
+          f"LAUNCHER-2022 (main A): room 3.6, 11.8 over, no RAM, agent 65536: the uncapped margin applies, said, with the cause line ({a5c.dense_margin_mib}, {t5c[-300:]})")
     # LAUNCHER-2022 (PC plan-only 01-01, kit ed98292d: other programs held 11.2 GiB, room 3.6 GiB, 11.8 GiB over, margin capped at 3260 of 11768 MiB): past the crash mark no card cap
     t5b, n5b, a5b = run(room_gib=3.6, fit=dict(SPILL, over_gib=11.8, need_gib=15.4))
     check(a5b.dense_margin_mib == int(15408 - 3.6 * 1024) and "not capped at 20 % of the card" in t5b and "capped from" not in t5b,
