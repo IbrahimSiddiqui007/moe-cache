@@ -41,6 +41,13 @@ if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
     NAME=${CASE%%|*}; REST=${CASE#*|}; PN=${REST%%|*}; EXTRA=${REST#*|}; K=$(mktemp -d)
     IDENT_KEEP="$K" IDENT_PLUGIN_ENV="NJAE_STATS=1 NJAE_TEST_POISON_GPU_BLOCK=$PN $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
     PL="$K/plugin.log"; W=0; [ -f "$PL" ] && W=$(grep -c "WARNING: a long-prompt block computed on .* returned NaN or inf" "$PL")
+    # critic-2 a691a7ac N1: a bad split SUM has its own warning (only the sum is redone) and sets no CPU-fallback reason (the block's rows are kept)
+    WS=0; [ -f "$PL" ] && WS=$(grep -c "WARNING: the router-weight multiply and expert sum of a split long-prompt block computed on .* returned NaN or inf" "$PL")
+    if [ "$NAME" = sum ]; then
+      if [ "$W" -ne 0 ]; then echo "FAIL: poison (sum): a bad sum printed the whole-block warning ($W), which says the block is computed again on the CPU"; FAIL=1; fi
+      if grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison (sum): a bad sum set the CPU-fallback reason, though the block was kept"; FAIL=1; fi
+      W=$WS
+    elif [ "$WS" -ne 0 ]; then echo "FAIL: poison ($NAME): $WS sum warning(s) where no sum was spoiled"; FAIL=1; fi
     NP=$(sed -n 's/.*long-prompt blocks computed on the GPU \([0-9][0-9]*\) (in parts \([0-9][0-9]*\).*/\1 \2/p' "$PL" 2>/dev/null | tail -1)
     echo "poison ($NAME): $W warning(s), GPU blocks and parts: ${NP:-none}; $(grep '^identical prompts' "$K/identity.out")"
     grep "njae: GPU block check" "$PL" 2>/dev/null | cut -c1-200

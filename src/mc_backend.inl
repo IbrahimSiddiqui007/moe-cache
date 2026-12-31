@@ -719,7 +719,10 @@ void ctx_free(moe_cache_backend_ctx * c, ggml_context * x) {
 // was copied into. Measured: 11.5 ms for a 134 MB result (2048 tokens of a 35B, laptop), about 0.5 % of such a block.
 // The check reads F32 values in one piece of memory. An expert block's output has always been that; if it ever is not (another type, or strided), the
 // check cannot run: that is said once instead of being skipped silently, and the result is used unchecked.
-static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & seg, ggml_backend_dev_t gdev) {
+// critic-2 a691a7ac N1: sum_only = out is the GPU sum of a split block (ENGINE-1975): only that sum is recomputed on the CPU and the block's expert rows are
+// kept, so the warning says so and seg_why (a reason for a block kept on the CPU) is not set.
+static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & seg, ggml_backend_dev_t gdev,
+                           bool sum_only = false) {
     if (!s.gpu_check) {
         return false;
     }
@@ -748,7 +751,13 @@ static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor *
         }
     }
     const bool off = mcblock::turn_gpu_blocks_off(n_bad);
-    if (n_bad <= 2) {
+    if (n_bad <= 2 && sum_only) {
+        fprintf(stderr, "njae: WARNING: the router-weight multiply and expert sum of a split long-prompt block computed on %s returned NaN or inf (%lld tokens): "
+                        "that sum is thrown away and computed again on the CPU; the block's expert results were checked and are kept%s. The answer stays right. "
+                        "Please report it with your GPU, driver and llama.cpp build (NJAE_GPU_CHECK=0 turns this check off)\n",
+                ggml_backend_dev_name(gdev), (long long) blk_tokens,
+                off ? "; this was the second bad GPU result, so later prompt blocks stay on the CPU for the rest of this run" : "");
+    } else if (n_bad <= 2) {
         fprintf(stderr, "njae: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
                         "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
                         "(NJAE_GPU_CHECK=0 turns this check off)\n",
@@ -758,7 +767,9 @@ static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor *
     if (off) {
         s.gpu_blocks_off = true;
     }
-    c->seg_why = mcblock::BAD_RESULT_WHY;        // the running fallback line names it (it was "not recorded")
+    if (!sum_only) {
+        c->seg_why = mcblock::BAD_RESULT_WHY;        // the running fallback line names it (it was "not recorded")
+    }
     return true;
 }
 
@@ -2348,7 +2359,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         // ENGINE-1975 (Codex ded466e7 #15): the expert rows were checked above, but the router-weight multiply and the sum are a new GPU result: finite
         // inputs do not make finite products or sums. A bad sum is not used: the tail stays on the CPU (it writes the sum again) and the bad-block rule counts it.
         bool sum_bad = false;
-        if (split_tail_on_gpu(c, s, out, split_tail, split_sum) && !(sum_bad = gpu_result_bad(c, s, split_sum, seg, gdev))) {
+        if (split_tail_on_gpu(c, s, out, split_tail, split_sum) && !(sum_bad = gpu_result_bad(c, s, split_sum, seg, gdev, true))) {
             for (ggml_tensor * n : split_tail) {
                 inside.insert(n);
                 seg.push_back(n);          // done: the caller silences them like the block's own nodes
