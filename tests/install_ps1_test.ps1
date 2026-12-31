@@ -35,8 +35,9 @@ if ($fnAst) {
     try { Move-DirRetry (Join-Path $mv 'src2') (Join-Path $mv 'taken') 8 500 } catch { $failed = $true }
     Check ($failed -and ((Get-Date) - $t0).TotalSeconds -lt 1.5 -and $script:said.Count -eq 0 -and (Test-Path (Join-Path $mv 'src2'))) 'Move-DirRetry: an existing target fails at once, no retry line, nothing moved'
     $script:said = @(); $t0 = Get-Date
-    try { Move-DirRetry (Join-Path $mv 'src2') (Join-Path $mv ('x' * 300)) 8 500 } catch { }
-    Check (((Get-Date) - $t0).TotalSeconds -lt 1.5 -and $script:said.Count -eq 0) 'Move-DirRetry: a path that is too long is not tried again (it fails at once, or succeeds where long paths are on)'
+    $longDst = Join-Path $mv ((1..8 | ForEach-Object { 'd' * 40 }) -join '\')      # over 260 characters in 8 short parts (one part over 255 is another error): too long, or a missing parent where long paths are on; neither is a held folder
+    $why = ''; try { Move-DirRetry (Join-Path $mv 'src2') $longDst 8 500 } catch { $why = $_.Exception.GetType().Name + ' ' + $_.Exception.Message }
+    Check (((Get-Date) - $t0).TotalSeconds -lt 1.5 -and $script:said.Count -eq 0) "Move-DirRetry: a path that is too long is not tried again (it fails at once, or succeeds where long paths are on) [$why]"
     $t0 = Get-Date; $failed = $false; try { Move-DirRetry (Join-Path $mv 'missing') (Join-Path $mv 'c') 8 500 } catch { $failed = $true }
     Check ($failed -and ((Get-Date) - $t0).TotalSeconds -lt 1.5) 'Move-DirRetry: a missing source fails at once (no back-off)'
 }
