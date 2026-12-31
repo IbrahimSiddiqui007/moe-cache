@@ -604,6 +604,8 @@ DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 1717986
               ("NVIDIA RTX 4000", {"NVIDIA RTX 4000 Ada": 20}), ("NVIDIA RTX 4000 Ada", {"NVIDIA RTX 4000": 8}), ("NVIDIA RTX 6000", {"NVIDIA RTX 6000 Ada Generation": 48}),
               ("NVIDIA RTX 6000 Ada Generation", {"NVIDIA RTX 6000": 24}), ("NVIDIA RTX PRO 4000 Blackwell", {"NVIDIA RTX PRO 4000": 24}),
               ("AMD Radeon RX 7600", {"AMD Radeon RX 7600 Series": 8}), ("AMD Radeon RX 7600 (gfx1102) Series", {"AMD Radeon RX 7600": 8}),
+              ("Radeon RX 7800 XT", {"AMD Radeon RX 7800 XT": 16}), ("AMD Radeon RX 7800 XT", {"Radeon RX 7800 XT": 16}), ("GeForce RTX 4090", {"NVIDIA GeForce RTX 4090": 24}), ("NVIDIA GeForce RTX 4090", {"GeForce RTX 4090": 24}), ("RTX A4000", {"NVIDIA RTX A4000": 16}), ("NVIDIA RTX A4000", {"RTX A4000": 16}),
+              ("Quadro RTX 4000", {"NVIDIA Quadro RTX 4000": 8}), ("AMD Radeon Graphics", {"Radeon Graphics": 1}),
               ("AMD  Radeon RX 7900 (gfx1100) XT", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"x AMD Radeon RX 7900 y": 20, "AMD Radeon RX 7900 ZZ": 21})]
 CRASH_TEXTS = {
     "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",

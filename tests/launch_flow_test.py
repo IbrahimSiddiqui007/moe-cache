@@ -2312,7 +2312,13 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("NVIDIA RTX 6000", {"NVIDIA RTX 6000 Ada Generation": 48 << 30}, -1, "only other cards", "an Ada Generation entry (was 48 GiB)"),
                                ("NVIDIA RTX 6000 Ada Generation", {"NVIDIA RTX 6000": 24 << 30}, -1, "only other cards", "the listed Ada Generation card"),
                                ("NVIDIA RTX PRO 4000 Blackwell", {"NVIDIA RTX PRO 4000": 24 << 30}, -1, "only other cards", "a Blackwell word"),
-                               ("AMD Radeon RX 7600", {"AMD Radeon RX 7600 Series": 8 << 30}, 8 << 30, "", "a Series suffix is the same adapter")):
+                               ("AMD Radeon RX 7600", {"AMD Radeon RX 7600 Series": 8 << 30}, 8 << 30, "", "a Series suffix is the same adapter"),
+                               ("Radeon RX 7800 XT", {"AMD Radeon RX 7800 XT": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("AMD Radeon RX 7800 XT", {"Radeon RX 7800 XT": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out, the other way"),
+                               ("GeForce RTX 4090", {"NVIDIA GeForce RTX 4090": 24 << 30}, 24 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("NVIDIA GeForce RTX 4090", {"GeForce RTX 4090": 24 << 30}, 24 << 30, "", "a vendor word one name leaves out, the other way"),
+                               ("RTX A4000", {"NVIDIA RTX A4000": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("NVIDIA RTX A4000", {"RTX A4000": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out, the other way")):
     got, said = _ded(nm, d)
     check(got == want and (line in said if line else said == ""), f"dedicated VRAM: {why}: {got}, {said!r}")
 lst = "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
