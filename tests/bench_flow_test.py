@@ -1674,6 +1674,9 @@ readme = open(os.path.join(HERE, "docs", "reference", "known-issues.md"), encodi
 check(re.search(r"Start-up through the launcher is slower.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "known-issues.md: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
 import csv
 check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8"))), "benchmarks/reference.csv has the resolved_plan column")
+_refrows = list(csv.DictReader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8")))
+check(_refrows and all(r.get("decode_basis") in ("incl-first", "n-1") for r in _refrows) and "`decode_basis`" in open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read(),
+      "TEST-1184: every reference.csv row says its decode basis (incl-first or n-1), and benchmarks/README.md documents the column")
 
 # BENCH-1294
 bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
