@@ -793,14 +793,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 // for the draft maximum; spec types add up)
                 bool drafting = false, from_ini = false;
                 int dmax = -1;
-                std::vector<std::string> inis;
 #ifdef _WIN32
-                if (const char * pd = getenv("PROGRAMDATA")) { inis.push_back(std::string(pd) + "\\llama.cpp\\config.ini"); }
-                if (const char * ad = getenv("APPDATA")) { inis.push_back(std::string(ad) + "\\llama.cpp\\config.ini"); }
+                const std::vector<std::string> inis = mcargs::llama_config_ini_paths(true, getenv("PROGRAMDATA"), getenv("APPDATA"), nullptr, nullptr, nullptr);
 #else
-                inis.push_back("/etc/llama.cpp/config.ini");
-                if (const char * xd = getenv("XDG_CONFIG_HOME")) { inis.push_back(std::string(xd) + "/llama.cpp/config.ini"); }
-                else if (const char * hd = getenv("HOME")) { inis.push_back(std::string(hd) + "/.config/llama.cpp/config.ini"); }
+                const char * home = getenv("HOME");
+                const struct passwd * pw = (home && *home) || (getenv("XDG_CONFIG_HOME") && *getenv("XDG_CONFIG_HOME")) ? nullptr : getpwuid(getuid());
+                const std::vector<std::string> inis = mcargs::llama_config_ini_paths(false, nullptr, nullptr, getenv("XDG_CONFIG_HOME"), home,
+                                                                                     pw && pw->pw_dir ? pw->pw_dir : nullptr);
 #endif
                 for (const std::string & path : inis) {
                     if (FILE * f = fopen(path.c_str(), "rb")) {

@@ -42,6 +42,10 @@
 #include "platform.h"
 #include "mc_e1_sample.h"
 #include "mc_args.h"
+#ifndef _WIN32
+#include <pwd.h>          // DECODE-1741 N3: the getpwuid home, as llama-server finds its config.ini
+#include <unistd.h>
+#endif
 #include "mc_ramcap.h"
 #include "mc_retry.h"
 #include "mc_readfail.h"
