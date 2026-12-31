@@ -871,6 +871,28 @@ try:
     t2, out2 = quiet(mc.list_devices, "/x/llama-server")
     check(t == "" and out.strip() == "njae: llama-server --list-devices did not answer in 60 s; the GPU list is unknown" and out2 == "",
           f"1987: a --list-devices probe that times out says so once, naming the tool and the limit ({out!r}, {out2!r})")
+    # a llama-server that is found but cannot be started: its path and the OS error, once
+    def cannot(cmd, **kw):
+        raise PermissionError(13, "Permission denied")
+    mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_TIMEOUT_SHOWN.clear(); mc.subprocess.run = cannot
+    t, out = quiet(mc.list_devices, "/x/llama-server")
+    t2, out2 = quiet(mc.list_devices, "/x/llama-server")
+    check(t == "" and "llama-server --list-devices could not be started (OS error 13); the GPU list is unknown" in out and out2 == "",
+          f"1987: a llama-server that cannot be started is said once with its path and the OS error number ({out!r}, {out2!r})")
+    # nvidia-smi that does not answer in 5 s: one line on stderr per process, the answer is unknown
+    import gguf_plan as _gp
+    def smi_hung(cmd, **kw):
+        raise _gp.subprocess.TimeoutExpired(cmd, 5)
+    real_smi_run = _gp.subprocess.run
+    _gp.subprocess.run = smi_hung
+    try:
+        _gp.smi_forget(); _gp._SMI_TIMEOUT_SAID.clear()
+        r1, o1 = quiet(_gp.smi_rows)
+        r2, o2 = quiet(_gp.smi_rows)
+    finally:
+        _gp.subprocess.run = real_smi_run; _gp.smi_forget()
+    check(r1 is None and r2 is None and o1.count("nvidia-smi did not answer in 5 s; the GPU memory is unknown") == 1 and "did not answer" not in o2,
+          f"1987: a nvidia-smi that times out is said once per process ({o1!r}, {o2!r})")
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(3221225477)
     t, out = quiet(mc.list_devices, "/x/ls")
     check("exit code 0xC0000005" in out, "1471: a Windows access violation code is named in hex")

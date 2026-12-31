@@ -1108,6 +1108,16 @@ def smi_gap_gib(free_source=None):
     return SMI_FREE_GAP_GIB if free_source == "nvidia-smi-free" else SMI_GAP_GIB
 
 
+_SMI_TIMEOUT_SAID = []
+
+
+def _smi_timeout_said():
+    """LAUNCHER-1987: a nvidia-smi that does not answer in time is said once per process (stderr), never an empty answer in silence; the Rust twin says the same line."""
+    if not _SMI_TIMEOUT_SAID:
+        _SMI_TIMEOUT_SAID.append(1)
+        sys.stderr.write("njae: nvidia-smi did not answer in 5 s; the GPU memory is unknown\n")
+
+
 SMI_TTL_S = 2.0          # LAUNCHER-1752: how long one nvidia-smi reading is shared by the stages of one plan
 _SMI = []                # [(time, rows)] of the last shared query, or empty
 
@@ -1139,6 +1149,9 @@ def smi_rows():
             rows.append({"total": float(tot), "free": float(free), "used": float(used), "name": name.strip(), "driver": driver.strip()})
         if out.returncode != 0 or not rows:
             return None
+    except subprocess.TimeoutExpired:
+        _smi_timeout_said()
+        return None
     except Exception:
         return None
     _SMI[:] = [(time.monotonic(), rows)]      # replaced in one step, never appended (two threads asking at once keep one entry)
@@ -1156,6 +1169,9 @@ def nvidia_total_free_bytes():
             out = subprocess.run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"], capture_output=True, text=True, errors="replace", timeout=5).stdout
             row = out.strip().splitlines()[0].split(",")      # one line per GPU: the first, as plan.py
             tot, b = float(row[0]), float(row[1])
+        except subprocess.TimeoutExpired:
+            _smi_timeout_said()
+            continue
         except Exception:
             continue
         return tot * 1048576, ((b if how == "memory.free" else tot - b) * 1048576), how

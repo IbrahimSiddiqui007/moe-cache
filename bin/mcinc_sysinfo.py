@@ -714,6 +714,12 @@ def list_devices(ls, ttl=60.0):
             _LIST_DEVICES_TIMEOUT_SHOWN.add(ls)
             say(f"njae: {os.path.basename(ls)} --list-devices did not answer in 60 s; the GPU list is unknown", err=True)
         return ""
+    except OSError as e:
+        line = f"njae: {probe_prog(ls)} --list-devices could not be started (OS error {e.errno}); the GPU list is unknown" if e.errno else ""
+        if line and (ls, "start") not in _LIST_DEVICES_TIMEOUT_SHOWN:          # found but not startable: the path and the OS error, once (the Rust twin says the same line)
+            _LIST_DEVICES_TIMEOUT_SHOWN.add((ls, "start"))
+            say(line, err=True)
+        return ""
     except Exception:
         return ""
     rc_ = getattr(out, "returncode", 0)
