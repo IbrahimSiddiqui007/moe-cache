@@ -264,7 +264,12 @@ fn tables_equal_pythons() {
         "numbers": {"_SHAPE_FLOOR_MIB": int(tables::SHAPE_FLOOR_MIB), "SCALE_MARGIN": float(tables::SCALE_MARGIN), "SCALE_DOWN_MARGIN": float(tables::SCALE_DOWN_MARGIN),
                     "SMI_GAP_GIB": float(tables::SMI_GAP_GIB), "SMI_FREE_GAP_GIB": float(tables::SMI_FREE_GAP_GIB), "FLOOR_BLOCK_PAYS_SHARE": float(tables::FLOOR_BLOCK_PAYS_SHARE),
                     "ROOM_GAP_FIRST_START_MIB": int(tables::ROOM_GAP_FIRST_START_MIB), "BLOCK_FULL_CTX": int(tables::BLOCK_FULL_CTX),
-                    "BLOCK_MIN_WEIGHT_SHARE": float(tables::BLOCK_MIN_WEIGHT_SHARE)},
+                    "BLOCK_MIN_WEIGHT_SHARE": float(tables::BLOCK_MIN_WEIGHT_SHARE), "SMALL_OUTPUTS_BUILD": int(mc_plan::tune::SMALL_OUTPUTS_BUILD),
+                    "STOCK_ROW_MIN_FREE": float(mc_plan::tune::STOCK_ROW_MIN_FREE), "PLAN_RULE_DEFAULT_ON": mc_plan::tune::PLAN_RULE_DEFAULT_ON,
+                    "BLOCK_HEADROOM_MIN_MIB": int(mc_plan::tune::BLOCK_HEADROOM_MIN_MIB)},
+        "floor_block_wins": mc_plan::tune::FLOOR_BLOCK_WINS.to_vec(),
+        "prompt_gain": mc_plan::tune::PROMPT_GAIN.iter().map(|(u, g)| json!([int(*u), float(*g)])).collect::<Vec<_>>(),
+        "compute_table_label": mc_plan::tune::COMPUTE_TABLE_LABEL,
     });
     assert_eq!(&mine, t, "the Rust tables differ from gguf_plan.py's");
 }
@@ -373,7 +378,7 @@ fn opt_num(v: &Value) -> Option<Num> {
     if v.is_null() { None } else { Some(dec_num(v)) }
 }
 
-fn tune_args(t: &Value, order: &[String]) -> TuneArgs {
+fn tune_args(t: &Value, env: &Value, order: &[String]) -> TuneArgs {
     const KNOWN: [&str; 19] = ["ctx", "free", "kv_q8", "want_cache", "reserve_gb", "ub", "long_prompt", "plugin", "free_source", "mtp", "keep_ub", "cut_block", "llama_build",
                                "floor_ncmoe", "floor_ub_max", "measured", "mtp_head_loaded", "stock_row_ok", "mtp_draft_ub"];
     for k in t.as_object().expect("tune args").keys() {
@@ -406,6 +411,12 @@ fn tune_args(t: &Value, order: &[String]) -> TuneArgs {
     a.mtp_head_loaded = b("mtp_head_loaded", false);
     a.stock_row_ok = b("stock_row_ok", false);
     a.mtp_draft_ub = oi("mtp_draft_ub");
+    let e = |k: &str| env.get(k).and_then(|v| v.as_str()).map(String::from);
+    for k in env.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        assert!(["MOE_CACHE_PREFILL_NO_LAYER_LOSS", "MOE_CACHE_ROOM_GAP_MIB", "MOE_CACHE_FLOOR_BLOCK_SHARE", "MOE_CACHE_PLAN_RULE"].contains(&k.as_str()), "an environment value tune does not read: {k}");
+    }
+    a.env = mc_plan::TuneEnv { plan_rule: e("MOE_CACHE_PLAN_RULE"), prefill_no_layer_loss: e("MOE_CACHE_PREFILL_NO_LAYER_LOSS"), room_gap_mib: e("MOE_CACHE_ROOM_GAP_MIB"),
+                               floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE") };
     if let Some(m) = t.get("measured").filter(|m| !m.is_null()) {
         for k in m.as_object().expect("measured").keys() {
             assert!(["non_expert_mib", "gap_mib", "draft_mib", "buffers"].contains(&k.as_str()), "a measured key this port does not read: {k}");
@@ -487,7 +498,7 @@ fn tune_matches_python() {
     let (mut bad, mut unsupported) = (Vec::new(), 0);
     for (i, c) in cases.iter().enumerate() {
         let model = format!("{dir}{SEP}{}", c["model"].as_str().expect("no model"));
-        let a = tune_args(&c["tune"], &orders[i]);
+        let a = tune_args(&c["tune"], &c["tune_env"], &orders[i]);
         let got = res(mc_plan::tune(&model, &a), |t| tune_json(&t), &mask);
         if got.get("err").and_then(|e| e.as_str()) == Some("Unsupported") {
             unsupported += 1;
