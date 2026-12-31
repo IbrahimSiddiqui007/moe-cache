@@ -152,7 +152,7 @@ pub fn py_sum_floats(items: impl IntoIterator<Item = f64>) -> Num {
 
 /// The header of the first shard, as gguf_plan.read_meta(shards(path)[0]) gives it; None when Python's try block fails.
 fn header(path: &str) -> Option<Vec<(String, Meta)>> {
-    let first = mc_gguf::shards(path).into_iter().next()?;
+    let first = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next())?;
     mc_gguf::read_meta(&first).ok()
 }
 

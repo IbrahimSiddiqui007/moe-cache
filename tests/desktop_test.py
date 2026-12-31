@@ -801,6 +801,39 @@ import moe_cache_pick as picker  # noqa: E402
 d = os.path.join(tmp, "models [new]")
 first = os.path.join(d, "Big [Q4]-00001-of-00003.gguf")
 check(len(gguf_plan.shards(first)) == 3, "the planner's shards() finds all 3 in a folder with brackets")
+# LAUNCHER-1984: a sibling quant of the same name prefix and another index width are not parts of this model
+for n in ("Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf", "Big [Q4]-0001-of-00003.gguf", "Big [Q4]-00004-of-00003.gguf", "Big [Q4]-00000-of-00003.gguf"):
+    open(os.path.join(d, n), "wb").write(b"x")
+check([os.path.basename(x) for x in gguf_plan.shards(first)] == [f"Big [Q4]-{i:05d}-of-00003.gguf" for i in (1, 2, 3)],
+      "shards(): another quant's parts, another index width and an index past the total are not parts of this model (LAUNCHER-1984)")
+check(gguf_plan.missing_parts(first) == [] and gguf_plan.missing_parts(os.path.join(d, "one.gguf")) == [], "missing_parts(): none for a complete set or a name that is not split (LAUNCHER-1984)")
+os.remove(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"))
+check(gguf_plan.missing_parts(first) == ["Big [Q4]-00002-of-00003.gguf"] and gguf_plan.missing_parts(os.path.join(d, "Big [Q4]-00001-of-99999.gguf")) == ["99999 parts (not a real count)"],
+      "missing_parts(): names the part that is not there; a count that is not real is named (LAUNCHER-1984)")
+# critic f5e52744 F1 (main's decision): the shard list is checked in ONE place: shards() refuses a split model with a part missing and names it; shards_found() lists what is there
+import contextlib, io
+_err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(_err):
+        gguf_plan.shards(first)
+    _refused = None
+except gguf_plan.SplitModelError as e:
+    _refused = str(e)
+check(_refused is not None and _err.getvalue().startswith("njae: ") and "Big [Q4]-00002-of-00003.gguf" in _err.getvalue(),
+      "shards() leaves the 'part missing' line on stderr too, so a caller that turns the refusal into 'unknown' is not silent")
+check(_refused is not None and "Big [Q4]-00002-of-00003.gguf" in _refused and "not found next to it" in _refused and len(gguf_plan.shards_found(first)) == 2,
+      f"shards() refuses a split model with part 2 missing and names it; shards_found() lists the 2 that are there ({_refused})")
+# main's addition: the page shows a split model with a part missing as incomplete, never as a smaller model
+try:
+    import moe_cache_ui as _ui
+    _pm = _ui.plan_model(first, ram="8")
+    check(_pm.get("kind") == "error" and "incomplete" in _pm.get("verdict", "") and any("Big [Q4]-00002-of-00003.gguf" in r for r in _pm["reasons"]),
+          f"the page: a split model with a part missing is incomplete, naming the part ({_pm.get('verdict')})")
+except Exception as e:
+    check(False, f"the page check raised {e!r}")
+open(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"), "wb").write(b"x")
+check([os.path.basename(x) for x in gguf_plan.shards_found(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
+      "shards(): the sibling quant's own parts are found from its name")
 open(os.path.join(d, "Other [x].gguf"), "wb").write(b"x")
 picker.MODELS = dict(picker.MODELS, probe=dict(name="p", size=1, pattern=r"^Other \[x\]\.gguf$", repo="r", include="i"))
 picker.is_draft_head = lambda p: False

@@ -344,7 +344,7 @@ def not_a_model_file(path):
         return True
     try:
         mc.planner_path()
-        from gguf_plan import read_meta, shards
+        from gguf_plan import read_meta, shards_found as shards      # a listing: a model with a part missing is still listed (LAUNCHER-1984)
         return str(read_meta(shards(path)[0]).get("general.type") or "").lower() in NOT_A_MODEL_TYPES
     except Exception:
         return False
@@ -451,7 +451,7 @@ def finetune_hint(path, name=None, header_only=False):
     names = [] if header_only else [("name", name or os.path.basename(path))]
     try:
         mc.planner_path()
-        from gguf_plan import read_meta, shards
+        from gguf_plan import read_meta, shards_found as shards      # a listing: a model with a part missing is still listed (LAUNCHER-1984)
         meta = read_meta(shards(path)[0])
         names += [("header", str(meta.get(k) or "")) for k in ("general.name", "general.basename", "general.finetune")]
     except Exception:
@@ -484,7 +484,7 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
             try:
                 e["size"] = float(sum(os.path.getsize(q) for q in mc.model_parts(p)))
                 mc.planner_path()
-                from gguf_plan import read_meta, shards
+                from gguf_plan import read_meta, shards_found as shards      # a listing: a model with a part missing is still listed (LAUNCHER-1984)
                 meta = read_meta(shards(p)[0])
                 e["arch"] = meta.get("general.architecture")
                 gtype = str(meta.get("general.type") or "").lower()
