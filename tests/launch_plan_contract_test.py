@@ -585,6 +585,12 @@ IGPU_NAMES = ["AMD Radeon(TM) Graphics", "AMD Radeon Graphics (RADV RAPHAEL_MEND
 DEDICATED = [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060": 8}), ("AMD Radeon(TM) RX 7600", {"AMD Radeon RX 7600": 8, "AMD Radeon RX 7600 XT": 16}),
              ("amd radeon rx 7600 (radv navi33)", {"AMD Radeon RX 7600": 8}), ("Short", {"Short": 1, "Shortish name": 2}), ("Shrt", {"Shrt x": 3}),
              ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16}), ("A  B   C  D E", {"a b c d e f": 4}), ("X", {}), ("Name (C) Corp", {"name corp": 5})]
+# the desktop PC's real registry map (night run 2026-12-31, live readers compared): a stale "RTX 4060 Laptop GPU" entry that DXGI no longer lists,
+# the integrated Radeon and the RX 9070 XT; each name llama.cpp may list there, and names the contained-name rule matches to another card's entry
+PC_REGISTRY = {"NVIDIA GeForce RTX 4060 Laptop GPU": 8585740288, "AMD Radeon(TM) Graphics": 536870912, "AMD Radeon RX 9070 XT": 17095983104}
+DEDICATED += [(nm, PC_REGISTRY) for nm in ("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070 XT (RADV GFX1201)", "AMD Radeon(TM) Graphics", "AMD Radeon Graphics",
+                                          "AMD Radeon RX 9070", "NVIDIA GeForce RTX 4060", "NVIDIA GeForce RTX 4060 Laptop GPU", "Microsoft Basic Render Driver")]
+DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184}), ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184, "NVIDIA GeForce RTX 4060": 8589934592})]
 CRASH_TEXTS = {
     "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",
     "crlf_blank": "Available devices:  \r\n\r\n \t\r\n  CUDA0: X (1 MiB, 1 MiB free)\r\n",
@@ -1254,7 +1260,7 @@ def fuzz_check(out_dir, seed, n):
     with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
     with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
-        json.dump({"seed": seed, "n": n, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases},
+        json.dump({"seed": seed, "n": n, "os": os.name, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases},
                   f, indent=0, ensure_ascii=True)
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
@@ -1264,14 +1270,39 @@ def fuzz_check(out_dir, seed, n):
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
         return 1
-    return 0 if len(cases) == n and ok > n // 2 else 1
+    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n) else 1
 
 
-# The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a planner answer that changes fails the emit (a generator or planner change
-# records the new value, printed by the emit; Python 3.14 gave the Linux hash). Windows answers differently by design (a failed memory query assumes
-# 8 GiB; backslashes in its messages count): its value is taken from its CI run's emit line.
-FUZZ_SHA = {(20261230, 10000, "posix"): "2f7af4468efd96f1176b162ea51b5748603a185894a27d601922d516cfefdc42",
-            (20261230, 10000, "nt"): "4f52173f3491a903b31c46e84098415a0a4ed18ad18d2bcf0c1fe69b6d4eb2b7"}      # nt: windows run 52869294580 (rust-windows, cbe0aa14)
+def fuzz_coverage(cases, models, n):
+    """The fuzz's own floor, so a generator change cannot make the comparison trivial: -> the shortfalls (printed). Each floor is about half of what the CI
+    run gives (seed 20261230, 10000 cases, 100 headers): it holds there and fails when a branch stops being reached. A smaller run is not held to it."""
+    if n < 10000:
+        return []
+    def err(o):
+        return o.get("err") if isinstance(o, dict) else None
+    kv = [c["kv_out"]["kv_bytes"] for c in cases]
+    big = {m for m in models if int(m[4:7]) % 50 == 7}       # gguf_build.fuzz_model: header i % 50 == 7 claims 513 or 600 blocks (fuzz007, fuzz057)
+    tbl = [v for c in cases for v in c["tbl_out"].values()]
+    floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 3),                 # CI: PlanError, TypeError, ValueError
+              ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
+              ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
+              ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 38 // 100),          # CI: 7709
+              ("kv_bytes cases with None", sum(1 for o in kv if "ok" in o and o["ok"] is None), n // 10),           # CI: 1985
+              ("kv_bytes cases that raise", sum(1 for o in kv if "err" in o), n * 15 // 1000),                       # CI: 306
+              ("headers past 512 blocks with kv_bytes None", len({c["model"] for c, o in zip(cases, kv) if "ok" in o and o["ok"] is None and c["model"] in big}), 2),
+              ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
+              ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 12 // 100),  # CI: 2441
+              ("headers", len(models), 100)]
+    short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
+    print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
+    return short
+
+
+# The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a pin, so a planner answer that changes fails the emit (a generator or planner
+# change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
+# its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB; backslashes in its texts).
+# Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
+FUZZ_SHA = {(20261230, 10000, "posix"): "eba6882f00a7961a7be5c44ce486945c5a64413a57cbc1d7ef23ff43f8f25331"}      # nt: recorded from this generator's first Windows emit
 
 
 def fuzz_sha(d):
@@ -1283,8 +1314,13 @@ def fuzz_sha(d):
         with open(os.path.join(d, f), encoding="utf-8") as fh:
             o = json.load(fh)
         o.pop("python", None)
-        h.update(re.sub(r'<DIR>(?:\\\\|[^"\\])*', lambda m: m.group(0).replace("\\\\", "/"), json.dumps(o, sort_keys=True)).encode())
+        h.update(_dir_slashes(json.dumps(o, sort_keys=True)).encode())
     return h.hexdigest()
+
+
+def _dir_slashes(js):
+    """In a JSON text: the path separators of every "<DIR>..." path written as / (a backslash anywhere else stays)."""
+    return re.sub(r'<DIR>(?:\\\\|[^"\\])*', lambda m: m.group(0).replace("\\\\", "/"), js)
 
 
 def compare_fuzz(a, b):
@@ -1299,8 +1335,15 @@ def compare_fuzz(a, b):
         if isinstance(o, dict):
             return {k: (re.findall(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", v) if k == "msg" and "err" in o and isinstance(v, str) else texts_out(v)) for k, v in o.items()}
         return [texts_out(v) for v in o] if isinstance(o, list) else o
-    diff, text, own = {}, {}, []
+    cross = ca.get("os") != cb.get("os")             # Windows against Linux: the <DIR> separators and the failed memory query are by design
+    if cross:
+        ca, cb = ({**c, "cases": json.loads(_dir_slashes(json.dumps(c["cases"])))} for c in (ca, cb))
+    diff, text, own, osd = {}, {}, [], []
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
+        mems = [((c.get("plan_info") or {}).get("machine") or {}).get("mem_avail", 0) for c in (x, y)]
+        if cross and sorted(mems, key=str) == sorted([None, 8 * 2**30], key=str) and x != y:
+            osd.append(i)                             # fuzz_machine mem "no_line": no MemAvailable on Linux (None), a failed memory query on Windows (8 GiB assumed)
+            continue
         for k in sorted(set(x) | set(y)):
             xv, yv = x.get(k), y.get(k)
             if k == "tbl_out" and isinstance(xv, dict) and isinstance(yv, dict) and xv.get("sum_floats") != yv.get("sum_floats"):
@@ -1313,6 +1356,9 @@ def compare_fuzz(a, b):
     print(f"  fuzz compare {a} against {b}: {n} of {len(ca['cases'])} cases differ in an answer, an error class or an error's figures"
           + "".join(f"; {k}: cases {v}" for k, v in diff.items()))
     print(f"  fuzz compare: {nt} more cases differ only in an error's words (listed, not counted)" + "".join(f"; {k}: {len(v)} cases {v}" for k, v in text.items()))
+    if cross:
+        print(f"  fuzz compare: oracles of two OSes ({ca.get('os')} against {cb.get('os')}): <DIR> separators as /; {len(osd)} cases on a machine with no"
+              f" memory line differ by design (listed, not counted): {osd}")
     print(f"  fuzz compare: {len(own)} cases differ in sum() of floats itself (Python's own sum, compensated only from 3.12 on; listed, not counted): {own}")
     for k, v in text.items():                         # every distinct wording pair, once
         pairs = sorted({(json.dumps(ca["cases"][i][k])[:200], json.dumps(cb["cases"][i][k])[:200]) for i in v})
