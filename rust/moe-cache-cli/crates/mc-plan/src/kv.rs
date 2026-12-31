@@ -152,7 +152,7 @@ pub fn py_sum_floats(items: impl IntoIterator<Item = f64>) -> Num {
 
 /// The header of the first shard, as gguf_plan.read_meta(shards(path)[0]) gives it; None when Python's try block fails.
 fn header(path: &str) -> Option<Vec<(String, Meta)>> {
-    let first = mc_gguf::shards(path).into_iter().next()?;
+    let first = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next())?;
     mc_gguf::read_meta(&first).ok()
 }
 
@@ -177,7 +177,7 @@ fn pad256(x: i128) -> Result<i128> {
 }
 
 /// gguf_plan.loop_kv_bytes
-fn loop_kv_bytes(g: &G, blocks: Option<&Meta>, kv_list: Option<&[i128]>, ctx: i128, kv: &KvType, n_seq: i128) -> Result<Option<Num>> {
+fn loop_kv_bytes(g: &G, blocks: Option<&Meta>, kv_list: Option<&[i128]>, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128>, swa_full: bool) -> Result<Option<Num>> {
     let (cnt, ls, le, win, pat) = (g.g("loop.count"), g.g("loop.start"), g.g("loop.end"), g.g("attention.sliding_window"), g.g("attention.sliding_window_pattern"));
     let pat = match pat {
         Some(Meta::List(p)) => p,
@@ -201,8 +201,13 @@ fn loop_kv_bytes(g: &G, blocks: Option<&Meta>, kv_list: Option<&[i128]>, ctx: i1
         return Ok(None);
     }
     let (ek, ev) = kv_elems(kv);
-    let wc = pad256(win.checked_mul(n_seq).and_then(|x| x.checked_add(512)).map_or_else(|| crate::unsupported("an integer past i128"), Ok)?)?;
-    let swa_cells = if wc < ctx { wc } else { ctx };
+    let swa_cells = if swa_full {
+        ctx
+    } else {
+        let u = match ub { Some(u) if u != 0 => u, _ => 512 };
+        let wc = pad256(win.checked_mul(n_seq).and_then(|x| x.checked_add(u)).map_or_else(|| crate::unsupported("an integer past i128"), Ok)?)?;
+        if wc < ctx { wc } else { ctx }
+    };
     let per = per_value(k_len, v_len, ek, ev); // raised only where a layer uses it, as Python's
     let mut total = Num::Float(0.0);
     let mut passes = Num::Int(0);
@@ -247,6 +252,10 @@ const SWA_NOT_STANDARD: [&str; 4] = ["llama4", "gemma-embedding", "gemma-embeddi
 
 /// gguf_plan.swa_layers (only called for an architecture of SWA_DEFAULT_PATTERN, with n_layer = n_main).
 fn swa_layers(arch: &str, g: &G, n_layer: i128) -> Option<Vec<bool>> {
+    if n_layer > 512 {
+        // gguf_plan.blocks_fit, its own guard here: past llama.cpp's LLAMA_MAX_LAYERS no model loads, and the per-layer list would be built that long
+        return None;
+    }
     let (_, dn, dense_first) = *SWA_DEFAULT_PATTERN.iter().find(|e| e.0 == arch)?;
     let pat = g.g("attention.sliding_window_pattern");
     if let Some(Meta::List(p)) = pat {
@@ -383,7 +392,7 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
         Some(Meta::List(l)) if l.iter().all(|x| matches!(x, Meta::Int(i) if *i >= 0) || matches!(x, Meta::Bool(_))) => Some(l.iter().map(int_of).collect()),
         _ => None,
     };
-    if let Some(v) = loop_kv_bytes(&g, blocks, kv_list.as_deref(), ctx, kv, n_seq)? {
+    if let Some(v) = loop_kv_bytes(&g, blocks, kv_list.as_deref(), ctx, kv, n_seq, ub, swa_full)? {
         return Ok(Some(v));
     }
     if let Some(v) = mla_kv_bytes(&g, blocks, ctx, kv)? {

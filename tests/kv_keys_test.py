@@ -353,6 +353,19 @@ with tempfile.TemporaryDirectory() as tmp:
     i_r = src_w.index("def restore():")
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
           "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
+    # --- LAUNCHER-1984 F1: a split model with a part missing stops the launch and names the part; the complete set starts ---
+    spl = os.path.join(tmp, "spl2"); os.makedirs(spl, exist_ok=True)
+    for nm in ("gap-00001-of-00003.gguf", "gap-00003-of-00003.gguf"):
+        if not os.path.lexists(os.path.join(spl, nm)):
+            os.symlink(model, os.path.join(spl, nm))
+    with env_kv():
+        r_gap = lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], os.path.join(spl, "gap-00001-of-00003.gguf"), tmp)
+    check(r_gap["rc"] not in (0, None) and "gap-00002-of-00003.gguf" in r_gap["stderr"] and "not found next to it" in r_gap["stderr"],
+          f"split model with part 2 missing: the launch stops and names the part ({r_gap['rc']}, {r_gap['stderr'][-200:]!r})")
+    os.symlink(model, os.path.join(spl, "gap-00002-of-00003.gguf"))
+    with env_kv():
+        r_full = lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], os.path.join(spl, "gap-00001-of-00003.gguf"), tmp)
+    check("not found next to it" not in r_full["stderr"], "split model with every part: no missing-part stop")
     # --- LAUNCHER-1981 F1: a split model's warm states made under the old key (first shard only) are named once at the start, only when such files exist ---
     def split_start(old_file, split=True, fresh=True, days=None):
         import shutil as _sh2

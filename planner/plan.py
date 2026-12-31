@@ -195,7 +195,11 @@ def _compute(a):
             out += list(r.tensors if part == a.model else open_gguf(part).tensors)
         return out
 
-    parts = model_parts(); tensors = all_tensors(parts)
+    parts = model_parts()
+    gone = [os.path.basename(x) for x in parts if not os.path.isfile(x)]      # LAUNCHER-1984: a split model with a part missing is not planned over the parts that are there
+    if gone and len(parts) > 1:
+        raise PlanError(f"{a.model}: one part of a split model, but not found next to it: {', '.join(gone)}")
+    tensors = all_tensors(parts)
     # LAUNCHER-1968: a count larger than the file can hold is refused (a 21-digit block_count made the layer walk below run for ever): every block has
     # tensors, and every expert, head and embedding value stores at least one weight, so at least one bit of the files
     bits = 8 * sum(os.path.getsize(part) for part in parts)
@@ -279,7 +283,8 @@ def _compute(a):
                 return m.ullAvailPhys
             print("njae: the memory query failed: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
             return 8 * GIB
-        # Linux: MemAvailable; a kernel before 3.14 (or a sandbox) has none: its own older estimate MemFree + Buffers + Cached, said so; an unreadable
+        # Linux: MemAvailable; a kernel before 3.14 (or a sandbox) has none: its own older estimate MemFree + Buffers + Cached less Shmem (tmpfs and shared
+        # memory sit in Cached but cannot be dropped; never under MemFree), said so; an unreadable
         # or empty file: 8 GiB assumed, said so (as Windows' failed query). Never None: the cache sum below would crash on it.
         try:
             with open("/proc/meminfo", encoding="utf-8") as f:
@@ -289,8 +294,8 @@ def _compute(a):
         if "MemAvailable" in kib:
             return kib["MemAvailable"] * 1024
         if "MemFree" in kib:
-            est = (kib["MemFree"] + kib.get("Buffers", 0) + kib.get("Cached", 0)) * 1024
-            print(f"njae: /proc/meminfo has no MemAvailable: free RAM taken as MemFree + Buffers + Cached = {est / GIB:.1f} GiB (pass --ram-gib to set it)", file=sys.stderr)
+            est = max(kib["MemFree"], kib["MemFree"] + kib.get("Buffers", 0) + kib.get("Cached", 0) - kib.get("Shmem", 0)) * 1024
+            print(f"njae: /proc/meminfo has no MemAvailable: free RAM taken as MemFree + Buffers + Cached - Shmem = {est / GIB:.1f} GiB (pass --ram-gib to set it)", file=sys.stderr)
             return est
         print("njae: /proc/meminfo unreadable or without a free-memory line: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
         return 8 * GIB

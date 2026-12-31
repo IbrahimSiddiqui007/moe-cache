@@ -362,50 +362,254 @@ pub fn py_float(s: &str) -> Option<f64> {
     Some(if neg { -v } else { v })
 }
 
-/// subprocess.run([prog, *args], capture_output=True, text=True, errors="replace", timeout=5): (returncode, stdout with universal newlines);
-/// None where Python raises (the program cannot be started, or the time limit passed: the child is killed).
-pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i64, String)> {
-    run_capture(prog, args, None, &[], 5).map(|(rc, out, _)| (rc, out))
+/// subprocess.run([prog, *args], capture_output=True, text=True, errors="replace", timeout=5): the same as run_capture with a 5 s limit; the reason comes back where Python raises
+/// (the program cannot be started, or the time limit passed: the child is killed), so a caller can say it.
+pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> std::result::Result<Captured, CaptureError> {
+    run_capture(prog, args, None, &[], 5)
 }
 
-/// The same with a working folder, extra environment and a time limit in seconds: (returncode, stdout, stderr), each with universal newlines.
-pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> Option<(i64, String, String)> {
+/// Lines the probes say about their own programs, each once per process (a probe runs at many stages).
+fn say_probe_once(line: String) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut said) = SAID.lock() {
+        if !said.contains(&line) {
+            eprintln!("{line}");
+            said.push(line);
+        }
+    }
+}
+
+/// The result of a probe run for a caller that has no list of lines: a time limit and a cut stream are said once (stderr), a program that is not there stays quiet (a machine
+/// without it is normal); None when there is nothing to read.
+fn probe_ok(tool: &str, unknown: &str, r: std::result::Result<Captured, CaptureError>) -> Option<Captured> {
+    match r {
+        Ok(c) => {
+            if c.cut {
+                say_probe_once(format!("njae: the output of {tool} was longer than {} MiB and was cut there", CAPTURE_MAX >> 20));
+            }
+            Some(c)
+        }
+        Err(CaptureError::NotStarted(_)) => None,
+        Err(e) => {
+            say_probe_once(e.line(tool, unknown));
+            None
+        }
+    }
+}
+
+/// The most a probe keeps of each of the child's output streams; the rest is read and thrown away so the child never blocks on a full pipe.
+pub const CAPTURE_MAX: u64 = 16 << 20;
+
+/// How long the readers of the child's pipes are waited for after the child has ended or been killed.
+const READER_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a probe run gave: the return code, both streams (universal newlines), and `cut` when a stream was longer than CAPTURE_MAX and the rest was thrown away.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Captured {
+    pub rc: i64,
+    pub out: String,
+    pub err: String,
+    pub cut: bool,
+}
+
+/// Why a probe run gave nothing: said by the caller, never turned into an empty answer without a line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaptureError {
+    /// The program could not be started: the OS error ("OS error N", or the kind when the system gave no number).
+    NotStarted(String),
+    /// The time limit (seconds) passed; the child and what it started were killed.
+    TimedOut(u64),
+    /// The child ended but something it started still held its pipes until the time limit; all of it was killed.
+    PipesHeld(u64),
+}
+
+impl CaptureError {
+    /// One line for the user: the tool and the limit, and what stays unknown.
+    pub fn line(&self, tool: &str, unknown: &str) -> String {
+        match self {
+            CaptureError::NotStarted(why) => format!("njae: {tool} could not be started ({why}); {unknown}"),
+            CaptureError::TimedOut(s) => format!("njae: {tool} did not answer in {s} s; {unknown}"),
+            CaptureError::PipesHeld(s) => format!("njae: {tool} ended but a program it started kept its output open for {s} s and was stopped; {unknown}"),
+        }
+    }
+}
+
+/// On Windows the child runs in a job object that kills everything in it when the job is closed: the descendants of a timed-out child die with it.
+#[cfg(windows)]
+struct Job(isize);
+
+#[cfg(windows)]
+fn resume_process(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" {
+        fn NtResumeProcess(process: *mut core::ffi::c_void) -> i32;
+    }
+    unsafe { NtResumeProcess(child.as_raw_handle().cast()) };
+}
+
+#[cfg(windows)]
+impl Job {
+    fn new(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct Basic {
+            per_process_user_time: i64,
+            per_job_user_time: i64,
+            limit_flags: u32,
+            min_ws: usize,
+            max_ws: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+        #[repr(C)]
+        struct Extended {
+            basic: Basic,
+            io: [u64; 6],
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process: usize,
+            peak_job: usize,
+        }
+        unsafe extern "system" {
+            fn CreateJobObjectW(attrs: *const core::ffi::c_void, name: *const u16) -> isize;
+            fn SetInformationJobObject(job: isize, class: i32, info: *const core::ffi::c_void, len: u32) -> i32;
+            fn AssignProcessToJobObject(job: isize, process: *mut core::ffi::c_void) -> i32;
+            fn CloseHandle(h: isize) -> i32;
+        }
+        unsafe {
+            let job = CreateJobObjectW(core::ptr::null(), core::ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let mut info: Extended = core::mem::zeroed();
+            info.basic.limit_flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            let ok = SetInformationJobObject(job, 9, (&info as *const Extended).cast(), core::mem::size_of::<Extended>() as u32) != 0
+                && AssignProcessToJobObject(job, child.as_raw_handle().cast()) != 0;
+            if !ok {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Job(job))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe extern "system" {
+            fn CloseHandle(h: isize) -> i32;
+        }
+        unsafe { CloseHandle(self.0) };       // kills every process still in the job
+    }
+}
+
+/// Kill the child and everything it started (its process group on Unix, its job on Windows), then reap the child. A descendant that leaves the group on its own
+/// (setsid on Unix) is not reached; it cannot block the caller, which stops waiting for the pipe readers after READER_GRACE.
+#[cfg(windows)]
+fn kill_tree(child: &mut std::process::Child, job: Option<Job>) {
+    drop(job);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(child: &mut std::process::Child) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if let Ok(pid) = i32::try_from(child.id()) {
+        unsafe { kill(-pid, 9) };       // SIGKILL to the whole group: a descendant that holds the pipes open cannot keep the readers alive
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The same with a working folder, extra environment and a time limit in seconds. At most CAPTURE_MAX bytes of each stream are kept (`cut` says so). On a time limit,
+/// or when a descendant still holds the pipes after the child ended, the child and what it started are killed (process group on Unix, job object on Windows) and the
+/// reason is returned; the readers are waited for at most READER_GRACE after that, so the caller is never held by a pipe.
+pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> std::result::Result<Captured, CaptureError> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(prog);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).envs(env.iter().copied());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let mut err = child.stderr.take()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0004);          // CREATE_SUSPENDED: nothing the child starts can escape the job it is put into before it runs
+    }
+    let mut child = cmd.spawn().map_err(|e| CaptureError::NotStarted(e.raw_os_error().map_or_else(|| format!("{:?}", e.kind()), |n| format!("OS error {n}"))))?;
+    #[cfg(windows)]
+    let job = {
+        let j = Job::new(&child);
+        if j.is_none() {
+            say_probe_once("njae: a probe program could not be put into a job, so child processes may outlive the time limit".to_string());
+        }
+        resume_process(&child);
+        j
+    };
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        // the child is running (it was resumed): it is stopped with what it started, never left behind
+        #[cfg(windows)]
+        kill_tree(&mut child, job);
+        #[cfg(not(windows))]
+        kill_tree(&mut child);
+        return Err(CaptureError::NotStarted("no output pipe".to_string()));
+    };
     let (otx, orx) = std::sync::mpsc::channel();
     let (etx, erx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); let _ = otx.send(b); });
-    std::thread::spawn(move || { let mut b = Vec::new(); let _ = err.read_to_end(&mut b); let _ = etx.send(b); });
+    fn drain(mut r: impl Read, tx: std::sync::mpsc::Sender<(Vec<u8>, bool)>) {
+        let mut b = Vec::new();
+        let _ = (&mut r).take(CAPTURE_MAX).read_to_end(&mut b);
+        let cut = std::io::copy(&mut r, &mut std::io::sink()).is_ok_and(|n| n > 0);
+        let _ = tx.send((b, cut));
+    }
+    std::thread::spawn(move || drain(&mut out, otx));
+    std::thread::spawn(move || drain(&mut err, etx));
     let start = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(timeout_s);
+    #[cfg(windows)]
+    let mut job = job;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(timeout_s) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(10)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+                #[cfg(windows)]
+                kill_tree(&mut child, job.take());
+                #[cfg(not(windows))]
+                kill_tree(&mut child);
+                return Err(CaptureError::TimedOut(timeout_s));
             }
         }
     };
     // Python's communicate(timeout) also waits for the pipes to close (a grandchild may hold them): the same limit covers that wait
-    let left = |_: ()| std::time::Duration::from_secs(timeout_s).saturating_sub(start.elapsed());
-    let b = orx.recv_timeout(left(())).ok()?;
-    let e = erx.recv_timeout(left(())).ok()?;
+    let left = limit.saturating_sub(start.elapsed());
+    let (Ok((b, cut_o)), Ok((e, cut_e))) = (orx.recv_timeout(left.max(READER_GRACE)), erx.recv_timeout(left.max(READER_GRACE))) else {
+        #[cfg(windows)]
+        kill_tree(&mut child, job.take());
+        #[cfg(not(windows))]
+        kill_tree(&mut child);
+        return Err(CaptureError::PipesHeld(timeout_s));
+    };
+    #[cfg(windows)]
+    drop(job);
     #[cfg(unix)]
     let rc = { use std::os::unix::process::ExitStatusExt; status.code().map_or_else(|| -i64::from(status.signal().unwrap_or(1)), i64::from) };
     #[cfg(not(unix))]
     let rc = status.code().map_or(1, |c| i64::from(c as u32));       // Windows: Python's returncode is the unsigned exit code
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").replace('\r', "\n");
-    Some((rc, text(&b), text(&e)))
+    Ok(Captured { rc, out: text(&b), err: text(&e), cut: cut_o || cut_e })
 }
 
 /// One GPU row of nvidia-smi's shared query (MiB, as nvidia-smi gives them).
@@ -446,8 +650,8 @@ pub fn smi_rows(smi: &std::ffi::OsStr) -> Option<Vec<SmiRow>> {
             return Some(rows.clone());
         }
     }
-    let (rc, out) = run_text(smi, &["--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"])?;
-    let rows = smi_parse(rc, &out)?;
+    let c = probe_ok("nvidia-smi", "the GPU memory is unknown", run_text(smi, &["--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"]))?;
+    let rows = smi_parse(c.rc, &c.out)?;
     *SMI.lock().unwrap_or_else(|e| e.into_inner()) = Some((smi.to_os_string(), std::time::Instant::now(), rows.clone()));
     Some(rows)
 }
@@ -458,8 +662,8 @@ pub fn nvidia_total_free_bytes(smi: &std::ffi::OsStr) -> Option<(f64, f64, &'sta
         return Some((rows[0].total * 1048576.0, rows[0].free * 1048576.0, "memory.free"));
     }
     for (fields, how) in [("memory.total,memory.free", "memory.free"), ("memory.total,memory.used", "total minus used")] {
-        let Some((_, out)) = run_text(smi, &[&format!("--query-gpu={fields}"), "--format=csv,noheader,nounits"]) else { continue };
-        let Some(first) = py_splitlines(py_strip(&out)).first().copied() else { continue };
+        let Some(c) = probe_ok("nvidia-smi", "the GPU memory is unknown", run_text(smi, &[&format!("--query-gpu={fields}"), "--format=csv,noheader,nounits"])) else { continue };
+        let Some(first) = py_splitlines(py_strip(&c.out)).first().copied() else { continue };
         let row: Vec<&str> = first.split(',').collect();
         let (Some(tot), Some(b)) = (py_float(row[0]), row.get(1).and_then(|x| py_float(x))) else { continue };
         let free = if how == "memory.free" { b } else { tot - b };
@@ -744,7 +948,7 @@ fn ded_norm(t: &str) -> String {
 
 /// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes}, as bin/mcinc_sysinfo.py: the exact name, then
 /// the same name after dropping trademark signs and extra blanks (the largest), then a name whose words are a run of the other's (at least 8 letters), whose left-over
-/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, Qualcomm, GeForce; the largest); laptop words only when both names are laptop parts and those give one figure; any other left-over word, or a
+/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, Qualcomm, Apple, Microsoft, GeForce; the largest); laptop words only when both names are laptop parts and those give one figure; any other left-over word, or a
 /// name inside the other by letters only, is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
 /// matched; the line is the launcher's, not this reader's.)
 pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
@@ -767,7 +971,7 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
         let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
         let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
-        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "geforce"].contains(w);
+        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "apple", "microsoft", "geforce"].contains(w);
         if words.iter().all(same_w) {
             same.push(*v);
         } else if py_split(short).iter().any(|w| lap.contains(w)) && words.iter().all(|w| same_w(w) || lap.contains(w)) {
@@ -963,7 +1167,26 @@ impl ListDevices {
         let prog = resolved.clone().unwrap_or_else(|| ls.to_string());
         let cwd = py_dirname(&resolved.unwrap_or_else(|| py_abspath(ls))).to_string();
         let env = sycl_sysman_env(ls, None, zes_user_set);
-        let Some((rc, out, err)) = run_capture(std::ffi::OsStr::new(&prog), &["--list-devices"], Some(Path::new(&cwd)), &env, 60) else { return String::new() };
+        let cap = match run_capture(std::ffi::OsStr::new(&prog), &["--list-devices"], Some(Path::new(&cwd)), &env, 60) {
+            Ok(c) => c,
+            Err(e) => {
+                // a time limit is said once per program (the launcher's Python reader says the same line), never an empty list in silence; a program that cannot be started stays quiet:
+                // the start refuses a missing llama-server on its own
+                let tool = format!("{} --list-devices", py_basename(ls));
+                let line = match e {
+                    CaptureError::TimedOut(s) | CaptureError::PipesHeld(s) => CaptureError::TimedOut(s).line(&tool, "the GPU list is unknown"),
+                    other => other.line(&format!("{prog} --list-devices"), "the GPU list is unknown"),      // found but not startable: the path and the OS error
+                };
+                if self.shown.insert(format!("capture:{ls}:{line}")) {
+                    say.push(line);
+                }
+                return String::new();
+            }
+        };
+        if cap.cut && self.shown.insert(format!("cut:{ls}")) {
+            say.push(format!("njae: the output of {} --list-devices was longer than {} MiB and was cut there", py_basename(ls), CAPTURE_MAX >> 20));
+        }
+        let (rc, out, err) = (cap.rc, cap.out, cap.err);
         let text = format!("{out}{err}");
         self.stdout.insert(ls.to_string(), (text.clone(), out));
         self.rc.insert(ls.to_string(), rc);
@@ -1683,6 +1906,65 @@ pub fn root_path(p: &Path) -> Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_leaves_no_descendant_and_bounds_output() {
+        let dir = std::env::temp_dir().join(format!("mc-probe-rc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidf = dir.join("pid");
+        // the child ends at once, a descendant keeps the pipes open: the pipe wait times out, the whole group is killed, no reader thread is left
+        let script = format!("sleep 60 & echo $! > {}; echo hi", pidf.display());
+        let t0 = std::time::Instant::now();
+        assert_eq!(run_capture(std::ffi::OsStr::new("sh"), &["-c", &script], None, &[], 1), Err(CaptureError::PipesHeld(1)));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        let pid = std::fs::read_to_string(&pidf).unwrap().trim().to_string();
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
+        });
+        assert!(gone, "the descendant (pid {pid}) is still running after the time limit");
+        // an output past the limit is cut, not held whole, and the child is not left blocked on a full pipe
+        let c = run_capture(std::ffi::OsStr::new("sh"), &["-c", "head -c 40000000 /dev/zero"], None, &[], 20).unwrap();
+        assert_eq!(c.rc, 0);
+        assert_eq!(c.out.len() as u64, CAPTURE_MAX);
+        assert!(c.cut, "a stream cut at the limit says so");
+        let c = run_capture(std::ffi::OsStr::new("sh"), &["-c", "echo hi"], None, &[], 20).unwrap();
+        assert!(!c.cut && c.out == "hi\n");
+        // a time limit is a reason, not an empty answer; a program that is not there is another reason
+        assert_eq!(run_capture(std::ffi::OsStr::new("sleep"), &["30"], None, &[], 1), Err(CaptureError::TimedOut(1)));
+        assert_eq!(run_capture(std::ffi::OsStr::new("/nonexistent/prog"), &[], None, &[], 1), Err(CaptureError::NotStarted("OS error 2".to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_error_lines_name_the_tool_and_the_limit() {
+        assert_eq!(CaptureError::TimedOut(60).line("llama-server --list-devices", "the GPU list is unknown"), "njae: llama-server --list-devices did not answer in 60 s; the GPU list is unknown");
+        assert_eq!(CaptureError::NotStarted("OS error 2".to_string()).line("/x/ls --list-devices", "u"), "njae: /x/ls --list-devices could not be started (OS error 2); u");
+        assert!(CaptureError::PipesHeld(5).line("x", "u").contains("kept its output open for 5 s"));
+    }
+
+    // a program the child started must die with it: its output file can be removed only when no process holds it open
+    #[cfg(windows)]
+    #[test]
+    fn run_capture_kills_the_descendants_on_windows() {
+        let dir = std::env::temp_dir().join(format!("mc-probe-job-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = dir.join("held.txt");
+        // a batch file started first thing by the child: its ping is the grandchild and holds held.txt open (no quoting through cmd's command line)
+        let bat = dir.join("held.cmd");
+        std::fs::write(&bat, format!("@echo off\r\nping -n 40 127.0.0.1 > \"{}\"\r\n", held.display())).unwrap();
+        let t0 = std::time::Instant::now();
+        let r = run_capture(bat.as_os_str(), &[], None, &[], 1);
+        assert!(matches!(r, Err(CaptureError::TimedOut(1)) | Err(CaptureError::PipesHeld(1))), "{r:?}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        let gone = (0..60).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::remove_file(&held).is_ok()
+        });
+        assert!(gone, "the program the child started still holds its output file after the time limit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn python_text_rules() {

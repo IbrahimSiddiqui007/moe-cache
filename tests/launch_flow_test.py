@@ -863,6 +863,36 @@ try:
         mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(rc)
         t, out = quiet(mc.list_devices, "/x/ls")
         check("crashed" not in out, f"1471: exit code {rc} is not a crash")
+    # LAUNCHER-1987 (critic b796c90b): a probe that does not answer in time is said once, never an empty list in silence
+    def hung(cmd, **kw):
+        raise mc.subprocess.TimeoutExpired(cmd, 60)
+    mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_TIMEOUT_SHOWN.clear(); mc.subprocess.run = hung
+    t, out = quiet(mc.list_devices, "/x/llama-server")
+    t2, out2 = quiet(mc.list_devices, "/x/llama-server")
+    check(t == "" and out.strip() == "njae: llama-server --list-devices did not answer in 60 s; the GPU list is unknown" and out2 == "",
+          f"1987: a --list-devices probe that times out says so once, naming the tool and the limit ({out!r}, {out2!r})")
+    # a llama-server that is found but cannot be started: its path and the OS error, once
+    def cannot(cmd, **kw):
+        raise PermissionError(13, "Permission denied")
+    mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_TIMEOUT_SHOWN.clear(); mc.subprocess.run = cannot
+    t, out = quiet(mc.list_devices, "/x/llama-server")
+    t2, out2 = quiet(mc.list_devices, "/x/llama-server")
+    check(t == "" and "llama-server --list-devices could not be started (OS error 13); the GPU list is unknown" in out and out2 == "",
+          f"1987: a llama-server that cannot be started is said once with its path and the OS error number ({out!r}, {out2!r})")
+    # nvidia-smi that does not answer in 5 s: one line on stderr per process, the answer is unknown
+    import gguf_plan as _gp
+    def smi_hung(cmd, **kw):
+        raise _gp.subprocess.TimeoutExpired(cmd, 5)
+    real_smi_run = _gp.subprocess.run
+    _gp.subprocess.run = smi_hung
+    try:
+        _gp.smi_forget(); _gp._SMI_TIMEOUT_SAID.clear()
+        r1, o1 = quiet(_gp.smi_rows)
+        r2, o2 = quiet(_gp.smi_rows)
+    finally:
+        _gp.subprocess.run = real_smi_run; _gp.smi_forget()
+    check(r1 is None and r2 is None and o1.count("nvidia-smi did not answer in 5 s; the GPU memory is unknown") == 1 and "did not answer" not in o2,
+          f"1987: a nvidia-smi that times out is said once per process ({o1!r}, {o2!r})")
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(3221225477)
     t, out = quiet(mc.list_devices, "/x/ls")
     check("exit code 0xC0000005" in out, "1471: a Windows access violation code is named in hex")
@@ -1808,7 +1838,12 @@ mm._CACHE.clear()
 check(mm.identity(s1).header_fp != ms.header_fp, "the second shard's header is part of the identity")
 os.remove(s2)
 mm._CACHE.clear()
-check(len(mm.identity(s1).shards) == 1 and mm.identity(s1).header_fp != ms.header_fp, "a missing shard shows (one shard found, another identity)")
+import contextlib as _cl, io as _io
+_e = _io.StringIO()
+with _cl.redirect_stderr(_e):
+    _id1 = mm.identity(s1)
+check(len(_id1.shards) == 1 and _id1.header_fp != ms.header_fp, "a missing shard shows (one shard found, another identity)")
+check("njae: " in _e.getvalue() and os.path.basename(s2) in _e.getvalue() and "not found next to it" in _e.getvalue(), f"a missing shard is said too (no silent drop): {_e.getvalue()[:100]!r}")
 
 # ---- the saved-state key is the old one, byte for byte ----
 def old_model_identity(model, ctx=None, ctk=None, ctv=None):       # the launcher's function before XA-1, copied
@@ -2343,6 +2378,12 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("AMD Radeon RX 7900 XTX GPU", {"AMD Radeon RX 7900 XTX": 24 << 30}, 24 << 30, "", "a GPU word on one side only, the other way"),
                                ("Adreno (TM) 750", {"Qualcomm(R) Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only (critic-2 on 2015)"),
                                ("Qualcomm(R) Adreno(TM) 750 GPU", {"Adreno (TM) 750": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only, the other way"),
+                               ("NVIDIA GeForce RTX 4060", {"Microsoft Basic Render Driver": 0}, -1, "", "the software adapter never answers for a real card (LAUNCHER-2018)"),
+                               ("AMD Radeon Graphics", {"Microsoft Basic Render Driver": 0}, -1, "", "the software adapter never answers for an iGPU (LAUNCHER-2018)"),
+                               ("NVIDIA GeForce RTX 4060", {"Microsoft Basic Render Driver": 0, "NVIDIA GeForce RTX 4060": 8 << 30}, 8 << 30, "", "the real entry beside the software adapter (LAUNCHER-2018)"),
+                               ("Apple M2", {"Apple M2 GPU": 4 << 30}, 4 << 30, "", "an Apple vendor word (LAUNCHER-2018)"),
+                               ("RTX 4060", {"NVIDIA GeForce RTX 4060": 8 << 30, "GeForce RTX 4060": 6 << 30}, 8 << 30, "", "two stale spellings of one card read the larger (decided) (LAUNCHER-2018)"),
+                               ("RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8 << 30, "GeForce RTX 4060 Laptop GPU": 6 << 30}, 8 << 30, "", "two stale spellings of one laptop card read the larger (decided) (LAUNCHER-2018)"),
                                ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU Max-Q": 8 << 30, "NVIDIA GeForce RTX 4060 Laptop GPU Mobile": 6 << 30}, -1,
                                 "laptop entries with different sizes", "a laptop listing with two laptop entries of different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),

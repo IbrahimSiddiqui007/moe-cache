@@ -225,7 +225,7 @@ pub fn scaled_compute_mib(mbuf: &[(i128, Num)], ub: i128) -> Result<(Option<Num>
 
 /// gguf_plan.qwen35b_dims_ok
 pub fn qwen35b_dims_ok(path: &str) -> bool {
-    let Some(first) = mc_gguf::shards(path).into_iter().next() else { return false };
+    let Some(first) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()) else { return false };
     let Ok(m) = mc_gguf::read_meta(&first) else { return false };
     QWEN35B_DIMS.iter().all(|(k, v)| {
         let x = mc_gguf::get(&m, &format!("qwen35moe.{k}")).or_else(|| mc_gguf::get(&m, &format!("qwen35moe.attention.{k}")));

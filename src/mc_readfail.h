@@ -100,6 +100,21 @@ inline bool bad_id_inject_now() {
     }
     return false;
 }
+// test switch MOE_CACHE_TEST_HYB_PG_BAD=N (CI only, critic-2 a691a7ac N3): the Nth reuse check of a kept hybrid GPU graph counts as not fitting, so the
+// ENGINE-1973 rebuild path runs (its signature already catches every real shape change, so nothing else reaches it)
+inline bool hyb_pg_bad_inject_now() {
+    static std::atomic<long> left = [] { const char * e = njae_getenv("MOE_CACHE_TEST_HYB_PG_BAD"); return e ? atol(e) : 0L; }();
+    long v = left.load(std::memory_order_relaxed);
+    if (v > 0 && !test_armed()) {
+        return false;
+    }
+    while (v > 0) {
+        if (left.compare_exchange_weak(v, v - 1, std::memory_order_relaxed)) {
+            return v == 1;
+        }
+    }
+    return false;
+}
 // test switch MOE_CACHE_TEST_HYB_CPU_FAIL=N (CI only, ENGINE-1971): the Nth CPU step between the projections of a hybrid group with misses counts as failed
 inline bool hyb_cpu_fail_inject_now() {
     static std::atomic<long> left = [] { const char * e = njae_getenv("MOE_CACHE_TEST_HYB_CPU_FAIL"); return e ? atol(e) : 0L; }();

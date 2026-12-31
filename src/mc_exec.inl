@@ -1137,7 +1137,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
             o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
 #endif
         }
-        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; NJAE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(NJAE_GPU_CHECK=0)";
+        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block, or only a split block's sum, computed again on the CPU; NJAE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(NJAE_GPU_CHECK=0)";
     }
     if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);

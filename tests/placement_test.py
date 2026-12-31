@@ -316,7 +316,11 @@ if os.name != "nt":
     got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:   10485760 kB\nBuffers:    1048576 kB\nCached:     5242880 kB\n")
     check(got == same(16) and "no MemAvailable" in said and "16.0 GiB" in said, f"no MemAvailable line: MemFree + Buffers + Cached (16 GiB), said once: {got} against {same(16)}, {said!r}")
     got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:    4194304 kB\n")
-    check(got == same(4) and "MemFree + Buffers + Cached = 4.0 GiB" in said, f"no MemAvailable, no Buffers or Cached: MemFree alone: {got}, {said!r}")
+    check(got == same(4) and "MemFree + Buffers + Cached - Shmem = 4.0 GiB" in said, f"no MemAvailable, no Buffers or Cached: MemFree alone: {got}, {said!r}")
+    got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:   10485760 kB\nBuffers:    1048576 kB\nCached:     5242880 kB\nShmem:      4194304 kB\n")
+    check(got == same(12) and "12.0 GiB" in said, f"no MemAvailable, 4 GiB of tmpfs in Cached: Shmem is not counted free (12 GiB, not 16): {got}, {said!r}")
+    got, said = _with_meminfo("MemTotal:  33554432 kB\nMemFree:    2097152 kB\nCached:     1048576 kB\nShmem:      8388608 kB\n")
+    check(got == same(2) and "2.0 GiB" in said, f"no MemAvailable, Shmem past Buffers + Cached: never under MemFree: {got}, {said!r}")
     for text, why in ((None, "unreadable"), ("", "empty"), ("garbage\n", "no figures")):
         got, said = _with_meminfo(text)
         check(got == same(8) and "assuming 8 GiB" in said, f"/proc/meminfo {why}: 8 GiB assumed, said so (never a crash): {got}, {said!r}")

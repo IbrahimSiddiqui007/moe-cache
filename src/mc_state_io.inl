@@ -383,9 +383,10 @@
                 fprintf(stderr, "njae: hybrid: per layer step (us): scan %.0f, build graph %.0f, input copies %.0f, launch %.0f, CPU misses %.0f, GPU wait %.0f, read-back %.0f\n",
                         hyb_ph_ns[0] / g / 1e3, hyb_ph_ns[1] / g / 1e3, hyb_ph_ns[2] / g / 1e3, hyb_ph_ns[3] / g / 1e3, hyb_ph_ns[4] / g / 1e3, hyb_ph_ns[5] / g / 1e3, hyb_ph_ns[6] / g / 1e3);
             }
-            if (hyb_cpu_failed || hyb_pg_rebuilds) {      // ENGINE-1971 / ENGINE-1973
-                fprintf(stderr, "njae: hybrid: %llu groups whose CPU part failed (their graphs failed), %llu kept GPU graphs rebuilt because the block's inputs changed\n",
-                        (unsigned long long) hyb_cpu_failed, (unsigned long long) hyb_pg_rebuilds);
+            if (hyb_cpu_failed || hyb_pg_rebuilds || hyb_pg_replaced) {      // ENGINE-1971 / ENGINE-1973 / ENGINE-1974
+                fprintf(stderr, "njae: hybrid: %llu groups whose CPU part failed (their graphs failed), %llu kept GPU graphs rebuilt because the block's inputs changed, "
+                                "%llu kept GPU graphs replaced for a new shape (the old one freed)\n",
+                        (unsigned long long) hyb_cpu_failed, (unsigned long long) hyb_pg_rebuilds, (unsigned long long) hyb_pg_replaced);
             }
             if (hyb_swaps) {
                 fprintf(stderr, "njae: hybrid: %llu experts swapped into the bank while running (%llu of them profile experts brought back; %.2f s uploading)\n",
@@ -411,9 +412,13 @@
                         (unsigned long long) gpu_alloc_rules.load());
             }
             if (gpu_bad_blocks || gpu_same_experts) {
-                fprintf(stderr, "njae: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts%s\n",
-                        (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load(),
-                        gpu_bad_sums ? ("; " + std::to_string(gpu_bad_sums.load()) + " of the bad results were the sum of a split block (its sum was computed on the CPU)").c_str() : "");
+                // ENGINE-2019 (critic-2 c2d0b978): gpu_bad_blocks counts every bad GPU result, a split block's sum too (gpu_result_bad), and for a sum only the sum is
+                // redone: so the line names the two kinds apart instead of saying every bad result was a block computed again on the CPU
+                const uint64_t n_bad = gpu_bad_blocks.load(), n_sums = std::min<uint64_t>(gpu_bad_sums.load(), n_bad);
+                fprintf(stderr, "njae: GPU block check: %llu of %llu checked GPU results returned NaN or inf: %llu block(s) computed again on the CPU, %llu split-block sum(s) "
+                                "computed again on the CPU (the block's expert results were checked and kept)%s; %llu block(s) had all tokens on the same experts\n",
+                        (unsigned long long) n_bad, (unsigned long long) gpu_checked.load(), (unsigned long long) (n_bad - n_sums), (unsigned long long) n_sums,
+                        gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load());
             }
             if (gpu_dev2) {
                 fprintf(stderr, "njae: of those, %llu ran on the second card %s (NJAE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
