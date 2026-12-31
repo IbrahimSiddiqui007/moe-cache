@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (os.path.join(HERE, "planner"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "planner")):
     if os.path.isdir(_p):
         sys.path[:] = [_p] + [_e for _e in sys.path if _e != _p]  # own folder FIRST, no duplicate (LAUNCHER-1903: a host with the cwd ahead must not reach a planted sibling)
-from gguf_plan import _FMT, _read_str, _skip_value, shards_found        # noqa: E402
+from gguf_plan import _FMT, _read_str, _skip_value, shards_found, missing_parts, say_missing        # noqa: E402
 
 MAX_HEADER = 256 << 20          # a header bigger than this is not a model header
 
@@ -38,6 +38,9 @@ FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9:
 def shard_paths(path):
     """[path of every file of this model]: the parts that are there, from the one list gguf_plan keeps (LAUNCHER-1984: shards_found; a missing part is left out here,
     the key then reads as a model of fewer files, and the launcher has already stopped on it). [path] for a name that is not a split name."""
+    gone = missing_parts(path)
+    if gone:
+        say_missing(path, gone)          # no silent drop: the same "part missing" line as shards() leaves
     return shards_found(path)
 
 

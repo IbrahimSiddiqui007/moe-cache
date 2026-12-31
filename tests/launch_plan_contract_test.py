@@ -1336,7 +1336,7 @@ def fuzz_coverage(cases, models, n):
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
 FUZZ_SHA = {(20261230, 10000, "posix"): "54c2c7732ba880d93f222126cb8f415a67855e453b1fe7babc68a6d64996600d",
-            (20261230, 10000, "nt"): "1268171ad660f48d4445a21f568fffd5f5d93e427f27542bc6e9a84fd995f671"}      # nt: windows run 52936184190 (rust-windows, 9f2ddc21; shards() refuses a missing part; the same hash at this tip)
+            (20261230, 10000, "nt"): "1268171ad660f48d4445a21f568fffd5f5d93e427f27542bc6e9a84fd995f671"}      # nt 1268171a: the rust-windows emit of windows run 52936184190 (tip 9f2ddc21), which failed on the older pin faae6491; the next Windows run prints "recorded 1268171a" and passes
 
 
 def fuzz_sha(d):

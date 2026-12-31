@@ -488,6 +488,19 @@ pub fn missing_parts(path: &str) -> Vec<String> {
     (1..=n).map(|i| format!("{base}-{i:0w$}-of-{total}.gguf")).filter(|name| !std::path::Path::new(&path_join(dir, name)).is_file()).collect()
 }
 
+/// No silent fallback: a caller that turns the refusal into "unknown" still leaves the "part missing" line on stderr, once per model and process.
+/// True when it was written now (false: said before).
+fn say_once(msg: &str) -> bool {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut said) = SAID.lock() else { return false };
+    if said.iter().any(|m| m == msg) {
+        return false;
+    }
+    eprintln!("njae: {msg}");
+    said.push(msg.to_string());
+    true
+}
+
 /// gguf_plan.shards (the checked list, the one place that builds it): shards_found(), but a split model with a part missing is refused with SplitModelError naming the part(s).
 pub fn shards(path: &str) -> Result<Vec<String>> {
     let gone = missing_parts(path);
@@ -495,14 +508,7 @@ pub fn shards(path: &str) -> Result<Vec<String>> {
         return Ok(shards_found(path));
     }
     let msg = format!("{path}: one part of a split model, but not found next to it: {}", gone.join(", "));
-    // no silent fallback: a caller that turns the refusal into "unknown" still leaves this line (once per model and process)
-    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    if let Ok(mut said) = SAID.lock() {
-        if !said.contains(&msg) {
-            eprintln!("njae: {msg}");
-            said.push(msg.clone());
-        }
-    }
+    say_once(&msg);
     Err(Error::Split(msg))
 }
 
@@ -1541,6 +1547,9 @@ mod tests {
         assert_eq!(names(format!("{d}/m-Q4-00002-of-00002.gguf")), ["m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf"]);
         assert_eq!(names(format!("{d}/m-0001-of-00002.gguf")), ["m-0001-of-00002.gguf"]);
         assert_eq!(shards_found("x.gguf"), ["x.gguf"]);
+        assert!(say_once("m-00001-of-00002.gguf: one part of a split model, but not found next to it: m-00002-of-00002.gguf"));
+        assert!(!say_once("m-00001-of-00002.gguf: one part of a split model, but not found next to it: m-00002-of-00002.gguf"), "said once per model and process");
+        assert!(say_once("other-00001-of-00002.gguf: one part of a split model, but not found next to it: other-00002-of-00002.gguf"));
         // a part missing is named, a complete set and a name that is not split give nothing; a count that is not real is one file (Python: gguf_plan.missing_parts)
         std::fs::remove_file(dir.join("m-00002-of-00002.gguf")).unwrap();
         assert_eq!(missing_parts(&format!("{d}/m-00001-of-00002.gguf")), ["m-00002-of-00002.gguf"]);

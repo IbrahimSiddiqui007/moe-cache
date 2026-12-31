@@ -407,12 +407,18 @@ def shards(path):
     SplitModelError naming the part(s), the same text the launcher stops with. Readers that only print names or sizes use shards_found()."""
     gone = missing_parts(path)
     if gone:
-        msg = f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}"
-        if msg not in _SPLIT_SAID:         # no silent fallback: a caller that turns the refusal into "unknown" still leaves this line (once per model and process)
-            _SPLIT_SAID.add(msg)
-            sys.stderr.write("njae: " + msg + "\n")
-        raise SplitModelError(msg)
+        raise SplitModelError(say_missing(path, gone))
     return shards_found(path)
+
+
+def say_missing(path, gone):
+    """The "part missing" text for a split model, written to stderr once per model and process: no silent fallback, a caller that turns the refusal into "unknown",
+    or that works on the parts found (shards_found), still leaves this line. Returns the text without the "njae: " lead."""
+    msg = f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}"
+    if msg not in _SPLIT_SAID:
+        _SPLIT_SAID.add(msg)
+        sys.stderr.write("njae: " + msg + "\n")
+    return msg
 
 
 def shards_found(path):
