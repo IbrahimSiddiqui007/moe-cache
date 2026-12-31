@@ -187,6 +187,24 @@ def run_workers(cache, n=6):
         p.join(120)
     return all(p.exitcode == 0 for p in ps)
 
+# LAUNCHER-2033: the other-KV-type scan reads each entry through this engine's own window. The plugin loaded at q8_0 first, then plain llama-server:
+# the entry's top level is stock's, and a plugin plan at f16 still finds the plugin's own q8_0 load (raw 700 + max(10 %, 128) MiB)
+KD = tempfile.mkdtemp(prefix="loadrec-kv-")
+_e = None
+for eng, c in (("plugin", 700.0), ("stock", 900.0)):
+    _e = lr.keep_largest_buffers_by_engine(_e, {"compute_mib": c, "context_mib": 50.0, "at": "2027-01-01 10:00", "engine": eng, "mtp": False, "fa": "on"}, eng)
+with open(lr.store_path(KD), "w", encoding="utf-8") as f:
+    json.dump({"schema": lr.SCHEMA, "buffers": {lr._key("m", "b", "mod", 65536, 512, "q8_0/q8_0"): _e}}, f)
+check(_e["engine"] == "stock", "kv scan: the entry's top level is the engine loaded last (stock)")
+for eng, raw in (("plugin", 700.0), ("stock", 900.0)):
+    got = lr.lookup(KD, "m", "b", "mod", 65536, 512, False, eng, False, fa="on")
+    check((got.get("compute_from_kv") or {}).get("raw_mib") == raw and got.get("compute_mib") == raw + max(0.1 * raw, 128.0),
+          f"kv scan: a {eng} plan at f16 takes its own q8_0 load ({raw:.0f} MiB): {got.get('compute_from_kv')}")
+got = lr.lookup(KD, "m", "b", "mod", 65536, 512, False, "plugin", True, fa="on")
+check("compute_from_kv" not in got, "kv scan: an MTP-on plan does not take an MTP-off load")
+got = lr.lookup(KD, "m", "b", "mod", 65536, 512, False, "plugin", False, fa="off")
+check("compute_from_kv" not in got, "kv scan: a plan with flash attention off does not take a load that ran with it on")
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")
     check(run_workers(tmp), "6 processes x 15 saves all returned True")

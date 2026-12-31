@@ -834,6 +834,38 @@ except Exception as e:
 open(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"), "wb").write(b"x")
 check([os.path.basename(x) for x in gguf_plan.shards_found(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
       "shards(): the sibling quant's own parts are found from its name")
+# LAUNCHER-2023 (Codex review b501df42 #6): from an unpadded "-1-of-10" name the tenth part is "-10-of-10" (the old listing matched one-digit indexes only and
+# dropped it: the plan and the saved-state key missed part 10); 99 -> 100 the same; part order, not "1, 10, 2"; shards() returns exactly the parts it checked;
+# a zero count and an index outside 1..N are refused; past 20 missing names the line gives the count and the first and last
+import moe_cache_model as _mcm
+u = os.path.join(tmp, "unpadded")
+os.makedirs(u)
+for i in range(1, 11):
+    open(os.path.join(u, f"m-{i}-of-10.gguf"), "wb").write(b"x")
+for i in range(1, 101):
+    open(os.path.join(u, f"h-{i:02d}-of-100.gguf"), "wb").write(b"x")
+_ten = [f"m-{i}-of-10.gguf" for i in range(1, 11)]
+_b = lambda v: [os.path.basename(x) for x in v]
+check(_b(gguf_plan.shards(os.path.join(u, "m-1-of-10.gguf"))) == _ten and _b(gguf_plan.shards_found(os.path.join(u, "m-1-of-10.gguf"))) == _ten
+      and _b(_mcm.shard_paths(os.path.join(u, "m-1-of-10.gguf"))) == _ten and gguf_plan.missing_parts(os.path.join(u, "m-1-of-10.gguf")) == [],
+      f"LAUNCHER-2023: -1-of-10: shards, shards_found and the model key's shard_paths all give the 10 parts in order ({_b(gguf_plan.shards_found(os.path.join(u, 'm-1-of-10.gguf')))})")
+check(_b(gguf_plan.shards(os.path.join(u, "h-01-of-100.gguf"))) == [f"h-{i:02d}-of-100.gguf" for i in range(1, 101)], "LAUNCHER-2023: -01-of-100: all 100 parts, the 100th too")
+os.remove(os.path.join(u, "m-10-of-10.gguf"))
+try:
+    gguf_plan.shards(os.path.join(u, "m-1-of-10.gguf")); _r10 = None
+except gguf_plan.SplitModelError as e:
+    _r10 = str(e)
+check(gguf_plan.missing_parts(os.path.join(u, "m-1-of-10.gguf")) == ["m-10-of-10.gguf"] and _r10 is not None and _r10.endswith("not found next to it: m-10-of-10.gguf"),
+      f"LAUNCHER-2023: part 10 missing is named and refused ({_r10})")
+check(gguf_plan.missing_parts(os.path.join(u, "m-1-of-0.gguf")) == ["0 parts (not a real count)"]
+      and gguf_plan.missing_parts(os.path.join(u, "m-11-of-10.gguf")) == ["part 11 of 10 (not a part number of this split)"]
+      and gguf_plan.missing_parts(os.path.join(u, "m-0-of-10.gguf")) == ["part 0 of 10 (not a part number of this split)"]
+      and gguf_plan.missing_parts(os.path.join(u, "m-1-of-010001.gguf")) == ["10001 parts (not a real count)"]
+      and gguf_plan.shards_found(os.path.join(u, "m-11-of-10.gguf")) == [os.path.join(u, "m-11-of-10.gguf")],
+      "LAUNCHER-2023: a zero count, an index outside 1..N and a count past 10,000 are refused with what is wrong")
+_gone30 = [f"z-{i}-of-30.gguf" for i in range(1, 31)]
+check(gguf_plan.say_missing("z-1-of-30.gguf", _gone30) == "z-1-of-30.gguf: one part of a split model, but not found next to it: 30 parts, from z-1-of-30.gguf to z-30-of-30.gguf",
+      "LAUNCHER-2023: past 20 missing names the line gives the count and the first and last name")
 open(os.path.join(d, "Other [x].gguf"), "wb").write(b"x")
 picker.MODELS = dict(picker.MODELS, probe=dict(name="p", size=1, pattern=r"^Other \[x\]\.gguf$", repo="r", include="i"))
 picker.is_draft_head = lambda p: False
