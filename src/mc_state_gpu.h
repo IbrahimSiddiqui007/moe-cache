@@ -11,7 +11,7 @@ struct state_gpu_t {
     int    gpu_min_tokens = 32;                         // batches of at least this many tokens run their expert block on the GPU (0 = never)
     const char * gpu_min_src = "default";               // TRAPS-B: where gpu_min_tokens came from (mcenv::gpu_min_tokens_rule), for the active: line
     std::string gpu_pick_why;                           // TRAPS-B: how the block device was picked when --main-gpu / --split-mode none decided it ("" otherwise)
-    std::atomic<uint64_t> hyb_groups{0}, hyb_picks{0}, hyb_hits{0};   // MOE_CACHE_HYBRID: layers split between GPU bank and CPU, picks, picks served by the bank
+    std::atomic<uint64_t> hyb_groups{0}, hyb_picks{0}, hyb_hits{0}, hyb_cpu_failed{0}, hyb_pg_rebuilds{0};   // ENGINE-1971 failed CPU parts, ENGINE-1973 kept graphs that did not fit;   // MOE_CACHE_HYBRID: layers split between GPU bank and CPU, picks, picks served by the bank
     std::atomic<uint64_t> hyb_drops{0}, hyb_reloads{0}, hyb_reload_ns{0};
     std::atomic<uint64_t> hyb_swaps{0}, hyb_swap_ns{0}, hyb_reverts{0};   // MOE_CACHE_HYBRID_ADAPT: experts swapped into the bank, time spent uploading them   // bank freed for a long prompt's GPU block, loaded again at the next decode step
     std::atomic<uint64_t> hyb_ens_ns{0}, hyb_set_ns{0};   // hybrid_put: time making sure the expert is in RAM (a read from the SSD if it was evicted) / uploading it to the bank
@@ -31,7 +31,7 @@ struct state_gpu_t {
     std::atomic<int> gpu_dl_fit{-1};                    // the fit check at the first block (mc_headroom.h mcdl): -1 not decided yet, 1 VRAM-only, 0 the default buffer
     bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off
     int    test_poison_gpu = 0;                         // MOE_CACHE_TEST_POISON_GPU_BLOCK=N: test switch, the Nth checked block's result gets a NaN before the check (-1: every block)
-    std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0};   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"
+    std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0}, gpu_bad_sums{0};   // gpu_bad_sums (ENGINE-1975): split-block GPU sums thrown away;   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"
     std::atomic<uint64_t> gpu_alloc_rules{0};           // LAUNCHER-1462: allocation rules (kept groups, scratch) of the GPU backend applied to our own graphs
     std::atomic<bool> gpu_blocks_off{false};            // set after the second bad block: no more GPU blocks in this process
 };
