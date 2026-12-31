@@ -207,6 +207,11 @@ P120="$HERE/patches/llama.cpp/0120-moe-cache-warm-profile.patch"
 [ -f "$P120" ] || fail "0120 patch missing"
 grep -q 'getenv("LLAMA_MOE_CACHE_WARM_PROFILE"); path != nullptr' "$P120" || fail "0120: the profile only from its variable"
 grep -q '^+        if (profile_fits(g)) {' "$P120" || fail "0120: a profile that does not fit is not used"
+# U4 (0133): dynamic cpu_share is off unless LLAMA_MOE_CACHE_DYN_CPU_SHARE=1
+P133="$HERE/patches/llama.cpp/0133-moe-cache-dynamic-cpu-share.patch"
+[ -f "$P133" ] || fail "0133 patch missing"
+grep -q 'getenv("LLAMA_MOE_CACHE_DYN_CPU_SHARE")' "$P133" || fail "0133: switch must be LLAMA_MOE_CACHE_DYN_CPU_SHARE"
+grep -q '^+    bool     dyn_cpu_share = false;' "$P133" || fail "0133: LLAMA_MOE_CACHE_DYN_CPU_SHARE must default to off"
 # SERVER-1743 (0119): a checkpoint may also start at a TOOL message, behind LLAMA_CKPT_TOOL_TURNS (default on, 0 turns it off), at least max(min step, ub, 1024) past the last one
 P119="$HERE/patches/llama.cpp/0119-ckpt-tool-turns.patch"
 [ -f "$P119" ] || fail "0119 patch missing"

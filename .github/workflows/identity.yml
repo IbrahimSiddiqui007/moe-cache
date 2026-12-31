@@ -555,6 +555,20 @@ jobs:
           KL_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_EXEC=2 MOE_CACHE_TEST_READ_DELAY_US=2000 MOE_CACHE_LINUX_VIEW=0"
         run: tests/kl_batch.sh granite.gguf --chunks 4 | tee identity_kl_batch8_delay.txt
 
+      - name: Logits at batch 8 with the opt-in executor switches on (fast barrier, multi-column Q4_K, E-core skip p-only) through the real executor
+        env:
+          LLAMA_PERPLEXITY: ${{ github.workspace }}/llama.cpp/build/bin/llama-perplexity
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          MOE_CACHE_STATS: "1"
+          KL_EXTRA: "--no-repack"
+          KL_PLUGIN_ENV: "MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_EXEC=2 MOE_CACHE_LINUX_VIEW=0 MOE_CACHE_POOL_FAST_BARRIER=1 MOE_CACHE_MULTI_COL_Q4K=1 MOE_CACHE_HYBRID_PHASE=p_only"
+        run: |
+          tests/kl_batch.sh granite.gguf --chunks 4 | tee identity_kl_optin.txt
+          grep -q "^PASS: same logits as stock at batch 8" identity_kl_optin.txt || { echo "FAIL: logits differ with the opt-in switches on"; exit 1; }
+          grep -q "^njae: NJAE_POOL_FAST_BARRIER=1: an executor op returns" identity_kl_optin.txt || { echo "FAIL: no fast-barrier start line"; exit 1; }
+          grep -q "^njae: NJAE_MULTI_COL_Q4K=1: Q4_K experts picked by 2-8 tokens" identity_kl_optin.txt || { echo "FAIL: the multi-column Q4_K kernel is not on"; exit 1; }
+          grep -q "^njae: NJAE_HYBRID_PHASE=p-only" identity_kl_optin.txt || { echo "FAIL: no HYBRID_PHASE start line (p_only must be read as p-only)"; exit 1; }
+
       - name: Identity with guard mode (evicted pages inaccessible, so an unintercepted read crashes instead of reading zeros)
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server

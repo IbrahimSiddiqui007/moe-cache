@@ -397,6 +397,16 @@ def shards(path):
     return sorted(glob.glob(glob.escape(m.group(1)) + f"-*-of-{m.group(3)}.gguf")) if m else [path]      # the folder and name are the user's text
 
 
+LLAMA_MAX_LAYERS = 512        # llama.cpp src/llama-hparams.h (b12931): llama-model.cpp asserts n_layer_all <= this when it loads a model
+
+
+def blocks_fit(blocks):
+    """LAUNCHER-1982: False when the header's block count is past llama.cpp's LLAMA_MAX_LAYERS: no model llama.cpp loads has that many, and the
+    per-layer lists below (swa_layers, swa_kv_bytes, ckpt_bytes) would be built that long (a 21-digit block_count never finished). The KV readers
+    then answer None, the 'layout not modelled' answer their callers already handle; plan.py refuses the same header by name."""
+    return not isinstance(blocks, int) or blocks <= LLAMA_MAX_LAYERS
+
+
 def is_host_side(name):
     """LAUNCHER-1162: tensors llama.cpp keeps in host memory (the input layer) and never puts on the GPU: the token embedding and the per-layer token-embedding
     table (Gemma-3n style per_layer_token_embd, Flash-Next's n-gram table). The dense planners (dense_ffn_split, dense_gpu_fit) subtract them from the weights
@@ -860,6 +870,8 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, heads, kvh = g("block_count"), g("attention.head_count"), g("attention.head_count_kv")
+    if not blocks_fit(blocks):
+        return None
     if isinstance(heads, list):         # LAUNCHER-741 (b): per-layer head counts (zero on layers without attention): the widest layer gives the head size
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
@@ -961,6 +973,8 @@ def swa_layers(arch, g, n_layer):
     """Which of the first n_layer layers use the sliding window (architectures of SWA_DEFAULT_PATTERN only), as llama.cpp's load_swa_pattern() decides it (llama-model.cpp:4269, llama-hparams.cpp:8): the GGUF's
     attention.sliding_window_pattern array (one bool per layer), else its integer n (or the architecture's default n): with dense_first False a layer is SWA when
     il % n < n - 1 (the last layer of each group of n is full), with dense_first True when il % n != 0; n == 0 makes every layer SWA. None when unknown."""
+    if not blocks_fit(n_layer):
+        return None
     pat = g("attention.sliding_window_pattern")
     if arch not in SWA_DEFAULT_PATTERN:
         return None
@@ -1034,6 +1048,8 @@ def ckpt_bytes(path, kv_q8=False, tokens=None):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, heads, kvh = g("block_count"), g("attention.head_count"), g("attention.head_count_kv")
+    if not blocks_fit(blocks):
+        return None
     if isinstance(heads, list):
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
@@ -2184,7 +2200,7 @@ def loop_stage_mib_for(path, n_cpu, layers=None):
         if layers is not None:
             once = [i for i in layers if not st <= i < en and i in by]
         else:
-            once = [i for i in range(n) if not st <= i < en and i in by][:max(int(n_cpu), 0)]
+            once = [i for i in sorted(by) if 0 <= i < n and not st <= i < en][:max(int(n_cpu), 0)]      # LAUNCHER-1982: the layers found, in order (range(n) walked the header's count)
         return (max((by[i] for i in once), default=0) * LOOP_STAGE_MARGIN) / 1048576 if by else None
     except Exception:
         return None

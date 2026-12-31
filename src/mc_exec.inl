@@ -253,6 +253,24 @@ bool multi_col_enabled() {
     static const bool on = mcenv::env_flag("MOE_CACHE_MULTI_COL", true);
     return on;
 }
+// ENGINE-1964: MOE_CACHE_MULTI_COL_Q4K=1 (opt-in, default off; unset or 0 = off): Q4_K experts picked by 2-8 tokens of one step have each weight
+// row unpacked once for all of them (fastk4::multi_q4_k_avx2, per column the bits of llama.cpp's AVX2 Q4_K kernel and of patch 0118's AVX-512 forms).
+// Needs AVX2/FMA/F16C at run time and NJAE_MULTI_COL not 0. One start line when asked for.
+bool multi_col_q4k_enabled() {
+    static const bool on = [] {
+        if (!mcenv::env_on("MOE_CACHE_MULTI_COL_Q4K")) {
+            return false;
+        }
+        bool vnni = false;
+        const bool cpu_ok = fastk3::usable(vnni, true);
+        const bool ok = cpu_ok && multi_col_enabled();
+        fprintf(stderr, "njae: NJAE_MULTI_COL_Q4K=1: %s\n", ok
+                ? "Q4_K experts picked by 2-8 tokens of one step unpack each weight row once for all of them (same bits as one column at a time; unset or 0 turns it off)"
+                : (cpu_ok ? "not used: NJAE_MULTI_COL=0 turns every multi-column kernel off" : "not used: this CPU has no AVX2/FMA/F16C"));
+        return ok;
+    }();
+    return on;
+}
 void q2_0_ys_multi(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
     fastk::multi_q2_0_ys_avx2(n, ncol, s, vx, vy);
 }
@@ -734,6 +752,9 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     } else if (dot == q2_0_ys_dot && multi_col_enabled()) {
         mdot = q2_0_ys_multi;    // Q2_0 column-sum kernel: 1.31x at 2 columns on the desk; the permuted kernel's multi form gained nothing (1.02x) and is not used
     }
+    if (!mdot && w->type == GGML_TYPE_Q4_K && dot && multi_col_q4k_enabled()) {
+        mdot = fastk4::multi_q4_k_avx2;    // ENGINE-1964 (opt-in): 2-8 columns only; one column keeps the library's kernel (0118 or AVX2: the same bits)
+    }
 #endif
     const uint64_t eb0 = etimes ? exec_now_ns() : 0;
     if (etimes) {
@@ -908,7 +929,7 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
         s.exec_fused++;
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
-    s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name);
+    s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name, (int) p[0].nd->ne[2]);
     for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
         mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
     }
@@ -1068,7 +1089,8 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
                                        : kernels_idle ? unused
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
-                                             + (!fast_iq3_multi() && !upstream_q2_0_enabled() ? " no kernel here" : "") + ")");
+                                             + (multi_col_q4k_enabled() ? " Q4_K(NJAE_MULTI_COL_Q4K=1)" : "")
+                                             + (!fast_iq3_multi() && !upstream_q2_0_enabled() && !multi_col_q4k_enabled() ? " no kernel here" : "") + ")");
 #endif
 #ifdef _WIN32
     cpu_traits(GGML_TYPE_F32);   // resolves the lookup once

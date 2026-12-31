@@ -11,7 +11,7 @@
 // only the old name for these, so the plugin and the patch never disagree; a set NJAE_<name> is not used and says so once (S1, critic-3).
 inline const char * njae_patch_read_suffix(const char * name) {
     static const char old_prefix[] = "MOE_CACHE_";
-    static const char * const names[] = {"BORROW_LIMITED", "DECODE_STATS", "SCALE_COUNT", "WARM_PROFILE", "WARMUP"};
+    static const char * const names[] = {"BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP"};
     if (!name || std::strncmp(name, old_prefix, sizeof(old_prefix) - 1) != 0) {
         return nullptr;
     }

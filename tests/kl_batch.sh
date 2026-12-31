@@ -23,6 +23,7 @@ if ! grep -qE "njae: (cache mode|pass-through mode)" "$TMP/plugin.txt"; then
   echo "FAIL: the plugin was not active in the second run"; grep "njae:" "$TMP/plugin.txt" | tail -5; exit 2
 fi
 grep "njae:" "$TMP/plugin.txt" | grep -E "executor ran|hit |active:" || true
+grep -E "^njae: NJAE_[A-Z0-9_]+=" "$TMP/plugin.txt" | sort -u || true     # the start lines of opt-in switches set in KL_PLUGIN_ENV, for the caller to check
 # executor forced on: it must really have run (it steps aside silently, e.g. on repacked weights); the line needs MOE_CACHE_STATS=1
 if [[ " $KL_PLUGIN_ENV " == *" MOE_CACHE_EXEC=2 "* ]] && ! grep -qE "njae: executor ran [1-9][0-9]* expert ops itself(, checked [0-9]+, mismatches 0)?(; [0-9]+ gate\+up pairs as one pool job)?$" "$TMP/plugin.txt"; then
   echo "FAIL: NJAE_EXEC=2 but the executor ran no expert ops or had mismatches (NJAE_STATS=1 set?)"; exit 2

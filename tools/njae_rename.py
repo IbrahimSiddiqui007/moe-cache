@@ -31,7 +31,7 @@ DOC_EXT = (".md",)
 PY_EXT = (".py",)
 LIT_EXT = (".h", ".inl", ".cpp", ".cc", ".c", ".hpp", ".sh", ".ps1", ".js", ".html")      # quoted literals only
 # the names the patched llama-server reads itself (patches/ are out of scope): their MOE_CACHE_ spelling stays in printed text
-PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "SCALE_COUNT", "WARM_PROFILE", "WARMUP")
+PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP")
 
 ENV_RE = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_(?!(?:%s)(?![A-Z0-9_]))" % "|".join(PATCH_READ))
 WORD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache(?![\w/\\-]|\.(?:py|sh|bat|exe|cmd|ps1|zip|json|md|yml|yaml|toml|txt|log|cfg|lock|tar|gz|ico|html|js|csv)\b)")

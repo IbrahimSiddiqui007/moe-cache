@@ -123,6 +123,7 @@
 #if defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
 #define MC_X86_KERNELS 1
 #include "fast_q2_0.h"
+#include "fast_q4_k.h"
 #include "fast_iq3.h"
 #endif
 #ifdef __linux__

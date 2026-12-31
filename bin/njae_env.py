@@ -41,7 +41,7 @@ def getenv(name, default=None, environ=None):
 
 
 # the names the patched llama-server reads itself (patches/ keep the old spelling): a message that tells the user to set one of these says the old name
-PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "SCALE_COUNT", "WARM_PROFILE", "WARMUP")
+PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP")
 _MSG_NAME = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_(?!(?:%s)(?![A-Z0-9_]))" % "|".join(PATCH_READ))
 
 
