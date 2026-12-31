@@ -624,6 +624,17 @@ jobs:
           MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
         run: tests/dup_ids.sh granite.gguf | tee dup_ids.txt
 
+      - name: Repeated expert ids with approximate routing on (ENGINE-1969 follow-up - 2-token batches give one expert 8 or more rows, so llama.cpp tiles them and their groups keep every pick)
+        env:
+          LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          MOE_CACHE_ROUTE: skip      # the server inherits it; DUP 7: a 1-token step has 7 rows of one expert (the executor, routing applies), a 2-token batch 14 (tiled)
+          IDENT_KEEP: dup_ids_route
+        run: |
+          tests/dup_ids.sh granite.gguf 7 | tee dup_ids_route.txt
+          grep -q "expert groups kept every pick: llama.cpp computes them itself" dup_ids_route/plugin.log || { echo "FAIL: no tiled group was kept whole with routing on"; exit 1; }
+          grep -qE "approximate routing \(skip\): [0-9]+ low-ranked picks looked at" dup_ids_route/plugin.log || { echo "FAIL: routing was not on"; exit 1; }
+
       - name: Mutant check - a build with the old expert count and no task split must fail the repeated-ids step
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
