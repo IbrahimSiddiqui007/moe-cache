@@ -120,7 +120,7 @@ fn plan_info_matches_python() {
         read += usize::from(given);
         let smi = given.then(|| (!m["smi_free"].is_null()).then(|| dec_float(&m["smi_free"]))).flatten();
         let amd = given.then(|| m["amd_free"].as_i64().map(|v| v as i128)).flatten();
-        let mem = given.then(|| m["mem_avail"].as_i64().map(|v| v as i128)).flatten(); // null: /proc/meminfo has no MemAvailable line
+        let mem = given.then(|| m["mem_avail"].as_i64().map(|v| v as i128)).flatten(); // never null: plan.py always gives a figure now (a stub gives one too)
         let (s, am, me) = (move || if given { smi } else { panic!("case {i}: nvidia-smi read with no machine given") },
                            move || if given { amd } else { panic!("case {i}: the AMD files read with no machine given") },
                            move || if given { mem } else { panic!("case {i}: free RAM read with no machine given") });

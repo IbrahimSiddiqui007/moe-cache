@@ -53,12 +53,13 @@ if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
     echo "poison ($NAME): $W warning(s), GPU blocks and parts: ${NP:-none}; $(grep '^identical prompts' "$K/identity.out")"
     grep "njae: GPU block check" "$PL" 2>/dev/null | cut -c1-200
     if [ "$W" -ne 1 ]; then echo "FAIL: poison ($NAME): expected exactly one NaN warning, got $W (the spoiled block was not found, or more blocks went bad)"; FAIL=1; fi
-    if ! grep -q "GPU block check: 1 of " "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the stats do not say that 1 block was computed again on the CPU"; FAIL=1; fi
+    # ENGINE-2019: the exit line names the kind of bad result: a whole or split block computed again, or only a split block's sum
+    if [ "$NAME" = sum ]; then KIND="0 block(s) computed again on the CPU, 1 split-block sum(s) computed again on the CPU"; else KIND="1 block(s) computed again on the CPU, 0 split-block sum(s)"; fi
+    if ! grep -q "GPU block check: 1 of .*: $KIND" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the stats line does not say \"$KIND\""; FAIL=1; fi
     if [ "$NAME" != sum ] && ! grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the CPU-fallback line does not name the NaN/inf reason"; FAIL=1; fi
     if grep -q "picked the same" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): broken values reached the next layer (the CPU redo did not replace the spoiled result)"; FAIL=1; fi
     NB=${NP%% *}; NPARTS=${NP##* }
     if [ -z "$NB" ] || [ "$NB" -eq 0 ]; then echo "FAIL: poison ($NAME): no block ran on the GPU after the spoiled one"; FAIL=1; fi
-    if [ "$NAME" = sum ] && ! grep -q "1 of the bad results were the sum of a split block" "$PL" 2>/dev/null; then echo "FAIL: poison (sum): the spoiled check was not a split block's sum (no sum ran on the GPU?)"; FAIL=1; fi
     if [ "$NAME" != whole ] && { [ -z "$NPARTS" ] || [ "$NPARTS" -eq 0 ]; }; then echo "FAIL: poison (split): no block was computed in parts, so the split path was not tested"; FAIL=1; fi
     rm -rf "$K"
   done

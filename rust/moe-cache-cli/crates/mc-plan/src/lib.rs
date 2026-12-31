@@ -629,7 +629,8 @@ pub struct Machine<'a> {
     pub smi_free: &'a dyn Fn() -> Option<f64>,
     /// the free VRAM of the AMD GPU with the most VRAM (an int, bytes), None when there is none
     pub amd_free: &'a dyn Fn() -> Option<i128>,
-    /// free RAM in bytes (an int: MemAvailable x 1024; 8 GiB when the Windows query fails), None when /proc/meminfo has no MemAvailable line
+    /// free RAM in bytes (an int: MemAvailable x 1024; without that line MemFree + Buffers + Cached - Shmem, never under MemFree; 8 GiB when the
+    /// file or the Windows query fails). plan.py always gives a figure now; None stays the TypeError older Python raised
     pub mem_avail: &'a dyn Fn() -> Option<i128>,
     /// the home folder Python's os.path.expanduser uses: $HOME (POSIX), or on Windows %USERPROFILE%, else %HOMEDRIVE% + %HOMEPATH% (the caller
     /// joins them); None: no such variable

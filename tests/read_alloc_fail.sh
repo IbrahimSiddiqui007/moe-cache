@@ -70,7 +70,8 @@ if [ "$MODE" = hybcpu ]; then       # the bank ran (groups split between GPU and
   grep -q "njae: hybrid: GPU bank of" "$TMP/plugin.log" || { echo "FAIL: no hybrid bank (the test measured the plain plugin)"; ok=0; }
   grep -qE "njae: hybrid: [1-9][0-9]* groups whose CPU part failed" "$TMP/plugin.log" || { echo "FAIL: the end line does not count the failed CPU part"; ok=0; }
   # critic-2 a691a7ac N3: NJAE_TEST_HYB_PG_BAD sends one kept graph down the rebuild path (ENGINE-1973); prompt and decode shapes alternate, so entries
-  # of the old shape are freed and replaced (ENGINE-1974, with the async guard of ENGINE-1972 on every call); the end line counts both
+  # of the old shape are freed and replaced (ENGINE-1974, with the async guard of ENGINE-1972 on every call); the end line counts both. ENGINE-2019:
+  # "replaced" no longer counts the forced rebuild (that is "rebuilt"), so replaced >= 1 shows a real shape change
   grep -qE "[1-9][0-9]* kept GPU graphs rebuilt because the block's inputs changed" "$TMP/plugin.log" || { echo "FAIL: the rebuild path did not run (NJAE_TEST_HYB_PG_BAD)"; ok=0; }
   grep -qE "[1-9][0-9]* kept GPU graphs replaced for a new shape" "$TMP/plugin.log" || { echo "FAIL: no kept graph was replaced for a new shape (prompt and decode did not alternate?)"; ok=0; }
 fi

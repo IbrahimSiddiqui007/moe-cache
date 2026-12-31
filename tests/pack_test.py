@@ -167,23 +167,146 @@ class PackTest(unittest.TestCase):
             mp.pack_main([self.m])                        # pack exists for another file: refuses to overwrite
         self.assertNotEqual(mp.source_crc([self.m]), struct.unpack_from("<I", open(os.path.join(self.d, "m.moepack"), "rb").read(32), 24)[0])
 
-    def test_resume(self):
+    def _partial(self, journal_layers, damage=None):
+        """A finished pack turned into a stopped one: the partial file with every layer's bytes, a journal (LAUNCHER-1980: "layer crc") for JOURNAL_LAYERS; returns
+        (the finished bytes, out path, layer table). DAMAGE(f, lay, layers) may break the partial before the journal is written."""
         mp.pack_main([self.m])
         out = os.path.join(self.d, "m.moepack")
         want = open(out, "rb").read()
         files, layers = mp.plan(self.m)
         lay, total = mp.layout(layers, mp.round_up(256 + 512 * len(layers)))
-        # simulate a stop after layer 0: a partial file with layer 0 written and a progress file
         os.replace(out, out + ".partial")
-        with open(out + ".partial", "r+b") as f:
-            sparsefile.truncate(f, total)
-            base, stride, _ = lay[1]
-            f.seek(base); f.write(b"\xaa" * (stride * 5))     # layer 1 is garbage but listed as not done
-            f.seek(0); f.write(b"\0" * mp.round_up(256 + 512 * 3))
         crc = mp.source_crc([self.m])
-        open(out + ".partial.progress", "w").write(f"1 {crc} {total} 3\n0\n")
+        lines = [f"{mp.VERSION} {crc} {total} {len(layers)} {mp.JOURNAL}"]
+        for l in journal_layers:
+            base, stride, _ = lay[l]
+            lines.append(f"{l} {mp.range_crc(out + '.partial', base, layers[l]['n_expert'] * stride)}")
+        with open(out + ".partial", "r+b") as f:
+            for l in sorted(layers):
+                if l not in journal_layers:                     # not done: garbage, as a stop in the middle of the layer leaves it
+                    base, stride, _ = lay[l]
+                    f.seek(base); f.write(b"\xaa" * (stride * 2))
+            f.seek(0); f.write(b"\0" * mp.round_up(256 + 512 * len(layers)))
+            if damage:
+                damage(f, lay, layers)
+        open(out + ".partial.progress", "w").write("\n".join(lines) + "\n")
+        return want, out, layers
+
+    def test_resume(self):
+        want, out, layers = self._partial([0])
         mp.pack_main([self.m])
         self.assertEqual(open(out, "rb").read(), want)
+        self.assertFalse(os.path.exists(out + ".partial.progress"))
+
+    def test_resume_keeps_a_checked_layer(self):
+        want, out, layers = self._partial([0, 1])
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mp.pack_main([self.m])
+        self.assertIn("2 of 3 layers already written and checked", buf.getvalue())
+        self.assertEqual(open(out, "rb").read(), want)
+
+    def test_resume_truncated_partial_is_written_again(self):
+        """a journal that lists a layer whose bytes are no longer in the partial file (cut short): it is written again, never zero-filled by the final truncate"""
+        def cut(f, lay, layers):
+            base, stride, _ = lay[1]
+            f.truncate(base + stride)                           # layer 1 ends inside its range
+        want, out, layers = self._partial([0, 1], damage=cut)
+        mp.pack_main([self.m])
+        self.assertEqual(open(out, "rb").read(), want)
+        mp.pack_main([self.m, "--verify"])
+
+    def test_resume_changed_bytes_are_written_again(self):
+        def flip(f, lay, layers):
+            base, stride, _ = lay[0]
+            f.seek(base + 5); b = f.read(1); f.seek(base + 5); f.write(bytes([b[0] ^ 0xff]))
+        want, out, layers = self._partial([0, 1], damage=flip)
+        mp.pack_main([self.m])
+        self.assertEqual(open(out, "rb").read(), want)
+
+    def test_resume_old_journal_is_not_trusted(self):
+        want, out, layers = self._partial([0])
+        files, layers = mp.plan(self.m)
+        lay, total = mp.layout(layers, mp.round_up(256 + 512 * len(layers)))
+        open(out + ".partial.progress", "w").write(f"{mp.VERSION} {mp.source_crc([self.m])} {total} {len(layers)}\n0\n")      # the old format: layer numbers only
+        mp.pack_main([self.m])
+        self.assertEqual(open(out, "rb").read(), want)
+
+    def test_resume_torn_journal_line(self):
+        """a journal whose last line was cut by a crash ("1 123" -> "1 1", then no newline): that layer is written again, the others are kept"""
+        want, out, layers = self._partial([0, 1])
+        prog = out + ".partial.progress"
+        txt = open(prog).read().rstrip("\n")
+        open(prog, "w").write(txt[:-3])                         # cut inside the last line
+        mp.pack_main([self.m])
+        self.assertEqual(open(out, "rb").read(), want)
+        mp.pack_main([self.m, "--verify"])
+
+    def test_stale_lock_file_is_not_a_lock(self):
+        """a killed packer leaves its lock file behind; the kernel dropped the lock with the process: the next run goes ahead"""
+        out = os.path.join(self.d, "m.moepack")
+        open(out + ".lock", "w").write("")
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
+
+    def test_two_packers_racing_second_is_refused(self):
+        """another process holds the lock for the whole run: this one is refused and writes nothing; once it ends, the pack goes ahead"""
+        import subprocess
+        out = os.path.join(self.d, "m.moepack")
+        code = ("import sys, time; sys.path.insert(0, %r); import moe_cache_pack as mp; f = mp._lock_file(%r, %r); print('held', flush=True); time.sleep(30)"
+                % (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"), out + ".lock", out))
+        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            with self.assertRaises(SystemExit) as cm:
+                mp.pack_main([self.m])
+            self.assertIn("another njae pack is already writing", str(cm.exception))
+            self.assertFalse(os.path.exists(out) or os.path.exists(out + ".partial"))
+        finally:
+            holder.kill()
+            holder.wait()
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
+
+    def test_lock_file_is_kept_and_a_late_waiter_cannot_share_the_lock(self):
+        """the lock file is never removed: a packer that opened it before the holder finished, and a third packer that starts after, reach the same file, so only one of the two gets the lock"""
+        out = os.path.join(self.d, "m.moepack")
+        holder = mp._lock_file(out + ".lock", out)
+        waiter = open(out + ".lock", "a+b")              # opened while the holder is still running (it has not tried the lock yet)
+        mp._release_lock(holder)                          # the holder is done
+        self.assertTrue(os.path.exists(out + ".lock"), "the lock file stays")
+        self.assertEqual(os.path.getsize(out + ".lock"), 0)
+        third = mp._lock_file(out + ".lock", out)         # a third packer starts and takes the lock
+        try:
+            if os.name == "nt":
+                import msvcrt
+                waiter.seek(0)
+                with self.assertRaises(OSError):
+                    msvcrt.locking(waiter.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                with self.assertRaises(OSError):
+                    fcntl.flock(waiter, fcntl.LOCK_EX | fcntl.LOCK_NB)      # the old waiter is refused: it is the same file
+        finally:
+            waiter.close()
+            mp._release_lock(third)
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
+        self.assertTrue(os.path.exists(out + ".lock"), "a finished pack leaves the lock file")
+
+    def test_second_packer_is_refused(self):
+        out = os.path.join(self.d, "m.moepack")
+        held = mp._lock_file(out + ".lock", out)
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                mp.pack_main([self.m])
+            self.assertIn("another njae pack is already writing", str(cm.exception))
+            self.assertFalse(os.path.exists(out) or os.path.exists(out + ".partial"))
+        finally:
+            held.close()
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
 
     def test_disk_too_small(self):
         import shutil

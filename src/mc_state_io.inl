@@ -415,9 +415,13 @@
                         (unsigned long long) gpu_alloc_rules.load());
             }
             if (gpu_bad_blocks || gpu_same_experts) {
-                fprintf(stderr, "njae: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts%s\n",
-                        (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load(),
-                        gpu_bad_sums ? ("; " + std::to_string(gpu_bad_sums.load()) + " of the bad results were the sum of a split block (only that sum was computed again on the CPU; the block's expert results were kept)").c_str() : "");
+                // ENGINE-2019 (critic-2 c2d0b978): gpu_bad_blocks counts every bad GPU result, a split block's sum too (gpu_result_bad), and for a sum only the sum is
+                // redone: so the line names the two kinds apart instead of saying every bad result was a block computed again on the CPU
+                const uint64_t n_bad = gpu_bad_blocks.load(), n_sums = std::min<uint64_t>(gpu_bad_sums.load(), n_bad);
+                fprintf(stderr, "njae: GPU block check: %llu of %llu checked GPU results returned NaN or inf: %llu block(s) computed again on the CPU, %llu split-block sum(s) "
+                                "computed again on the CPU (the block's expert results were checked and kept)%s; %llu block(s) had all tokens on the same experts\n",
+                        (unsigned long long) n_bad, (unsigned long long) gpu_checked.load(), (unsigned long long) (n_bad - n_sums), (unsigned long long) n_sums,
+                        gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load());
             }
             if (gpu_dev2) {
                 fprintf(stderr, "njae: of those, %llu ran on the second card %s (NJAE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
