@@ -635,7 +635,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "release_dec_s": (lambda d: round(d / 1e9, 4) if d is not None else None)(delta(s0, s1, "ns_release_dec")),   # DECODE-123 step 2: reader time giving back pages evicted in decode (off the decode thread)
                "rel_wait_dec_s": (lambda d: round(d / 1e9, 4) if d is not None else None)(delta(s0, s1, "ns_rel_wait_dec")),  # decode time spent waiting for a running release (still on the critical path)
                "rel_cancelled": delta(s0, s1, "rel_cancelled"),
-               # DECODE-1741: pauses inside this answer between two short graphs (the plugin's always-on "dgap": >= 100 ms count and seconds, >= 1 s count)
+               # DECODE-1741: pauses of this turn between two short graphs (the wait before the next turn falls in the next turn only when that turn's prompt is short) (the plugin's always-on "dgap": >= 100 ms count and seconds, >= 1 s count)
                "pauses_n": delta_at(s0, s1, "dgap", 0), "pauses_s": (lambda d: round(d / 1e9, 3) if d is not None else None)(delta_at(s0, s1, "dgap", 1)),
                "pauses_1s_n": delta_at(s0, s1, "dgap", 2),
                "answer_chars": len(r["text"]), "answer_sha256": hashlib.sha256(r["text"].encode("utf-8")).hexdigest()[:16],

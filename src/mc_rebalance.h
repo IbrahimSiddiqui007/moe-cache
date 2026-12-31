@@ -59,7 +59,8 @@ inline std::vector<rb_pick> rb_choose(const std::vector<rb_unit> & u, size_t fre
 // time and graph count matched the fast runs: the extra seconds were between our graphs (the idle rebalance only woke inside them). A gap between two graphs
 // of at most SHORT tokens (a decode step or a draft check) is time the request spent outside the plugin in the middle of an answer: llama-server's own work
 // (sampling, draft lookup), the GPU's part of the graph, or the OS. A gap next to a longer graph (a prompt) is a new request or a prompt chunk and is not
-// counted. Counted from 100 ms and from 1 s (the idle rebalance wakes after 1.5 s). One writer (the thread that runs the graphs); the counters are atomics
+// counted. Not seen from here: a request boundary, so a wait before a new request of at most SHORT tokens counts too (a conversation's turns have long
+// prompts; a short prompt's own GPU first-use time counts as well). Counted from 100 ms and from 1 s (the idle rebalance wakes after 1.5 s). One writer (the thread that runs the graphs); the counters are atomics
 // so the stats line can read them at any time. tests/rebalance_test.cpp checks it with a fake clock.
 struct gapwatch_t {
     static constexpr int64_t SHORT = 64;                        // tokens: a decode step or a draft check (n-gram drafts are at most this long in practice)
