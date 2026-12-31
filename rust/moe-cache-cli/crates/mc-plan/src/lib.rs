@@ -3,8 +3,9 @@
 //! arguments) and on every reader fixture; the rest is the same rule by reading, not shown equal: the owed list below says what.
 //!
 //! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF` with its count checks, `plan_info` with header_int and the count caps), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
-//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
-//! of tune() (module tables).
+//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), the compute-buffer tables, long-prompt block and layout helpers
+//! of tune() (module tables), gguf_plan.mtp_draft_estimate_mib with its words, and tune() itself on its main path (module tune: what it leaves out is
+//! listed there).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
 //!
 //! Owed (not ported, or not the same yet):
@@ -27,6 +28,8 @@
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
 pub mod tables;
+pub mod tune;
+pub use tune::{Buf, Measured, Tune, TuneArgs, TuneEnv, tune};
 
 use mc_gguf::Meta;
 use std::fs::File;
@@ -244,17 +247,6 @@ pub fn py_str(v: Option<&Meta>) -> String {
         Some(Meta::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
         Some(Meta::Float(x)) => mc_gguf::py_float_repr(*x),
         Some(Meta::List(_)) => py_repr_meta(v.unwrap()),
-    }
-}
-
-/// A header number for arithmetic: an int (bool too) or a float. A str or a list: Python's arithmetic on it raises TypeError at the latest when it is
-/// multiplied by a float, which every use here does, so it raises here (the class and the text are not part of any answer: the callers catch it).
-fn num(v: Option<&Meta>) -> Result<Num> {
-    match v {
-        Some(Meta::Int(i)) => Ok(Num::Int(*i)),
-        Some(Meta::Bool(b)) => Ok(Num::Int(*b as i128)),
-        Some(Meta::Float(x)) => Ok(Num::Float(*x)),
-        _ => raise("TypeError", "unsupported operand type"),
     }
 }
 
@@ -517,6 +509,63 @@ fn slice_bounds(len: usize, a: i128, b: i128) -> (usize, usize) {
     (a as usize, b.max(a) as usize)
 }
 
+/// A Python value in mtp_draft_kv_bytes' arithmetic: a number with its type's name (a header bool stays "bool" for the error texts), a str or a list
+/// (only the type matters: a str or list times an int repeats it, and every path ends in a product with a float or a TypeError, as Python's does).
+#[derive(Clone, Copy)]
+enum Pv {
+    N(Num, &'static str),
+    S,
+    L,
+}
+
+impl Pv {
+    fn of(v: &Meta) -> Pv {
+        match v {
+            Meta::Int(i) => Pv::N(Num::Int(*i), "int"),
+            Meta::Bool(b) => Pv::N(Num::Int(*b as i128), "bool"),
+            Meta::Float(x) => Pv::N(Num::Float(*x), "float"),
+            Meta::Str(_) => Pv::S,
+            Meta::List(_) => Pv::L,
+        }
+    }
+    fn num(x: Num) -> Pv {
+        Pv::N(x, if matches!(x, Num::Float(_)) { "float" } else { "int" })
+    }
+    fn tn(self) -> &'static str {
+        match self {
+            Pv::N(_, t) => t,
+            Pv::S => "str",
+            Pv::L => "list",
+        }
+    }
+    fn mul(self, b: Pv) -> Result<Pv> {
+        let seq = |s: Pv, o: Pv| match o {
+            Pv::N(_, "int" | "bool") => Ok(s),
+            _ => raise("TypeError", format!("can't multiply sequence by non-int of type '{}'", o.tn())),
+        };
+        match (self, b) {
+            (Pv::N(x, _), Pv::N(y, _)) => Ok(Pv::num(mul(x, y)?)),
+            (Pv::N(_, _), s) => seq(s, self),
+            (s, o) => seq(s, o),
+        }
+    }
+    fn add(self, b: Pv) -> Result<Pv> {
+        match (self, b) {
+            (Pv::N(x, _), Pv::N(y, _)) => Ok(Pv::num(add(x, y)?)),
+            (Pv::S, Pv::S) => Ok(Pv::S),
+            (Pv::L, Pv::L) => Ok(Pv::L),
+            (Pv::S | Pv::L, o) => raise("TypeError", format!("can only concatenate {t} (not \"{}\") to {t}", o.tn(), t = self.tn())),
+            (n, o) => raise("TypeError", format!("unsupported operand type(s) for +: '{}' and '{}'", n.tn(), o.tn())),
+        }
+    }
+    fn into_num(self) -> Num {
+        match self {
+            Pv::N(x, _) => x,
+            _ => unreachable!("a sequence past a product with a float"),
+        }
+    }
+}
+
 /// gguf_plan.mtp_draft_kv_bytes(path, ctx): the MTP draft's KV cache in bytes (an int 0 or a float).
 pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
     let Some(first) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()) else { return Ok(Num::Int(0)) };
@@ -539,7 +588,7 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
         if !(is_int(rank) && is_int(rope)) {
             return Ok(Num::Int(0));
         }
-        let idx = if truthy(ikl) { mul(mul(two_next, num(ikl)?)?, Num::Float(2.0))? } else { Num::Int(0) };
+        let idx = if truthy(ikl) { Pv::num(two_next).mul(Pv::of(ikl.unwrap()))?.mul(Pv::num(Num::Float(2.0)))?.into_num() } else { Num::Int(0) };
         let rr = add(Num::Int(int_of(rank.unwrap())), Num::Int(int_of(rope.unwrap())))?;
         let inner = add(mul(mul(Num::Int(n_next), rr)?, Num::Float(2.0))?, idx)?;
         return mul(Num::Int(ctx), inner);
@@ -570,27 +619,28 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
             for x in &l[a..b] {
                 s = add(s, Num::Int(int_of(x)))?;
             }
-            s
+            Pv::num(s)
         }
-        _ => mul(Num::Int(n_next), if truthy(kvh) { num(kvh)? } else { Num::Int(heads_i) })?,
+        _ => Pv::num(Num::Int(n_next)).mul(if truthy(kvh) { Pv::of(kvh.unwrap()) } else { Pv::num(Num::Int(heads_i)) })?,
     };
     let kl = g("attention.key_length");
     let k_len = if truthy(kl) {
-        num(kl)?
+        Pv::of(kl.unwrap())
     } else {
         match g("embedding_length") {
-            None => Num::Int(0),
-            e => match num(e)? {
-                Num::Int(i) => Num::Int(int_floordiv(i, heads_i)?),
-                Num::Float(x) => Num::Float(py_floordiv(x, heads_i as f64)?),
+            None => Pv::num(Num::Int(0)),
+            Some(e) => match Pv::of(e) {
+                Pv::N(Num::Int(i), _) => Pv::num(Num::Int(int_floordiv(i, heads_i)?)),
+                Pv::N(Num::Float(x), _) => Pv::num(Num::Float(py_floordiv(x, heads_i as f64)?)),
+                o => return raise("TypeError", format!("unsupported operand type(s) for //: '{}' and 'int'", o.tn())),
             },
         }
     };
     let vl = g("attention.value_length");
-    let v_len = if truthy(vl) { num(vl)? } else { k_len };
-    let mut per_tok = mul(mul(n_kv, add(k_len, v_len)?)?, Num::Float(2.0))?;
+    let v_len = if truthy(vl) { Pv::of(vl.unwrap()) } else { k_len };
+    let mut per_tok = n_kv.mul(k_len.add(v_len)?)?.mul(Pv::num(Num::Float(2.0)))?.into_num();
     if truthy(ikl) {
-        per_tok = add(per_tok, mul(mul(two_next, num(ikl)?)?, Num::Float(2.0))?)?;
+        per_tok = add(per_tok, Pv::num(two_next).mul(Pv::of(ikl.unwrap()))?.mul(Pv::num(Num::Float(2.0)))?.into_num())?;
     }
     mul(Num::Int(ctx), per_tok)
 }
@@ -598,9 +648,31 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
 /// gguf_plan.mtp_draft_estimate_mib(path, ctx, draft_ub)[0] (shared=False, floor=True): the MTP draft context's GPU memory in MiB. An error is what
 /// Python raises (plan.py then takes 0.85 GiB).
 pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f64> {
+    Ok(mtp_draft_estimate(path, ctx, draft_ub)?.0)
+}
+
+/// gguf_plan.mtp_draft_estimate_mib(path, ctx, draft_ub) (shared=False, floor=True): (MiB, the parts in words).
+pub fn mtp_draft_estimate(path: &str, ctx: i128, draft_ub: i128) -> Result<(f64, String)> {
     let kv = match mtp_draft_kv_bytes(path, ctx)? {
         Num::Int(i) => int_truediv(i, 1048576)?,
         Num::Float(x) => x / 1048576.0,
+    };
+    // the try block: an unreadable header, or int() of nextn_predict_layers raising, makes both False
+    let (mla, has_next) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()).and_then(|f| mc_gguf::read_meta(&f).ok()).and_then(|m| {
+        let arch = py_str(mc_gguf::get(&m, "general.architecture"));
+        let at = |k: &str| mc_gguf::get(&m, &format!("{arch}.{k}"));
+        let mla = at("attention.kv_lora_rank").is_some() || at("attention.key_length_mla").is_some();
+        let nx = at("nextn_predict_layers");
+        let next = if truthy(nx) { py_int(nx).ok()? } else { 0 };
+        Some((mla, next > 0))
+    }).unwrap_or((false, false));
+    let kv_text = if kv != 0.0 {
+        format!("KV cache {} MiB at this context (header, f16{})", tune::py_fixed(kv, 0),
+                if mla { "; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" } else { "" })
+    } else if has_next {
+        "KV cache not modelled for this model's layout (only the floor below covers it)".to_string()
+    } else {
+        "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)".to_string()
     };
     let indexer = mc_gguf::mtp_has_indexer(path);
     let comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub as f64;
@@ -617,7 +689,24 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
     };
     let est = kv + hn + comp + score + mask;
     let floor_mib = MTP_DRAFT_GIB * 1024.0;
-    Ok(if floor_mib > est { floor_mib } else { est })
+    let f = tune::py_fixed;
+    let mut parts = format!("{kv_text} + h_nextn {}", f(hn, 0));
+    if hn != MTP_DRAFT_HNEXTN_MIB {
+        parts += " (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)";
+    }
+    parts += &format!(" + compute buffer {} at the draft micro-batch {draft_ub} (our laptop, one model, 32k, -ub 512 and 2048: a forecast{})", f(comp, 0),
+                      if draft_ub > 2048 { "; -ub 4096 is past the measured points" } else { "" });
+    if score != 0.0 {
+        parts += &format!(" + indexer scores {} for the context above 32k (assumed: ub x ctx x 4 B, not measured; a mask of 2 B x ub x ctx may come on top of it on such a model, not checked: no draft log of one above 32k)", f(score, 0));
+    }
+    if mask != 0.0 {
+        parts += &format!(" + attention mask {} for the context above 32k (draft micro-batch x context x 2 B; measured on our PC at 128k and 256k, one model: a forecast for others, it errs high there by about 360 MiB)", f(mask, 0));
+    }
+    parts += &format!(" = {} MiB", f(est, 0));
+    if est < floor_mib {
+        parts += &format!(", raised to the {} MiB floor (one model on our PC)", f(floor_mib, 0));
+    }
+    Ok((if floor_mib > est { floor_mib } else { est }, parts))
 }
 
 // ---------------------------------------------------------------- plan.py plan_info
