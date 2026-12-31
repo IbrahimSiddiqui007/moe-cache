@@ -1,6 +1,6 @@
 """GGUF header bytes for tests, in one place: the builders (once copied in tests/gguf_hostile_test.py and tests/twin35b.py), the hostile-header corpus
 of gguf_hostile_test.py, and the reader fixture matrix with its Python oracle that tests/launch_plan_contract_test.py checks on every run and writes out
-with --emit-gguf for the Rust reader's parity test (track plan section 11, A.2a1). No model needed: every file is small or sparse."""
+with --emit-gguf for the Rust reader's parity test. No model needed: every file is small or sparse."""
 import os
 import random
 import shutil
@@ -353,10 +353,10 @@ EXPECT = {"all_types.gguf": "ok", "empty.gguf": "ValueError", "not_gguf.gguf": "
           "bad_type.gguf": "ValueError", "bad_elem_type.gguf": "ValueError", "tokens.gguf": "ok", "hostile_inarr.gguf": "ok"}
 
 
-# ---- the planner fuzz (track plan F7 / 6.1, A.2d0): random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
+# ---- the planner fuzz: random MoE headers, sparse files with real tensor sizes (the planner sizes a tensor by the gap to the next one)
 # bytes per block and values per block of the ggml types the generator uses (ggml.c type traits)
 FUZZ_TYPES = {0: (4, 1), 1: (2, 1), 8: (34, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256), 18: (98, 256), 23: (136, 256)}
-FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch"]
+FUZZ_ARCHS = ["qwen35moe", "qwen3moe", "glm4moe", "deepseek2", "gpt-oss", "llama4", "granitemoe", "fuzzarch", "gemma2", "gemma3", "cohere2", "exaone4", "glm5-next"]
 
 
 def _nbytes(dims, t):
@@ -369,10 +369,14 @@ def _nbytes(dims, t):
 
 def fuzz_model(rnd, d, i):
     """One random MoE model under d: [file names] (several when split). Layers, experts, dense prefix, expert quant types, attention shapes (plain, MLA,
-    sliding window, hybrid interval, per-layer KV heads), MTP head, router bias and shared experts, vocab and output head, split files."""
+    sliding window, hybrid interval, per-layer KV heads, SSM and indexer keys), MTP head, router bias and shared experts, vocab and output head, split files;
+    some headers are odd on purpose (a number key as a string, float or bool, or missing; an alignment), so the error paths run."""
     arch = rnd.choice(FUZZ_ARCHS)
+    swa = rnd.random() < 0.2                  # a sliding-window architecture with a window (the planner's iSWA rule): forced on a fifth of the headers
+    if swa:
+        arch = rnd.choice(["gemma2", "gemma3", "cohere2", "exaone4"])
     n_main = rnd.randint(2, 64)
-    n_next = rnd.choice([0, 0, 0, 1])
+    n_next = rnd.choice([0, 0, 0, 1, 2])
     blocks = n_main + n_next
     dense = rnd.choice([0, 0, 0, 1, 3]) if n_main > 3 else 0
     n_exp = rnd.choice([4, 8, 16, 32, 64, 128, 256, 512])
@@ -382,6 +386,12 @@ def fuzz_model(rnd, d, i):
     vocab = rnd.choice([1000, 32000, 151936, 262144])
     heads = rnd.choice([4, 8, 16, 32, 64])
     kvh = rnd.choice([h for h in (1, 2, 4, 8, heads) if heads % h == 0])
+    if i % 20 == 3 and not swa:               # a fixed share of headers with the measured shape, so its table branches always run (5 of 100 headers)
+        arch = "qwen35moe"
+    q35 = arch == "qwen35moe" and (i % 20 == 3 or rnd.random() < 0.3)       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
+    if q35:
+        n_main, n_next, dense, n_exp, used, emb, ff, heads, kvh = 40, 0, 0, 256, 8, 2048, 512, 16, 2
+        blocks = n_main
     et = rnd.choice(list(FUZZ_TYPES))
     kvs = [kv_str("general.architecture", arch), kv_str("general.name", f"fuzz-{i}"), kv_u32(f"{arch}.block_count", blocks), kv_u32(f"{arch}.expert_count", n_exp),
            kv_u32(f"{arch}.expert_used_count", used), kv_u32(f"{arch}.embedding_length", emb), kv_u32(f"{arch}.expert_feed_forward_length", ff),
@@ -390,19 +400,67 @@ def fuzz_model(rnd, d, i):
         kvs.append(kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh]) for _ in range(blocks)]))
     else:
         kvs.append(kv_u32(f"{arch}.attention.head_count_kv", kvh))
-    if rnd.random() < 0.5:
+    if q35:
+        kvs += [kv_u32(f"{arch}.attention.key_length", 256), kv_u32(f"{arch}.attention.value_length", 256), kv_u32(f"{arch}.full_attention_interval", 4)]
+    elif rnd.random() < 0.5:
         kvs += [kv_u32(f"{arch}.attention.key_length", 128), kv_u32(f"{arch}.attention.value_length", 128)]
-    att = rnd.random()
+    att = 0.3 if swa else rnd.random()
     if att < 0.15:
         kvs += [kv_u32(f"{arch}.attention.kv_lora_rank", 512), kv_u32(f"{arch}.rope.dimension_count", 64)]
-    elif att < 0.25:
-        kvs.append(kv_u32(f"{arch}.attention.sliding_window", rnd.choice([128, 4096])))
     elif att < 0.35:
+        kvs.append(kv_u32(f"{arch}.attention.sliding_window", rnd.choice([0, 128, 4096])))
+        pt = rnd.random()                     # the per-layer window pattern: an int n, a bool list, an int list (sometimes short), or none
+        if pt < 0.25:
+            kvs.append(kv_u32(f"{arch}.attention.sliding_window_pattern", rnd.choice([0, 2, 4, 6])))
+        elif pt < 0.65:
+            kvs.append(kv_arr(f"{arch}.attention.sliding_window_pattern", rnd.choice([7, 4]), [rnd.choice([0, 1]) for _ in range(rnd.choice([blocks, blocks, blocks - 1]))]))
+        if rnd.random() < 0.05:
+            kvs.append(kv_u32(f"{arch}.attention.shared_kv_layers", 2))
+        if rnd.random() < 0.05:
+            kvs.append(kv_u32(f"{arch}.attention.key_length_swa", 128))
+    elif att < 0.45:
         kvs.append(kv_u32(f"{arch}.full_attention_interval", rnd.choice([2, 4])))
+    if rnd.random() < 0.1:                    # per-layer head counts (zero on layers without attention): a later key with the same name wins
+        kvs.append(kv_arr(f"{arch}.attention.head_count", 4, [rnd.choice([0, heads]) for _ in range(blocks)]))
+    if rnd.random() < 0.15:                   # recurrent (SSM) layers: each key present 80 % of the time
+        for k, v in (("inner_size", rnd.choice([0, 1024, 4096])), ("state_size", rnd.choice([16, 128])), ("group_count", rnd.choice([1, 2, 8])),
+                     ("time_step_rank", rnd.choice([0, 16, 32])), ("conv_kernel", rnd.choice([2, 4]))):
+            if rnd.random() < 0.8:
+                kvs.append(kv_u32(f"{arch}.ssm.{k}", v))
+    if rnd.random() < 0.1:
+        kvs.append(kv_u32(f"{arch}.attention.indexer.key_length", rnd.choice([0, 64, 128])))
     if dense:
         kvs.append(kv_u32(f"{arch}.leading_dense_block_count", dense))
     if n_next:
         kvs.append(kv_u32(f"{arch}.nextn_predict_layers", n_next))
+    if rnd.random() < 0.1:                    # a looped model (kv_bytes' loop rule): a repeated stretch of layers, a window with a per-layer pattern and KV head list,
+        st = rnd.randint(0, blocks - 1)       # sometimes a short-convolution cache; a later key with the same name wins; most are valid, some break one rule
+        full = lambda: rnd.choice([blocks] * 5 + [blocks - 1])
+        kvs += [kv_u32(f"{arch}.loop.count", rnd.choice([2, 3, 3, 1])), kv_u32(f"{arch}.loop.start", st),
+                kv_u32(f"{arch}.loop.end", rnd.choice([rnd.randint(st + 1, blocks)] * 5 + [st])),
+                kv_u32(f"{arch}.attention.sliding_window", rnd.choice([512, 1024, 1024, 0])), kv_u32(f"{arch}.attention.key_length", rnd.choice([128, 128, 64, 0])),
+                kv_arr(f"{arch}.attention.sliding_window_pattern", 7, [rnd.choice([0, 1]) for _ in range(full())]),
+                kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh, kvh]) for _ in range(full())])]
+        if rnd.random() < 0.5:
+            kvs.append(kv_u32(f"{arch}.shortconv.l_cache", rnd.choice([1, 3, 4])))
+    if rnd.random() < 0.15:                   # odd headers, so the error paths run: a number key stored as a string, a float or a bool, or dropped
+        for _ in range(rnd.randint(1, 2)):
+            key = f"{arch}." + rnd.choice(["block_count", "expert_count", "expert_used_count", "embedding_length", "attention.head_count",
+                                           "attention.head_count_kv", "context_length", "expert_feed_forward_length", "nextn_predict_layers",
+                                           "attention.key_length", "attention.value_length", "attention.sliding_window", "ssm.inner_size", "ssm.state_size",
+                                           "full_attention_interval", "attention.kv_lora_rank", "loop.start"])
+            at = [j for j, x in enumerate(kvs) if x.startswith(s(key) + struct.pack("<I", 4))]
+            if at:
+                v = struct.unpack("<I", kvs[at[0]][-4:])[0]
+                how = rnd.choice(["str", "str_bad", "float", "float_frac", "bool", "drop"])
+                kvs[at[0]:at[0] + 1] = {"str": [kv_str(key, str(v))], "str_bad": [kv_str(key, "x" + str(v))], "float": [kv(key, 6, float(v))],
+                                        "float_frac": [kv(key, 6, v + 0.5)], "bool": [kv(key, 7, v % 2 == 1)], "drop": []}[how]
+    al = 32
+    if rnd.random() < 0.1:                    # general.alignment: a valid power of two (the data starts on it), or a bad one the reader refuses
+        al = rnd.choice([1, 8, 64, 256, 0, 48])
+        kvs.append(kv_u32("general.alignment", al))
+        if al & (al - 1) or al == 0:
+            al = 32
     shexp = rnd.random() < 0.3
     tens = [("token_embd.weight", [emb, vocab], rnd.choice([1, 12, 14]))]
     if rnd.random() < 0.7:
@@ -433,9 +491,9 @@ def fuzz_model(rnd, d, i):
         off, table = 0, b""
         for name, dims, t in part:
             table += tensor(name, dims, t, off)
-            off += -(-_nbytes(dims, t) // 32) * 32
+            off += -(-_nbytes(dims, t) // al) * al
         head = gguf((kvs if k == 0 else kvs[:1]) + extra, len(part), table)
-        head += b"\0" * ((-len(head)) % 32)
+        head += b"\0" * ((-len(head)) % al)
         name = f"fuzz{i:03d}.gguf" if n_files == 1 else f"fuzz{i:03d}-{k + 1:05d}-of-{n_files:05d}.gguf"
         write(d, name, head, sparse_to=len(head) + off)
         names.append(name)

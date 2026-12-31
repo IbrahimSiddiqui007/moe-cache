@@ -49,7 +49,7 @@ fn facts_files_parse() {
 #[test]
 #[cfg_attr(windows, ignore = "the bundles are emitted by the Linux CI job")]
 fn emitted_bundles() {
-    // critic b6568ea4 F5: the bundles are required: a skip would read as a pass, so a missing MC_BUNDLES fails the test
+    // the bundles are required: a skip would read as a pass, so a missing MC_BUNDLES fails the test
     let dir = std::env::var("MC_BUNDLES").expect("MC_BUNDLES is not set: run tests/launch_plan_contract_test.py first (this test needs its fixtures and never skips)");
     // the run counts come from _manifest.json, written by the same --emit run, so a re-frozen contract needs no edit here
     let manifest = json(&PathBuf::from(&dir).join("_manifest.json"));

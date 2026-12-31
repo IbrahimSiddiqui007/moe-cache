@@ -1,15 +1,33 @@
-//! The placement planner, ported from the Python launcher with its rules kept: the same answer, bit for bit, on every input (checked against the Python
-//! planner by the planner fuzz in tests/launch_plan_contract_test.py --emit-fuzz, and the reader against its fixtures).
+//! The placement planner, ported from the Python launcher with its rules kept. Shown equal, bit for bit (answers, error classes and texts), on every
+//! input the planner fuzz gives (tests/launch_plan_contract_test.py --emit-fuzz: 10000 cases on 100 random headers, the machine stubs, the tables'
+//! arguments) and on every reader fixture; the rest is the same rule by reading, not shown equal: the owed list below says what.
 //!
-//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), and the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses.
+//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF` with its count checks, `plan_info` with header_int and the count caps), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
+//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
+//! of tune() (module tables).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
 //!
 //! Owed (not ported, or not the same yet):
 //! - plan.py's optional `gguf` package reader: never used here (the Python oracle runs with MOE_PLAN_MINI=1, the built-in reader).
 //! - `\d` in the split-name pattern matches ASCII digits only (Python's matches every Unicode decimal digit).
-//! - ZeroDivisionError texts are Python 3.12's ("float division by zero", "float floor division by zero", "integer division or modulo by zero"): the CI
-//!   oracle's interpreter; Python 3.14 says "division by zero".
+//! - The oracle is Python 3.15.3, the interpreter the Windows kit ships: its texts are the ones kept (every ZeroDivisionError says "division by zero";
+//!   Python 3.12 and older word some forms otherwise).
+//! - Non-ASCII characters in a layer tensor name, and int() of a string past i128 or with non-ASCII characters, give `Unsupported` (Python takes every
+//!   Unicode digit, and integers of any size).
+//! - Windows paths: the OS lowercase map of glob's normcase (Rust's to_lowercase differs on a few letters).
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
+//! - kv: a None header value in the KV arithmetic raises TypeError as Python does, with another text (a str or list gives Python's text).
+//! - kv: a block count past llama.cpp's 512 layers gives `Unsupported` (the per-layer lists are not built).
+//! - Thin or no fuzz cases (the same rules by reading, not shown equal): the looped-model KV rule reaches its answer on a few headers only; the
+//!   `dense_first` window pattern (no table row in either language); an OSError from the model file; the machine readers' unreadable or garbled
+//!   /proc/meminfo and AMD files (the Rust Machine takes the figures, not the files); and the `Unsupported` answers themselves.
+//! - `Unsupported` where Python answers, by design (an input past what the port handles, never a silent other answer): gpu_layers_that_fit's
+//!   room // per-layer past 1.7e38 (Python: n_layers; no real memory is that large); loaded_layout with more MTP blocks than layers (Python
+//!   goes on with a negative top); a block count past llama.cpp's 512 layers in kv_bytes.
+
+mod kv;
+pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
+pub mod tables;
 
 use mc_gguf::Meta;
 use std::fs::File;
@@ -77,6 +95,9 @@ pub fn int_truediv(a: i128, b: i128) -> Result<f64> {
     }
     let neg = (a < 0) != (b < 0);
     let (x, y) = (a.unsigned_abs(), b.unsigned_abs());
+    if x == 0 {
+        return Ok(if neg { -0.0 } else { 0.0 }); // Python: 0 / -5 is -0.0
+    }
     let q = if x < (1 << 53) && y < (1 << 53) {
         x as f64 / y as f64
     } else {
@@ -107,7 +128,7 @@ pub fn int_truediv(a: i128, b: i128) -> Result<f64> {
 /// Python's float // float (CPython's float_floor_div).
 pub fn py_floordiv(vx: f64, wx: f64) -> Result<f64> {
     if wx == 0.0 {
-        return raise("ZeroDivisionError", "float floor division by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let mut m = vx % wx;
     let mut div = (vx - m) / wx;
@@ -130,7 +151,7 @@ pub fn py_floordiv(vx: f64, wx: f64) -> Result<f64> {
 /// Python's int // int.
 fn int_floordiv(a: i128, b: i128) -> Result<i128> {
     if b == 0 {
-        return raise("ZeroDivisionError", "integer division or modulo by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let q = a.checked_div(b).map_or_else(|| unsupported("an integer past i128"), Ok)?;
     Ok(if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q })
@@ -167,11 +188,30 @@ pub fn py_int(v: Option<&Meta>) -> Result<i128> {
         Some(Meta::Int(i)) => Ok(*i),
         Some(Meta::Bool(b)) => Ok(*b as i128),
         Some(Meta::Float(x)) => float_int(*x),
+        // mc-gguf's parse saturates past i128 and takes ASCII digits only: both cases are not answered here (Python reads any size and every Unicode digit)
         Some(Meta::Str(s)) => match mc_gguf::py_int_value(s) {
+            Some(i) if i == i128::MAX || i == -i128::MAX => unsupported("int() of a string past i128"),
             Some(i) => Ok(i),
+            None if !s.is_ascii() => unsupported("int() of a string with non-ASCII characters (Python takes every Unicode digit)"),
             None => raise("ValueError", format!("invalid literal for int() with base 10: {}", mc_gguf::py_repr(s))),
         },
         _ => raise("TypeError", format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(v))),
+    }
+}
+
+/// plan.py header_int(where, key, v, exc): a header number as an int, or `class` naming the key: a missing key, a value int() refuses (TypeError,
+/// ValueError, OverflowError) and a float that is not a whole number are refused; the value is shown as repr(), cut at 200 characters.
+fn header_int(place: &str, key: &str, v: Option<&Meta>, class: &str) -> Result<i128> {
+    let Some(m) = v else { return raise(class, format!("{place}: the header has no {key}: cannot plan this model")) };
+    let bad = matches!(m, Meta::Float(x) if !(x.is_finite() && x.fract() == 0.0)); // float.is_integer() is False for inf and nan too
+    let got = if bad { Err(PyErr { class: "ValueError".to_string(), msg: String::new() }) } else { py_int(Some(m)) };
+    match got {
+        Err(e) if matches!(e.class.as_str(), "TypeError" | "ValueError" | "OverflowError") => {
+            let r = py_repr_meta(m);
+            let r = if r.chars().count() > 200 { r.chars().take(200).collect::<String>() + "..." } else { r };
+            raise(class, format!("{place}: the header's {key} is {r}, not a whole number: cannot plan this model"))
+        }
+        other => other,
     }
 }
 
@@ -203,7 +243,7 @@ pub fn py_str(v: Option<&Meta>) -> String {
         Some(Meta::Str(s)) => s.clone(),
         Some(Meta::Int(i)) => i.to_string(),
         Some(Meta::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
-        Some(Meta::Float(x)) => mc_probe::py_float_repr(*x),
+        Some(Meta::Float(x)) => mc_gguf::py_float_repr(*x),
         Some(Meta::List(_)) => py_repr_meta(v.unwrap()),
     }
 }
@@ -337,7 +377,7 @@ fn val_err(m: String) -> RdErr {
 
 fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
     let file = File::open(path).map_err(|e| RdErr::Py(mc_gguf::os_err(e, path).into()))?;
-    let fsize = file.metadata().map(|m| m.len()).unwrap_or(0) as u128;
+    let fsize = file.metadata().map_err(|e| RdErr::Py(mc_gguf::os_err(e, path).into()))?.len() as u128; // Python's fstat raises OSError
     let mut f = Rd { f: BufReader::new(file), pos: 0, fsize };
     let magic = f.bytes(4);
     if !matches!(&magic, Ok(m) if m == b"GGUF") {
@@ -408,13 +448,16 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
     };
     counted(&f, n_kv, "key/value pairs", 13)?;
     let mut fields: Vec<(String, Meta)> = Vec::new();
+    let mut field_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for _ in 0..n_kv {
         let key = rstr(&mut f)?;
         let t = f.u32()?;
         let v = rval(&mut f, t)?;
-        match fields.iter_mut().find(|e| e.0 == key) {
-            Some(e) => e.1 = v,
-            None => fields.push((key, v)),
+        if let Some(&idx) = field_idx.get(&key) {
+            fields[idx].1 = v;
+        } else {
+            field_idx.insert(key.clone(), fields.len());
+            fields.push((key, v));
         }
     }
     let mut info: Vec<(String, u64)> = Vec::new();
@@ -431,7 +474,7 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
         info.push((name, off));
     }
     let align = match fields.iter().find(|e| e.0 == "general.alignment") {
-        Some((_, v)) => py_int(Some(v)).map_err(RdErr::Py)?,
+        Some((_, v)) => header_int(path, "general.alignment", Some(v), "ValueError").map_err(RdErr::Py)?, // a reader error stays a ValueError
         None => 32,
     };
     if !(1..=1 << 16).contains(&align) || align & (align - 1) != 0 {
@@ -562,9 +605,11 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
     };
     let indexer = mc_gguf::mtp_has_indexer(path);
     let comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub as f64;
-    let over = ctx - MTP_DRAFT_FIT_CTX;
-    let score = if ctx > MTP_DRAFT_FIT_CTX && indexer { int_truediv(draft_ub * over * 4, 1048576)? } else { 0.0 };
-    let mask = if ctx > MTP_DRAFT_FIT_CTX && score == 0.0 { int_truediv(draft_ub * over * 2, 1048576)? } else { 0.0 };
+    let big = || unsupported("an integer past i128");
+    let over = ctx.checked_sub(MTP_DRAFT_FIT_CTX).map_or_else(big, Ok)?;
+    let times = |k: i128| draft_ub.checked_mul(over).and_then(|v| v.checked_mul(k)).map_or_else(big, Ok);
+    let score = if ctx > MTP_DRAFT_FIT_CTX && indexer { int_truediv(times(4)?, 1048576)? } else { 0.0 };
+    let mask = if ctx > MTP_DRAFT_FIT_CTX && score == 0.0 { int_truediv(times(2)?, 1048576)? } else { 0.0 };
     let hn = MTP_DRAFT_HNEXTN_MIB * if indexer {
         let r = int_truediv(ctx, MTP_DRAFT_FIT_CTX)?;
         if r > 1.0 { r } else { 1.0 }
@@ -578,7 +623,8 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
 
 // ---------------------------------------------------------------- plan.py plan_info
 
-/// What plan_info reads from the machine when it is not given a figure (plan.py: nvidia-smi, the AMD sysfs files, free RAM, the home folder).
+/// What plan_info reads from the machine when it is not given a figure (plan.py: nvidia-smi, the AMD sysfs files, free RAM, the home folder). The fuzz gives
+/// it the answers of plan.py's readers stubbed per case (tests/launch_plan_contract_test.py fuzz_machine); the readers themselves are the probe's.
 pub struct Machine<'a> {
     /// nvidia-smi's memory.free of the first GPU in bytes (MiB x 2^20, a float), None when there is no reading
     pub smi_free: &'a dyn Fn() -> Option<f64>,
@@ -586,7 +632,8 @@ pub struct Machine<'a> {
     pub amd_free: &'a dyn Fn() -> Option<i128>,
     /// free RAM in bytes (an int: MemAvailable x 1024; 8 GiB when the Windows query fails), None when /proc/meminfo has no MemAvailable line
     pub mem_avail: &'a dyn Fn() -> Option<i128>,
-    /// the home folder Python's os.path.expanduser uses: $HOME (POSIX) or %USERPROFILE% (Windows); None: no such variable
+    /// the home folder Python's os.path.expanduser uses: $HOME (POSIX), or on Windows %USERPROFILE%, else %HOMEDRIVE% + %HOMEPATH% (the caller
+    /// joins them); None: no such variable
     pub home: Option<&'a str>,
 }
 
@@ -625,7 +672,7 @@ pub struct PlanInfo {
 
 /// os.path.basename
 fn basename(p: &str) -> &str {
-    let p = if cfg!(windows) && p.len() >= 2 && p.as_bytes()[1] == b':' { &p[2..] } else { p };
+    let p = if cfg!(windows) { &p[mc_gguf::win_drive_len(p)..] } else { p };
     match p.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')) {
         Some(i) => &p[i + 1..],
         None => p,
@@ -652,7 +699,7 @@ fn split_name(p: &str) -> Option<(usize, &str, &str)> {
         }
         let r2 = &r[d1 + 4..];
         let d2 = r2.len() - r2.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        if d2 > 0 && &r2[d2..] == ".gguf" {
+        if d2 > 0 && (&r2[d2..] == ".gguf" || &r2[d2..] == ".gguf\n") { // Python's `$` also matches before a final newline
             return Some((i, &r[..d1], &r2[..d2]));
         }
     }
@@ -690,15 +737,16 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     if !truthy(val(&k("expert_count"), None).as_ref()) {
         return raise("PlanError", "no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF");
     }
-    let n_blocks = py_int(val(&k("block_count"), None).as_ref())?;
-    let n_exp = py_int(val(&k("expert_count"), None).as_ref())?;
+    let whole = |key: &str, v: Option<&Meta>| header_int(&a.model, &k(key), v, "PlanError");
+    let n_blocks = whole("block_count", val(&k("block_count"), None).as_ref())?;
+    let n_exp = whole("expert_count", val(&k("expert_count"), None).as_ref())?;
     let n_used_v = val(&k("expert_used_count"), None);
     if n_used_v.is_none() {
         return raise("PlanError", format!("{}: the header has no {arch}.expert_used_count: cannot plan the experts", a.model));
     }
-    let n_used = py_int(n_used_v.as_ref())?;
+    let n_used = whole("expert_used_count", n_used_v.as_ref())?;
     let nv = val(&k("nextn_predict_layers"), Some(Meta::Int(0)));
-    let nextn = if truthy(nv.as_ref()) { py_int(nv.as_ref())? } else { 0 };
+    let nextn = if truthy(nv.as_ref()) { whole("nextn_predict_layers", nv.as_ref())? } else { 0 };
     let n_main = n_blocks.checked_sub(nextn).map_or_else(|| unsupported("an integer past i128"), Ok)?;
     if !(0..=n_blocks).contains(&nextn) {
         // plan.py: more draft layers than blocks read as "not a MoE GGUF"
@@ -708,27 +756,32 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
         );
     }
     let kvh0 = val(&k("attention.head_count_kv"), Some(Meta::Int(0)));
+    let kv_heads_key = if truthy(kvh0.as_ref()) { "attention.head_count_kv" } else { "attention.head_count" }; // the key the value came from
     let kv_heads_v = if truthy(kvh0.as_ref()) { kvh0 } else { val(&k("attention.head_count"), None) };
     if kv_heads_v.is_none() {
         return raise("PlanError", format!("{}: the header has no {arch}.attention.head_count[_kv]: cannot size the KV cache", a.model));
     }
-    let kv_heads = py_int(kv_heads_v.as_ref())?;
-    let heads = py_int(val(&k("attention.head_count"), None).as_ref())?;
-    let embd = py_int(val(&k("embedding_length"), None).as_ref())?;
+    let kv_heads = whole(kv_heads_key, kv_heads_v.as_ref())?;
+    let heads = whole("attention.head_count", val(&k("attention.head_count"), None).as_ref())?;
+    let embd = whole("embedding_length", val(&k("embedding_length"), None).as_ref())?;
     if heads <= 0 {
         return raise("PlanError", format!("{}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache", a.model));
     }
-    let key_len = py_int(val(&k("attention.key_length"), Some(Meta::Int(int_floordiv(embd, heads)?))).as_ref())?;
-    let val_len = py_int(val(&k("attention.value_length"), Some(Meta::Int(key_len))).as_ref())?;
+    let key_len = whole("attention.key_length", val(&k("attention.key_length"), Some(Meta::Int(int_floordiv(embd, heads)?))).as_ref())?;
+    let val_len = whole("attention.value_length", val(&k("attention.value_length"), Some(Meta::Int(key_len))).as_ref())?;
     let iv = val(&k("full_attention_interval"), Some(Meta::Int(0)));
-    let interval = if truthy(iv.as_ref()) { py_int(iv.as_ref())? } else { 0 };
+    let interval = if truthy(iv.as_ref()) { whole("full_attention_interval", iv.as_ref())? } else { 0 };
     let ssm = val(&k("ssm.inner_size"), None).is_some();
     let n_attn = if interval != 0 { int_floordiv(n_main, interval)? } else { n_main };
 
-    // all_tensors(): every shard of a split name, in order
+    // model_parts() and all_tensors(): every shard of a split name, in order
     let mut tensors: Vec<(String, i128)> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     match split_name(&a.model) {
-        None => tensors.extend(r.tensors.iter().cloned()),
+        None => {
+            tensors.extend(r.tensors.iter().cloned());
+            parts.push(a.model.clone());
+        }
         Some((start, d1, d2)) => {
             let count: u128 = d2.parse().unwrap_or(u128::MAX);
             let width = d1.chars().count();
@@ -740,14 +793,37 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
                 } else {
                     tensors.extend(mini_gguf(&part)?.tensors);
                 }
+                parts.push(part);
                 i += 1;
             }
+        }
+    }
+    // plan.py: a count larger than the files can hold is refused (every block has tensors; every expert, head and embedding value stores a weight)
+    let mut bytes: i128 = 0;
+    for part in &parts {
+        let len = std::fs::metadata(part).map_err(|e| PyErr::from(mc_gguf::os_err(e, part)))?.len();
+        bytes = bytes.checked_add(len as i128).map_or_else(|| unsupported("an integer past i128"), Ok)?;
+    }
+    let bits = bytes.checked_mul(8).map_or_else(|| unsupported("an integer past i128"), Ok)?;
+    let n_t = tensors.len() as i128;
+    for (key, n, cap, what) in [
+        (k("block_count"), n_blocks, n_t, format!("the model's {n_t} tensors")),
+        (k("expert_count"), n_exp, bits, format!("its {bytes} bytes can hold")),
+        (k(kv_heads_key), kv_heads, bits, format!("its {bytes} bytes can hold")),
+        (k("attention.head_count"), heads, bits, format!("its {bytes} bytes can hold")),
+        (k("embedding_length"), embd, bits, format!("its {bytes} bytes can hold")),
+    ] {
+        if n > cap {
+            return raise("PlanError", format!("{}: the header's {key} is {n}, more than {what}: cannot plan this model", a.model));
         }
     }
     let mut exp_layer: Vec<(i128, i128)> = Vec::new(); // insertion-ordered, as the defaultdict
     let (mut core, mut mtp_core, mut _table) = (0i128, 0i128, 0i128);
     let ck = |x: i128, y: i128| x.checked_add(y).map_or_else(|| unsupported("an integer past i128"), Ok);
     for (name, nb) in &tensors {
+        if name.starts_with("blk.") && !name.is_ascii() {
+            return unsupported("a layer tensor name with non-ASCII characters (Python's \\d takes every Unicode digit)");
+        }
         let layer = name.strip_prefix("blk.").and_then(|r| {
             let d = r.len() - r.trim_start_matches(|c: char| c.is_ascii_digit()).len();
             (d > 0 && r[d..].starts_with('.')).then(|| r[..d].parse::<i128>().unwrap_or(i128::MAX)) // past i128: only ever compared with n_main, as a huge number
@@ -845,10 +921,10 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let mut env = vec![("MOE_CACHE_SIZE_GIB".to_string(), "auto".to_string()), ("MOE_CACHE_GGUF".to_string(), a.model.clone()),
                        ("MOE_CACHE_PROFILE".to_string(), usage), ("MOE_CACHE_STATS".to_string(), "1".to_string())];
     if let Some(g) = a.ram_gib {
-        env.push(("MOE_CACHE_RAM_GIB".to_string(), mc_probe::py_float_repr(g)));
+        env.push(("MOE_CACHE_RAM_GIB".to_string(), mc_gguf::py_float_repr(g)));
     }
     if n_exp == 0 {
-        return raise("ZeroDivisionError", "float division by zero");
+        return raise("ZeroDivisionError", "division by zero");
     }
     let free_gib = match free_vram {
         Some(Num::Float(x)) if x != 0.0 => x / GIB,
@@ -906,11 +982,25 @@ mod tests {
     }
 
     #[test]
+    fn basenames_as_python() {
+        // os.path.basename from Python's posixpath and ntpath
+        #[cfg(not(windows))]
+        let cases = [("a/b.gguf", "b.gguf"), ("/x/", ""), ("x", "x"), ("a\\b", "a\\b")];
+        #[cfg(windows)]
+        let cases = [("\\\\host\\share", ""), ("\\\\host\\share\\m.gguf", "m.gguf"), ("C:m.gguf", "m.gguf"), ("\\:a", ":a"), ("\\\\?\\UNC\\h\\s\\x", "x"), ("a/b\\c", "c"), ("\\\\\\x", "")];
+        for (p, b) in cases {
+            assert_eq!(basename(p), b, "{p}");
+        }
+    }
+
+    #[test]
     fn split_names_as_the_regex() {
         assert_eq!(split_name("/m/a-00001-of-00003.gguf"), Some((4, "00001", "00003")));
         assert_eq!(split_name("/m/a-1-2-of-3.gguf"), Some((6, "2", "3")));
         assert_eq!(split_name("/m/a-1-of-3.gguf.part"), None);
         assert_eq!(split_name("/m/a.gguf"), None);
+        assert_eq!(split_name("/m/a-1-of-2.gguf\n"), Some((4, "1", "2"))); // Python's `$` also matches before a final newline
+        assert_eq!(split_name("/m/a-1-of-2.gguf\n\n"), None);
     }
 
     #[test]
