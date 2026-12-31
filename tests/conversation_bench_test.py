@@ -248,6 +248,7 @@ check(any(n_.startswith("run 2 (") and _warn in n_ for n_ in rec8["notes"]) and 
       and not any("median answer" in n_ for n_ in rec8["notes"]) and rr.validate(rec8, rr.load_schema()) == [],
       "TEST-1184 N1: the shallow-decode warning reaches the record's notes and its run entry (other answer warnings stay in the run file); the record validates")
 check("cache_prompt" in cb.FORCE_SAME, "TEST-1184 N2: a forced run must share cache_prompt with its reference")
+check(all(r["decode_basis"] == "n-1" for r in rec8["runs"]), "TEST-1184 critic-2 N3: every run entry of the record writes its decode basis")
 check(rec6["software"]["plugin_file"] == rr.NR, "a record without a NJAE_LIB says the plugin is not recorded (no file search)")
 check("version: 12064 (51fe42c5d)" in rr._run([sys.executable, "-c", "import sys; sys.stderr.write('version: 12064 (51fe42c5d)\\n')"], both=True)
       and rr._run([sys.executable, "-c", "import sys; sys.stderr.write('x')"]) == "", "_run(both=True) keeps stderr, where llama-server prints --version")

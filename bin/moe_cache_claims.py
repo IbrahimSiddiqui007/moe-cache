@@ -531,7 +531,13 @@ def decode_basis(rec):
     """TEST-1184: how a run file's decode tok/s is counted. 'n-1' = (generated tokens - 1) / decode time, the server's per-turn basis (conversation-bench records from
     2026-12-31 on, which keep the older figure as runs[].decode_tps_incl_first); 'incl-first' = generated tokens / decode time (every older record), about 1 % higher
     at 100-token answers. Two decode figures on different bases are never compared."""
-    return "n-1" if any("decode_tps_incl_first" in r for r in rec.get("runs") or []) else "incl-first"
+    runs = rec.get("runs") or []
+    written = {r["decode_basis"] for r in runs if r.get("decode_basis") in ("n-1", "incl-first")}      # critic-2 N3: a record that writes its basis is read, not inferred
+    if len(written) == 1:
+        return written.pop()
+    if len(written) > 1:
+        return "mixed"
+    return "n-1" if any("decode_tps_incl_first" in r for r in runs) else "incl-first"
 
 
 def show_claim(c, runs, st):

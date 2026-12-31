@@ -533,6 +533,8 @@ check(_mcc._gpu_expert_layers({"gpu_expert_layers": 24, "command_line": "x -ot "
 # TEST-1184: the decode basis of a run file: n-1 when its runs keep the older figure as decode_tps_incl_first, else incl-first (every record before 2026-12-31)
 check(_mcc.decode_basis({"runs": [{"decode_tps": 42.3, "decode_tps_incl_first": 42.65}]}) == "n-1" and _mcc.decode_basis({"runs": [{"decode_tps": 43.0}]}) == "incl-first"
       and _mcc.decode_basis({}) == "incl-first", "TEST-1184: decode_basis tells the two decode counts apart")
+check(_mcc.decode_basis({"runs": [{"decode_tps": 43.0, "decode_basis": "n-1"}]}) == "n-1" and _mcc.decode_basis({"runs": [{"decode_basis": "incl-first", "decode_tps_incl_first": 1}]}) == "incl-first"
+      and _mcc.decode_basis({"runs": [{"decode_basis": "n-1"}, {"decode_basis": "incl-first"}]}) == "mixed", "TEST-1184 critic-2 N3: a written decode_basis wins over the inference; two bases say mixed")
 import glob as _glob
 _stored = [json.load(open(f, encoding="utf-8")) for f in sorted(_glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))]
 check(_stored and all(_mcc.decode_basis(r) == "incl-first" for r in _stored), "TEST-1184: every stored run file so far is on the incl-first basis (the board leaves those unmarked)")
