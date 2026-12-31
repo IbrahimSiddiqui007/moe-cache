@@ -392,7 +392,7 @@ jobs:
           tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_tiled_force.txt
           grep -q "GGML_CPU_TILED_MM_FORCE=1: every expert op is left to llama.cpp" ident_tiled_force/plugin.log
 
-      - name: Identity with approximate routing and forced tiling (ENGINE-1969, Codex P0 #1 - no pick of an op llama.cpp computes may be dropped, so stock's tokens) - API 3 rows
+      - name: Identity with approximate routing and forced tiling (ENGINE-1969, Codex P0 1 - no pick of an op llama.cpp computes may be dropped, so stock's tokens) - API 3 rows
         if: matrix.api == '3'
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
