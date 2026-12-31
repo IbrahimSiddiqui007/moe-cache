@@ -6,12 +6,18 @@ def inherited_kv_env(env):
     return [(n, os.environ[n]) for n in KV_ENV if os.environ.get(n) and n not in have]
 
 
+def ctx_after_dense(a, ctx):
+    """LAUNCHER-2020 (critic-2 N4): the context the later stages plan at: the one dense_spill_stage shortened to (dense_ctx_shrink), else ctx."""
+    return a.dense_ctx_shrunk[1] if getattr(a, "dense_ctx_shrunk", None) else ctx
+
+
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
     -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner decision 2026-12-19: dense_spill_ub). Measured scope: PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
     6-turn, one A and one B on a quiet PC (forecast): A 270.1 prompt / 8.57 decode, B 382.7 / 10.58 = +41.7 % / +23.5 %; quality gate item 357 passed (KLD ~0, top-1 100 %).
     Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: NJAE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
+    a.dense_ctx_shrunk = None          # LAUNCHER-2020 (critic-2 N3): one plan's shortened context never carries into the next plan on the same arguments
     PLAN_OVER_MIB[0] = None          # LAUNCHER-1932 (critic-2 N1 on f7bfd95a): a start that is not over keeps no figure
     sw = os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
@@ -268,7 +274,7 @@ def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, 
     """LAUNCHER-991, stage "commit": Windows charges GPU allocations (AMD / Intel Vulkan drivers), copied weights, the KV cache of a CPU-only run, the prompt cache and
     llama-server's own buffers to the commit limit (RAM + page file); when it runs out Windows kills programs (the PC, 2026-11-09: claude.exe, dwm.exe, codex.exe).
     Estimates the whole server (planner/commit_guard.py), and when free commit after the load would be under max(6 GB, 12.5 % of the limit) tries smaller layouts (mmap instead of
-    copies, smaller -ub, smaller prompt cache, more weights in RAM, last of all the q8_0 KV cache (LAUNCHER-1354); never a shorter context; anything the user fixed stays) and otherwise refuses.
+    copies, smaller -ub, smaller prompt cache, more weights in RAM, last of all the q8_0 KV cache (LAUNCHER-1354); never a shorter context (the one exception is before this stage: LAUNCHER-2020 shortens the launcher's own context of a dense plan still over the crash mark with no RAM left); anything the user fixed stays) and otherwise refuses.
     Returns (cmd, ncmoe, ub, kv_q8, refusal text or None). Linux and macOS: nothing here (the run-time guard watches MemAvailable)."""
     import moe_cache_approx as ax
     if not machine.windows or a.no_commit_check or os.environ.get("MOE_CACHE_COMMIT_CHECK") == "0":
@@ -626,6 +632,7 @@ def _launch_plan(a, extra, argv, machine):
             pass
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
+    ctx = ctx_after_dense(a, ctx)          # LAUNCHER-2020: the later stages (commit, auto-tune, plan file) plan at the shortened context
     cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command
     cmd, warm_line = drafting_warmup(cmd, list(argv) + user_extra)          # DECODE-1520: drafting skips llama-server's load-time probe graph
     if warm_line:

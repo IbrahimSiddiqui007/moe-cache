@@ -427,7 +427,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
 
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
-DENSE_MARGIN_MAX_OVER_GIB = 2.5      # LAUNCHER-1932 (owner E-554 12-29: "build it so users can't hit that 2.4 GiB GPU hang"; plan rev 1, compact-1 PASS): the margin applies up to this far over the room (was 1.25). The 09:22 PC bluescreen plan was 2.4 GiB over; the PC screen of that plan with the margin decides before this reaches experimental
+DENSE_MARGIN_MAX_OVER_GIB = 2.5      # no longer a cap (LAUNCHER-2020: the margin applies at any over; kept for the docstring's history). LAUNCHER-1932 (owner E-554 12-29: "build it so users can't hit that 2.4 GiB GPU hang"; plan rev 1, compact-1 PASS): the margin applies up to this far over the room (was 1.25). The 09:22 PC bluescreen plan was 2.4 GiB over; the PC screen of that plan with the margin decides before this reaches experimental
 DENSE_MARGIN_MEASURED_OVER_GIB = 1.25  # LAUNCHER-1395: the measured range (0.4 GiB placed, 1.1 GiB estimated, 64k); over it the start line says more layers stay on the CPU than were measured
 DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 27B IQ4_XS at 64k with the margin + -np 1 peaked at 16.6 GB, 3.9 GB of RAM left): not applied when the RAM left would drop under this
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
@@ -435,7 +435,7 @@ DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of th
 
 def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 default (owner decision 2026-12-20: on, with its checks; after a plan review): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
-    by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
+    by any amount (LAUNCHER-2020: the DENSE_MARGIN_MAX_OVER_GIB cap is gone), on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
     figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
     PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
     per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, NJAE_DENSE_SPILL_MARGIN=0, NJAE_DENSE_SPILL_RULE set,
@@ -486,8 +486,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("no GPU memory estimate for this model")
         if fit.get("fits"):
             return skip("the plan fits the room")
-        if fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB:
-            return skip(f"the plan is {fit['over_gib']:.1f} GiB over the room, more than the {DENSE_MARGIN_MAX_OVER_GIB} GiB measured range")
+        # LAUNCHER-2020 (rule 8, main 12-31): no upper cap any more. A plan over DENSE_MARGIN_MAX_OVER_GIB was left as it is with a warning only, past the crash mark;
+        # the margin now applies there too (still at most DENSE_MARGIN_CARD_FRACTION of the card), and its line says the plan is beyond the measured range
         want_margin = int(driver - room * 1024)
         margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
         if margin <= 256:
@@ -503,10 +503,21 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         kv_cpu = margin * 2**20 * min(1.0, kv_frac)      # LAUNCHER-1932 (compact-1 Q4): the KV cache of the layers the margin keeps on the CPU lives in RAM too (its share of the margin, from the GGUF estimate; forecast)
         if avail and mbytes:
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
-            if left < DENSE_MARGIN_MIN_FREE_GIB:
+            crash = round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB
+            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and left >= 0 and not asked:
+                # LAUNCHER-2020 (rule 8, main 12-31): over the crash mark a plan left as it is can hang the GPU (the 12-29 PC bluescreen ran 2.4 GiB over); the layers the margin keeps
+                # on the CPU only make RAM tighter, which the RAM guards (commit, memory cap) still watch. So the RAM floor gives way there, and the line says so
+                say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
+                    f"held in RAM: the plan is {fit['over_gib']:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a "
+                    f"tight RAM (the RAM guards still apply); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+            elif left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
                         f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
+                    if crash:
+                        new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"])
+                        if new:
+                            return new, ub
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
