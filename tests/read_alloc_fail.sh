@@ -2,6 +2,9 @@
 # CACHE-693 part 1: a read buffer or an expert id that fails is a failed REQUEST, not a dead server.
 #   tests/read_alloc_fail.sh MODEL.gguf MODE      MODE = alloc (MOE_CACHE_TEST_FAIL_ALLOC: the Nth read buffer of the process cannot be allocated)
 #                                                      or id    (MOE_CACHE_TEST_BAD_ID: the Nth expert group counts one pick past the last expert)
+#                                                      or idreal (ENGINE-1970: the same group gets a REAL id past the last expert, MOE_CACHE_TEST_BAD_ID_REAL=1, with every pick
+#                                                               of a token repeated (MOE_CACHE_TEST_DUP_IDS=8) and 4-token ubatches, so the op is one llama.cpp tiles itself
+#                                                               from the executor path: before the fix it reached llama.cpp's GGML_ASSERT and the server died)
 # Starts the server with the plugin and the experts on the CPU (private memory, so reads go through the buffers), sends 12 requests one after another.
 # PASS: the server is still alive at the end, the log carries the plugin's own line for the failure (and no "stopping before" / abort line), and the LAST
 # requests are answered (200): the failed request did not poison the next ones. The plugin's failure line must come AFTER the server is listening (the switch fired during a request, not while loading).
@@ -9,13 +12,16 @@ set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$1"; MODE="${2:-alloc}"; PORT=8098
 LS="${LLAMA_SERVER:-llama-server}"
-[ -f "$MODEL" ] || { echo "usage: tests/read_alloc_fail.sh MODEL.gguf alloc|id"; exit 1; }
-case "$MODE" in alloc) SW="MOE_CACHE_TEST_FAIL_ALLOC=${FAIL_N:-40}"; WANT="out of memory for";; id) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; WANT="expert pick(s) outside the expert tensor";; *) echo "MODE alloc|id"; exit 1;; esac
+[ -f "$MODEL" ] || { echo "usage: tests/read_alloc_fail.sh MODEL.gguf alloc|id|idreal"; exit 1; }
+XSW=""; XARG=""
+case "$MODE" in alloc) SW="MOE_CACHE_TEST_FAIL_ALLOC=${FAIL_N:-40}"; WANT="out of memory for";; id) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; WANT="expert pick(s) outside the expert tensor";;
+  idreal) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; XSW="MOE_CACHE_TEST_BAD_ID_REAL=1 MOE_CACHE_TEST_DUP_IDS=8"; XARG="-b 4 -ub 4"; WANT="expert pick(s) outside the expert tensor";;
+  *) echo "MODE alloc|id|idreal"; exit 1;; esac
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; [ -n "$IDENT_KEEP" ] && mkdir -p "$IDENT_KEEP" && cp "$TMP"/* "$IDENT_KEEP"/ 2>/dev/null; rm -rf "$TMP"' EXIT
 if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then echo "port $PORT is already in use (a leftover server?)"; exit 1; fi
 . "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$HERE/build/libggml-moe-cache.so}" "${METHOD:-auto}"
-env "${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL" MOE_CACHE_SIZE_GIB="${FAIL_CACHE_GIB:-0.2}" MOE_CACHE_EXEC=2 MOE_CACHE_LINUX_VIEW=0 MOE_CACHE_STATS=1 MOE_CACHE_TEST_ARM_FILE="$TMP/armed" "$SW" \
-  "$LS" -m "$MODEL" ${DEVICE:+--device $DEVICE} -ngl 99 --n-cpu-moe 999 -c 4096 -np 1 -fa on --load-mode mmap --no-warmup --no-repack --port $PORT --seed 42 \
+env "${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL" MOE_CACHE_SIZE_GIB="${FAIL_CACHE_GIB:-0.2}" MOE_CACHE_EXEC=2 MOE_CACHE_LINUX_VIEW=0 MOE_CACHE_STATS=1 MOE_CACHE_TEST_ARM_FILE="$TMP/armed" "$SW" $XSW \
+  "$LS" -m "$MODEL" ${DEVICE:+--device $DEVICE} -ngl 99 --n-cpu-moe 999 -c 4096 -np 1 -fa on --load-mode mmap --no-warmup --no-repack --port $PORT --seed 42 $XARG \
   > "$TMP/plugin.log" 2>&1 & SPID=$!
 for i in $(seq 150); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/health)" = 200 ] && break
