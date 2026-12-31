@@ -1189,7 +1189,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
         fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
-                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s NJAE_GPU_DEVICE_LOCAL=0 "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(1664 MiB, 10 %% of the card), from PC runs on one card). %s NJAE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : (!oth_known ? "the GPU's default buffer type (other programs' GPU use is not known, so the check fails safe whatever the room)"
                                                     : gpu_tot == 0 ? "the GPU's default buffer type (the card's size is not known)"
@@ -1197,7 +1197,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
                 !oth_known ? ", others not known, so counted as 0 in the room above: NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
-                f.ok ? "The block buffer stays in VRAM (the driver cannot move it to system memory; on Windows that is shared memory)."
+                f.ok ? "The block buffer stays in VRAM (on our Windows test PC the driver did not move it to shared memory; not measured on Linux)."
                 : !oth_known ? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run."
                 : "On a nearly full card a VRAM-only buffer can make the driver move llama-server's other GPU memory to system memory instead (slower; seen on Windows, not measured on Linux).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type

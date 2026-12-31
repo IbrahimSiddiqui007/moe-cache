@@ -18,17 +18,21 @@ inline size_t for_need(size_t need) {
 
 }  // namespace mchead
 
-// PLUGIN-1869 fit check (rule 6, PC 12-29): a VRAM-only block buffer (patch 0131) cannot be moved to shared memory by Windows, so on a card that is nearly
-// full Windows moves llama-server's OTHER GPU memory instead (RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M, 64k, kit 2af4923a, n=1: decode -11 %, prompt -16 %, ~1016 MiB
+// PLUGIN-1869 fit check (rule 6, PC 12-29; runs on every OS since PLUGIN-1928 F3b): on our Windows test PC a VRAM-only block buffer (patch 0131) was not moved
+// to shared memory, so on a card that was nearly full Windows moved llama-server's OTHER GPU memory instead (not measured on Linux) (RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M, 64k, kit 2af4923a, n=1: decode -11 %, prompt -16 %, ~1016 MiB
 // moved, with ~886 MiB of the card left after the 924 MiB block). So the VRAM-only buffer is used only where the card keeps at least margin() free after
-// the block and after other programs' use; otherwise the GPU's default buffer type, as before 0131. The margin is a rule of ours, from that one PC: even the
-// default buffer was moved out at ~1650 MiB left (kit 77bafb5f), so it must sit above that; too large only keeps the old buffer.
+// the block and after other programs' use; otherwise the GPU's default buffer type, as before 0131. The margin is a rule of ours, from our one PC: even the
+// default buffer was moved out at ~1650 MiB left (kit 77bafb5f), so its floor sits above that. PLUGIN-1928 F4 (PC 12-31, RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS,
+// 64k, drafting off, kit 71b6f292, 3 windows, n=2 per arm each): the VRAM-only block made the 6-turn conversation 7-9 % shorter than the default buffer, same
+// answers, and stayed clean with 1563-1607 MiB of the card left; the bar written before the run gave 1664 MiB (the 1536 measured is under the floor). The
+// 10 % part scales it for bigger cards and is NOT measured (it was 15 %, 2446 MiB on this card, before F4); too large only keeps the old buffer.
 namespace mcdl {
 
-constexpr size_t MARGIN_MIN = (size_t) 2048 << 20;
+constexpr size_t MARGIN_MIN = (size_t) 1664 << 20;
+constexpr size_t MARGIN_PCT = 10;
 
 inline size_t margin(size_t total) {
-    const size_t p = total / 100 * 15;
+    const size_t p = total / 100 * MARGIN_PCT;
     return p > MARGIN_MIN ? p : MARGIN_MIN;
 }
 
