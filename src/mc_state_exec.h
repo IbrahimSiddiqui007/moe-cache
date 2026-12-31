@@ -30,7 +30,7 @@ struct state_exec_t {
     std::condition_variable rq_cv;
     std::deque<io_job_t> rq;
     bool   rq_stop = false;
-    std::atomic<uint64_t> exec_fused{0}, exec_ops{0}, exec_mismatch{0}, exec_wait_ns{0}, exec_checked{0};
+    std::atomic<uint64_t> exec_fused{0}, exec_ops{0}, exec_mismatch{0}, exec_wait_ns{0}, exec_checked{0}, exec_check_failed{0};   // ENGINE-1977: references that failed (not comparisons)
     std::atomic<uint64_t> exec_scaled_ops{0};               // ENGINE-1652 2.1: ops the executor ran with a weight scale (the "with weight scales" count; tests/exec_scaled_floor.sh fails under a floor)
     uint64_t stepaside_graphs = 0, stepaside_waits = 0;   // executor graphs handed back to llama.cpp with everything resident / of them, graphs that had to wait for a load
     // per weight type: wall time of the expert products (includes waiting for experts still loading), ops, expert bytes touched
