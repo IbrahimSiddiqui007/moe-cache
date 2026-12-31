@@ -306,6 +306,38 @@ with tempfile.TemporaryDirectory() as tmp:
     i_r = src_w.index("def restore():")
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
           "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
+    # --- LAUNCHER-1981 F1: a split model's warm states made under the old key (first shard only) are named once at the start, only when such files exist ---
+    def split_start(old_file, split=True):
+        import shutil as _sh2
+        mdl = os.path.join(tmp, "spl", "sp-00001-of-00002.gguf") if split else model
+        if split:
+            os.makedirs(os.path.dirname(mdl), exist_ok=True)
+            for nm in ("sp-00001-of-00002.gguf", "sp-00002-of-00002.gguf"):      # links: the synthetic model is a big sparse file, a copy would fill the disk
+                if not os.path.lexists(os.path.join(tmp, "spl", nm)):
+                    os.symlink(model, os.path.join(tmp, "spl", nm))
+        slotdir = os.path.join(tmp, "cache", "slots", "agent")
+        _sh2.rmtree(slotdir, ignore_errors=True); os.makedirs(slotdir)
+        old_ident = mc.legacy_model_identity(mdl, 65536) if split else mc.model_identity(mdl, 65536)
+        if old_file:
+            open(os.path.join(slotdir, re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{old_ident}").rstrip("-_") + "-s0.bin"), "wb").write(b"x")
+        said = []
+        saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
+        mc.run_child, mc.port_busy, mc.warm_keeper = (lambda cmd, env, **kw: 1), (lambda port: False), (lambda *a_, **k_: None)
+        mc.say = lambda m, err=False: said.append(str(m))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], mdl, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.say = saved
+        return [x for x in said if "older version" in x]
+    import re
+    with env_kv():
+        s_yes, s_no, s_single = split_start(True), split_start(False), split_start(True, split=False)
+    check(len(s_yes) == 1 and "split model" in s_yes[0] and "removed after 30 days" in s_yes[0], f"split model with an old-key warm state: one line says it is not reused ({s_yes})")
+    check(not s_no and not s_single, f"no old-key file, or a single-file model: no line ({s_no}, {s_single})")
+
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---
     import threading as _th, time as _time, shutil as _sh

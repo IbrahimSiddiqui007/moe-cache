@@ -120,19 +120,43 @@ def sample_hash(path, size=None):
     return h.hexdigest()[:16]
 
 
+_FP_CACHE = {}
+
+
+def _file_fp(path):
+    """sample_hash of one file, cached per (path, size, modification time) like identity(): a launch reads each shard once."""
+    st = os.stat(path)
+    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    if k not in _FP_CACHE:
+        _FP_CACHE[k] = sample_hash(path, st.st_size)
+    return _FP_CACHE[k]
+
+
 def shards_sample_hash(files):
     """sample_hash of the first file, as before, and for a split model (LAUNCHER-1981, Codex review ded466e7 finding 8) a suffix "s" + 8 hex characters over the size and the
     samples of every later shard: a later shard replaced by another file of the same name and size changes the key. One file: the same 16 characters as before, so
     states saved for single-file models are still found (a split model's earlier states were not safe and are not found)."""
-    first = sample_hash(files[0])
+    first = _file_fp(files[0])
     if len(files) < 2:
         return first
     h = hashlib.sha256()
     for p in files[1:]:
-        size = os.path.getsize(p)
-        h.update(struct.pack("<Q", size))
-        h.update(sample_hash(p, size).encode())
+        h.update(struct.pack("<Q", os.path.getsize(p)))
+        h.update(_file_fp(p).encode())
     return first + "s" + h.hexdigest()[:8]
+
+
+def legacy_slot_id(model, ctx=None, ctk=None, ctv=None):
+    """The key a SPLIT model's saved prompt states had before the later shards counted (first shard only): "" for a single file or an unreadable one. Used only to tell
+    the user that such states are not reused any more."""
+    try:
+        files = shard_paths(model)
+        if len(files) < 2:
+            return ""
+        size = os.path.getsize(model)
+        return "-".join([re.sub(r"[^A-Za-z0-9_]", "_", os.path.basename(model))[:40], str(size), _file_fp(model), f"c{ctx}", ctk or "f16", ctv or "f16"])
+    except OSError:
+        return ""
 
 
 def slot_id(model, ctx=None, ctk=None, ctv=None):

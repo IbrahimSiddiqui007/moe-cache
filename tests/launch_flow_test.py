@@ -1826,9 +1826,15 @@ def old_model_identity(model, ctx=None, ctk=None, ctv=None):       # the launche
 files = [x1, x2] + ([a] if make_moe else [])
 check(all(mm.slot_id(f, c, k, v) == old_model_identity(f, c, k, v) for f in files for c, k, v in ((8192, None, None), (131072, "q8_0", "q8_0"), (None, "f16", "q4_0"))),
       "slot_id equals the old model_identity for every single file and setting (saved sessions are still found)")
-# LAUNCHER-1981: a split model's key covers the later shards: another second file of the same name and size gives another key; the same bytes the same key
+# a one-shard split name keeps the old key; a split model with a missing later shard keys as that one file (the launch fails on the missing part anyway)
+o1 = p("o", "one-00001-of-00001.gguf"); make_gguf(o1, seed=5)
+check(mm.slot_id(o1, 8192) == old_model_identity(o1, 8192) and mm.legacy_slot_id(o1, 8192) == "", "a -00001-of-00001 name is one file: the old key, no legacy key")
+m1 = p("m", "miss-00001-of-00002.gguf"); make_gguf(m1, seed=6)
+check(mm.slot_id(m1, 8192) == old_model_identity(m1, 8192), "a split model with a missing later shard keys as one file")
 t1, t2 = p("t", "two-00001-of-00002.gguf"), p("t", "two-00002-of-00002.gguf")
 make_gguf(t1, n_layers=3); make_gguf(t2, n_layers=2, seed=3)
+check(mm.legacy_slot_id(t1, 8192) == old_model_identity(t1, 8192) and mm.slot_id(t1, 8192) != mm.legacy_slot_id(t1, 8192), "a split model's legacy key is the first-shard-only key")
+# LAUNCHER-1981: a split model's key covers the later shards: another second file of the same name and size gives another key; the same bytes the same key
 k_a = mm.slot_id(t1, 8192)
 mm._CACHE.clear(); sf_a = mm.identity(t1).sample_fp
 make_gguf(t2, n_layers=2, seed=4)            # another second shard: same header shape, same name and size, other weights
