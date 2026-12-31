@@ -362,9 +362,9 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
     let arch = g.arch.clone();
     let (blocks, heads0, kvh) = (g.g("block_count"), g.g("attention.head_count"), g.g("attention.head_count_kv"));
     if matches!(blocks, Some(Meta::Int(b)) if *b > 512) {
-        // the per-layer lists below would be built that long; llama.cpp loads at most LLAMA_MAX_LAYERS = 512 layers (Python's answer here: an
-        // allocation or a hang until its own bound lands)
-        return crate::unsupported("a block count past llama.cpp's 512 layers");
+        // gguf_plan.blocks_fit: past llama.cpp's LLAMA_MAX_LAYERS (512) no model loads, and the per-layer lists below would be built that long:
+        // the 'layout not modelled' answer, as Python's
+        return Ok(None);
     }
     let heads_owned: Option<Meta> = match heads0 {
         Some(Meta::List(l)) => {
