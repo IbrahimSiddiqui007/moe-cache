@@ -372,7 +372,8 @@ def fuzz_model(rnd, d, i):
     sliding window, hybrid interval, per-layer KV heads, SSM and indexer keys), MTP head, router bias and shared experts, vocab and output head, split files;
     some headers are odd on purpose (a number key as a string, float or bool, or missing; an alignment), so the error paths run."""
     arch = rnd.choice(FUZZ_ARCHS)
-    swa = rnd.random() < 0.2                  # a sliding-window architecture with a window (the planner's iSWA rule): forced on a fifth of the headers
+    pin = i % 20 == 3                         # 5 of 100 headers keep the measured Qwen3.6-35B-A3B shape whole, so the planner's measured-table branches always run
+    swa = rnd.random() < 0.2 and not pin      # a sliding-window architecture with a window (the planner's iSWA rule): forced on a fifth of the headers
     if swa:
         arch = rnd.choice(["gemma2", "gemma3", "cohere2", "exaone4"])
     n_main = rnd.randint(2, 64)
@@ -386,9 +387,9 @@ def fuzz_model(rnd, d, i):
     vocab = rnd.choice([1000, 32000, 151936, 262144])
     heads = rnd.choice([4, 8, 16, 32, 64])
     kvh = rnd.choice([h for h in (1, 2, 4, 8, heads) if heads % h == 0])
-    if i % 20 == 3 and not swa:               # a fixed share of headers with the measured shape, so its table branches always run (5 of 100 headers)
+    if pin:
         arch = "qwen35moe"
-    q35 = arch == "qwen35moe" and (i % 20 == 3 or rnd.random() < 0.3)       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
+    q35 = arch == "qwen35moe" and (pin or rnd.random() < 0.3)       # the shape and attention widths the planner's measured tables hold (gguf_plan QWEN35B_SHAPE, QWEN35B_DIMS)
     if q35:
         n_main, n_next, dense, n_exp, used, emb, ff, heads, kvh = 40, 0, 0, 256, 8, 2048, 512, 16, 2
         blocks = n_main
@@ -396,7 +397,7 @@ def fuzz_model(rnd, d, i):
     kvs = [kv_str("general.architecture", arch), kv_str("general.name", f"fuzz-{i}"), kv_u32(f"{arch}.block_count", blocks), kv_u32(f"{arch}.expert_count", n_exp),
            kv_u32(f"{arch}.expert_used_count", used), kv_u32(f"{arch}.embedding_length", emb), kv_u32(f"{arch}.expert_feed_forward_length", ff),
            kv_u32(f"{arch}.context_length", rnd.choice([4096, 32768, 131072, 262144])), kv_u32(f"{arch}.attention.head_count", heads)]
-    if rnd.random() < 0.15:
+    if rnd.random() < 0.15 and not pin:       # a pinned header keeps every value of gguf_plan QWEN35B_DIMS (no per-layer list, no later key, no odd value)
         kvs.append(kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh]) for _ in range(blocks)]))
     else:
         kvs.append(kv_u32(f"{arch}.attention.head_count_kv", kvh))
@@ -405,6 +406,8 @@ def fuzz_model(rnd, d, i):
     elif rnd.random() < 0.5:
         kvs += [kv_u32(f"{arch}.attention.key_length", 128), kv_u32(f"{arch}.attention.value_length", 128)]
     att = 0.3 if swa else rnd.random()
+    if pin:
+        att = 1.0
     if att < 0.15:
         kvs += [kv_u32(f"{arch}.attention.kv_lora_rank", 512), kv_u32(f"{arch}.rope.dimension_count", 64)]
     elif att < 0.35:
@@ -420,7 +423,7 @@ def fuzz_model(rnd, d, i):
             kvs.append(kv_u32(f"{arch}.attention.key_length_swa", 128))
     elif att < 0.45:
         kvs.append(kv_u32(f"{arch}.full_attention_interval", rnd.choice([2, 4])))
-    if rnd.random() < 0.1:                    # per-layer head counts (zero on layers without attention): a later key with the same name wins
+    if rnd.random() < 0.1 and not pin:        # per-layer head counts (zero on layers without attention): a later key with the same name wins
         kvs.append(kv_arr(f"{arch}.attention.head_count", 4, [rnd.choice([0, heads]) for _ in range(blocks)]))
     if rnd.random() < 0.15:                   # recurrent (SSM) layers: each key present 80 % of the time
         for k, v in (("inner_size", rnd.choice([0, 1024, 4096])), ("state_size", rnd.choice([16, 128])), ("group_count", rnd.choice([1, 2, 8])),
@@ -433,7 +436,7 @@ def fuzz_model(rnd, d, i):
         kvs.append(kv_u32(f"{arch}.leading_dense_block_count", dense))
     if n_next:
         kvs.append(kv_u32(f"{arch}.nextn_predict_layers", n_next))
-    if rnd.random() < 0.1:                    # a looped model (kv_bytes' loop rule): a repeated stretch of layers, a window with a per-layer pattern and KV head list,
+    if rnd.random() < 0.1 and not pin:        # a looped model (kv_bytes' loop rule): a repeated stretch of layers, a window with a per-layer pattern and KV head list,
         st = rnd.randint(0, blocks - 1)       # sometimes a short-convolution cache; a later key with the same name wins; most are valid, some break one rule
         full = lambda: rnd.choice([blocks] * 5 + [blocks - 1])
         kvs += [kv_u32(f"{arch}.loop.count", rnd.choice([2, 3, 3, 1])), kv_u32(f"{arch}.loop.start", st),
@@ -443,7 +446,7 @@ def fuzz_model(rnd, d, i):
                 kv_arr(f"{arch}.attention.head_count_kv", 4, [rnd.choice([0, kvh, kvh]) for _ in range(full())])]
         if rnd.random() < 0.5:
             kvs.append(kv_u32(f"{arch}.shortconv.l_cache", rnd.choice([1, 3, 4])))
-    if rnd.random() < 0.15:                   # odd headers, so the error paths run: a number key stored as a string, a float or a bool, or dropped
+    if rnd.random() < 0.15 and not pin:       # odd headers, so the error paths run: a number key stored as a string, a float or a bool, or dropped
         for _ in range(rnd.randint(1, 2)):
             key = f"{arch}." + rnd.choice(["block_count", "expert_count", "expert_used_count", "embedding_length", "attention.head_count",
                                            "attention.head_count_kv", "context_length", "expert_feed_forward_length", "nextn_predict_layers",
@@ -455,6 +458,10 @@ def fuzz_model(rnd, d, i):
                 how = rnd.choice(["str", "str_bad", "float", "float_frac", "bool", "drop"])
                 kvs[at[0]:at[0] + 1] = {"str": [kv_str(key, str(v))], "str_bad": [kv_str(key, "x" + str(v))], "float": [kv(key, 6, float(v))],
                                         "float_frac": [kv(key, 6, v + 0.5)], "bool": [kv(key, 7, v % 2 == 1)], "drop": []}[how]
+    if i % 50 == 7:                           # 2 of 100 headers claim more blocks than llama.cpp loads (LLAMA_MAX_LAYERS 512) over their real tensors: kv_bytes' None
+        at = [j for j, x in enumerate(kvs) if x.startswith(s(f"{arch}.block_count") + struct.pack("<I", 4))]
+        if at:
+            kvs[at[0]] = kv_u32(f"{arch}.block_count", rnd.choice([513, 600]))
     al = 32
     if rnd.random() < 0.1:                    # general.alignment: a valid power of two (the data starts on it), or a bad one the reader refuses
         al = rnd.choice([1, 8, 64, 256, 0, 48])

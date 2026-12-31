@@ -10,18 +10,31 @@ by turn. It is a measuring tool: nothing in this page is a measured result. Numb
 - A fixed script of user turns, built from a seed (default 42): small follow-up questions, code pastes, tool-output-like logs and a few big pastes. The same
   seed gives the same conversation every time, so stock and njae read exactly the same text. `--script FILE` plays your own JSON list of messages
   instead.
-- Every turn is sent with the whole history so far (system message, all earlier turns and the model's earlier answers), `cache_prompt` on, temperature 0, a
+- Every turn is sent with the whole history so far (system message, all earlier turns and the model's earlier answers), `cache_prompt` on (`--no-cache-prompt` sends it off, so the server re-reads the whole history every turn: a check that a deep answer is the same without the cached state, never a speed run; the record says on, OFF or mixed, and each run carries its own `cache_prompt`), temperature 0, a
   fixed `--max-tokens` per answer (default 256; 128 with `--legacy`), thinking off (and, when the model's chat template reads `reasoning_effort` instead of `enable_thinking`, as Inkling 2's does, `reasoning_effort` too: see "Thinking effort" below), and every user message ends with "Please answer in at least three full sentences." (see "Visible answers" below). The answer is appended and the next turn follows, until the next turn would not fit into the context (`--ctx`,
   default 65536; it is cut to the server's own `n_ctx` when `/props` reports one). The tool never sends a request it expects the server to refuse: before each turn it asks the server's `/tokenize` for the real size of the new user message (a characters-per-token guess only when the server has no `/tokenize`), adds the real depth of the last answer, a margin for the chat template and `--max-tokens`, and stops with `context full` when that would not fit. If the server still refuses a later turn as too big for the context (HTTP 400 "exceeds the available context size"), the run ends as `context full` too, not as an error; a refusal of the very first turn stays an error (the context is too small).
 - It stops with a reason: `context full`, `max turns reached`, `script ended`, or `error: ...` (the server's answer, for example an HTTP 400).
 
 Per turn it records: the turn number and kind, tokens added since the last answer, the depth before and after the answer, new tokens read and tokens reused
-from the cache, prompt and decode tok/s (the server's own `timings`), time to first token, and, when it can see them, the plugin's `hits_dec` and `misses_dec`
+from the cache, prompt and decode tok/s (the server's own `timings`; its decode tok/s is (generated tokens - 1) / decode time, because the first token comes out of the prompt pass), time to first token, and, when it can see them, the plugin's `hits_dec` and `misses_dec`
 for that turn. A value the server did not give is `null` in the run file and "not recorded" in the record.
 
 Per depth band (a quarter of the context each, 0-16k, 16-32k, 32-48k and 48-64k at 65536): the number of turns that start in the band, prompt tok/s
 (new tokens divided by prompt time, over turns that read at least 64 new tokens), decode tok/s (over turns that generated at least 16 tokens), the share of the
 prompt that came from the cache, the median time to first token, and the plugin's decode hit rate.
+
+## How the decode figure of a run is counted
+
+The decode tok/s of a whole run and of each depth band is the sum of (generated tokens - 1) over the turns that generated at least 16 tokens, divided by the
+sum of their decode times: the same basis as the server's own per-turn figure. Records made before 2026-12-31 divided the generated tokens without the
+- 1, which reads about 1 % higher at 100-token answers and up to 3 % at 32-token answers; each run of a new record keeps that older figure in
+`decode_tps_incl_first`, so a new run can be set beside an older stored figure on the same basis. Never compare a new `decode_tps` with an older record's
+`decode_tps` directly. The record's notes name the basis, and each run writes it as `runs[].decode_basis` (`n-1`; an older record without the field is `incl-first`).
+
+Each run also records `decode_turns` (how many turns the decode figure comes from) and `deepest_decode_turn_depth`. When every such turn lies in the first
+half of the depth the run reached (the deep answers were too short), the run gets a warning that the figure is not the decode speed at the run's depth, and
+a depth band with turns but no decode turn gets one too. Both warnings are written into the record's notes (`run N (arm): ...`) and into
+`runs[].decode_warnings`. `--ignore-eos-from-depth N` forces full-length answers from depth N on, the same on every arm, and the record says so.
 
 ## What every run records besides the turns
 

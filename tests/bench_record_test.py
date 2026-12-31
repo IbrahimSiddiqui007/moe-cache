@@ -282,7 +282,7 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     cli("claim", "show", "first")
 shown = buf.getvalue()
-check("status: " in shown and "| moe-cache | decode tok/s | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
+check("status: " in shown and "| moe-cache | decode tok/s (incl-first basis) | 22.50 | 2 | 4.4 % | stock: +120.6 % |" in shown, "claim show: status and values computed from the run")
 st, _ = cc.compute_status(claims, runs, version="0.3.5", pin=11966)
 check(st["first"][0] == "current", "status: current inside the validity range")
 check(cc.compute_status(claims, runs, version="0.3.6", pin=11966)[0]["first"][0] == "stale", "status: stale when the njae version moved past the claim")
@@ -529,6 +529,17 @@ check(_g(r"x --override-tensor=blk\.(0|1)\.ffn_.*_exps=CPU") == 22, "N2 --overri
 check(_g(r"x -ot blk\.((0|1)\.ffn_.*_exps=CPU") == _mcc.NR, "N2 a broken regex: not recorded")
 check(_g(r"x -ot blk\.(30|31)\.ffn_.*_exps=CPU") == 24, "N2 blocks at or above n_layer are not counted")
 check(_mcc._gpu_expert_layers({"gpu_expert_layers": 24, "command_line": "x -ot " + _R}, {}) == 24, "N2 no n_layer: the recorded value stays")
+
+# TEST-1184: the decode basis of a run file: n-1 when its runs keep the older figure as decode_tps_incl_first, else incl-first (every record before 2026-12-31)
+check(_mcc.decode_basis({"runs": [{"decode_tps": 42.3, "decode_tps_incl_first": 42.65}]}) == "n-1" and _mcc.decode_basis({"runs": [{"decode_tps": 43.0}]}) == "incl-first"
+      and _mcc.decode_basis({}) == "incl-first", "TEST-1184: decode_basis tells the two decode counts apart")
+check(_mcc.decode_basis({"runs": [{"decode_tps": 43.0, "decode_basis": "n-1"}]}) == "n-1" and _mcc.decode_basis({"runs": [{"decode_basis": "incl-first", "decode_tps_incl_first": 1}]}) == "incl-first"
+      and _mcc.decode_basis({"runs": [{"decode_basis": "n-1"}, {"decode_basis": "incl-first"}]}) == "mixed", "TEST-1184 critic-2 N3: a written decode_basis wins over the inference; two bases say mixed")
+check("(mixed) = the runs of one record differ" in open(_mcc.__file__, encoding="utf-8").read() and 'decode_basis(rec) != "incl-first"' in open(_mcc.__file__, encoding="utf-8").read(),
+      "critic-2 N2: the board marks a mixed basis too")
+import glob as _glob
+_stored = [json.load(open(f, encoding="utf-8")) for f in sorted(_glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))]
+check(_stored and all(_mcc.decode_basis(r) == "incl-first" for r in _stored), "TEST-1184: every stored run file so far is on the incl-first basis (the board leaves those unmarked)")
 
 print("bench-record test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
