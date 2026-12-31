@@ -52,10 +52,12 @@ def run_launch_plan(plan):
             reused across KV types, DeepSeek c203654e note 4); "" when the model cannot be read. After the f16 KV retry it names f16, not the quantized cache that failed (LAUNCHER-1985)."""
             ident = model_identity(model, ctx, *kv_given(live["cmd"]))
             return re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}").rstrip("-_") if ident else ""
-        def prune_old():
-            if not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
-                prune_old_slot_saves(slotdir, warm_tag())      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
+        def prune_old(now_tag):
+            if now_tag and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
+                prune_old_slot_saves(slotdir, now_tag)      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
         tag = warm_tag()
+        prune_old(tag)          # at launch, as before
+        # LAUNCHER-1985: after an f16 KV retry the name changes: the cleanup runs again with the final name (it keeps that name's files), from the keeper once the server is up
         if tag: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag), kwargs={"tag_fn": warm_tag, "on_tag": prune_old}, daemon=True).start()
     if a.agent:
         def snippets():
@@ -479,9 +481,10 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
         return
     start_check_wait()          # ENGINE-1617 N1: the start check uses a slot; a restore must not race it
     if tag_fn:                  # LAUNCHER-1985: the server is up, so any KV retry is over: the name of the command that really runs
-        tag = tag_fn() or tag
-    if on_tag:
-        on_tag()
+        new_tag = tag_fn() or tag
+        if new_tag != tag and on_tag:
+            on_tag(new_tag)     # the cleanup of old saves with the final name (it ran at launch with the first one)
+        tag = new_tag
     clean_stale_saves(slotdir, tag)
     saved_tokens = {}           # slot -> token count of its file on disk (N27)
     bytes_per_token = None      # from the last save or restore (file size / tokens); sets the waits of warm_save_wait()
