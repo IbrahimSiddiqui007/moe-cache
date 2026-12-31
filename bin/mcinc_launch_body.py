@@ -90,6 +90,8 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")
         + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; NJAE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed") + ("; the learned FFN-in-RAM placement in this command stays (the estimate does not count it)" if any(str(x).endswith(".weight=CPU") for x in cmd) else ""))
+    if round(after, 1) > DENSE_OVER_LOUD_GIB and machine.windows:       # LAUNCHER-2022 (rule 8): still past the crash mark after the rule: the launcher's own context is shortened (said)
+        new = dense_ctx_shrink(a, ctx, machine, ls, new, after, credit=max(ub_saves, 0.0)) or new
     return new, str(rub)
 
 

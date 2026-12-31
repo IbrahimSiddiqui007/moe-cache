@@ -452,8 +452,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return None
         if os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", ""):
             return skip("NJAE_DENSE_SPILL_RULE is set: that switch decides")
-        if not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
-            return skip("only on Windows at 64k up to (not including) 128k")
+        if not getattr(machine, "windows", False) or not (0 < int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+            return skip("only on Windows below 128k")
         keep_slots = bool(a.agent or a.project)      # LAUNCHER-1932 (main 12-29, owner E-554): the 09:22 bluescreen run was agent mode (4 slots): --agent / --project keep their slots and get the fit margin only
         if a.gpu_margin is not None or a.ub != "auto":
             return skip("your own --gpu-margin / -ub wins")
@@ -486,9 +486,9 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("no GPU memory estimate for this model")
         if fit.get("fits"):
             return skip("the plan fits the room")
-        # LAUNCHER-2020 (rule 8, main 12-31): no upper cap any more. A plan over DENSE_MARGIN_MAX_OVER_GIB was left as it is with a warning only, past the crash mark;
-        # the margin now applies there too (still at most DENSE_MARGIN_CARD_FRACTION of the card), and its line says the plan is beyond the measured range
-        want_margin = int(driver - room * 1024)
+        if int(ctx) < DENSE_SPILL_MIN_CTX and round(fit["over_gib"], 1) <= DENSE_OVER_LOUD_GIB:      # LAUNCHER-2022 (critic-2 C1): under 64k only past the crash mark
+            return skip(f"under 64k it runs only past the {DENSE_OVER_LOUD_GIB:.1f} GiB crash mark; this plan is {fit['over_gib']:.1f} GiB over")
+        want_margin = int(driver - room * 1024)      # LAUNCHER-2020: no upper cap (the old DENSE_MARGIN_MAX_OVER_GIB only warned past the crash mark)
         margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
         if margin <= 256:
             return skip("the room is not below llama-server's own free figure: no margin to add")

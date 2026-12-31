@@ -555,6 +555,13 @@ with tempfile.TemporaryDirectory() as t:
           f"LAUNCHER-2020: 2.6 GiB over (above the old 2.5 cap): the margin applies, beyond-range line ({t7[:120]})")
     t7b, n7b, a7b = run(optin=False, fit=dict(SPILL, over_gib=4.0, need_gib=17.5))
     check("-np" in n7b and a7b.dense_margin_mib <= int(16304 * 0.20), f"LAUNCHER-2020: 4.0 GiB over: applied, margin still at most 20 % of the card ({a7b.dense_margin_mib} MiB)")
+    # LAUNCHER-2022 (critic-2 C1 on 2cc84d88): under 64k the margin runs only past the 2.0 GiB crash mark; under it, the plain note as before
+    t13, n13, a13 = run(optin=False, ctx=32768, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in n13 and getattr(a13, "dense_margin_mib", None) and "not applied" not in t13, f"LAUNCHER-2022: 32k, 2.4 GiB over: the margin applies ({t13[:120]})")
+    t14, n14, a14 = run(optin=False, ctx=32768, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n14 and "under 64k" in t14, f"LAUNCHER-2022: 32k, 1.1 GiB over (under the crash mark): the plain note only ({t14[-120:]})")
+    t15, n15, a15 = run(ctx=32768, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n15 and "under 64k it runs only past the 2.0 GiB crash mark" in t15, "LAUNCHER-2022: the switch set under 64k and under the mark: says why it is not applied")
     # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
     mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
@@ -770,6 +777,18 @@ with tempfile.TemporaryDirectory() as t:
         m_af = _re.search(CK, t_af)
         check("dense spill rule" in t_af and m_af and abs(float(m_af.group(1)) - (3.0 - 0.44 - mc.dense_spill_ub_saves(int(n_af[n_af.index("-ub") + 1])))) < 0.06 and "-- -np 1" not in t_af,
               f"128k, still over after the rule: the plain line with what is left, no -np 1 hint ({t_af[-200:]})")
+        # LAUNCHER-2022 (rule 8): 128k, still past the crash mark after the rule: the shrink runs on the rule's command with the -ub saving as credit; under the mark it does not
+        _sh2 = []; _real_sh2 = mc.dense_ctx_shrink
+        mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_, credit=0.0: (_sh2.append((c_, round(o_, 2), round(credit, 2), "-np" in cmd_)), mc.set_cmd_flag(list(cmd_), "-c", "114688", ("--ctx-size",)))[1]
+        try:
+            t_s1, n_s1, _ = run(dict(spill, over_gib=4.0, need_gib=17.5), base, ctx=131072)
+            t_s2, n_s2, _ = run(dict(spill, over_gib=2.0, need_gib=15.5), base, ctx=131072)
+        finally:
+            mc.dense_ctx_shrink = _real_sh2
+        _ub1 = mc.dense_spill_ub_saves(int(n_s1[n_s1.index("-ub") + 1]))
+        check(len(_sh2) == 1 and _sh2[0][0] == 131072 and _sh2[0][3] and abs(_sh2[0][2] - max(_ub1, 0.0)) < 0.01 and n_s1[n_s1.index("-c") + 1] == "114688" and "-np" in n_s1,
+              f"LAUNCHER-2022: 128k, 4.0 GiB over, still past 2.0 after the rule: shrink called on the rule's command with the -ub credit, its command runs ({_sh2}, {n_s1})")
+        check("-c" not in n_s2 or n_s2[n_s2.index("-c") + 1] != "114688", "LAUNCHER-2022: 128k, under the mark after the rule: no shrink")
         t_lx, _, _ = run(far, base + ["-np", "2"], ctx=131072, user=["-np", "2"], machine=type("M", (), {"windows": False})())
         check("slots: the plan needs" not in t_lx and "WARNING" not in t_lx, "not Windows: no shared-memory line (N4)")
         t_ok, _, _ = run(dict(spill, fits=True), base, ctx=131072)
