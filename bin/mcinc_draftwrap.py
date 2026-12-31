@@ -132,10 +132,7 @@ def dense_margin_past_mark_line(a, left, mbytes, over):
     model file (not commit: the commit check does not see them), so with RAM short they are read from the file: slow, not a crash."""
     say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
         f"held in RAM: the plan is {over:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a slow start; "
-        "the layers kept on the CPU are read from the model file; expect it to be slow; closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
-    room = getattr(a, "room_gib", None)
-    if room is not None and room < 1.0:
-        say("njae: other programs leave under 1 GiB of the GPU; this runs mostly on the CPU", err=True)
+        "the layers kept on the CPU are read from the model file" + ("; expect it to be slow" if left < 0 else "") + "; closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
     dense_room_cause_line(a, over)
 
 

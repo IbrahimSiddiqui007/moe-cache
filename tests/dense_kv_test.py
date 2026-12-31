@@ -567,7 +567,7 @@ with tempfile.TemporaryDirectory() as t:
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
     t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     # LAUNCHER-2020 (rule 8, main 12-31): over the 2.0 GiB crash mark the RAM floor gives way (PC plan-only 12-31: 27B UD-IQ4_XS 64k, 2.3 GiB over, 1.7 GiB of RAM left: warned only)
-    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "read from the model file; expect it to be slow" in t8 and "not applied" not in t8,
+    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "read from the model file" in t8 and "expect it to be slow" not in t8 and "not applied" not in t8,
           f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
     t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
@@ -650,7 +650,21 @@ with tempfile.TemporaryDirectory() as t:
     # the PC plan-only raw figures of 01-01 (kit ed98292d, kept outside this repository: free figure 15419, room 3651, others 11468 MiB; 11768 MiB wanted)
     check("no context down to 64000" in t5c and "the fit margin is applied anyway" in t5c and "applied although about" in t5c and "expect it to be slow" in t5c
           and "commit check" not in t5c and "same bytes" not in t5c and t5c.count("other programs hold 11.2 GiB of the GPU") == 1 and a5c.dense_margin_mib == 11768 and "not capped" in t5c,
-          f"LAUNCHER-2022 (main 01-01): the PC case: no ctx down to the agent floor fits, so the uncapped 11768 MiB margin is applied anyway, slow said, the cause once ({a5c.dense_margin_mib}, {t5c[-400:]})")
+          f"LAUNCHER-2022 (main 01-01): HYPOTHETICAL variant of the PC case (agent mode, RAM under 0): no ctx down to the agent floor fits, so the uncapped 11768 MiB margin is applied anyway, slow said, the cause once ({a5c.dense_margin_mib}, {t5c[-400:]})")
+    # critic-2 N2 on 528bf4c6: the PC's REAL state of 01-01 (no agent, RAM left about +0.5 GiB after the uncapped margin's CPU-layer KV): the 11768 MiB margin applies, no shrink
+    _kvc = 11768 * 2**20 * (2.7 / 15.3)
+    mc.mem_available_now = lambda: _mb + 2**30 + _kvc + 0.5 * 2**30
+    _shr_calls = []; _real_shr = mc.dense_ctx_shrink; mc.dense_ctx_shrink = lambda *x, **k: _shr_calls.append(1)
+    try:
+        t5r, n5r, a5r = run(optin=False, room_gib=3651 / 1024, room_driver_mib=15419, room_used_gib=11468 / 1024, fit=dict(SPILL, over_gib=11.8, need_gib=15.3))
+    finally:
+        mc.dense_ctx_shrink = _real_shr
+    mc.mem_available_now = lambda: 64 * 2**30
+    check(not _shr_calls and a5r.dense_margin_mib == 11768 and "-np" in n5r and "about 0.5 GiB of RAM will be left" in t5r and "expect it to be slow" not in t5r and "other programs hold 11.2 GiB" in t5r,
+          f"critic-2 N2: the PC's real 01-01 state (no agent, +0.5 GiB RAM): the 11768 MiB margin applies, no shrink, not 'slow', the cause line ({a5r.dense_margin_mib}, {t5r[-260:]})")
+    # critic-2 N1 on 528bf4c6: the under-1-GiB line on every margin route, RAM fine too
+    t5f, n5f, a5f = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
+    check("-np" in n5f and "applied although" not in t5f and "leave under 1 GiB of the GPU; this runs mostly on the CPU" in t5f, f"critic-2 N1: room 0.8, RAM fine: the line still prints ({t5f[-200:]})")
     # critic-2 N-b: under 1 GiB of room the line says it runs mostly on the CPU; N-c: the cause line only when the others explain most of the gap
     mc.mem_available_now = lambda: _mb + 2**30 + 1 * 2**30
     t5d, n5d, a5d = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))

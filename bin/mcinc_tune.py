@@ -520,6 +520,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
             say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
         return None
+    if (getattr(a, "room_gib", None) or 99) < 1.0:          # LAUNCHER-2022 (critic-2 N-b, N1 on 528bf4c6): on every route where the margin applies
+        say("njae: other programs leave under 1 GiB of the GPU; this runs mostly on the CPU", err=True)
     new = list(cmd) if keep_slots else set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
     a.margin_slots_kept = bool(keep_slots)      # critic-2 N1 on ebe29f1d: --agent / --project keep their slots, so -np is not the margin's and stays the tuner's / plan's own
