@@ -1,0 +1,46 @@
+moe-cache patch 0134 (DECODE-1926 T0): llama-batched-bench takes its batch tokens from a text file (LLAMA_BB_TOKENS_FILE) instead of random ones. On a mixture-of-experts model random tokens route to random experts, so an expert cache misses on nearly every token and batched-bench timed the misses (T0 on the PC 12-31: 0.17 to 21.7 s for 2 to 32 tokens). Measuring tool only: llama-server and the libraries are unchanged; unset = upstream behaviour.
+
+diff --git a/tools/batched-bench/batched-bench.cpp b/tools/batched-bench/batched-bench.cpp
+--- a/tools/batched-bench/batched-bench.cpp
++++ b/tools/batched-bench/batched-bench.cpp
+@@ -6,6 +6,9 @@
+ #include <algorithm>
+ #include <clocale>
+ #include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <sstream>
+ #include <string>
+ #include <vector>
+ 
+@@ -68,7 +71,29 @@
+     const llama_vocab * vocab   = llama_model_get_vocab(model);
+     const int32_t       n_vocab = llama_vocab_n_tokens(vocab);
+ 
+-    const auto get_token_rand = [n_vocab]() -> llama_token {
++    // moe-cache patch 0134: with LLAMA_BB_TOKENS_FILE set, the batches take consecutive tokens of that text file instead of random ones.
++    // On a mixture-of-experts model random tokens route to random experts, so an expert cache misses on almost every token and the timings
++    // measure the misses, not the batch; real text routes the way a real prompt or a drafted continuation does. Unset: upstream's random tokens.
++    std::vector<llama_token> text_tokens;
++    if (const char * tf = std::getenv("LLAMA_BB_TOKENS_FILE"); tf != nullptr && tf[0] != '\0') {
++        std::ifstream in(tf, std::ios::binary);
++        std::stringstream ss;
++        ss << in.rdbuf();
++        text_tokens = common_tokenize(vocab, ss.str(), false, false);
++        if (text_tokens.empty()) {
++            fprintf(stderr, "%s: error: LLAMA_BB_TOKENS_FILE '%s' gave no tokens\n", __func__, tf);
++            llama_free(ctx);
++            llama_model_free(model);
++            return 1;
++        }
++        LOG_INF("%s: batch tokens from LLAMA_BB_TOKENS_FILE '%s' (%zu tokens, used in order and wrapped)\n", __func__, tf, text_tokens.size());
++    }
++    size_t text_pos = 0;
++
++    const auto get_token_rand = [n_vocab, &text_tokens, &text_pos]() -> llama_token {
++        if (!text_tokens.empty()) {
++            return text_tokens[text_pos++ % text_tokens.size()];
++        }
+         return std::rand() % n_vocab;
+     };
+ 
