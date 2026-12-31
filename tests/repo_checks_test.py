@@ -3565,12 +3565,9 @@ def check(ok, what):
 
 # (file, text the hit line contains): why it is allowed. An empty text would pass the whole file: it is refused below.
 ALLOW = {
-    ("planner/gguf_plan.py", "-{i:0{len(m.group(2))}d}-of-{m.group(3)}"): "the one place: missing_parts builds the names of the parts",
-    ("planner/gguf_plan.py", "-([0-9]{%d})-of-%s"): "the one place: shards_found's pattern for the parts of one model",
-    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-{i:0w$}-of-{total}.gguf"): "the one place in Rust: missing_parts builds the names of the parts",
-    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-of-{total}.gguf"): "the one place in Rust: shards_found's tail of the parts of one model",
-    ("planner/plan.py", "-{i:0{len(m[1])}d}-of-"): "the standalone planner's own model_parts: it refuses a missing part with its own PlanError",
-    ("rust/moe-cache-cli/crates/mc-plan/src/lib.rs", "-{:0width$}-of-{d2}.gguf"): "the Rust twin of that model_parts (same refusal)",
+    ("planner/gguf_plan.py", "-{i:0{len(m.group(2))}d}-of-{m.group(3)}"): "the one place: _split_parts builds the names of the parts (shards, shards_found and missing_parts take them; plan.py too, LAUNCHER-2023)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-{i:0w$}-of-{total}.gguf"): "the one place in Rust: split_parts builds the names of the parts (mc-plan's plan twin takes them, LAUNCHER-2023)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-of-{total}.gguf"): "the same split_parts line (its tail)",
     ("bin/mcinc_draftwrap.py", "-{i:05d}-of-{m.group(2)}"): "model_file_bytes: exactly parts 1..N by name, and it compares them with what is on disk itself",
     ("bin/mcmod_pick_find.py", "-{i:05d}-of-{n:05d}"): "picker listing: counts the parts present of the total and shows 'incomplete'",
     ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
@@ -3582,7 +3579,9 @@ ALLOW = {
     ("tools/quality_gate.py", "-%05d-of-%s.gguf"): "the gate hashes and opens every part: a missing part fails on open (no silent fallback)",
     ("bin/mcmod_pick_find.py", "...-0000k-of-0000n.gguf"): "a docstring that names the shape (not code)",
     ("bin/moe_cache_probe.py", "(name-0000N-of-0000M.gguf)"): "a docstring that names the shape (not code)",
-    ("planner/gguf_plan.py", '<name>-*-of-N.gguf'): "a docstring that names the old glob (not code)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", 'format!("m-{i}-of-10.gguf")'): "unit test shards_unpadded_widths: the fixture's file names (LAUNCHER-2023)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", 'format!("h-{i:02}-of-100.gguf")'): "unit test shards_unpadded_widths: the fixture's file names (LAUNCHER-2023)",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", 'format!("z-{i}-of-30.gguf")'): "unit test shards_unpadded_widths: the missing names of the 20-name line (LAUNCHER-2023)",
     ("tools/expert_mix.py", "(NAME-00001-of-0000N.gguf)"): "a docstring that names the shape (not code)",
     ("tools/quality_gate.py", "(-00001-of-0000N)"): "a docstring that names the shape (not code)",
     ("tools/agent_bench_pair.sh", "-*-of-"): "bench helper: lists the parts to copy; the launcher run it starts refuses a gap",

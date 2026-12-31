@@ -392,7 +392,7 @@ def mtp_layers(path):
     return len(head), declared
 
 
-MAX_SHARDS = 10000        # a split count past this is not real (model_file_bytes uses the same bound); shards() and missing_parts() treat such a name as a single file / refuse it
+MAX_SHARDS = 10000        # a split count past this is not real (model_file_bytes uses the same bound): shards() and missing_parts() refuse it (no name is built), shards_found() treats it as one file
 
 
 _SPLIT_SAID = set()
@@ -402,19 +402,42 @@ class SplitModelError(OSError):
     """A split model with a part missing: shards() refuses it (LAUNCHER-1984), so no reader takes a later part's header for the model's or sizes a model from some of its parts."""
 
 
+def _split_parts(path):
+    """LAUNCHER-2023 (Codex review b501df42 #6, #7): the ONE list of a split model's part paths, in part order: "<name>-<i>-of-<N>.gguf" for i = 1..N, each index
+    written at the given name's width or wider (the width rule missing_parts always had: from "m-1-of-10.gguf" the tenth part is "m-10-of-10.gguf"; the old folder
+    listing matched only one-digit indexes there and dropped it, so the plan and the saved-state key missed part 10). None when the name is not a split name;
+    a str (the refusal, no name built) when the count is past MAX_SHARDS or 0, or the given index is not one of 1..N."""
+    m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\.gguf$", path)
+    if not m:
+        return None
+    total, idx = int(m.group(3)), int(m.group(2))
+    if total > MAX_SHARDS or total == 0:
+        return f"{total} parts (not a real count)"
+    if not 1 <= idx <= total:
+        return f"part {idx} of {total} (not a part number of this split)"
+    folder, base = os.path.split(m.group(1))
+    return [os.path.join(folder, f"{base}-{i:0{len(m.group(2))}d}-of-{m.group(3)}.gguf") for i in range(1, total + 1)]
+
+
 def shards(path):
-    """The checked list of parts of a model (LAUNCHER-1984 F1: the ONE place that builds it): shards_found(path), but a split model with a part missing raises
-    SplitModelError naming the part(s), the same text the launcher stops with. Readers that only print names or sizes use shards_found()."""
-    gone = missing_parts(path)
+    """The checked list of parts of a model (LAUNCHER-1984 F1: the ONE place that builds it): every part of a split model, in part order, exactly the paths checked
+    to be files (LAUNCHER-2023: no second folder listing that could disagree with the check), or [path] when the name is not a split name. A split model with a
+    part missing, a count that is not real or an index outside it raises SplitModelError naming the part(s), the same text the launcher stops with."""
+    parts = _split_parts(path)
+    if parts is None:
+        return [path]
+    gone = [parts] if isinstance(parts, str) else [os.path.basename(x) for x in parts if not os.path.isfile(x)]
     if gone:
         raise SplitModelError(say_missing(path, gone))
-    return shards_found(path)
+    return parts
 
 
 def say_missing(path, gone):
     """The "part missing" text for a split model, written to stderr once per model and process: no silent fallback, a caller that turns the refusal into "unknown",
-    or that works on the parts found (shards_found), still leaves this line. Returns the text without the "njae: " lead."""
-    msg = f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}"
+    or that works on the parts found (shards_found), still leaves this line. Returns the text without the "njae: " lead. Past 20 names the text gives the count
+    and the first and last missing name (LAUNCHER-2023 #7: a 10,000-part count with every part gone is not a 10,000-name line)."""
+    said = ", ".join(gone) if len(gone) <= 20 else f"{len(gone)} parts, from {gone[0]} to {gone[-1]}"
+    msg = f"{path}: one part of a split model, but not found next to it: {said}"
     if msg not in _SPLIT_SAID:
         _SPLIT_SAID.add(msg)
         sys.stderr.write("njae: " + msg + "\n")
@@ -422,34 +445,26 @@ def say_missing(path, gone):
 
 
 def shards_found(path):
-    """Every part of a split model, "name-00001-of-00003.gguf" and its siblings, sorted; [path] when the name is not a split name. LAUNCHER-1984 (Codex review ded466e7
-    finding 20): a part is the same name, the same index width and a number from 1 to the total, with the same total: "model-Q4-00001-of-00002.gguf" is another model's part, not one of
-    "model-00001-of-00002.gguf" (the old glob "<name>-*-of-N.gguf" took anything between). Digits are ASCII only (the Rust twin's rule). The folder is listed, not globbed: its own
-    text is never a pattern. Only the parts that exist are returned: missing_parts() says which are not there, and the launcher stops on them."""
-    m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\.gguf$", path)
-    if not m or int(m.group(3)) > MAX_SHARDS:
+    """The parts of a split model that are files, in part order ("name-00001-of-00003.gguf" and its siblings), for readers that only print names or sizes;
+    [path] when the name is not a split name or its count or index is not real (shards() refuses those). The names are _split_parts' (LAUNCHER-2023): the same
+    name, the given index width and the same total, so "model-Q4-00001-of-00002.gguf" is another model's part, not one of "model-00001-of-00002.gguf"
+    (LAUNCHER-1984, Codex review ded466e7 finding 20). The folder is not listed: each name is checked with os.path.isfile."""
+    parts = _split_parts(path)
+    if parts is None or isinstance(parts, str):
         return [path]
-    folder, base = os.path.split(m.group(1))
-    want = re.compile(re.escape(os.path.normcase(base)) + r"-([0-9]{%d})-of-%s\.gguf" % (len(m.group(2)), re.escape(m.group(3))))
-    total = int(m.group(3))
-    try:
-        names = os.listdir(folder or ".")
-    except OSError:
-        return []
-    return sorted(os.path.join(folder, n) for n in names if (k := want.fullmatch(os.path.normcase(n))) and 1 <= int(k.group(1)) <= total)
+    return [x for x in parts if os.path.isfile(x)]
 
 
 def missing_parts(path):
-    """LAUNCHER-1984 (critic f5e52744 F1): the names of the parts of a split model that are not files next to `path`, [] for a model that is not split or is complete. Callers take
-    shards(path)[0] as the model's header: with part 1 missing that would be a later part, and a plan over some parts only is wrong, so the launcher and plan.py stop on this list."""
-    m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\.gguf$", path)
-    if not m:
+    """LAUNCHER-1984 (critic f5e52744 F1): the names of the parts of a split model that are not files next to `path`, [] for a model that is not split or is complete;
+    one refusal text when the count is not real (past MAX_SHARDS, or 0) or the given index is not one of its parts (LAUNCHER-2023). Callers take shards(path)[0]
+    as the model's header: with part 1 missing that would be a later part, and a plan over some parts only is wrong, so the launcher and plan.py stop on this list."""
+    parts = _split_parts(path)
+    if parts is None:
         return []
-    total = int(m.group(3))
-    if total > MAX_SHARDS:
-        return [f"{total} parts (not a real count)"]
-    return [name for name in (f"{os.path.basename(m.group(1))}-{i:0{len(m.group(2))}d}-of-{m.group(3)}.gguf" for i in range(1, total + 1))
-            if not os.path.isfile(os.path.join(os.path.dirname(m.group(1)), name))]
+    if isinstance(parts, str):
+        return [parts]
+    return [os.path.basename(x) for x in parts if not os.path.isfile(x)]
 
 
 LLAMA_MAX_LAYERS = 512        # llama.cpp src/llama-hparams.h (b12931): llama-model.cpp asserts n_layer_all <= this when it loads a model
@@ -460,6 +475,17 @@ def blocks_fit(blocks):
     per-layer lists below (swa_layers, swa_kv_bytes, ckpt_bytes) would be built that long (a 21-digit block_count never finished). The KV readers
     then answer None, the 'layout not modelled' answer their callers already handle; plan.py refuses the same header by name."""
     return not isinstance(blocks, int) or blocks <= LLAMA_MAX_LAYERS
+
+
+def main_blocks(blocks, nextn):
+    """LAUNCHER-2023 (Codex review b501df42 #5): blocks - nextn (the main stack under the NextN / MTP layers), or None unless blocks is a whole number (a bool
+    counts, as isinstance(True, int)) and 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS. A negative nextn made the derived count larger than the capped block count
+    (a Gemma 3 header with a zero window then built per-layer lists that long), and one past blocks gave a zero or negative KV estimate; nextn None or 0 = none.
+    Checked before the subtraction, in every sizing path; None is the 'layout not modelled' answer the KV readers' callers already handle."""
+    nextn = int(nextn or 0)             # int() as before (a float or numeric string header value converts; one that does not raises, the caller's old path)
+    if not isinstance(blocks, int):
+        return None
+    return blocks - nextn if 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS else None
 
 
 def is_host_side(name):
@@ -945,7 +971,9 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     if heads <= 0:
         return None
     kvh = (max(kv_list) if kv_list else heads) if kv_list is not None else (kvh or heads)
-    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
+    if n_main is None:
+        return None
     k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
     v_len = g("attention.value_length") or k_len
     interval = int(g("full_attention_interval", 0) or 0)
@@ -975,7 +1003,9 @@ def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
     lora, rope = g("attention.kv_lora_rank"), g("rope.dimension_count")
     if not (isinstance(lora, int) and lora > 0 and isinstance(rope, int) and rope > 0 and isinstance(blocks, int) and blocks > 0):
         return None
-    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
+    if n_main is None:
+        return None
     ek, ev = kv_elems(kv_q8)
     per_tok = n_main * (lora + rope) * ek
     if g("attention.indexer.key_length"):
@@ -1063,7 +1093,9 @@ def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4
         return None
     if not isinstance(win, int) or isinstance(win, bool) or win < 0:
         return None
-    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
+    if n_main is None:
+        return None
     if win == 0:
         if arch != "gemma3":            # gemma3: a zero window is no sliding window (gemma3.cpp:5); other architectures: not read, unknown
             return None
@@ -1135,7 +1167,9 @@ def ckpt_bytes(path, kv_q8=False, tokens=None):
     if win:
         if arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
             return None
-        n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+        n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
+        if n_main is None:
+            return None
         is_swa = swa_layers(arch, g, n_main)
         if is_swa is None or not isinstance(heads, int) or heads <= 0:
             return None
@@ -2027,7 +2061,7 @@ def mtp_draft_kv_bytes(path, ctx):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
-    if not isinstance(blocks, int) or n_next <= 0:
+    if not isinstance(blocks, int) or n_next <= 0 or main_blocks(blocks, n_next) is None:     # LAUNCHER-2023: more NextN layers than blocks is not a layout
         return 0
     rank = g("attention.kv_lora_rank")
     if rank is not None or g("attention.key_length_mla") is not None:

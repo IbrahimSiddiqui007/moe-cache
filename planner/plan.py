@@ -186,8 +186,13 @@ def _compute(a):
     n_attn = n_main // interval if interval else n_main
 
     def model_parts():
-        m = re.search(r"-(\d+)-of-(\d+)\.gguf$", a.model)      # any digit width, like shards() below — a -1-of-3 name was sharded by tune() but read as a single (first) shard here
-        return [a.model[:m.start()] + f"-{i:0{len(m[1])}d}-of-{m[2]}.gguf" for i in range(1, int(m[2]) + 1)] if m else [a.model]
+        """gguf_plan.shards (LAUNCHER-2023, Codex review b501df42 #7): the one bounded list of the parts, checked to be files; it refuses a count past
+        MAX_SHARDS before building any name (this function built every expected name, then a missing-name list, before the count was capped)."""
+        import gguf_plan as _gp
+        try:
+            return _gp.shards(a.model)
+        except _gp.SplitModelError as e:
+            raise PlanError(str(e)) from None
 
     def all_tensors(parts):
         out = []
@@ -195,10 +200,7 @@ def _compute(a):
             out += list(r.tensors if part == a.model else open_gguf(part).tensors)
         return out
 
-    parts = model_parts()
-    gone = [os.path.basename(x) for x in parts if not os.path.isfile(x)]      # LAUNCHER-1984: a split model with a part missing is not planned over the parts that are there
-    if gone and len(parts) > 1:
-        raise PlanError(f"{a.model}: one part of a split model, but not found next to it: {', '.join(gone)}")
+    parts = model_parts()      # LAUNCHER-1984: a split model with a part missing is not planned over the parts that are there
     tensors = all_tensors(parts)
     # LAUNCHER-1968: a count larger than the file can hold is refused (a 21-digit block_count made the layer walk below run for ever): every block has
     # tensors, and every expert, head and embedding value stores at least one weight, so at least one bit of the files
