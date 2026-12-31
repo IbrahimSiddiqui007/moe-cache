@@ -453,18 +453,47 @@ def win_driver_version(name):
     return ""
 
 
+DED_OTHER_CARD = {"ti", "super", "xt", "xtx", "gre"}      # a word that names another card of the family (other memory): never the same adapter
+DED_LAPTOP = {"laptop", "mobile", "max-q", "gpu"}           # the laptop form of the same chip: the same adapter only when it is the one figure
+
+
 def dedicated_for(name, ded):
-    """DOCS-058 item 19: dedicated VRAM of the adapter `name` that llama.cpp lists, from win_dedicated_vram()'s {registry name: bytes}. Exact name first;
-    otherwise the registry name and the listed name may differ in trademark signs, case or a suffix (the Vulkan name can carry the driver), so a name
-    contained in the other (after dropping (R), (TM), (C) and extra blanks, at least 8 letters) counts, and the largest match wins. -1 = not found."""
+    """DOCS-058 item 19: dedicated VRAM of the adapter `name` that llama.cpp lists, from win_dedicated_vram()'s {registry name: bytes}. Exact name first,
+    then the same name after dropping (R), (TM), (C) and extra blanks. Otherwise the registry name and the listed name may differ by a suffix (the
+    Vulkan name carries the driver, the registry adds "Graphics"): a name contained in the other (at least 8 letters) is the same adapter when the words
+    left over, outside parentheses, are no model words; the largest such match wins. A left-over laptop word (Laptop GPU, Mobile, Max-Q) counts only
+    when those matches give one figure. A left-over Ti, Super, XT, XTX, GRE or a word with a digit is another card (LAUNCHER-2012: a desktop RTX 4060
+    read a stale RTX 4060 Ti entry's 16 GiB): not used, and one line says the memory is unknown. -1 = not found."""
     def norm(t):
         t = re.sub(r"\((?:r|tm|c)\)|[\u00ae\u2122\u00a9]", "", t, flags=re.I)
         return re.sub(r"\s+", " ", t).strip().lower()
     if name in ded:
         return ded[name]
     n = norm(name)
-    hits = [v for k, v in ded.items() if len(norm(k)) >= 8 and len(n) >= 8 and (norm(k) in n or n in norm(k))]
-    return max(hits) if hits else -1
+    exact = [v for k, v in ded.items() if norm(k) == n]
+    if exact:
+        return max(exact)
+    same, laptop, other = [], [], []
+    for k, v in ded.items():
+        nk = norm(k)
+        if len(nk) < 8 or len(n) < 8 or not (n in nk or nk in n):
+            continue
+        rest = nk.replace(n, " ", 1) if n in nk else n.replace(nk, " ", 1)
+        words = re.sub(r"\([^)]*\)", " ", rest).split()
+        if any(w in DED_OTHER_CARD or any(c in "0123456789" for c in w) for w in words):
+            other.append(k)
+        elif any(w in DED_LAPTOP for w in words):
+            laptop.append(v)
+        else:
+            same.append(v)
+    if same:
+        return max(same)
+    if len(set(laptop)) == 1:
+        return laptop[0]
+    if other or laptop:
+        say_once(("dedicated_for", name), f"njae: the registry has no entry for the GPU '{name}', only {'other cards' if other else 'laptop entries with different sizes'}"
+                 f" ({', '.join(sorted(other) if other else [str(x) for x in sorted(set(laptop))])}): its dedicated memory is unknown and is not used")
+    return -1
 
 
 def dedicated_vram_of(name, ded):
