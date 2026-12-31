@@ -17,8 +17,11 @@ int main() {
     const size_t fr = 327 * MiB;
     CHECK(199 * MiB + mchead::for_need(199 * MiB) <= fr);
     CHECK(!(72 * MiB + 256 * MiB <= fr));                    // the old rule refused even a 72 MiB part
-    // PLUGIN-1869 fit check (mcdl): margin = max(1664 MiB, 10 % of the card) (PLUGIN-1928 F4, PC 12-31)
-    CHECK(mcdl::margin(8188 * MiB) == 1664 * MiB);                      // laptop 8 GB card: the floor
+    // PLUGIN-1869 fit check (mcdl): margin = max(1664 MiB, 10 % of the card) on cards of 15 GiB or more (PLUGIN-1928 F4, PC 12-31), max(2048 MiB, 15 %) below
+    CHECK(mcdl::margin(8188 * MiB) == 2048 * MiB);                      // laptop 8 GB card: the old floor (main 12-31: nothing under 16 GB measured)
+    CHECK(mcdl::margin(12282 * MiB) == 2048 * MiB);                     // a 12 GB card: 15 % is 1842 MiB, under 2048
+    CHECK(mcdl::margin(15359 * MiB) == 15359 * MiB / 100 * 15);           // just under 15 GiB: the old rule (2303 MiB)
+    CHECK(mcdl::margin(15360 * MiB) == 1664 * MiB);                     // 15 GiB: the new rule
     CHECK(mcdl::margin(16304 * MiB) == 1664 * MiB);                     // RX 9070 XT: 10 % is 1630.4 MiB, under the floor
     CHECK(mcdl::margin(24560 * MiB) == 24560 * MiB / 100 * 10);           // a 24 GB card: 2456 MiB (the 10 % part, not measured)
     // the F4 desktop (PC 12-31): driver free 1972 MiB, full block 502 MiB, others 0 -> 1470 MiB left: under 1664, default buffer
@@ -36,8 +39,10 @@ int main() {
     // a card with room: 8 GiB free, 1 GiB block, no others -> VRAM only
     CHECK(mcdl::device_local_fit(8192 * MiB, 16304 * MiB, 0, 1024 * MiB).ok);
     // exactly the margin left fits; one byte less does not
-    CHECK(mcdl::device_local_fit(1664 * MiB + 100 * MiB, 8188 * MiB, 0, 100 * MiB).ok);
-    CHECK(!mcdl::device_local_fit(1664 * MiB + 100 * MiB - 1, 8188 * MiB, 0, 100 * MiB).ok);
+    CHECK(mcdl::device_local_fit(1664 * MiB + 100 * MiB, 16304 * MiB, 0, 100 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(1664 * MiB + 100 * MiB - 1, 16304 * MiB, 0, 100 * MiB).ok);
+    CHECK(mcdl::device_local_fit(2048 * MiB + 100 * MiB, 8188 * MiB, 0, 100 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(2048 * MiB + 100 * MiB - 1, 8188 * MiB, 0, 100 * MiB).ok);
     // others or the block over the free figure: 0 left, no underflow
     CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 2000 * MiB, 0).left == 0);
     CHECK(mcdl::device_local_fit(1000 * MiB, 16304 * MiB, 0, 2000 * MiB).left == 0);

@@ -25,16 +25,23 @@ inline size_t for_need(size_t need) {
 // default buffer was moved out at ~1650 MiB left (kit 77bafb5f), so its floor sits above that. PLUGIN-1928 F4 (PC 12-31, RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS,
 // 64k, drafting off, kit 71b6f292, n=2 per arm): the VRAM-only block made the 6-turn conversation 7.3 % shorter than the default buffer (two more sets, void by
 // their bars: 5.7 %, 8.9 %), same answers, and stayed clean with 1563-1607 MiB of the card left (gtm card free; the check's 'left' is the stricter figure); the
-// bar written before the run gave 1664 MiB (the 1536 measured is under the floor, which is PLUGIN-1869's figure, itself from one run on one 16 GB card). The
-// 10 % part scales it for bigger cards and is NOT measured (it was 15 %, 2446 MiB on this card, before F4); too large only keeps the old buffer.
+// bar written before the run gave 1664 MiB: the PLUGIN-1869 floor, kept, not a new measurement (the 1536 measured is under it; that floor is itself from one run
+// on one 16 GB card). Only cards of 15 GiB or more get it (main 12-31, rule 8): smaller cards keep max(2048 MiB, 15 %), since nothing under 16 GB was measured
+// and a lower guard there risks out-of-memory (8 GB floor: needs its own measurement). The 10 % part for bigger cards is NOT measured (it was 15 %, 2446 MiB
+// on this card, before F4); too large only keeps the old buffer.
 namespace mcdl {
 
-constexpr size_t MARGIN_MIN = (size_t) 1664 << 20;
+constexpr size_t MARGIN_MIN = (size_t) 1664 << 20;          // cards of MEASURED_CARD_MIN or more (PLUGIN-1928 F4)
 constexpr size_t MARGIN_PCT = 10;
+constexpr size_t MARGIN_MIN_SMALL = (size_t) 2048 << 20;    // smaller cards: the PLUGIN-1869 rule, unchanged
+constexpr size_t MARGIN_PCT_SMALL = 15;
+constexpr size_t MEASURED_CARD_MIN = (size_t) 15360 << 20;  // 15 GiB: a 16 GB card's reported size (16304 MiB on the RX 9070 XT) is over it
 
 inline size_t margin(size_t total) {
-    const size_t p = total / 100 * MARGIN_PCT;
-    return p > MARGIN_MIN ? p : MARGIN_MIN;
+    const bool big = total >= MEASURED_CARD_MIN;
+    const size_t p = total / 100 * (big ? MARGIN_PCT : MARGIN_PCT_SMALL);
+    const size_t m = big ? MARGIN_MIN : MARGIN_MIN_SMALL;
+    return p > m ? p : m;
 }
 
 struct fit_t {

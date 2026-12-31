@@ -1189,7 +1189,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
         fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
-                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(1664 MiB, 10 %% of the card), from PC runs on one card). %s NJAE_GPU_DEVICE_LOCAL=0 "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(1664 MiB, 10 %% of the card) on cards of 15 GiB or more, max(2048 MiB, 15 %%) on smaller ones; from PC runs on one 16 GB card). %s NJAE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : (!oth_known ? "the GPU's default buffer type (other programs' GPU use is not known, so the check fails safe whatever the room)"
                                                     : gpu_tot == 0 ? "the GPU's default buffer type (the card's size is not known)"
