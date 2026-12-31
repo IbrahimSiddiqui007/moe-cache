@@ -29,7 +29,7 @@ mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
 pub mod tables;
 pub mod tune;
-pub use tune::{Buf, Measured, Tune, TuneArgs, TuneEnv, tune};
+pub use tune::{Buf, Measured, Raw, Tune, TuneArgs, TuneEnv, TuneRequest, tune, tune_request};
 
 use mc_gguf::Meta;
 use std::fs::File;
