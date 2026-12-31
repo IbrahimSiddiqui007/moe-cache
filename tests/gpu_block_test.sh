@@ -36,8 +36,9 @@ if [ $RC -ne 0 ]; then echo "FAIL: the tokens differ from the stock server's (id
 # differently from the stock server, which computes long prompts on the GPU too. GPU_BLOCK_SKIP_POISON=1 skips these three runs.
 if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
   # ENGINE-1975: "sum" spoils the SECOND check of the run, which in a split block is its GPU sum (router-weight multiply + expert sum): that sum must be
-  # thrown away and the tail left to the CPU
-  for CASE in "whole|1|" "split|1|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1" "sum|2|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1"; do
+  # thrown away and the tail left to the CPU. Without NJAE_GPU_COMPACT: a compact split block returns before the GPU sum (it leaves the sum to the CPU), so with it
+  # no sum ever ran on the GPU and the case could not pass (laptop RTX 4060 Vulkan run 12-31)
+  for CASE in "whole|1|" "split|1|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1" "sum|2|NJAE_GPU_CHUNKS=3"; do
     NAME=${CASE%%|*}; REST=${CASE#*|}; PN=${REST%%|*}; EXTRA=${REST#*|}; K=$(mktemp -d)
     IDENT_KEEP="$K" IDENT_PLUGIN_ENV="NJAE_STATS=1 NJAE_TEST_POISON_GPU_BLOCK=$PN $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
     PL="$K/plugin.log"; W=0; [ -f "$PL" ] && W=$(grep -c "WARNING: a long-prompt block computed on .* returned NaN or inf" "$PL")
