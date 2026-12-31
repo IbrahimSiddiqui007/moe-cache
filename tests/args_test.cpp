@@ -16,6 +16,15 @@ int main() {
     }
     {   // flags and env names
         CHECK(!parse_server_args(V{ "s", "-nr" }, nullptr, nullptr, nullptr).repack);
+        // DECODE-1741 (critic-2 7dc570c7 F1): drafting and its maximum, for the pause count's short graph
+        { const auto d0 = parse_server_args(V{ "s", "-m", "x.gguf" }, nullptr, nullptr, nullptr);
+          CHECK(!d0.drafting && d0.draft_max == -1);
+          CHECK(parse_server_args(V{ "s", "--spec-type", "ngram-simple" }, nullptr, nullptr, nullptr).drafting);
+          CHECK(!parse_server_args(V{ "s", "--spec-type", "none" }, nullptr, nullptr, nullptr).drafting);
+          CHECK(parse_server_args(V{ "s", "-md", "d.gguf" }, nullptr, nullptr, nullptr).drafting);
+          CHECK(parse_server_args(V{ "s", "--mtp" }, nullptr, nullptr, nullptr).drafting);
+          CHECK(parse_server_args(V{ "s", "--spec-type", "ngram-simple", "--spec-draft-n-max", "24" }, nullptr, nullptr, nullptr).draft_max == 24);
+          CHECK(parse_server_args(V{ "s", "--draft-max", "16", "--draft_max", "8" }, nullptr, nullptr, nullptr).draft_max == 8); }   // last wins, _ as -
         CHECK(!parse_server_args(V{ "s", "--no-repack" }, nullptr, nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "0", nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "disabled", nullptr, nullptr).repack);

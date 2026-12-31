@@ -48,7 +48,7 @@ int main() {
     // DECODE-1741: gapwatch_t counts the pauses between two short graphs (fake clock, ns)
     { const uint64_t MS = 1000000ull;
       auto graph = [](gapwatch_t & w, uint64_t & t, uint64_t gap_ms, uint64_t run_ms, int64_t ntok) { t += gap_ms * 1000000ull; w.enter(t); t += run_ms * 1000000ull; w.leave(t, ntok); };
-      gapwatch_t w; uint64_t t = 1000 * MS;
+      gapwatch_t w; w.limit = 49; uint64_t t = 1000 * MS;    // drafting on: 1 + 48 draft tokens
       graph(w, t, 0, 5, 8000);       // a prompt chunk
       graph(w, t, 3000, 5, 1);       // 3 s after a prompt graph: the start of decoding, not counted
       graph(w, t, 2, 5, 1);          // a normal decode step: 2 ms, under 100 ms
@@ -62,7 +62,14 @@ int main() {
       CHECK(w.ns_100ms == (250 + 2000 + 300) * MS); CHECK(w.ns_1s == 2000 * MS); CHECK(w.max_ns == 2000 * MS);
       gapwatch_t w2; uint64_t t2 = 0;          // the first graph ever has no gap before it, even at clock 0 of a fake clock
       graph(w2, t2, 0, 5, 1); graph(w2, t2, 0, 0, 1);
-      CHECK(w2.n_100ms == 0); }
+      CHECK(w2.n_100ms == 0);
+      // critic-2 7dc570c7 F1: without drafting only decode steps (1 token) count, so an idle wait before a cached follow-up of 30 tokens is not counted
+      gapwatch_t w3; uint64_t t3 = 0;           // limit 1 (the default)
+      graph(w3, t3, 0, 5, 1); graph(w3, t3, 4000, 5, 30); graph(w3, t3, 300, 5, 1); graph(w3, t3, 300, 5, 1);
+      CHECK(w3.n_100ms == 1 && w3.ns_100ms == 300 * MS);           // only the last one: 1-token step to 1-token step
+      gapwatch_t w4; w4.limit = 17; uint64_t t4 = 0;   // drafting with --draft-max 16: a 30-token graph is a prompt, a 17-token one a draft check
+      graph(w4, t4, 0, 5, 1); graph(w4, t4, 4000, 5, 30); graph(w4, t4, 250, 5, 17); graph(w4, t4, 250, 5, 1);
+      CHECK(w4.n_100ms == 1 && w4.ns_100ms == 250 * MS); }
     if (fails) { fprintf(stderr, "%d failures\n", fails); return 1; }
     printf("rebalance_test: ok\n");
     return 0;

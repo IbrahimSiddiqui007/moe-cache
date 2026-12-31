@@ -788,6 +788,19 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 rb_th = std::thread([this] { mcthr::mark_own(); rb_main(); });
                 fprintf(stderr, "njae: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
             }
+            {   // DECODE-1741 (critic-2 7dc570c7 F1): the pause count's short graph is a decode step, or a draft check when drafting is set up
+                const mcargs::server_args & sa = server_args();
+                const char * est = njae_getenv("LLAMA_ARG_SPEC_TYPE");
+                const bool drafting = sa.drafting || (est && *est && strcmp(est, "none") != 0) || njae_getenv("LLAMA_ARG_MODEL_DRAFT") != nullptr;
+                int dmax = sa.draft_max;
+                if (dmax <= 0) { mcargs::parse_int(njae_getenv("LLAMA_ARG_DRAFT_MAX"), dmax); }
+                const bool fallback = drafting && dmax <= 0;
+                gapw.limit = drafting ? 1 + (dmax > 0 ? dmax : 48) : 1;
+                fprintf(stderr, "njae: pause count: gaps of 100 ms or more between two graphs of at most %lld token(s) (%s)\n", (long long) gapw.limit,
+                        !drafting ? "no drafting on the command line: decode steps only"
+                        : fallback ? "drafting on, no draft maximum given: 1 + 48, the longest n-gram draft seen in llama-server's logs on our PC (a rule of ours)"
+                                   : "drafting on: 1 + the draft maximum from the command line");
+            }
         }
         if (const char * v = njae_getenv("MOE_CACHE_ROUTE")) {
             route_mode = strcmp(v, "skip") == 0 ? 1 : 0;
