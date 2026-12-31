@@ -421,6 +421,16 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
     if version < 2 {
         return Err(val_err("GGUF version 1 is not supported".to_string()));
     }
+    // MiniGGUF counted(): a count the rest of the file cannot hold is named, not read until the file ends (each pair is at least 13 bytes, each tensor 24)
+    let counted = |f: &Rd, n: u64, what: &str, least: u128| {
+        if n as u128 * least > f.left() {
+            return Err(val_err(format!(
+                "{path}: truncated header (the file ends inside the GGUF header): it says {n} {what}, more than its {fsize} bytes can hold"
+            )));
+        }
+        Ok(())
+    };
+    counted(&f, n_kv, "key/value pairs", 13)?;
     let mut fields: Vec<(String, Meta)> = Vec::new();
     let mut field_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for _ in 0..n_kv {
@@ -435,6 +445,7 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
         }
     }
     let mut info: Vec<(String, u64)> = Vec::new();
+    counted(&f, n_tensors, "tensors", 24)?;
     for _ in 0..n_tensors {
         let name = rstr(&mut f)?;
         let nd = f.u32()?;
@@ -720,6 +731,13 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let nv = val(&k("nextn_predict_layers"), Some(Meta::Int(0)));
     let nextn = if truthy(nv.as_ref()) { py_int(nv.as_ref())? } else { 0 };
     let n_main = n_blocks.checked_sub(nextn).map_or_else(|| unsupported("an integer past i128"), Ok)?;
+    if !(0..=n_blocks).contains(&nextn) {
+        // plan.py: more draft layers than blocks read as "not a MoE GGUF"
+        return raise(
+            "PlanError",
+            format!("{}: the header's {arch}.nextn_predict_layers is {nextn}, outside 0..{arch}.block_count ({n_blocks}): cannot plan this model", a.model),
+        );
+    }
     let kvh0 = val(&k("attention.head_count_kv"), Some(Meta::Int(0)));
     let kv_heads_v = if truthy(kvh0.as_ref()) { kvh0 } else { val(&k("attention.head_count"), None) };
     if kv_heads_v.is_none() {

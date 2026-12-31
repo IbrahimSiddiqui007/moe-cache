@@ -546,12 +546,20 @@ def watches_end(seen):
 
 @guard_child
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None, probe=None):
+    """_run_child_once with the keep-awake helper (and its check thread) always stopped, also when the run ends in an exception (LAUNCHER-1967 F3)."""
+    cmd, release_awake, awake_note = keep_awake(cmd, allow_sleep, say)
+    if awake_note:
+        say(awake_note)
+    try:
+        return _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final, mtp_added, probe, release_awake)
+    finally:
+        release_awake()
+
+
+def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final, mtp_added, probe, release_awake):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
     'njae:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
-    cmd, release_awake, awake_note = keep_awake(cmd, allow_sleep)
-    if awake_note:
-        say(awake_note)
     rec, hide_extra = None, False
     if _LOAD_RECORDER[0]:
         try:

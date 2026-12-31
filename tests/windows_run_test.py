@@ -967,7 +967,7 @@ check(rc == 0 and asked_n == 1 and starts == 2, f"...the fall-back is asked once
 rc, asked_n, starts = run_fb("dies_late")
 check(rc == 1 and asked_n == 0 and starts == 1, f"a server that was ready and died later is NOT a bad pick (stock engine too): no fall-back (rc {rc}, asked {asked_n}x)")
 import inspect
-_rco = inspect.getsource(mc.run_child_once)
+_rco = inspect.getsource(mc.run_child_once) + inspect.getsource(mc._run_child_once)      # LAUNCHER-1967 F3: run_child_once is a wrapper around _run_child_once
 # the ready check (the nested `def check`, started on a thread) has no 15-minute cap; checked over all of run_child_once, so a moved or renamed helper cannot make
 # the check vacuous or raise (LAUNCHER-1480: the split on "def check" raised IndexError when the source moved under a running suite)
 check("def check" in _rco and "range(900)" not in _rco, "the ready check has no 15-minute cap")

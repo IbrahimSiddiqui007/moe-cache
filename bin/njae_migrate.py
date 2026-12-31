@@ -437,20 +437,32 @@ def link_target(path):
 _NT_PREFIXES = ("\\\\?\\", "\\??\\")
 
 
-def _plain(x):
-    """A junction reads back as \\\\?\\C:\\... (or \\??\\C:\\...): drop that prefix before comparing paths."""
+def _strip_nt_prefix(x):
+    """Strip Windows \\\\?\\ / \\??\\ prefixes (converting UNC\\ to \\\\) before os.path.realpath so ntpath does not prepend a drive letter."""
     for pre in _NT_PREFIXES:
         if x.startswith(pre):
+            if x[len(pre):].upper().startswith("VOLUME{"):
+                return x                      # \\?\Volume{GUID}\... has no drive letter: without the prefix it would read as a relative path and lose its root
             x = x[len(pre):]
-    return os.path.normcase(x)
+            if x.upper().startswith("UNC\\"):
+                x = "\\\\" + x[4:]
+            break
+    return x
+
+
+def _plain(x):
+    """A junction reads back as \\\\?\\C:\\... (or \\??\\C:\\...): drop that prefix before comparing paths."""
+    return os.path.normcase(_strip_nt_prefix(x))
 
 
 def _same(path, cache_dir, real=os.path.realpath):
     t = link_target(path)
     if t is None:
         return False
-    full = t if os.path.isabs(t) or t.startswith(_NT_PREFIXES) else os.path.join(os.path.dirname(os.path.abspath(path)), t)      # a prefixed target is absolute
-    return _plain(real(full)) == _plain(real(cache_dir))
+    prefixed = t.startswith(_NT_PREFIXES)
+    clean_t = _strip_nt_prefix(t) if prefixed else t
+    full = clean_t if (prefixed or os.path.isabs(clean_t)) else os.path.join(os.path.dirname(os.path.abspath(path)), clean_t)
+    return _plain(real(full)) == _plain(real(_strip_nt_prefix(cache_dir)))
 
 
 def make_link(cache_dir, out=print, windows=None, run=subprocess.run):

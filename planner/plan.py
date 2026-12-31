@@ -80,14 +80,19 @@ class MiniGGUF:
                 raise ValueError(f"unknown GGUF value type {t}")
             version, n_tensors, n_kv = rd("<I"), rd("<Q"), rd("<Q")
             if version < 2: raise ValueError("GGUF version 1 is not supported")
+            def counted(n, what, least):      # LAUNCHER-1966 (review N2): a count the rest of the file cannot hold is named, not read until the file ends
+                if n * least > fsize - f.tell():
+                    raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header): it says {n} {what}, more than its {fsize} bytes can hold")
+            counted(n_kv, "key/value pairs", 13)          # at least an 8-byte key length, a 4-byte type and a 1-byte value each
             for _ in range(n_kv):
                 key = rstr(); t = rd("<I"); self.fields[key] = _Field(rval(t))
             info = []
+            counted(n_tensors, "tensors", 24)             # at least an 8-byte name length, the dimension count, the type and the offset each
             for _ in range(n_tensors):
                 name = rstr(); nd = rd("<I")
                 if nd > 8: raise ValueError(f"{path}: tensor {name!r} has {nd} dimensions")
                 skip(8 * nd); rd("<I"); info.append((name, rd("<Q")))
-            align = int(self.fields["general.alignment"].v) if "general.alignment" in self.fields else 32
+            align = header_int(path, "general.alignment", self.fields["general.alignment"].v, ValueError) if "general.alignment" in self.fields else 32   # a reader error stays a ValueError
             if not (1 <= align <= 1 << 16 and align & (align - 1) == 0): raise ValueError(f"{path}: GGUF alignment {align}")
             data_off = (f.tell() + align - 1) // align * align
             size = os.path.getsize(path) - data_off
@@ -97,6 +102,18 @@ class MiniGGUF:
             end = info[order[k + 1]][1] if k + 1 < len(order) else size
             sizes[i] = max(0, end - info[i][1])
         self.tensors = [_Tensor(info[i][0], sizes[i]) for i in range(len(info))]
+
+
+def header_int(where, key, v, exc):
+    """LAUNCHER-1966: a header number as an int, or `exc` naming the key: a missing key, a value that is not a number, and a float that is not a whole
+    number (40.7 was cut to 40 without a word; 40.0 is 40) are refused. The value is shown as repr(), cut at 200 characters."""
+    if v is None: raise exc(f"{where}: the header has no {key}: cannot plan this model")
+    try:
+        if isinstance(v, float) and not v.is_integer(): raise ValueError
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        r = repr(v)
+        raise exc(f"{where}: the header's {key} is {r[:200] + '...' if len(r) > 200 else r}, not a whole number: cannot plan this model") from None
 
 
 def open_gguf(path):
@@ -146,42 +163,58 @@ def _compute(a):
         if isinstance(v, (list, tuple)) or hasattr(v, "__len__") and not isinstance(v, str): v = max(v) if len(v) else default
         return v
     arch = str(val("general.architecture"))
+    def whole(key, v): return header_int(a.model, key, v, PlanError)
     if not val(f"{arch}.expert_count"):        # a dense model has no expert_count key at all (the old int(None) raised TypeError before the check below)
         raise PlanError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF")
-    n_blocks = int(val(f"{arch}.block_count")); n_exp = int(val(f"{arch}.expert_count"))
+    n_blocks = whole(f"{arch}.block_count", val(f"{arch}.block_count")); n_exp = whole(f"{arch}.expert_count", val(f"{arch}.expert_count"))
     n_used_v = val(f"{arch}.expert_used_count")
     if n_used_v is None:        # a MoE header without expert_used_count raised int(None) instead of a message
         raise PlanError(f"{a.model}: the header has no {arch}.expert_used_count: cannot plan the experts")
-    n_used = int(n_used_v)
-    nextn = int(val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
-    kv_heads_v = val(f"{arch}.attention.head_count_kv", 0) or val(f"{arch}.attention.head_count")
+    n_used = whole(f"{arch}.expert_used_count", n_used_v)
+    nextn = whole(f"{arch}.nextn_predict_layers", val(f"{arch}.nextn_predict_layers", 0) or 0); n_main = n_blocks - nextn
+    if not 0 <= nextn <= n_blocks:      # review N1: more draft layers than blocks read as "not a MoE GGUF"
+        raise PlanError(f"{a.model}: the header's {arch}.nextn_predict_layers is {nextn}, outside 0..{arch}.block_count ({n_blocks}): cannot plan this model")
+    kv_heads_key = f"{arch}.attention.head_count_kv" if val(f"{arch}.attention.head_count_kv", 0) else f"{arch}.attention.head_count"   # the key the value came from
+    kv_heads_v = val(kv_heads_key)
     if kv_heads_v is None:      # a malformed header with neither attention key raised a raw TypeError from int(None); say what is wrong instead
         raise PlanError(f"{a.model}: the header has no {arch}.attention.head_count[_kv]: cannot size the KV cache")
-    kv_heads = int(kv_heads_v)
-    heads = int(val(f"{arch}.attention.head_count")); embd = int(val(f"{arch}.embedding_length"))
+    kv_heads = whole(kv_heads_key, kv_heads_v)
+    heads = whole(f"{arch}.attention.head_count", val(f"{arch}.attention.head_count")); embd = whole(f"{arch}.embedding_length", val(f"{arch}.embedding_length"))
     if heads <= 0: raise PlanError(f"{a.model}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache")
-    key_len = int(val(f"{arch}.attention.key_length", embd // heads)); val_len = int(val(f"{arch}.attention.value_length", key_len))
-    interval = int(val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
+    key_len = whole(f"{arch}.attention.key_length", val(f"{arch}.attention.key_length", embd // heads)); val_len = whole(f"{arch}.attention.value_length", val(f"{arch}.attention.value_length", key_len))
+    interval = whole(f"{arch}.full_attention_interval", val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
     n_attn = n_main // interval if interval else n_main
 
-    def all_tensors():
+    def model_parts():
         m = re.search(r"-(\d+)-of-(\d+)\.gguf$", a.model)      # any digit width, like shards() below — a -1-of-3 name was sharded by tune() but read as a single (first) shard here
-        if not m:
-            return list(r.tensors)
+        return [a.model[:m.start()] + f"-{i:0{len(m[1])}d}-of-{m[2]}.gguf" for i in range(1, int(m[2]) + 1)] if m else [a.model]
+
+    def all_tensors(parts):
         out = []
-        for i in range(1, int(m[2]) + 1):
-            part = a.model[:m.start()] + f"-{i:0{len(m[1])}d}-of-{m[2]}.gguf"
+        for part in parts:
             out += list(r.tensors if part == a.model else open_gguf(part).tensors)
         return out
 
+    parts = model_parts(); tensors = all_tensors(parts)
+    # LAUNCHER-1968: a count larger than the file can hold is refused (a 21-digit block_count made the layer walk below run for ever): every block has
+    # tensors, and every expert, head and embedding value stores at least one weight, so at least one bit of the files
+    bits = 8 * sum(os.path.getsize(part) for part in parts)
+    for key, n, cap, what in [(f"{arch}.block_count", n_blocks, len(tensors), f"the model's {len(tensors)} tensors"),
+                              (f"{arch}.expert_count", n_exp, bits, f"its {bits // 8} bytes can hold"),
+                              (kv_heads_key, kv_heads, bits, f"its {bits // 8} bytes can hold"), (f"{arch}.attention.head_count", heads, bits, f"its {bits // 8} bytes can hold"),
+                              (f"{arch}.embedding_length", embd, bits, f"its {bits // 8} bytes can hold")]:
+        if n > cap:
+            s = str(n)
+            raise PlanError(f"{a.model}: the header's {key} is {s[:200] + '...' if len(s) > 200 else s}, more than {what}: cannot plan this model")
+
     exp_layer = collections.defaultdict(int); core = 0; mtp_core = 0; table = 0
-    for t in all_tensors():
+    for t in tensors:
         m = re.match(r"blk\.(\d+)\.", t.name); layer = int(m[1]) if m else -1
         if re.search(r"ffn_(gate_up|gate|up|down)_exps", t.name): exp_layer[layer] += int(t.n_bytes)   # gate_up = fused gate+up tensor (e.g. qwen4exp)
         elif "per_layer_token_embd" in t.name: table += int(t.n_bytes)   # n-gram lookup table (qwen4exp): read from the file when needed, never on the GPU
         elif layer >= n_main: mtp_core += int(t.n_bytes)
         else: core += int(t.n_bytes)
-    main_layers = [l for l in range(n_main) if l in exp_layer]
+    main_layers = sorted(l for l in exp_layer if 0 <= l < n_main)      # the layers found, in order (a walk of range(n_main) took as long as the header's count)
     if not main_layers: raise PlanError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF")
     per_layer = sum(exp_layer[l] for l in main_layers) / len(main_layers)
     mtp_experts = sum(v for l, v in exp_layer.items() if l >= n_main)

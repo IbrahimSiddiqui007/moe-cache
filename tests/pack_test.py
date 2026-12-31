@@ -68,6 +68,19 @@ class PackTest(unittest.TestCase):
         self.assertEqual(mp.pack_main([self.m, "--verify"]), 0)
         self.assertEqual(mp.pack_main([self.m]), 0)       # complete already: says so
 
+    def test_force_never_overwrites_the_source(self):
+        """agy 29960530: --out pointing at the model (itself, a symlink to it, a hard link) is refused, with or without --force, and the model is untouched."""
+        before = open(self.m, "rb").read()
+        link, hard = os.path.join(self.d, "sym.moepack"), os.path.join(self.d, "hard.moepack")
+        os.symlink(self.m, link)
+        os.link(self.m, hard)
+        for out in (self.m, link, hard):
+            for extra in ([], ["--force"]):
+                with self.assertRaises(SystemExit) as cm:
+                    mp.pack_main([self.m, "--out", out] + extra)
+                self.assertIn("refusing to overwrite source model file", str(cm.exception), (out, extra))
+                self.assertEqual(open(self.m, "rb").read(), before, (out, extra))
+
     def test_hash(self):
         self.assertEqual(mp.pack_main([self.m, "--hash"]), 0)
         out = os.path.join(self.d, "m.moepack")

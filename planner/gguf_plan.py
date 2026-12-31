@@ -397,6 +397,16 @@ def shards(path):
     return sorted(glob.glob(glob.escape(m.group(1)) + f"-*-of-{m.group(3)}.gguf")) if m else [path]      # the folder and name are the user's text
 
 
+LLAMA_MAX_LAYERS = 512        # llama.cpp src/llama-hparams.h (b12931): llama-model.cpp asserts n_layer_all <= this when it loads a model
+
+
+def blocks_fit(blocks):
+    """LAUNCHER-1982: False when the header's block count is past llama.cpp's LLAMA_MAX_LAYERS: no model llama.cpp loads has that many, and the
+    per-layer lists below (swa_layers, swa_kv_bytes, ckpt_bytes) would be built that long (a 21-digit block_count never finished). The KV readers
+    then answer None, the 'layout not modelled' answer their callers already handle; plan.py refuses the same header by name."""
+    return not isinstance(blocks, int) or blocks <= LLAMA_MAX_LAYERS
+
+
 def is_host_side(name):
     """LAUNCHER-1162: tensors llama.cpp keeps in host memory (the input layer) and never puts on the GPU: the token embedding and the per-layer token-embedding
     table (Gemma-3n style per_layer_token_embd, Flash-Next's n-gram table). The dense planners (dense_ffn_split, dense_gpu_fit) subtract them from the weights
@@ -860,6 +870,8 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, heads, kvh = g("block_count"), g("attention.head_count"), g("attention.head_count_kv")
+    if not blocks_fit(blocks):
+        return None
     if isinstance(heads, list):         # LAUNCHER-741 (b): per-layer head counts (zero on layers without attention): the widest layer gives the head size
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
@@ -961,6 +973,8 @@ def swa_layers(arch, g, n_layer):
     """Which of the first n_layer layers use the sliding window (architectures of SWA_DEFAULT_PATTERN only), as llama.cpp's load_swa_pattern() decides it (llama-model.cpp:4269, llama-hparams.cpp:8): the GGUF's
     attention.sliding_window_pattern array (one bool per layer), else its integer n (or the architecture's default n): with dense_first False a layer is SWA when
     il % n < n - 1 (the last layer of each group of n is full), with dense_first True when il % n != 0; n == 0 makes every layer SWA. None when unknown."""
+    if not blocks_fit(n_layer):
+        return None
     pat = g("attention.sliding_window_pattern")
     if arch not in SWA_DEFAULT_PATTERN:
         return None
@@ -1034,6 +1048,8 @@ def ckpt_bytes(path, kv_q8=False, tokens=None):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, heads, kvh = g("block_count"), g("attention.head_count"), g("attention.head_count_kv")
+    if not blocks_fit(blocks):
+        return None
     if isinstance(heads, list):
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
@@ -2184,7 +2200,7 @@ def loop_stage_mib_for(path, n_cpu, layers=None):
         if layers is not None:
             once = [i for i in layers if not st <= i < en and i in by]
         else:
-            once = [i for i in range(n) if not st <= i < en and i in by][:max(int(n_cpu), 0)]
+            once = [i for i in sorted(by) if 0 <= i < n and not st <= i < en][:max(int(n_cpu), 0)]      # LAUNCHER-1982: the layers found, in order (range(n) walked the header's count)
         return (max((by[i] for i in once), default=0) * LOOP_STAGE_MARGIN) / 1048576 if by else None
     except Exception:
         return None
@@ -3008,12 +3024,16 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
     ctx = int(_cmd_value(cmd, "-c", "--ctx-size") or 0)
     ub = int(_cmd_value(cmd, "-ub", "--ubatch-size") or 512)
     nseq = int(_cmd_value(cmd, "-np", "--parallel") or 4)
-    ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or "f16"
+    env_map = dict(env or [])
+    ctk = _cmd_value(cmd, "-ctk", "--cache-type-k") or env_map.get("LLAMA_ARG_CACHE_TYPE_K") or "f16"
+    ctv = _cmd_value(cmd, "-ctv", "--cache-type-v") or env_map.get("LLAMA_ARG_CACHE_TYPE_V") or "f16"
+    kv_spec, _ = kv_type_of(ctk, ctv)
+    kv_label = ctk if ctk == ctv else f"{ctk}/{ctv}"
     w = (total - host) + (head["bytes"] if head["tied"] else 0)           # a tied model's output copy of token_embd is on the GPU (LAUNCHER-1067)
     ov = cpu_override_bytes(model, cmd, only_experts=False)
     if ov:
         w -= ov["bytes"]
-    kv = kv_bytes(model, ctx, kv_q8=(ctk == "q8_0"), n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
+    kv = kv_bytes(model, ctx, kv_q8=kv_spec, n_seq=nseq, ub=ub, swa_full=("--swa-full" in cmd)) if ctx else None
     comp = compute_buffer_guess_mib(ctx, ub) if ctx else None
     pin = None
     for k, v in (env or []):
@@ -3024,7 +3044,7 @@ def gpu_plan_parts(model, cmd, env=None, free_gib=None, others_gib=None):
                 pass
     parts = {"weights": 0.0 if cpu_only else max(w, 0) / GiB, "kv_total": None if kv is None else kv / GiB, "kv": None if kv is None else (0.0 if cpu_only else kv / GiB),
              "compute": None if comp is None else (0.0 if cpu_only else comp / 1024), "pinned": pin,
-             "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": ctk, "cpu_only": cpu_only}
+             "others": others_gib, "free": free_gib, "ctx": ctx, "ub": ub, "n_seq": nseq, "kv_type": kv_label, "cpu_only": cpu_only}
     parts["total"] = sum(parts[k] or 0.0 for k in ("weights", "kv", "compute", "others"))       # pinned is host memory
     return parts
 
@@ -3045,7 +3065,9 @@ def gpu_plan_lines(p):
 def kv_pool_problem(p, pool_gib):
     """LAUNCHER-1954 (--kv-pool GIB): None when the planned KV cache is at least pool_gib GiB, else the reason the plan cannot keep the floor (the planner never
     shrinks the KV below it by itself: it says so and the start is refused)."""
-    kv = None if p is None else p.get("kv_total")
+    if not isinstance(pool_gib, (int, float)) or not math.isfinite(pool_gib) or pool_gib < 0:
+        return f"njae: --kv-pool {pool_gib!r}: invalid KV floor (must be a non-negative finite number of GiB)"
+    kv = None if p is None else p.get("kv_total", p.get("kv"))
     if kv is None:
         return f"njae: --kv-pool {pool_gib:g} GiB: the KV cache of this model cannot be sized from its header, so the floor cannot be checked: refusing (drop --kv-pool, or set -c yourself)"
     if kv + 1e-9 < pool_gib:

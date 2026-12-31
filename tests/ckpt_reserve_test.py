@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     MiB = 2 ** 20
     # one checkpoint's size against PC 030's log lines ('erasing old context checkpoint ... size = ...')
     for tokens, pc in ((30, 8.346), (522, 85.227), (1202, 163.670), (None, 163.670)):
-        v = gguf_plan.ckpt_bytes(ink, tokens=tokens) / MiB
+        v = (gguf_plan.ckpt_bytes(ink, tokens=tokens) or 0.0) / MiB      # None (a layout not modelled) fails the size check below, not with a TypeError
         check(abs(v - pc) <= max(0.2, pc * 0.02), f"one Inkling checkpoint at {tokens or 'a long conversation (window full)'} tokens: {v:.1f} MiB (PC 030: {pc} MiB)")
     check(gguf_plan.ckpt_bytes(full) == 0.0, "a model with no window layers and no recurrent state: 0 (the server makes no checkpoints)")
     q8 = gguf_plan.ckpt_bytes(ink, kv_q8=True) / MiB

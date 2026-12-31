@@ -9,7 +9,7 @@ __import__("suite_loader").run(__file__)
 Linux: `systemd-inhibit --what=sleep:idle` (skipped quietly when systemd-inhibit/logind is not there, e.g. a container),
 a helper process holds the lock (shown in `systemd-inhibit --list`), llama-server itself is not wrapped, and the lock goes when the launcher releases it or is killed.
 Windows: SetThreadExecutionState is set (the returned release call clears it). --allow-sleep and NJAE_ALLOW_SLEEP=1 change nothing."""
-import os, re, subprocess, sys, time
+import os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -75,17 +75,115 @@ def wait_for(cond, limit=20.0):
     return cond()
 
 
+def diag(root):
+    """What a failed lock wait shows (LAUNCHER-1967: the CI failure printed nothing but FAIL): the raw `--list` and the helpers of `root`."""
+    try:
+        r = subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True, text=True, timeout=10)
+        lst = f"--list rc {r.returncode}: {r.stdout.strip()[-600:]!r} stderr {r.stderr.strip()[-200:]!r}"
+    except Exception as e:
+        lst = f"--list failed: {e!r}"
+    kids = subprocess.run(["ps", "-o", "pid,ppid,stat,args", "--ppid", str(root)], capture_output=True, text=True).stdout.strip()
+    print(f"  note: no lock of pid {root} listed; {lst}; children:\n{kids}")
+
+
+def listed_or_diag(root, what):
+    ok = wait_for(lambda: len(own_locks(root)) == 1)
+    if not ok:
+        diag(root)
+    check(ok, what)
+
+
+if sys.platform.startswith("linux"):
+    # LAUNCHER-1967: a systemd-inhibit that stays alive past the first 0.3 s and then fails (or stalls) without taking the lock must not be reported
+    # as "keeping the machine awake" (CI quick 52831029949 printed it and no lock was ever listed). Fakes on PATH stand in for it.
+    import tempfile
+    fk = tempfile.mkdtemp()
+    old_path = os.environ["PATH"]
+    for name, body in (("slow-refusal", "sleep 1; exit 1"), ("stalled", "exec cat")):
+        d = os.path.join(fk, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "systemd-inhibit"), "w") as fh:
+            fh.write('#!/bin/sh\nif [ "$1" = "--list" ]; then echo "WHO UID USER PID COMM WHAT WHY MODE"; exit 0; fi\n' + body + "\n")
+        os.chmod(os.path.join(d, "systemd-inhibit"), 0o755)
+    for name in ("slow-refusal", "stalled"):
+        os.environ["PATH"] = os.path.join(fk, name) + os.pathsep + old_path
+        lines, t0 = [], time.time()
+        c, rel, note = mc.keep_awake(cmd, say=lines.append)
+        took = time.time() - t0
+        check(c == cmd and note == "" and took < 1.0, f"a helper that never takes the lock ({name}): keep_awake returns at once, the server never waits for the check ({took:.2f} s)")
+        check(rel.done.wait(10) and not rel.held["held"], f"...the check ends without a lock ({name})")
+        want_warn = name == "stalled"
+        check(not any("keeping the machine awake" in x for x in lines) and (any("not listed" in x for x in lines) == want_warn),
+              f"...never says 'keeping awake'; a live helper whose lock is not listed says so once, a refusal is quiet ({name}: {lines})")
+        rel()
+    # F1: a fake that DOES take the lock (it writes its pid, which --list prints), to see which thread-local state the check thread's line meets
+    d = os.path.join(fk, "works")
+    os.makedirs(d)
+    pidf = os.path.join(fk, "works.pid")
+    with open(os.path.join(d, "systemd-inhibit"), "w") as fh:
+        fh.write('#!/bin/sh\nif [ "$1" = "--list" ]; then echo "WHO UID USER PID COMM WHAT WHY MODE"; '
+                 f'p=$(cat {pidf} 2>/dev/null); [ -n "$p" ] && echo "fakewho 0 u $p cat sleep:idle llama-server is running block"; exit 0; fi\n'
+                 f'echo $$ > {pidf}\nexec cat\n')
+    os.chmod(os.path.join(d, "systemd-inhibit"), 0o755)
+    import contextlib, io
+    os.environ["PATH"] = d + os.pathsep + old_path
+    for what, quiet, notes in (("plain caller: the line is printed", 0, None), ("quiet caller: nothing printed, a notes recorder still gets it", 1, []),
+                               ("quiet caller with no recorder: nothing printed", 1, None)):
+        buf, rec = io.StringIO(), ([] if notes is not None else None)
+        if os.path.exists(pidf):
+            os.remove(pidf)
+        mc._TL.quiet, mc._TL.notes = quiet, ([rec] if rec is not None else [])
+        try:
+            with contextlib.redirect_stdout(buf):
+                c, rel, note = mc.keep_awake(cmd)
+                held_ok = rel.done.wait(10) and rel.held["held"]
+        finally:
+            mc._TL.quiet, mc._TL.notes = 0, []
+        printed = "keeping the machine awake" in buf.getvalue()
+        got = rec is not None and any("keeping the machine awake" in t for t, _e in rec)
+        check(held_ok and printed == (not quiet) and (got if quiet and notes is not None else True), f"keep-awake line, {what} (held {held_ok}, printed {printed}, recorded {got})")
+        rel()
+        check(rel.done.is_set() and not os.path.exists(f"/proc/{open(pidf).read().strip()}") if os.path.exists(pidf) and open(pidf).read().strip() else True,
+              "...release() ends the helper")
+    os.environ["PATH"] = old_path
+    shutil.rmtree(fk, ignore_errors=True)
+
+# F3: an exception out of the server run still stops the keep-awake helper (and its check thread)
+_calls, _real_ka, _real_inner = [], mc.keep_awake, mc._run_child_once
+mc.keep_awake = lambda c, allow_sleep=False, say=None: (c, (lambda: _calls.append("released")), "")
+def _boom(*a, **k):
+    raise RuntimeError("boom")
+mc._run_child_once = _boom
+try:
+    mc.run_child_once(cmd, {})
+    raised = False
+except RuntimeError:
+    raised = True
+finally:
+    mc.keep_awake, mc._run_child_once = _real_ka, _real_inner
+check(raised and _calls == ["released"], f"an exception out of the server run still releases the keep-awake helper (raised {raised}, calls {_calls})")
+
 if lock_pids():
     print(f"  note: {len(lock_pids())} njae keep-awake lock(s) of other launchers are held on this machine; counting only this test's own")
-c, rel, note = mc.keep_awake(cmd)
+lines = []
+c, rel, note = mc.keep_awake(cmd, say=lines.append)
+done = getattr(rel, "done", None)
+if done is not None:
+    done.wait(10)                          # the check runs beside the server; here it is awaited to learn whether logind gave a lock
 if mc.WINDOWS:
     check("keeping the PC awake" in note and c == cmd, f"Windows: power request set, command unchanged ({note[:50]})")
     rel()
     check(True, "release call runs")
-elif note:
-    check(c == cmd and "keeping the machine awake" in note, "Linux: the command stays llama-server's own (not wrapped)")
+elif done is not None and not rel.held["held"] and subprocess.run(["systemd-inhibit", "--what=sleep:idle", "--who=probe", "--why=awake_test probe", "--mode=block", "true"],
+                                                                 capture_output=True).returncode == 0:
+    # F2: a plain systemd-inhibit takes a lock on this machine (CI's logind lists locks but refuses ours at once, so a readable list alone is no proof),
+    # so keep_awake must hold one too: a real-systemd regression must not pass as 'skipped quietly'
+    diag(os.getpid())
+    check(False, "systemd-inhibit can take a lock here, so keep_awake must hold one (F2)")
+elif done is not None and rel.held["held"]:
+    check(c == cmd and any("keeping the machine awake" in x for x in lines), "Linux: the command stays llama-server's own (not wrapped)")
     me = os.getpid()
-    check(wait_for(lambda: len(own_locks(me)) == 1), "the lock is listed while the server runs (one of ours)")
+    listed_or_diag(me, "the lock is listed while the server runs (one of ours)")
     mine = own_locks(me)
     rel()
     check(wait_for(lambda: not (mine & lock_pids())), "the lock is gone after release")
@@ -93,7 +191,7 @@ elif note:
     code = "import sys, time; sys.path.insert(0, %r); import moe_cache as mc; c, r, n = mc.keep_awake(['x']); print('up', flush=True); time.sleep(60)" % os.path.join(HERE, "bin")
     q = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
     q.stdout.readline()
-    check(wait_for(lambda: len(own_locks(q.pid)) == 1), "a second launcher holds a lock")
+    listed_or_diag(q.pid, "a second launcher holds a lock")
     mine = own_locks(q.pid)
     q.kill(); q.wait()
     check(wait_for(lambda: not (mine & lock_pids())), "killed launcher (kill -9): the lock is released by the closing pipe")
