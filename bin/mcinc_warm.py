@@ -65,8 +65,14 @@ def run_launch_plan(plan):
             except OSError:
                 left = []
             import hashlib
-            folder_id = hashlib.sha256(os.path.realpath(slotdir).encode("utf-8", "replace")).hexdigest()[:12]
+            folder_id = hashlib.sha256(os.path.normcase(os.path.realpath(slotdir)).encode("utf-8", "replace")).hexdigest()[:12]          # normcase: on Windows C:\Slots and c:/slots are one folder, so one marker (a no-op on Linux, where the case is part of the name)
             marker = os.path.join(CACHE_DIR, "notes", f"{old_tag}.{folder_id}.legacy-noted")      # the launcher's own state folder, never the folder of a --slot-save-path of yours; one marker per slot folder AND model, so one folder never hides or removes another's (critic e97fde4b N3)
+            old_id = hashlib.sha256(os.path.realpath(slotdir).encode("utf-8", "replace")).hexdigest()[:12]      # the id before normcase: where an earlier version wrote this folder's marker
+            if old_id != folder_id:        # (Windows, a folder with capital letters) the marker under the old id would stay in the notes folder for good: removed, the new one is written below
+                try:
+                    os.remove(os.path.join(CACHE_DIR, "notes", f"{old_tag}.{old_id}.legacy-noted"))
+                except OSError:
+                    pass
             if not left:
                 try:
                     os.remove(marker)      # no old file left: the line comes back if old files appear again
