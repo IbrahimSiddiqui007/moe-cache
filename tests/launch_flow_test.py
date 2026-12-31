@@ -1838,7 +1838,12 @@ mm._CACHE.clear()
 check(mm.identity(s1).header_fp != ms.header_fp, "the second shard's header is part of the identity")
 os.remove(s2)
 mm._CACHE.clear()
-check(len(mm.identity(s1).shards) == 1 and mm.identity(s1).header_fp != ms.header_fp, "a missing shard shows (one shard found, another identity)")
+import contextlib as _cl, io as _io
+_e = _io.StringIO()
+with _cl.redirect_stderr(_e):
+    _id1 = mm.identity(s1)
+check(len(_id1.shards) == 1 and _id1.header_fp != ms.header_fp, "a missing shard shows (one shard found, another identity)")
+check("njae: " in _e.getvalue() and os.path.basename(s2) in _e.getvalue() and "not found next to it" in _e.getvalue(), f"a missing shard is said too (no silent drop): {_e.getvalue()[:100]!r}")
 
 # ---- the saved-state key is the old one, byte for byte ----
 def old_model_identity(model, ctx=None, ctk=None, ctv=None):       # the launcher's function before XA-1, copied

@@ -519,7 +519,7 @@ fn slice_bounds(len: usize, a: i128, b: i128) -> (usize, usize) {
 
 /// gguf_plan.mtp_draft_kv_bytes(path, ctx): the MTP draft's KV cache in bytes (an int 0 or a float).
 pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
-    let Some(first) = mc_gguf::shards(path).into_iter().next() else { return Ok(Num::Int(0)) };
+    let Some(first) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()) else { return Ok(Num::Int(0)) };
     let Ok(m) = mc_gguf::read_meta(&first) else { return Ok(Num::Int(0)) };
     let arch = py_str(mc_gguf::get(&m, "general.architecture"));
     let g = |k: &str| mc_gguf::get(&m, &format!("{arch}.{k}"));

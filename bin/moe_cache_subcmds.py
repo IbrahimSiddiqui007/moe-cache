@@ -482,7 +482,7 @@ def header_has_experts(path):
     tokenizer written before the architecture keys pushed it out of the window)."""
     try:
         _mc.planner_path()
-        from gguf_plan import read_meta, shards
+        from gguf_plan import read_meta, shards_found as shards      # a listing: a model with a part missing is still listed (LAUNCHER-1984)
         return any(k.endswith(".expert_count") and isinstance(v, int) and v > 0 for k, v in read_meta(shards(path)[0]).items())
     except Exception:
         return False

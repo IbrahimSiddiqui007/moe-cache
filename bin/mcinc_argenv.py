@@ -796,16 +796,6 @@ def autotune_machine_sig(machine, ls):
             "os": "windows" if machine.windows else sys.platform, "llama_server": build}
 
 
-def autotune_model_id(model):
-    """Name, size and a content sample (LAUNCHER-1251: a model copied again, e.g. to another drive or over the network, keeps its stored pick)."""
-    try:
-        planner_path()
-        from load_record import content_id
-        return f"{os.path.basename(model)}:{os.path.getsize(model)}:{content_id(model)}"
-    except Exception:
-        return os.path.basename(model)
-
-
 AUTOTUNE_PROMPT = ("The lighthouse keeper had kept a logbook for thirty-one years, and in all that time he had never once written down a lie. "
                    "So when the ship appeared on the horizon on the first calm morning of October, with no flag, no lights and no one on deck, "
                    "he sat at his small wooden table for a long while before he picked up the pen. ")

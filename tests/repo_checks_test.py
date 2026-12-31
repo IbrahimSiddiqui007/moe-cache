@@ -3547,3 +3547,80 @@ check("685 tok/s" in rd and "43.0 tok/s" in rd and rd.count("claim:2026-12-29_pc
 print("chainkit_merge_runs_test: " + ("all passed" if not fails else f"{fails} failed"))
 sys.exit(1 if fails else 0)
 # ==== end: chainkit_merge_runs_test ====
+
+# ==== case: shard_list_one_place_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1984 F1 (main's decision, critic d74a75ab c): the list of parts of a split model is built in ONE place (planner/gguf_plan.py shards / shards_found /
+missing_parts; Rust mc-gguf the same). The check is by pattern, over every code file (Python, Rust, C++, shell, PowerShell, batch): a line that GLOBS or FORMATS a part
+name ("-{i:05d}-of-{n}", "-%05d-of-%05d", "-?????-of-", "-*-of-", "-[0-9]..-of-", "-$i-of-") must be on this list by file and by a text of the line, with its reason. A new
+builder, or a new line in an old file, fails here: use gguf_plan.shards / shards_found (Rust: mc_gguf::shards / shards_found) or add the line with its reason."""
+import os, re, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+# (file, text the hit line contains): why it is allowed. An empty text would pass the whole file: it is refused below.
+ALLOW = {
+    ("planner/gguf_plan.py", "-{i:0{len(m.group(2))}d}-of-{m.group(3)}"): "the one place: missing_parts builds the names of the parts",
+    ("planner/gguf_plan.py", "-([0-9]{%d})-of-%s"): "the one place: shards_found's pattern for the parts of one model",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-{i:0w$}-of-{total}.gguf"): "the one place in Rust: missing_parts builds the names of the parts",
+    ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-of-{total}.gguf"): "the one place in Rust: shards_found's tail of the parts of one model",
+    ("planner/plan.py", "-{i:0{len(m[1])}d}-of-"): "the standalone planner's own model_parts: it refuses a missing part with its own PlanError",
+    ("rust/moe-cache-cli/crates/mc-plan/src/lib.rs", "-{:0width$}-of-{d2}.gguf"): "the Rust twin of that model_parts (same refusal)",
+    ("bin/mcinc_draftwrap.py", "-{i:05d}-of-{m.group(2)}"): "model_file_bytes: exactly parts 1..N by name, and it compares them with what is on disk itself",
+    ("bin/mcmod_pick_find.py", "-{i:05d}-of-{n:05d}"): "picker listing: counts the parts present of the total and shows 'incomplete'",
+    ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
+    ("bin/moe_cache_probe.py", "-?????-of-"): "probe cache key: the signatures of the parts that exist",
+    ("src/mc_state.inl", "-%05d-of-%05d.gguf"): "the plugin opens every part and stops with 'cannot read <part>' on a missing one",
+    ("src/mc_state.inl", "\"-%d-of-%d.gguf\""): "reads the index and count out of the name (the lines below build the parts: see the entry above)",
+    ("tools/expert_mix.py", "-{i:05d}-of-{n:05d}"): "checks every part itself and refuses with its own message",
+    ("tools/expert_mix.py", "NAME-00001-of-{n:05d}"): "the text of its refusal message, not a list",
+    ("tools/quality_gate.py", "-%05d-of-%s.gguf"): "the gate hashes and opens every part: a missing part fails on open (no silent fallback)",
+    ("bin/mcmod_pick_find.py", "...-0000k-of-0000n.gguf"): "a docstring that names the shape (not code)",
+    ("bin/moe_cache_probe.py", "(name-0000N-of-0000M.gguf)"): "a docstring that names the shape (not code)",
+    ("planner/gguf_plan.py", '<name>-*-of-N.gguf'): "a docstring that names the old glob (not code)",
+    ("tools/expert_mix.py", "(NAME-00001-of-0000N.gguf)"): "a docstring that names the shape (not code)",
+    ("tools/quality_gate.py", "(-00001-of-0000N)"): "a docstring that names the shape (not code)",
+    ("tools/agent_bench_pair.sh", "-*-of-"): "bench helper: lists the parts to copy; the launcher run it starts refuses a gap",
+    ("tools/conversation_bench_pair.sh", "-*-of-"): "bench helper: lists the parts to copy; the launcher run it starts refuses a gap",
+}
+EXT = (".py", ".rs", ".cpp", ".cc", ".c", ".h", ".hpp", ".inl", ".sh", ".ps1", ".bat", ".cmd")
+SKIP = ("tests/", "third_party/", "archive/", "benchmarks/", "patches/", "docs/")
+BRACE = r"\{(?:[^{}]|\{[^{}]*\})*\}"           # a {...} with one level of {...} inside: "{i:0{len(m[1])}d}"
+BUILD = re.compile(r"(" + BRACE + r"|%0?\d*[ds]|\?{2,}|\*|\[0-9\]|0000[Nk?]|\$\{?\w+\}?)-of-|-of-(\{|%|\*|\[0-9\]|\$|\?|0000[Nk?])|-of-[\"'`]?\s*(\+|$)")
+def builds(line):
+    """True when a line of code globs or formats a part name (a regex that only PARSES a name, "-(\\d{5})-of-(\\d{5})", is not one)."""
+    t = line.strip()
+    return "-of-" in line and not t.startswith(("#", "//", "*", "///", "//!")) and "mixture-of-experts" not in line and bool(BUILD.search(line)) \
+        and not re.search(r"\\d\{\d+\}-of-|\[0-9\]\{\d+\}-of-", line.replace("{%d}", "{5}")) or bool(re.search(r"\[0-9\]\{%d\}\)-of-%s", line))
+# probes: the pattern itself is tested, so a loosened one fails here and not silently in the repo
+for line, want in (('p = f"{base}-{i:05d}-of-{n:05d}.gguf"', True), ('s = "%s-%05d-of-%05d.gguf" % (a, i, n)', True), ('glob.glob(x + "-?????-of-" + n + ".gguf")', True),
+                   ('glob.glob(x + "-????-of-" + n)', True), ('name = "m-0000N-of-0000M.gguf"', True), ('ls m-0000?-of-0000?.gguf', True),
+                   ('f"{a}-{i:0{len(w)}d}-of-"', True), ('x = f"{a}-{i:0{len(w)}d}-of-" + t', True), ('names = [stem + "-of-"', True), ('x = p + "-*-of-" + n', True),
+                   ('m = re.search(r"-(\\d{5})-of-(\\d{5})\\.gguf$", p)', False), ('# f"{a}-{i:05d}-of-{n}"', False), ('"a mixture-of-experts model"', False),
+                   ('m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\\.gguf$", path)', False)):
+    check(builds(line) == want, f"pattern probe: {line!r} {'is' if want else 'is not'} a builder")
+check(all(at for (_f, at) in ALLOW), "no list entry has an empty text (that would pass a whole file)")
+files = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split("\n")
+hits = []
+for f in files:
+    if not f.endswith(EXT) or f.startswith(SKIP):
+        continue
+    try:
+        lines = open(os.path.join(ROOT, f), encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        continue
+    for n, l in enumerate(lines, 1):
+        if builds(l):
+            hits.append((f, n, l))
+unlisted = [(f, n) for f, n, l in hits if not any(f == af and at in l for (af, at) in ALLOW)]
+check(not unlisted, f"every line that globs or formats a part name is on the list ({unlisted}): use gguf_plan.shards / shards_found, or add the line with its reason")
+used = {(af, at) for (af, at) in ALLOW if any(f == af and at in l for f, n, l in hits)}
+check(used == set(ALLOW), f"every list entry still matches a line (remove the stale ones: {sorted(set(ALLOW) - used)})")
+sys.exit(1 if fails else 0)
+
+# ==== end: shard_list_one_place_test ====

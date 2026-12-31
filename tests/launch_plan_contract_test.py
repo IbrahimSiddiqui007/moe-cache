@@ -1245,6 +1245,17 @@ def fuzz_check(out_dir, seed, n):
             models.append(names[0])
             for name in names:
                 fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name, pl)})
+        # LAUNCHER-1984 F2: split-model names (a sibling quant, another index width, an index past or at zero, a missing part, a count that is not real, Arabic-Indic digits): the
+        # reader oracle records shards() for each, so Python and Rust are compared on the rule itself (small files: the readers refuse them and say so, both sides)
+        shard_names = ("shardcase-00001-of-00002.gguf", "shardcase-00002-of-00002.gguf", "shardcase-Q4-00001-of-00002.gguf", "shardcase-Q4-00002-of-00002.gguf",
+                     "shardcase-0001-of-00002.gguf", "shardcase-00003-of-00002.gguf", "shardcase-00000-of-00002.gguf", "shardmiss-00002-of-00003.gguf",
+                     "shardhuge-00001-of-99999.gguf", "shardhuge-00001-of-99999999999999999999999999999999999999999.gguf",
+                     "shardu-\u0660\u0660\u0660\u0660\u0661-of-00002.gguf", "shardu-00001-of-00002.gguf", "shardu-00002-of-00002.gguf")
+        for name in shard_names:             # every file first: a fixture's shards() lists its siblings
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"GGUF")
+        for name in shard_names:
+            fixtures.append({"file": name, "exists": True, "size": 4, **gguf_build.oracle(gp, d, name, pl)})
         mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
         cases = []
         for k in range(n):
@@ -1328,8 +1339,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "5cbf7df05ecf08472e05182bc5c8d6648a38f5c888fcd298528e569b892aaedf",
-            (20261230, 10000, "nt"): "54cbb57c871ed9d45260b47237ad841832357e7260cb57355b7ad3544754ca26"}      # nt: windows run 52934710598 (rust-windows, 7449a0d5; the looped KV now follows -ub and --swa-full)
+FUZZ_SHA = {(20261230, 10000, "posix"): "bc650103f05c63d281034ac99be31539220bafcd432097ed314cdeb05fefb995",
+            (20261230, 10000, "nt"): "24fb638e7fe0f54b3dfe7a3d05925ccaeb5c38fbf868113b9d0a71fa5388ac0e"}      # nt 24fb638e: the rust-windows emit of windows run 52980078042 (tip 9330ee37: shard list checked in one place + the looped KV following -ub and --swa-full); it failed on the older pin 54cbb57c
 
 
 def fuzz_sha(d):
