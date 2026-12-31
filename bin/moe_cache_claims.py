@@ -531,7 +531,13 @@ def decode_basis(rec):
     """TEST-1184: how a run file's decode tok/s is counted. 'n-1' = (generated tokens - 1) / decode time, the server's per-turn basis (conversation-bench records from
     2026-12-31 on, which keep the older figure as runs[].decode_tps_incl_first); 'incl-first' = generated tokens / decode time (every older record), about 1 % higher
     at 100-token answers. Two decode figures on different bases are never compared."""
-    return "n-1" if any("decode_tps_incl_first" in r for r in rec.get("runs") or []) else "incl-first"
+    runs = rec.get("runs") or []
+    written = {r["decode_basis"] for r in runs if r.get("decode_basis") in ("n-1", "incl-first")}      # critic-2 N3: a record that writes its basis is read, not inferred
+    if len(written) == 1:
+        return written.pop()
+    if len(written) > 1:
+        return "mixed"
+    return "n-1" if any("decode_tps_incl_first" in r for r in runs) else "incl-first"
 
 
 def show_claim(c, runs, st):
@@ -597,7 +603,7 @@ def board_text(claims, runs, version=None, pin=None):
            "version and pin; *stale* = the njae version or llama.cpp pin has moved past what the claim is valid for (the number may still hold, nobody has re-measured); "
            "*superseded* = a newer claim covers the same cell. `not recorded` = nobody measured it. Change figures are against the arm named, my arithmetic from the means.", "",
            "Decode figures marked (n-1) count (generated tokens - 1) / decode time, the server's own basis; unmarked ones count every generated token (records before "
-           "2026-12-31), about 1 % higher at 100-token answers. Compare decode figures only on the same basis.", ""]
+           "2026-12-31), about 1 % higher at 100-token answers; (mixed) = the runs of one record differ. Compare decode figures only on the same basis.", ""]
     rows = {}
     for (machine, model, setting, arm, metric), (d, cid, cell) in win.items():
         rows.setdefault((machine, model, setting, arm), {})[metric] = (d, cid, cell)
@@ -614,7 +620,7 @@ def board_text(claims, runs, version=None, pin=None):
                 d, cid, cell = cells[metric]
                 rec = runs[cell["run"]]
                 m = arm_stats(rec, cell["arm"], metric)[0]
-                parts[metric] = fmt(metric, m) + (" (n-1)" if metric == "decode_tps" and decode_basis(rec) == "n-1" else "") \
+                parts[metric] = fmt(metric, m) + ((" (%s)" % decode_basis(rec)) if metric == "decode_tps" and decode_basis(rec) != "incl-first" else "") \
                     + (f" ({pct(m, arm_stats(rec, cell['vs'], metric)[0])} vs {md(cell['vs'])})" if cell.get("vs") else "")
             ids = sorted({v[1] for v in cells.values()})
             sts = sorted({status[i][0] for i in ids})

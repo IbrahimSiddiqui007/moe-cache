@@ -1008,6 +1008,7 @@ def build_record(runs, a):
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["decode_tps_incl_first"] = rr.rnd(o["decode_tps_incl_first"], 2) if o["decode_tps_incl_first"] is not None else rr.NR     # TEST-1184: the old basis (n / ms)
         e["cache_prompt"] = bool(run.get("cache_prompt", True))      # TEST-1184 N2: per run
+        e["decode_basis"] = "n-1"                                     # TEST-1184 (critic-2 N3): written, never inferred (DECODE_BASIS)
         e["decode_warnings"] = decode_warnings(run)
         e["decode_turns"], e["deepest_decode_turn_depth"] = o["decode_turns"], o["deepest_decode_turn_depth"] if o["deepest_decode_turn_depth"] is not None else rr.NR
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)

@@ -29,7 +29,7 @@ The decode tok/s of a whole run and of each depth band is the sum of (generated 
 sum of their decode times: the same basis as the server's own per-turn figure. Records made before 2026-12-31 divided the generated tokens without the
 - 1, which reads about 1 % higher at 100-token answers and up to 3 % at 32-token answers; each run of a new record keeps that older figure in
 `decode_tps_incl_first`, so a new run can be set beside an older stored figure on the same basis. Never compare a new `decode_tps` with an older record's
-`decode_tps` directly. The record's notes name the basis.
+`decode_tps` directly. The record's notes name the basis, and each run writes it as `runs[].decode_basis` (`n-1`; an older record without the field is `incl-first`).
 
 Each run also records `decode_turns` (how many turns the decode figure comes from) and `deepest_decode_turn_depth`. When every such turn lies in the first
 half of the depth the run reached (the deep answers were too short), the run gets a warning that the figure is not the decode speed at the run's depth, and
