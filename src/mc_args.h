@@ -83,6 +83,10 @@ struct server_args {
     cpu_params_t cpu, cpu_batch;
     int threads = -1;                   // -t / --threads N (-1: llama.cpp picks)
     int threads_batch = -1;             // -tb / --threads-batch N (-1: the same as -t, and then cpu_batch is cpu)
+    // DECODE-1741 (critic-2 7dc570c7 F1): drafting set up on the command line (--spec-type, a draft model -md / --model-draft, --mtp) and its most draft
+    // tokens (--spec-draft-n-max / --draft-max / --draft-n / --draft; -1: not given). A verify batch is at most 1 + that many tokens.
+    bool drafting = false;
+    int draft_max = -1;
 };
 
 // llama.cpp's std::stoi / std::stoul: base 10, leading blanks and a sign allowed, the number ends at the first other character ("2x" is 2); false when
@@ -222,6 +226,12 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             r.repack = true;
         } else if (a == "--no-host") {
             r.no_host = true;
+        } else if (is_one_of(a, { "--spec-type", "-md", "--model-draft" }) && i + 1 < args.size()) {
+            r.drafting = r.drafting || (args[++i] != "none");
+        } else if (a == "--mtp") {
+            r.drafting = true;
+        } else if (is_one_of(a, { "--spec-draft-n-max", "--draft-max", "--draft-n", "--draft" }) && i + 1 < args.size()) {
+            parse_int(args[++i].c_str(), r.draft_max);
         } else if (is_one_of(a, { "-dev", "--device" }) && i + 1 < args.size()) {
             set_devices(r, args[++i]);
         } else if (a == "--no-op-offload") {

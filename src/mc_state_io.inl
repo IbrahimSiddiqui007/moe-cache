@@ -173,7 +173,10 @@
                  ",\"ns_rel_wait\":" + std::to_string(defer_st.ns_wait.load()) + ",\"ns_rel_wait_dec\":" + std::to_string(defer_st.ns_wait_dec.load()) +
                  ",\"rel_queued_bytes\":" + std::to_string(relq_bytes) +
                  ",\"n_gap\":" + std::to_string(n_gap.load()) + ",\"gap_b_ns\":[" + std::to_string(gap_b_ns[0].load()) + "," + std::to_string(gap_b_ns[1].load()) + "," +
-                 std::to_string(gap_b_ns[2].load()) + "," + std::to_string(gap_b_ns[3].load()) + "]";
+                 std::to_string(gap_b_ns[2].load()) + "," + std::to_string(gap_b_ns[3].load()) + "]" +
+                 // DECODE-1741: gaps between two short graphs (decode steps, draft checks), always on: [count >= 100 ms, ns, count >= 1 s, ns, longest ns]
+                 ",\"dgap\":[" + std::to_string(gapw.n_100ms.load()) + "," + std::to_string(gapw.ns_100ms.load()) + "," + std::to_string(gapw.n_1s.load()) + "," +
+                 std::to_string(gapw.ns_1s.load()) + "," + std::to_string(gapw.max_ns.load()) + "]";
             if (pool && (pool->l3hot_on || pool->cat.on || exec_bytes_resident.load() + exec_bytes_mapped.load())) {
                 // ENGINE-1873 P9b: the L3 engine paths. bytes_* are counted only with MOE_CACHE_STATS (P6a); hot_* after each change of the hot set
                 j += ",\"l3\":{\"hot\":" + std::to_string(pool->l3hot_on ? 1 : 0) + ",\"nosteal\":" + std::to_string(pool->l3hot_on && pool->l3_nosteal ? 1 : 0) +
@@ -563,6 +566,12 @@
                 for (int b = 0; b < 4; b++) {
                     fprintf(stderr, "njae: seg-times: gaps %s: %llu, %.2fs\n", bn[b], (unsigned long long) gap_b_n[b].load(), gap_b_ns[b] / 1e9);
                 }
+            }
+            if (gapw.n_100ms) {         // DECODE-1741: time spent outside our graphs between two decode steps or draft checks (always counted)
+                fprintf(stderr, "njae: pauses while decoding: %llu gaps of 100 ms or more between two graphs of at most %lld token(s) (decode steps, draft checks), "
+                                "%.2f s; %llu of 1 s or more, %.2f s; longest %.0f ms (time outside the plugin's graphs: llama-server's own work, the GPU's part or the OS; "
+                                "a follow-up request that is cached up to its last %lld token(s), after a wait, counts too)\n",
+                        (unsigned long long) gapw.n_100ms.load(), (long long) gapw.limit, gapw.ns_100ms / 1e9, (unsigned long long) gapw.n_1s.load(), gapw.ns_1s / 1e9, gapw.max_ns / 1e6, (long long) gapw.limit);
             }
             fprintf(stderr, "njae: graphs=%llu groups=%llu ops=%llu hits=%llu misses=%llu (hit %.1f%%) read=%.1f MB evictions=%llu resident=%.2f GiB%s%s%s\n",
                     (unsigned long long) graphs, (unsigned long long) groups, (unsigned long long) ops, (unsigned long long) h, (unsigned long long) m,

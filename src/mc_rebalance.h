@@ -4,7 +4,9 @@
 // the unit it replaces (that margin is the guard against swapping back and forth), and never more than cap_bytes in one idle period.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 struct rb_unit {
@@ -52,3 +54,33 @@ inline std::vector<rb_pick> rb_choose(const std::vector<rb_unit> & u, size_t fre
     }
     return out;
 }
+
+// DECODE-1741 (12-31): long gaps between two short graphs, always on. The PC runs n1228spec1741 and n1231back 080 had slow n-gram turns where the plugin's own
+// time and graph count matched the fast runs: the extra seconds were between our graphs (the idle rebalance only woke inside them). A gap between two graphs
+// of at most `limit` tokens is time the request spent outside the plugin while it decoded: llama-server's own work (sampling, draft lookup), the GPU's part
+// of the graph, or the OS. limit is 1 (a decode step) without drafting, and 1 + the most draft tokens with it (a draft check): critic-2 7dc570c7 F1, so a
+// follow-up request whose uncached part is a few tokens is not taken for a decode step. Not seen from here: a request boundary, so a fully cached follow-up
+// of `limit` tokens or fewer after a wait still counts (the exit line says so). Counted from 100 ms and from 1 s (the idle rebalance wakes after 1.5 s).
+// Two clock reads per graph (one at each end). One writer: the thread that runs the graphs (llama.cpp decodes one ubatch at a time); the counters are atomics
+// so the stats line can read them at any time. tests/rebalance_test.cpp checks it with a fake clock.
+struct gapwatch_t {
+    int64_t limit = 1;                                          // tokens of a decode step or a draft check (set at start from the server's drafting)
+    static constexpr uint64_t T_100MS = 100000000ull, T_1S = 1000000000ull;
+    uint64_t last_end_ns = 0, enter_ns = 0;
+    int64_t  last_ntok = -1;
+    std::atomic<uint64_t> n_100ms{0}, ns_100ms{0}, n_1s{0}, ns_1s{0}, max_ns{0};
+    void enter(uint64_t now) { enter_ns = now; }
+    // ntok: the token count of the graph that just ended (-1: not known, it had no expert group)
+    void leave(uint64_t now, int64_t ntok) {
+        if (last_end_ns && enter_ns > last_end_ns && ntok >= 1 && ntok <= limit && last_ntok >= 1 && last_ntok <= limit) {
+            const uint64_t d = enter_ns - last_end_ns;
+            if (d >= T_100MS) {
+                n_100ms++; ns_100ms += d;
+                if (d >= T_1S) { n_1s++; ns_1s += d; }
+                if (d > max_ns.load()) { max_ns = d; }
+            }
+        }
+        last_end_ns = now;
+        if (ntok >= 1) { last_ntok = ntok; }        // a graph with no expert group says nothing about the request: the last known size stays
+    }
+};
