@@ -49,22 +49,24 @@ int main() {
     CHECK(mcdl::fit_after_failed_alloc(1, true, true) == 1);
     CHECK(mcdl::fit_after_failed_alloc(0, false, false) == 0);
     CHECK(mcdl::fit_after_failed_alloc(-1, false, false) == -1);
-    // PLUGIN-1928 F3a (critic-2 N3): the Windows check judges the FULL block; elsewhere the first block's size
-    CHECK(mcdl::fit_need(true, 502 * MiB, 123 * MiB) == 502 * MiB);
-    CHECK(mcdl::fit_need(false, 502 * MiB, 123 * MiB) == 123 * MiB);
+    // PLUGIN-1928 F3a + F3b: the check judges the FULL block on every OS (src/mc_backend.inl passes need_for(0); tests/plan_inputs_test.py pins that line)
     // PC 12-31 night (RX 9070 XT 16304 MiB): driver free 2215 at the first block, others 1147 of which the start budget holds back 885 -> 262 passed, block 502:
     // 2215 - 262 - 502 = 1451 MiB left, under the 2445.6 margin: the default buffer (the same as that night)
     {
-        const mcdl::fit_t f = mcdl::device_local_fit(2215 * MiB, 16304 * MiB, 262 * MiB, mcdl::fit_need(true, 502 * MiB, 123 * MiB));
+        const mcdl::fit_t f = mcdl::device_local_fit(2215 * MiB, 16304 * MiB, 262 * MiB, 502 * MiB);
         CHECK(!f.ok);
         CHECK(f.left == 1451 * MiB);
     }
     // where Windows turns VRAM-only on at that block and others: driver free >= 2445.6 + 262 + 502 = 3209.6 MiB
-    CHECK(mcdl::device_local_fit(3210 * MiB, 16304 * MiB, 262 * MiB, mcdl::fit_need(true, 502 * MiB, 123 * MiB)).ok);
-    CHECK(!mcdl::device_local_fit(3209 * MiB, 16304 * MiB, 262 * MiB, mcdl::fit_need(true, 502 * MiB, 123 * MiB)).ok);
-    // the first block's size alone would have said yes at 2900 MiB free (2900 - 262 - 123 = 2515): the full size says no (2136 left)
-    CHECK(mcdl::device_local_fit(2900 * MiB, 16304 * MiB, 262 * MiB, mcdl::fit_need(false, 502 * MiB, 123 * MiB)).ok);
-    CHECK(!mcdl::device_local_fit(2900 * MiB, 16304 * MiB, 262 * MiB, mcdl::fit_need(true, 502 * MiB, 123 * MiB)).ok);
+    CHECK(mcdl::device_local_fit(3210 * MiB, 16304 * MiB, 262 * MiB, 502 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(3209 * MiB, 16304 * MiB, 262 * MiB, 502 * MiB).ok);
+    // the first block's size alone would have said yes at 2900 MiB free (2900 - 262 - 123 = 2515, the rule before F3a/F3b): the full size says no (2136 left)
+    CHECK(mcdl::device_local_fit(2900 * MiB, 16304 * MiB, 262 * MiB, 123 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(2900 * MiB, 16304 * MiB, 262 * MiB, 502 * MiB).ok);
+    // Linux (others counted 0 when unset): 12-31-like card, 2215 free, full block 502 -> 1713 left: the default buffer; the first block (123) would have passed at 2600
+    CHECK(!mcdl::device_local_fit(2215 * MiB, 16304 * MiB, 0, 502 * MiB).ok);
+    CHECK(mcdl::device_local_fit(2600 * MiB, 16304 * MiB, 0, 123 * MiB).ok);
+    CHECK(!mcdl::device_local_fit(2600 * MiB, 16304 * MiB, 0, 502 * MiB).ok);
     printf("headroom_test: %s (%d failure(s))\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }
