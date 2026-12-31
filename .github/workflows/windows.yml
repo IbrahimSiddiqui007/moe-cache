@@ -979,7 +979,7 @@ jobs:
           $global:LASTEXITCODE = 0
 
   record:
-    needs: [dll, installer, windows, upgrade-linux, upgrade-windows]
+    needs: [dll, installer, windows, upgrade-linux, upgrade-windows, fuzz-compare]   # fuzz-compare: a Windows planner answer that differs from Linux blocks the stamp
     runs-on: ubuntu-24.04
     steps:
       - name: Write tested-sha.txt
