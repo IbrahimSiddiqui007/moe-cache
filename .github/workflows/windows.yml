@@ -751,6 +751,13 @@ jobs:
           python --version
           python tests/launch_plan_contract_test.py --emit-fuzz "$env:RUNNER_TEMP\mc_fuzz" 20261230 10000
           if ($LASTEXITCODE -ne 0) { throw "the fuzz oracle exit $LASTEXITCODE" }
+      - name: Keep the Windows fuzz answers (for --compare-fuzz against the Linux job's, which sets the by-design OS differences apart), also when the emit failed
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-fuzz-cases
+          path: ${{ runner.temp }}\mc_fuzz\fuzz\cases.json
+          if-no-files-found: warn
       - name: cargo test, every crate of rust/moe-cache-cli (Linux-fixture tests skip here; the Windows probe tests run)
         shell: pwsh
         working-directory: rust/moe-cache-cli

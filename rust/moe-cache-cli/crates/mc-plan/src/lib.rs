@@ -17,13 +17,12 @@
 //! - Windows paths: the OS lowercase map of glob's normcase (Rust's to_lowercase differs on a few letters).
 //! - Integers past i128 (Python's have no limit) and a float alignment past i128 give an `Unsupported` error, never a different answer.
 //! - kv: a None header value in the KV arithmetic raises TypeError as Python does, with another text (a str or list gives Python's text).
-//! - kv: a block count past llama.cpp's 512 layers gives `Unsupported` (the per-layer lists are not built).
 //! - Thin or no fuzz cases (the same rules by reading, not shown equal): the looped-model KV rule reaches its answer on a few headers only; the
 //!   `dense_first` window pattern (no table row in either language); an OSError from the model file; the machine readers' unreadable or garbled
 //!   /proc/meminfo and AMD files (the Rust Machine takes the figures, not the files); and the `Unsupported` answers themselves.
 //! - `Unsupported` where Python answers, by design (an input past what the port handles, never a silent other answer): gpu_layers_that_fit's
 //!   room // per-layer past 1.7e38 (Python: n_layers; no real memory is that large); loaded_layout with more MTP blocks than layers (Python
-//!   goes on with a negative top); a block count past llama.cpp's 512 layers in kv_bytes.
+//!   goes on with a negative top).
 
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
