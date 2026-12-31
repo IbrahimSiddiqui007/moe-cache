@@ -467,8 +467,26 @@ with tempfile.TemporaryDirectory() as tmp:
     # the marker follows the folder, not how it is spelled (a trailing slash, a dotted path): one folder, one marker
     import hashlib as _hl
     _one = os.path.join(tmp, "cache", "slots", "agent")
-    _ids = {_hl.sha256(os.path.normcase(os.path.realpath(x)).encode()).hexdigest()[:12] for x in (_one, _one + os.sep, os.path.join(_one, "..", "agent"))}
+    _id = lambda x: _hl.sha256(os.path.normcase(os.path.realpath(x)).encode()).hexdigest()[:12]
+    _ids = {_id(x) for x in (_one, _one + os.sep, os.path.join(_one, "..", "agent"))}
     check(len(_ids) == 1, f"one slot folder spelled three ways is one marker id ({_ids})")
+    # a case variant: one folder on Windows (normcase), two on Linux (the case is part of the name)
+    _case = {_id(_one), _id(os.path.join(os.path.dirname(_one), "AGENT"))}
+    check(len(_case) == (1 if os.name == "nt" else 2), f"a case variant of the folder name: {'one' if os.name == 'nt' else 'two'} marker id(s) here ({len(_case)})")
+    # an upgrade that changes the id: the marker under the old id is removed, the new one is written (nothing is left behind in the notes folder)
+    _cased = os.path.join(tmp, "cache", "slots", "CaseDir"); os.makedirs(_cased, exist_ok=True)
+    with env_kv():
+        start_in(_cased, True)                                    # normcase as it is here: marker under id A
+        _before = set(os.listdir(notes))
+        _real_nc = os.path.normcase
+        os.path.normcase = lambda p_: p_.lower()                  # as Windows would: the id changes to B
+        try:
+            start_in(_cased, True)
+        finally:
+            os.path.normcase = _real_nc
+        _after = set(os.listdir(notes))
+    _gone, _new = sorted(_before - _after), sorted(_after - _before)
+    check(len(_gone) == 1 and len(_new) == 1 and not (set(_gone) & _after), f"the id changed (normcase): the old marker is removed and the new one written ({_gone} -> {_new})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---

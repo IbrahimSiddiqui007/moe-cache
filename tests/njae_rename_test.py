@@ -140,25 +140,26 @@ def _tree_state(root):
 _before = _tree_state(HERE)
 def _rm(path):
     """Remove a throwaway copy. On Windows the files git writes under .git are read-only and a plain rmtree leaves the copy behind: each one is made writable and removed again,
-    and a file that is still locked is tried a few times before it is left (and said)."""
+    and a path that still cannot be removed is tried a few times before it is left, with the last error the system gave for it."""
     import stat
     import time
-    def _force(func, p, *_exc):
+    last = {}
+    def _force(func, p, *exc):
         try:
             os.chmod(p, stat.S_IWRITE)
             func(p)
-        except OSError:
-            pass
+        except OSError as e:
+            last[p] = e
     for _try in range(4):
+        last.clear()
         if sys.version_info >= (3, 12):
             shutil.rmtree(path, onexc=_force)
         else:
             shutil.rmtree(path, onerror=_force)
         if not os.path.exists(path):
-            break
+            return
         time.sleep(0.5)
-    if os.path.exists(path):
-        print("  note: could not remove the throwaway copy " + path + " (a Windows file lock); it is left behind")
+    print("  note: could not remove the throwaway copy " + path + "; it is left behind. Last errors: " + "; ".join(f"{p}: {e}" for p, e in list(last.items())[:3]))
 r = subprocess.run([sys.executable, "tools/njae_rename.py", "plan", "--root", HERE], capture_output=True, text=True, cwd=HERE, env=_NOBC)
 check(r.returncode == 0 and "would change: 0 files" in r.stdout, "plan on the real tree: nothing left to rename (read-only)")
 _clone = _tf.mkdtemp(prefix="njae-rename-")
