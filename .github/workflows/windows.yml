@@ -166,6 +166,9 @@ jobs:
         run: |
           python tests/windows_run_test.py --case launch_test
           python bin/moe_cache.py launch --help
+      - name: pack (the Windows lock, resume and journal)
+        shell: bash
+        run: python tests/pack_test.py
       - name: "model identity, saved-state keys and the split-model notes on Windows (LAUNCHER-1981: the fingerprint is never cached here)"
         shell: bash
         run: |

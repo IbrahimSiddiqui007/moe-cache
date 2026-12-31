@@ -218,6 +218,41 @@ def default_out(model):
     return (model[:-5] if model.endswith(".gguf") else model) + ".moepack"
 
 
+JOURNAL = "j2"          # LAUNCHER-1980: a progress line is "<layer> <crc32 of that layer's bytes as written>"; an older progress file (no crc) is not trusted
+
+
+def _lock_file(path, out):
+    """One packer per output: an exclusive, non-blocking lock on PATH held until the file is closed (flock on POSIX, msvcrt on Windows)."""
+    f = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise SystemExit(f"njae pack: another njae pack is already writing {out}; wait for it to end (or stop it) and run this again") from None
+    return f
+
+
+def range_crc(path, base, size, block=16 << 20):
+    """CRC-32 of SIZE bytes of PATH from BASE (None when the file ends before that)."""
+    crc = 0
+    with open(path, "rb") as f:
+        f.seek(base)
+        left = size
+        while left:
+            buf = f.read(min(block, left))
+            if not buf:
+                return None
+            crc = zlib.crc32(buf, crc)
+            left -= len(buf)
+    return crc
+
+
 def pack_main(argv):
     ap = argparse.ArgumentParser(prog="njae pack", description="write MODEL.moepack: one contiguous block per (layer, expert) so the plugin reads a missing expert with one large unbuffered read")
     ap.add_argument("model")
@@ -255,6 +290,22 @@ def pack_main(argv):
                     pass
         if same_as_src:
             raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
+    lock = _lock_file(out + ".lock", out)
+    try:
+        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
+    finally:
+        _release_lock(lock)
+
+
+def _release_lock(lock):
+    """Let go of the packer's lock. The lock file is NEVER removed, on any system: it stays beside the output as an empty file. A removed file is a race: a packer that had opened
+    the old file gets its lock once the holder closes, while a third packer creates and locks a new file of the same name, and two packers write one output. On POSIX the
+    lock is on the file itself (flock), so everyone who opens the name reaches the same file for good; on Windows a file cannot be removed while open, and the lock is a byte range of
+    the same file, so it cannot race that way either."""
+    lock.close()
+
+
+def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib):
     if os.path.exists(out) and not a.force:
         with open(out, "rb") as f:
             got = f.read(len(header))
@@ -271,16 +322,40 @@ def pack_main(argv):
     if free + have < total + (1 << 30):
         raise SystemExit(f"njae pack: needs {gib:.1f} GiB (+1 GiB spare) in {out_dir}, only {free / 2 ** 30:.1f} GiB free")
     done = set()
-    sig = f"{VERSION} {crc} {total} {len(layers)}"
+    sig = f"{VERSION} {crc} {total} {len(layers)} {JOURNAL}"
+    crcs = {}
     if os.path.exists(prog) and os.path.exists(part) and not a.force:
         lines = open(prog, encoding="utf-8").read().split("\n")
         if lines and lines[0] == sig:
-            done = {int(x) for x in lines[1:] if x.strip().isdigit()}
-            print(f"njae pack: resuming {part}: {len(done)} of {len(layers)} layers already written")
+            have = os.path.getsize(part)
+            bad = []
+            for ln in lines[1:]:
+                w = ln.split()
+                if len(w) != 2 or not (w[0].isdigit() and w[1].isdigit()) or int(w[0]) not in layers:
+                    continue
+                l, want = int(w[0]), int(w[1])
+                base, stride, _ = lay[l]
+                size = layers[l]["n_expert"] * stride
+                if have >= base + size and range_crc(part, base, size) == want:      # the journal says done: the bytes must still be there, as written
+                    done.add(l)
+                    crcs[l] = want
+                else:
+                    bad.append(l)
+            if bad:
+                print(f"njae pack: layer(s) {', '.join(map(str, bad))} in {part} are missing or changed since they were written: writing them again")
+            if done:
+                print(f"njae pack: resuming {part}: {len(done)} of {len(layers)} layers already written and checked")
     if not done:
         with open(prog, "w", encoding="utf-8") as f:
             f.write(sig + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         open(part, "wb").close()
+    else:                                             # rewrite the journal with the layers that passed the check (a failed one is written again below)
+        with open(prog, "w", encoding="utf-8") as f:
+            f.write(sig + "\n" + "".join(f"{l} {crcs[l]}\n" for l in sorted(done)))
+            f.flush()
+            os.fsync(f.fileno())
     srcs = [open(p, "rb", buffering=0) for p in files]
     chunk = max(1, a.chunk_mib)
     t0, written = time.time(), 0
@@ -292,6 +367,7 @@ def pack_main(argv):
                 if l in done:
                     continue
                 per = max(1, (chunk << 20) // max(stride, 1))
+                lcrc = 0
                 for e0 in range(0, L["n_expert"], per):
                     ne = min(per, L["n_expert"] - e0)
                     buf = bytearray(stride * ne)
@@ -306,11 +382,14 @@ def pack_main(argv):
                             mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = slab[j * nb2:(j + 1) * nb2]
                     dst.seek(base + e0 * stride)
                     dst.write(buf)
+                    lcrc = zlib.crc32(buf, lcrc)
                     written += len(buf)
                 dst.flush()
                 os.fsync(dst.fileno())
                 with open(prog, "a", encoding="utf-8") as f:
-                    f.write(f"{l}\n")
+                    f.write(f"{l} {lcrc}\n")
+                    f.flush()
+                    os.fsync(f.fileno())
                 el = time.time() - t0
                 frac = (n_done + 1) / len(layers)
                 print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
