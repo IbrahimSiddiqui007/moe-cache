@@ -1951,9 +1951,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mc-probe-job-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let held = dir.join("held.txt");
-        let script = format!("ping -n 40 127.0.0.1 > \"{}\"", held.display());
+        // a batch file started first thing by the child: its ping is the grandchild and holds held.txt open (no quoting through cmd's command line)
+        let bat = dir.join("held.cmd");
+        std::fs::write(&bat, format!("@echo off\r\nping -n 40 127.0.0.1 > \"{}\"\r\n", held.display())).unwrap();
         let t0 = std::time::Instant::now();
-        let r = run_capture(std::ffi::OsStr::new("cmd"), &["/c", &script], None, &[], 1);
+        let r = run_capture(bat.as_os_str(), &[], None, &[], 1);
         assert!(matches!(r, Err(CaptureError::TimedOut(1)) | Err(CaptureError::PipesHeld(1))), "{r:?}");
         assert!(t0.elapsed() < std::time::Duration::from_secs(10));
         let gone = (0..60).any(|_| {
