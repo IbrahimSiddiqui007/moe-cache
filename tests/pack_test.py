@@ -196,7 +196,7 @@ class PackTest(unittest.TestCase):
         want, out, layers = self._partial([0])
         mp.pack_main([self.m])
         self.assertEqual(open(out, "rb").read(), want)
-        self.assertFalse(os.path.exists(out + ".partial.progress") or os.path.exists(out + ".lock"))
+        self.assertFalse(os.path.exists(out + ".partial.progress"))
 
     def test_resume_keeps_a_checked_layer(self):
         want, out, layers = self._partial([0, 1])
@@ -232,6 +232,42 @@ class PackTest(unittest.TestCase):
         open(out + ".partial.progress", "w").write(f"{mp.VERSION} {mp.source_crc([self.m])} {total} {len(layers)}\n0\n")      # the old format: layer numbers only
         mp.pack_main([self.m])
         self.assertEqual(open(out, "rb").read(), want)
+
+    def test_resume_torn_journal_line(self):
+        """a journal whose last line was cut by a crash ("1 123" -> "1 1", then no newline): that layer is written again, the others are kept"""
+        want, out, layers = self._partial([0, 1])
+        prog = out + ".partial.progress"
+        txt = open(prog).read().rstrip("\n")
+        open(prog, "w").write(txt[:-3])                         # cut inside the last line
+        mp.pack_main([self.m])
+        self.assertEqual(open(out, "rb").read(), want)
+        mp.pack_main([self.m, "--verify"])
+
+    def test_stale_lock_file_is_not_a_lock(self):
+        """a killed packer leaves its lock file behind; the kernel dropped the lock with the process: the next run goes ahead"""
+        out = os.path.join(self.d, "m.moepack")
+        open(out + ".lock", "w").write("")
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
+
+    def test_two_packers_racing_second_is_refused(self):
+        """another process holds the lock for the whole run: this one is refused and writes nothing; once it ends, the pack goes ahead"""
+        import subprocess
+        out = os.path.join(self.d, "m.moepack")
+        code = ("import sys, time; sys.path.insert(0, %r); import moe_cache_pack as mp; f = mp._lock_file(%r, %r); print('held', flush=True); time.sleep(30)"
+                % (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"), out + ".lock", out))
+        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            with self.assertRaises(SystemExit) as cm:
+                mp.pack_main([self.m])
+            self.assertIn("another njae pack is already writing", str(cm.exception))
+            self.assertFalse(os.path.exists(out) or os.path.exists(out + ".partial"))
+        finally:
+            holder.kill()
+            holder.wait()
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
 
     def test_second_packer_is_refused(self):
         out = os.path.join(self.d, "m.moepack")

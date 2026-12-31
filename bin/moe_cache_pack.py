@@ -292,13 +292,15 @@ def pack_main(argv):
             raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
     lock = _lock_file(out + ".lock", out)
     try:
-        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
+        rc = _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
+        if os.name != "nt":                # removed while the lock is still held (a Windows file cannot be removed while open): no process can hold a lock on a different file of that name
+            try:
+                os.remove(out + ".lock")
+            except OSError:
+                pass
+        return rc
     finally:
         lock.close()
-        try:
-            os.remove(out + ".lock")
-        except OSError:
-            pass
 
 
 def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib):
@@ -344,10 +346,14 @@ def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, head
     if not done:
         with open(prog, "w", encoding="utf-8") as f:
             f.write(sig + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         open(part, "wb").close()
     else:                                             # rewrite the journal with the layers that passed the check (a failed one is written again below)
         with open(prog, "w", encoding="utf-8") as f:
             f.write(sig + "\n" + "".join(f"{l} {crcs[l]}\n" for l in sorted(done)))
+            f.flush()
+            os.fsync(f.fileno())
     srcs = [open(p, "rb", buffering=0) for p in files]
     chunk = max(1, a.chunk_mib)
     t0, written = time.time(), 0
