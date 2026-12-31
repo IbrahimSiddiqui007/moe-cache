@@ -430,6 +430,8 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
         if not alive():
             return None
         sleep(SETTLE_S)
+        if state is not None:
+            state["settled"] = True    # critic-2 N1 (rule 8): the settle is over, so an exit without a reading is no longer "within SETTLE_S of ready"
         smp = sampler or PdhSampler(pid, luid)
         det = SpillDetector(pinned, room_mib, total_mib, others, plan_over_mib=plan_over_mib)
         if state is not None:
@@ -475,6 +477,8 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
         if hasattr(smp, "close"):
             smp.close()
     except Exception as e:
+        if state is not None:
+            state["stopped"] = f"{type(e).__name__}: {e}"
         try:
             say(f"njae: GPU spill watch: stopped ({type(e).__name__}: {e})")
         except Exception:
@@ -490,6 +494,10 @@ def summary_line(state):
     if det is not None:
         return det.summary()
     if st.get("said"):
+        if st.get("stopped"):          # critic-2 N1: the watch itself stopped (its counters could not be built): say that, not a time
+            return f"njae: GPU spill watch: no reading taken (the watch stopped before its first reading: {st['stopped']})"
+        if st.get("settled"):
+            return "njae: GPU spill watch: no reading taken (llama-server ended before the first reading)"
         return f"njae: GPU spill watch: no reading taken (llama-server ended within {SETTLE_S} s of ready, before the first reading)"
     return None
 

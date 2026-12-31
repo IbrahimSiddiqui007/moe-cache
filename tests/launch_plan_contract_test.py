@@ -586,11 +586,22 @@ DEDICATED = [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060": 8}), ("AMD 
              ("amd radeon rx 7600 (radv navi33)", {"AMD Radeon RX 7600": 8}), ("Short", {"Short": 1, "Shortish name": 2}), ("Shrt", {"Shrt x": 3}),
              ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16}), ("A  B   C  D E", {"a b c d e f": 4}), ("X", {}), ("Name (C) Corp", {"name corp": 5})]
 # the desktop PC's real registry map (night run 2026-12-31, live readers compared): a stale "RTX 4060 Laptop GPU" entry that DXGI no longer lists,
-# the integrated Radeon and the RX 9070 XT; each name llama.cpp may list there, and names the contained-name rule matches to another card's entry
+# the integrated Radeon and the RX 9070 XT; each name llama.cpp may list there. Then dedicated_for's rules (LAUNCHER-2012): another card of the
+# family (Ti, Super, XT, a size) is never used, a laptop form only when it gives one figure, parenthesised driver text and Graphics are no model words.
 PC_REGISTRY = {"NVIDIA GeForce RTX 4060 Laptop GPU": 8585740288, "AMD Radeon(TM) Graphics": 536870912, "AMD Radeon RX 9070 XT": 17095983104}
 DEDICATED += [(nm, PC_REGISTRY) for nm in ("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070 XT (RADV GFX1201)", "AMD Radeon(TM) Graphics", "AMD Radeon Graphics",
                                           "AMD Radeon RX 9070", "NVIDIA GeForce RTX 4060", "NVIDIA GeForce RTX 4060 Laptop GPU", "Microsoft Basic Render Driver")]
-DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184}), ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184, "NVIDIA GeForce RTX 4060": 8589934592})]
+DEDICATED += [("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184}), ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 17179869184, "NVIDIA GeForce RTX 4060": 8589934592}),
+              ("NVIDIA GeForce RTX 3060", {"NVIDIA GeForce RTX 3060 8GB": 8}), ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8}),
+              ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8, "NVIDIA GeForce RTX 4060 Max-Q": 6}),
+              ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8, "NVIDIA GeForce RTX 4060 Mobile": 8}),
+              ("AMD Radeon RX 7900 (x) (y", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900 ((a) b)", {"AMD Radeon RX 7900": 20}),
+              ("AMD Radeon RX 7900 GRE", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"AMD Radeon RX 7900 XTX": 24, "AMD Radeon RX 7900 XT": 20}),
+              ("amd radeon(r) rx 7900", {"AMD Radeon RX 7900": 20, "AMD Radeon(TM) RX 7900": 21}), ("Intel Arc A770 graphics extra", {"Intel Arc A770": 16}),
+              ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24}), ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20}),
+              ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12}), ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16}), ("NVIDIA GeForce RTX 4070", {"NVIDIA GeForce RTX 4070S": 12}), ("NVIDIA GeForce RTX 4070S", {"NVIDIA GeForce RTX 4070": 12}),
+              ("AMD Radeon RX 7900D", {"AMD Radeon RX 7900 XT": 20, "AMD Radeon RX 7900": 21}),
+              ("AMD  Radeon RX 7900 (gfx1100) XT", {"AMD Radeon RX 7900": 20}), ("AMD Radeon RX 7900", {"x AMD Radeon RX 7900 y": 20, "AMD Radeon RX 7900 ZZ": 21})]
 CRASH_TEXTS = {
     "plain": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7600 MiB free)\n",
     "crlf_blank": "Available devices:  \r\n\r\n \t\r\n  CUDA0: X (1 MiB, 1 MiB free)\r\n",
