@@ -453,7 +453,8 @@ def win_driver_version(name):
     return ""
 
 
-DED_OTHER_CARD = {"ti", "super", "xt", "xtx", "gre"}      # a word that names another card of the family (other memory): never the same adapter
+DED_SAME = {"graphics", "series", "amd", "nvidia", "intel", "geforce"}   # the only left-over words that keep the same adapter (with parenthesised driver
+# text): Graphics and Series, and a vendor or brand word one of the names leaves out (Radeon RX 7800 XT against AMD Radeon RX 7800 XT)
 DED_LAPTOP = {"laptop", "mobile", "max-q", "gpu"}           # the laptop form of the same chip: the same adapter only when it is the one figure
 
 
@@ -461,9 +462,10 @@ def dedicated_for(name, ded):
     """DOCS-058 item 19: dedicated VRAM of the adapter `name` that llama.cpp lists, from win_dedicated_vram()'s {registry name: bytes}. Exact name first,
     then the same name after dropping (R), (TM), (C) and extra blanks. Otherwise the registry name and the listed name may differ by a suffix (the
     Vulkan name carries the driver, the registry adds "Graphics"): a name whose words are a run of the other's words (at least 8 letters) is the same adapter when the words
-    left over, outside parentheses, are no model words; the largest such match wins. A left-over laptop word (Laptop GPU, Mobile, Max-Q) counts only
-    when those matches give one figure. A left-over Ti, Super, XT, XTX, GRE or a word with a digit is another card (LAUNCHER-2012: a desktop RTX 4060
-    read a stale RTX 4060 Ti entry's 16 GiB): not used, and one line says the memory is unknown. -1 = not found."""
+    left over, outside parentheses, are only "Graphics", "Series" or a vendor word (AMD, NVIDIA, Intel, GeForce); the largest such match wins. Left-over laptop words (Laptop GPU, Mobile, Max-Q) count only
+    when those matches give one figure. Any other left-over word (Ti, XT, Ada, Generation, Blackwell, a size), or a name inside the other by letters
+    only (4070 in 4070S), is another card (LAUNCHER-2012, 2014: a desktop RTX 4060 read a stale RTX 4060 Ti entry's 16 GiB, an RTX 4000 an RTX 4000
+    Ada's 20 GiB): not used, and one line says the memory is unknown. -1 = not found."""
     def norm(t):
         t = re.sub(r"\((?:r|tm|c)\)|[\u00ae\u2122\u00a9]", "", t, flags=re.I)
         return re.sub(r"\s+", " ", t).strip().lower()
@@ -488,14 +490,16 @@ def dedicated_for(name, ded):
         if rest is None:
             rest = within(nk, n)
         if rest is None:
+            if n in nk or nk in n:    # inside by letters only: a model letter glued on (4070S, 7900 XTX against XT) is another card
+                other.append(k)
             continue
         words = re.sub(r"\([^)]*\)", " ", " ".join(rest)).split()
-        if any(w in DED_OTHER_CARD or any(c in "0123456789" for c in w) for w in words):
-            other.append(k)
-        elif any(w in DED_LAPTOP for w in words):
-            laptop.append(v)
-        else:
+        if all(w in DED_SAME for w in words):
             same.append(v)
+        elif all(w in DED_SAME or w in DED_LAPTOP for w in words):
+            laptop.append(v)
+        else:                         # any other word (Ti, XT, Ada, Generation, Blackwell, a size) names another card
+            other.append(k)
     if same:
         return max(same)
     if len(set(laptop)) == 1:

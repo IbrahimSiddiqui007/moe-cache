@@ -2301,12 +2301,24 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                 "laptop entries with different sizes", "two laptop entries with different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
                                ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter"),
-                               ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "", "XT is not a part of XTX (whole words; was 24 GiB)"),
-                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20 << 30}, -1, "", "XTX is not XT plus a letter (was 20 GiB)"),
-                               ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12 << 30}, -1, "", "6800 is not a part of 6800M (was 12 GiB)"),
-                               ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16 << 30}, -1, "", "6800M is not 6800 plus a letter (was 16 GiB)"),
-                               ("NVIDIA GeForce RTX 4070", {"NVIDIA GeForce RTX 4070S": 12 << 30}, -1, "", "a model letter glued to the number is another card"),
-                               ("NVIDIA GeForce RTX 4070S", {"NVIDIA GeForce RTX 4070": 12 << 30}, -1, "", "the listed name has the glued letter")):
+                               ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "only other cards", "XT is not a part of XTX (whole words; was 24 GiB)"),
+                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20 << 30}, -1, "only other cards", "XTX is not XT plus a letter (was 20 GiB)"),
+                               ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12 << 30}, -1, "only other cards", "6800 is not a part of 6800M (was 12 GiB)"),
+                               ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16 << 30}, -1, "only other cards", "6800M is not 6800 plus a letter (was 16 GiB)"),
+                               ("NVIDIA GeForce RTX 4070", {"NVIDIA GeForce RTX 4070S": 12 << 30}, -1, "only other cards", "a model letter glued to the number is another card"),
+                               ("NVIDIA GeForce RTX 4070S", {"NVIDIA GeForce RTX 4070": 12 << 30}, -1, "only other cards", "the listed name has the glued letter"),
+                               ("NVIDIA RTX 4000", {"NVIDIA RTX 4000 Ada": 20 << 30}, -1, "only other cards", "an Ada entry is another card (LAUNCHER-2014; was 20 GiB)"),
+                               ("NVIDIA RTX 4000 Ada", {"NVIDIA RTX 4000": 8 << 30}, -1, "only other cards", "the listed Ada card against the older RTX 4000"),
+                               ("NVIDIA RTX 6000", {"NVIDIA RTX 6000 Ada Generation": 48 << 30}, -1, "only other cards", "an Ada Generation entry (was 48 GiB)"),
+                               ("NVIDIA RTX 6000 Ada Generation", {"NVIDIA RTX 6000": 24 << 30}, -1, "only other cards", "the listed Ada Generation card"),
+                               ("NVIDIA RTX PRO 4000 Blackwell", {"NVIDIA RTX PRO 4000": 24 << 30}, -1, "only other cards", "a Blackwell word"),
+                               ("AMD Radeon RX 7600", {"AMD Radeon RX 7600 Series": 8 << 30}, 8 << 30, "", "a Series suffix is the same adapter"),
+                               ("Radeon RX 7800 XT", {"AMD Radeon RX 7800 XT": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("AMD Radeon RX 7800 XT", {"Radeon RX 7800 XT": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out, the other way"),
+                               ("GeForce RTX 4090", {"NVIDIA GeForce RTX 4090": 24 << 30}, 24 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("NVIDIA GeForce RTX 4090", {"GeForce RTX 4090": 24 << 30}, 24 << 30, "", "a vendor word one name leaves out, the other way"),
+                               ("RTX A4000", {"NVIDIA RTX A4000": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out (critic-2 on 2014)"),
+                               ("NVIDIA RTX A4000", {"RTX A4000": 16 << 30}, 16 << 30, "", "a vendor word one name leaves out, the other way")):
     got, said = _ded(nm, d)
     check(got == want and (line in said if line else said == ""), f"dedicated VRAM: {why}: {got}, {said!r}")
 lst = "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
