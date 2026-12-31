@@ -1170,7 +1170,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
     if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
-        const size_t need = need_for(pack_ids ? pack_used.size() : 0);
+#ifdef _WIN32
+        constexpr bool fit_win = true;
+#else
+        constexpr bool fit_win = false;
+#endif
+        // PLUGIN-1928 F3a: Windows judges the FULL block, elsewhere the first block's size (mcdl::fit_need; tests/headroom_test.cpp pins the numbers)
+        const size_t need = mcdl::fit_need(fit_win, need_for(0), need_for(pack_ids ? pack_used.size() : 0));
         const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;

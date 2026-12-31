@@ -38,7 +38,7 @@ struct fit_t {
     size_t margin;
 };
 
-// driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (set by you; the launcher does not pass it yet, PLUGIN-1928;
+// driver_free / total: ggml_backend_dev_memory of the block's card; others: other programs' use of that card (set by the launcher from its Windows counters, minus what the start budget already holds back, PLUGIN-1928 F3a, or by you;
 // MOE_CACHE_GPU_OTHERS_MIB; 0 when not known: the driver figure ignores it on Windows AMD, LAUNCHER-1133); need_extra: what the block still allocates.
 // An unknown size (total 0) never fits: the default buffer is kept.
 // others_known false (main 12-29: Windows with MOE_CACHE_GPU_OTHERS_MIB unset, where the driver figure does not leave other programs out): fails safe, never fits.
@@ -47,6 +47,13 @@ inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, s
     const size_t after_others = driver_free > others ? driver_free - others : 0;
     const size_t left = after_others > need_extra ? after_others - need_extra : 0;
     return { others_known && total > 0 && left >= m, left, m };
+}
+
+// PLUGIN-1928 F3a (LAUNCHER-1685, PC 12-31): the block size the check judges. Windows: the FULL block (whole expert tensors, as a 2048-token batch uploads
+// them: 502 MiB on 12-31), not the first block's (123 MiB), so a VRAM-only block never leaves the card under the margin later. Elsewhere the first block's
+// size, as before (that change is held for the owner: PLUGIN-1928 F3b).
+inline size_t fit_need(bool windows, size_t need_full, size_t need_first) {
+    return windows ? need_full : need_first;
 }
 
 // Windows: the driver's free figure there can leave other programs' GPU use in (Windows AMD, LAUNCHER-1133), so only a measured figure is trusted

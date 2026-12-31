@@ -211,7 +211,7 @@ class SpillDetector:
         self.block_warned = True; self.warnings += 1
         self.armed = False; self.over = 0; self.last_warn_t = t           # critic-2 F2: the old rule does not warn a second time for the same rise
         return {"kind": "block_" + p.block_place, "ded": ded, "sha": sha, "moved": res if p.block_place == "host_visible" else p.block_mib, "ded_peak": self.ded_peak,
-                "pinned": p.total() if p.known else None, "plugin_mib": p.plugin_mib, "weak": False, "block_mib": p.block_mib}
+                "pinned": p.total() if p.known else None, "plugin_mib": p.plugin_mib, "weak": False, "block_mib": p.block_mib, "room_mib": self.room_mib}
 
     def _warn(self, t, kind, ded, sha, moved):
         self.armed = False; self.over = 0; self.last_warn_t = t; self.warnings += 1
@@ -228,6 +228,9 @@ class SpillDetector:
                 + self._block_text()
                 + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: "      # LAUNCHER-1716 probe
                    + ("host-visible memory, not the plugin's GPU block (seen on our test PC)" if self.pinned.block_place == "device_local" else
+                      # LAUNCHER-1685 (PC 12-31, n1230night8h 020): the plugin DID report a host-visible block; the old text said it had not
+                      f"most likely the plugin's GPU block buffer ({self.pinned.block_mib:.1f} MiB, reported in {self.pinned.block_place} memory) sitting in system memory"
+                      if self.pinned.block_place in ("host", "host_visible") and self.pinned.block_mib else
                       "the plugin did not report where its GPU block sits, so this cannot be told from a slow block in system memory (n1228p1869)")
                    if self.grew else ""))
 
@@ -249,6 +252,12 @@ def warning_line(ev, others_mib=None, ncmoe=None):
            f", pinned compute + output host buffers {ev['pinned']:.0f} MiB") if ev.get("pinned") is not None else ""      # critic-2 N2 12-29: not the start line's total, which includes the model buffer
     hint = (f"; a suggestion, not measured: start again with one more CPU expert layer (--n-cpu-moe {int(ncmoe) + 1})" if ncmoe is not None and str(ncmoe).isdigit() else "")
     if ev["kind"] in ("block_host", "block_host_visible"):
+        # LAUNCHER-1685 (rule 8, PC 12-31 n1230night8h 020: dedicated 12589 MiB of a 13972 MiB room, the card about 2.1 GiB free): with room left on the card one more
+        # CPU expert layer does not move the block (its buffer type decides where it sits), so the hint names the buffer type; a full card keeps the layer hint
+        room, blk = ev.get("room_mib"), ev.get("block_mib") or 0.0
+        if room is not None and ev["ded"] + blk <= room:
+            hint = (f"; the card had room for it (dedicated {ev['ded']:.0f} MiB + the block, under the {room:.0f} MiB room), so one more CPU expert layer would not move it. "
+                    "A suggestion, not measured: NJAE_GPU_DEVICE_LOCAL=1 puts the block in VRAM only (it skips the fit check; on a full card Windows then moves other GPU memory instead)")
         where = ("in host memory, not on the card" if ev["kind"] == "block_host" else
                  f"in host-visible memory, and llama-server's shared system memory beyond {bufs} is {ev['moved']:.0f} MiB, so it most likely sits in "
                  f"system memory (a rule of ours, not measured: a rise of {BLOCK_SHARE:.0%} of the block's size in 2 readings, or {BLOCK_LEVEL_MIB} MiB when the block came before the first reading)")
@@ -421,6 +430,8 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
         if not alive():
             return None
         sleep(SETTLE_S)
+        if state is not None:
+            state["settled"] = True    # critic-2 N1 (rule 8): the settle is over, so an exit without a reading is no longer "within SETTLE_S of ready"
         smp = sampler or PdhSampler(pid, luid)
         det = SpillDetector(pinned, room_mib, total_mib, others, plan_over_mib=plan_over_mib)
         if state is not None:
@@ -466,6 +477,8 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
         if hasattr(smp, "close"):
             smp.close()
     except Exception as e:
+        if state is not None:
+            state["stopped"] = f"{type(e).__name__}: {e}"
         try:
             say(f"njae: GPU spill watch: stopped ({type(e).__name__}: {e})")
         except Exception:
@@ -474,9 +487,19 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
 
 
 def summary_line(state):
-    """The exit line from a run()'s state, or None when the watch never started reading."""
-    det = (state or {}).get("det")
-    return det.summary() if det is not None else None
+    """The exit line from a run()'s state, or None when the watch never started (the server ended before ready). main 12-31 (rule 8, a silent gap): a server that was
+    ready but ended before the first reading (SETTLE_S after ready) says so, instead of printing nothing."""
+    st = state or {}
+    det = st.get("det")
+    if det is not None:
+        return det.summary()
+    if st.get("said"):
+        if st.get("stopped"):          # critic-2 N1: the watch itself stopped (its counters could not be built): say that, not a time
+            return f"njae: GPU spill watch: no reading taken (the watch stopped before its first reading: {st['stopped']})"
+        if st.get("settled"):
+            return "njae: GPU spill watch: no reading taken (llama-server ended before the first reading)"
+        return f"njae: GPU spill watch: no reading taken (llama-server ended within {SETTLE_S} s of ready, before the first reading)"
+    return None
 
 
 def start(pid, say, alive, ready, pinned, thread=True, **kw):

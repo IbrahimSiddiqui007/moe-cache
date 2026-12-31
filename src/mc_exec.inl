@@ -1132,7 +1132,7 @@ void print_capabilities(state_t & s, const char * graph_refusal) {
         // "free" while the desktop held ~3.8 GiB), so the fit check's free figure can be too high there: said at start
         if (block_buft_for_dev(s.gpu_dev, true) && !s.gpu_dl_forced && !s.gpu_others_set) {
 #ifdef _WIN32
-            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher does not set it yet)";
+            o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset on Windows: the driver's free figure there can leave other programs' GPU use in, so the fit check fails safe and the blocks use the default buffer; the launcher sets it when it reads the Windows GPU counters)";
 #else
             o += " gpu_block_buffer_others=not-known(NJAE_GPU_OTHERS_MIB unset: the fit check counts other programs' GPU use as 0)";
 #endif
