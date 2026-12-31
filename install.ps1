@@ -72,7 +72,8 @@ function Remove-Tree([string]$p, [switch]$Quiet) {
 function Move-DirRetry([string]$From, [string]$To, [int]$Tries = 8, [int]$DelayMs = 250, [scriptblock]$OnRetry) {
     for ($i = 1; $true; $i++) {
         try { [IO.Directory]::Move($From, $To); return } catch {
-            $ex = $_.Exception      # held = an access or sharing error; a missing source, a path too long and an existing target are not
+            $ex = $_.Exception; while ($ex.InnerException -and -not ($ex -is [UnauthorizedAccessException] -or $ex -is [IO.IOException])) { $ex = $ex.InnerException }      # a .NET call from PowerShell arrives wrapped (MethodInvocationException): look at what is inside (windows.yml 52866975027: the held folder was not retried because of this)
+            # held = an access or sharing error; a missing source, a path too long and an existing target are not
             $retryable = ($ex -is [UnauthorizedAccessException]) -or (($ex -is [IO.IOException]) -and -not ($ex -is [IO.DirectoryNotFoundException] -or $ex -is [IO.FileNotFoundException] -or $ex -is [IO.PathTooLongException]) -and (-2147024713 -ne $ex.HResult))
             if (-not $retryable -or $i -ge $Tries) { throw }
             if ($i -eq 1) { Say "njae install: $From is held by another program (a virus scan?): trying again for a few seconds" }
