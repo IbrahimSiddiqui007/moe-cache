@@ -1281,8 +1281,8 @@ def fuzz_check(out_dir, seed, n):
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a planner answer that changes fails the emit (a generator or planner change
 # records the new value, printed by the emit; Python 3.14 gave the Linux hash). Windows answers differently by design (a failed memory query assumes
 # 8 GiB; backslashes in its messages count): its value is taken from its CI run's emit line.
-FUZZ_SHA = {(20261230, 10000, "posix"): "d13bd4950b006b9f4edc977f9fe90278034bbc63290b24bb2c6f177b144060cb",
-            (20261230, 10000, "nt"): "4f52173f3491a903b31c46e84098415a0a4ed18ad18d2bcf0c1fe69b6d4eb2b7"}      # nt: windows run 52869294580 (rust-windows, cbe0aa14)
+FUZZ_SHA = {(20261230, 10000, "posix"): "40bc550c609c4f3b5e1a7bedc5c28999dca008136fca661225eaf8ffacc134ad",
+            (20261230, 10000, "nt"): "00c80ecb89ffca1b891195150004aa4f1e4cbabddcaf5ae782fd117f95f30f78"}      # nt: windows run 52904524243 (rust-windows, f838fa55; the shard-name fixtures changed it); posix: quick run 52904525358
 
 
 def fuzz_sha(d):
