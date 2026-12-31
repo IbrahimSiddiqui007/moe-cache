@@ -734,6 +734,7 @@ def wide_files(root=ROOT):
 # "MTP on". The label may stand on the line itself, in its table's header row or in the nearest heading above it. The claim behind the line records
 # its setting in the front matter (`drafting: "off"` or `"mtp on"`), and its runs must not say otherwise. README also says that drafting (on for
 # users) adds more on top of the published numbers.
+SPEC_TYPE_RE = r"--spec-type[= ]\S*"       # outside the f-string: Python 3.8 has no backslash inside an f-string expression
 DRAFTING_VALUES = ("off", "mtp on")
 LABEL_OFF = re.compile(r"\bdrafting\s+off\b", re.I)
 LABEL_MTP = re.compile(r"\bMTP\s+on\b", re.I)
@@ -780,7 +781,7 @@ def claim_drafting_problem(c, runs):
             return f"{c['id']}: says drafting off but run {rid} records mtp {mtp!r}"
         cl = str(((runs.get(rid) or {}).get("settings") or {}).get("command_line", ""))
         if d == "off" and re.search(r"--spec-type[= ]\S*(?:ngram|draft)", cl):       # main ruling 12-24: drafting off means no n-gram drafting either
-            return f"{c['id']}: says drafting off but run {rid}'s command line drafts ({re.search(r'--spec-type[= ]\S*', cl).group(0)})"
+            return f"{c['id']}: says drafting off but run {rid}'s command line drafts ({re.search(SPEC_TYPE_RE, cl).group(0)})"
         if d == "mtp on" and off:
             return f"{c['id']}: says MTP on but run {rid} records mtp {mtp!r}"
     return None
