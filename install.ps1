@@ -66,6 +66,23 @@ function Remove-Tree([string]$p, [switch]$Quiet) {
     }
 }
 
+# LAUNCHER-2009: renaming a folder fails with "Access to the path ... is denied" while another program still holds a file inside it; right after python.exe has run from
+# a fresh copy a virus scan or the indexer often does (windows.yml run 52862507743, the unpack Move of python\3.15.3.part). Try again with a short back-off, say so once.
+# Only a sharing / access error is tried again: a missing folder or an existing target fails at once. $OnRetry: tests only (release the held file).
+function Move-DirRetry([string]$From, [string]$To, [int]$Tries = 8, [int]$DelayMs = 250, [scriptblock]$OnRetry) {
+    for ($i = 1; $true; $i++) {
+        try { [IO.Directory]::Move($From, $To); return } catch {
+            $ex = $_.Exception; while ($ex.InnerException -and -not ($ex -is [UnauthorizedAccessException] -or $ex -is [IO.IOException])) { $ex = $ex.InnerException }      # a .NET call from PowerShell arrives wrapped (MethodInvocationException): look at what is inside (windows.yml 52866975027: the held folder was not retried because of this)
+            # held = an access or sharing error; a missing source, a path too long and an existing target are not
+            $retryable = ($ex -is [UnauthorizedAccessException]) -or (($ex -is [IO.IOException]) -and -not ($ex -is [IO.DirectoryNotFoundException] -or $ex -is [IO.FileNotFoundException] -or $ex -is [IO.PathTooLongException]) -and (-2147024713 -ne $ex.HResult))
+            if (-not $retryable -or $i -ge $Tries) { throw }
+            if ($i -eq 1) { Say "njae install: $From is held by another program (a virus scan?): trying again for a few seconds" }
+            if ($OnRetry) { & $OnRetry }
+            Start-Sleep -Milliseconds ([Math]::Min($DelayMs * [Math]::Pow(2, $i - 1), 2000))
+        }
+    }
+}
+
 function Get-UserPathRaw {
     $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     try { return [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $k.Close() }
@@ -125,7 +142,8 @@ function Install-KitPython([string]$kitDir, [string]$root) {
         [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# njae install: no site-packages, no PYTHONPATH; the kit's bin\ and planner\ relative to this file`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
         $out = & (Join-Path $part 'python.exe') -c "import sys, gguf_plan, moe_cache_preset; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
         if ($LASTEXITCODE -ne 0 -or ($out | Select-Object -First 1) -ne $v) { Remove-Tree $part -Quiet; throw "REFUSED: the kit's Python $v did not run from $part (got '$out'). If your antivirus removed python.exe, allow it and run this again. The previous install is untouched." }
-        [IO.Directory]::Move($part, $dst)
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()      # no handle of ours may be left on the copy (none was found: python.exe above has ended, every file we wrote is closed)
+        Move-DirRetry $part $dst
         [IO.File]::WriteAllText((Join-Path $dst '.moe-cache-complete'), "$v`r`n")
     }
     # older version folders go when no process runs from them (a running one stays until the next install)
@@ -335,7 +353,7 @@ function Install-MoeCache {
             try {
                 if (Test-Path -LiteralPath $kitOld) { Remove-Tree $kitOld }
                 if (Test-Path -LiteralPath $kit) { [IO.Directory]::Move($kit, $kitOld) }
-                try { [IO.Directory]::Move($stage, $kit) } catch { if ((Test-Path -LiteralPath $kitOld) -and -not (Test-Path -LiteralPath $kit)) { [IO.Directory]::Move($kitOld, $kit) }; throw }
+                try { Move-DirRetry $stage $kit } catch { if ((Test-Path -LiteralPath $kitOld) -and -not (Test-Path -LiteralPath $kit)) { [IO.Directory]::Move($kitOld, $kit) }; throw }
                 $swapped = $true
             } catch {
                 throw "could not replace $kit ($($_.Exception.Message)). Close a running njae server or llama-server and run this again. The previous install is untouched."
