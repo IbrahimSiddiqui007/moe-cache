@@ -336,15 +336,21 @@ def replay(a):
             kids.setdefault((dep, kind), []).append((i, delay))
     heap = [(T0, i) for i, (dep, _, _) in enumerate(sched) if dep is None]
     heapq.heapify(heap)
+    for due0, i in heap:
+        res[i]["due"] = due0          # lateness is measured from the heap key, the time the request was due, not from when a worker popped it
     cv = threading.Condition()
-    left = [n]
-    idle = [0]          # workers waiting for work
-    ths = []
+    left = [n]          # requests not yet taken by a worker
+    busy = [0]          # workers running a request: a worker is free from the moment its request returns, so the grower never counts a finished worker as busy
+    ths = []            # the workers: the recorded peak overlap at first, then one more each time a due request finds none free; each added worker takes one due request
+                        # that would otherwise wait, so there are never more workers than requests
 
     def release(j, kind, at):
         with cv:
+            if kind == "end":
+                busy[0] -= 1
             for i, delay in kids.get((j, kind), ()):
-                heapq.heappush(heap, (at + delay * a.gap_scale, i))
+                res[i]["due"] = at + delay * a.gap_scale
+                heapq.heappush(heap, (res[i]["due"], i))
             cv.notify_all()
 
     def run_one(i):
@@ -372,17 +378,13 @@ def replay(a):
                     if heap:
                         wait = heap[0][0] - time.perf_counter()
                         if wait <= 0:
-                            due, i = heapq.heappop(heap)
-                            res[i]["due"] = due
+                            _, i = heapq.heappop(heap)
                             left[0] -= 1
+                            busy[0] += 1
                             break
-                        idle[0] += 1
                         cv.wait(wait)
-                        idle[0] -= 1
                     else:
-                        idle[0] += 1
                         cv.wait(1.0)
-                        idle[0] -= 1
             run_one(i)
             with cv:
                 cv.notify_all()
@@ -395,7 +397,7 @@ def replay(a):
     def grower():          # a request is due and every worker is busy (a slower server than the recording): add a worker, so no request waits for a thread
         with cv:
             while left[0] > 0:
-                if heap and heap[0][0] <= time.perf_counter() - 0.005 and idle[0] == 0:
+                if heap and heap[0][0] <= time.perf_counter() - 0.005 and busy[0] >= len(ths):
                     spawn()
                 cv.wait(0.01)
 

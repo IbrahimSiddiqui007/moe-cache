@@ -309,7 +309,7 @@ python3 tools/agent_bench.py table oc.json other.json                           
 python3 tools/agent_bench.py record --upstream http://127.0.0.1:8080 --port 8199 --out mine.json   # then point the agent at http://127.0.0.1:8199/v1; Ctrl+C ends
 ```
 
-In the summary, `pauses_s` is the recorded pauses times `--gap-scale` (the time the replay really waited), from cc5a55b6 on; `pauses_recorded_s` is the recording's own total. Results made before that commit at another gap scale are not comparable by this figure. `idle_s` is the time with no request in flight, and `late_count` / `late_s` say how many requests started more than 50 ms after they were due, and by how much in all (0 when the replay kept the recorded schedule).
+In the summary, `pauses_s` is the scheduled total of the pauses, the recorded ones times `--gap-scale` (not a measured time), from cc5a55b6 on; `pauses_recorded_s` is the recording's own total. Results made before that commit at another gap scale are not comparable by this figure. `idle_s` is measured: the time with no request in flight, and `late_count` / `late_s` say how many requests started more than 50 ms after they were due, and by how much in all (0 when the replay kept the recorded schedule).
 
 The replay generates greedily and stops at the recorded number of tokens, so stock llama-server and njae (exact) produce the same tokens and the
 same prompt reuse. Follow-up turns re-send the agent's original assistant message, which the server processes again if the model now writes something
