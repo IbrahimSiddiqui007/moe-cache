@@ -2,7 +2,7 @@
 //! input the planner fuzz gives (tests/launch_plan_contract_test.py --emit-fuzz: 10000 cases on 100 random headers, the machine stubs, the tables'
 //! arguments) and on every reader fixture; the rest is the same rule by reading, not shown equal: the owed list below says what.
 //!
-//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF`, `plan_info`), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
+//! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF` with its count checks, `plan_info` with header_int and the count caps), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
 //! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
 //! of tune() (module tables).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
@@ -196,6 +196,22 @@ pub fn py_int(v: Option<&Meta>) -> Result<i128> {
             None => raise("ValueError", format!("invalid literal for int() with base 10: {}", mc_gguf::py_repr(s))),
         },
         _ => raise("TypeError", format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(v))),
+    }
+}
+
+/// plan.py header_int(where, key, v, exc): a header number as an int, or `class` naming the key: a missing key, a value int() refuses (TypeError,
+/// ValueError, OverflowError) and a float that is not a whole number are refused; the value is shown as repr(), cut at 200 characters.
+fn header_int(place: &str, key: &str, v: Option<&Meta>, class: &str) -> Result<i128> {
+    let Some(m) = v else { return raise(class, format!("{place}: the header has no {key}: cannot plan this model")) };
+    let bad = matches!(m, Meta::Float(x) if !(x.is_finite() && x.fract() == 0.0)); // float.is_integer() is False for inf and nan too
+    let got = if bad { Err(PyErr { class: "ValueError".to_string(), msg: String::new() }) } else { py_int(Some(m)) };
+    match got {
+        Err(e) if matches!(e.class.as_str(), "TypeError" | "ValueError" | "OverflowError") => {
+            let r = py_repr_meta(m);
+            let r = if r.chars().count() > 200 { r.chars().take(200).collect::<String>() + "..." } else { r };
+            raise(class, format!("{place}: the header's {key} is {r}, not a whole number: cannot plan this model"))
+        }
+        other => other,
     }
 }
 
@@ -458,7 +474,7 @@ fn mini_read(path: &str) -> std::result::Result<MiniGguf, RdErr> {
         info.push((name, off));
     }
     let align = match fields.iter().find(|e| e.0 == "general.alignment") {
-        Some((_, v)) => py_int(Some(v)).map_err(RdErr::Py)?,
+        Some((_, v)) => header_int(path, "general.alignment", Some(v), "ValueError").map_err(RdErr::Py)?, // a reader error stays a ValueError
         None => 32,
     };
     if !(1..=1 << 16).contains(&align) || align & (align - 1) != 0 {
@@ -721,15 +737,16 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     if !truthy(val(&k("expert_count"), None).as_ref()) {
         return raise("PlanError", "no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF");
     }
-    let n_blocks = py_int(val(&k("block_count"), None).as_ref())?;
-    let n_exp = py_int(val(&k("expert_count"), None).as_ref())?;
+    let whole = |key: &str, v: Option<&Meta>| header_int(&a.model, &k(key), v, "PlanError");
+    let n_blocks = whole("block_count", val(&k("block_count"), None).as_ref())?;
+    let n_exp = whole("expert_count", val(&k("expert_count"), None).as_ref())?;
     let n_used_v = val(&k("expert_used_count"), None);
     if n_used_v.is_none() {
         return raise("PlanError", format!("{}: the header has no {arch}.expert_used_count: cannot plan the experts", a.model));
     }
-    let n_used = py_int(n_used_v.as_ref())?;
+    let n_used = whole("expert_used_count", n_used_v.as_ref())?;
     let nv = val(&k("nextn_predict_layers"), Some(Meta::Int(0)));
-    let nextn = if truthy(nv.as_ref()) { py_int(nv.as_ref())? } else { 0 };
+    let nextn = if truthy(nv.as_ref()) { whole("nextn_predict_layers", nv.as_ref())? } else { 0 };
     let n_main = n_blocks.checked_sub(nextn).map_or_else(|| unsupported("an integer past i128"), Ok)?;
     if !(0..=n_blocks).contains(&nextn) {
         // plan.py: more draft layers than blocks read as "not a MoE GGUF"
@@ -739,27 +756,32 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
         );
     }
     let kvh0 = val(&k("attention.head_count_kv"), Some(Meta::Int(0)));
+    let kv_heads_key = if truthy(kvh0.as_ref()) { "attention.head_count_kv" } else { "attention.head_count" }; // the key the value came from
     let kv_heads_v = if truthy(kvh0.as_ref()) { kvh0 } else { val(&k("attention.head_count"), None) };
     if kv_heads_v.is_none() {
         return raise("PlanError", format!("{}: the header has no {arch}.attention.head_count[_kv]: cannot size the KV cache", a.model));
     }
-    let kv_heads = py_int(kv_heads_v.as_ref())?;
-    let heads = py_int(val(&k("attention.head_count"), None).as_ref())?;
-    let embd = py_int(val(&k("embedding_length"), None).as_ref())?;
+    let kv_heads = whole(kv_heads_key, kv_heads_v.as_ref())?;
+    let heads = whole("attention.head_count", val(&k("attention.head_count"), None).as_ref())?;
+    let embd = whole("embedding_length", val(&k("embedding_length"), None).as_ref())?;
     if heads <= 0 {
         return raise("PlanError", format!("{}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache", a.model));
     }
-    let key_len = py_int(val(&k("attention.key_length"), Some(Meta::Int(int_floordiv(embd, heads)?))).as_ref())?;
-    let val_len = py_int(val(&k("attention.value_length"), Some(Meta::Int(key_len))).as_ref())?;
+    let key_len = whole("attention.key_length", val(&k("attention.key_length"), Some(Meta::Int(int_floordiv(embd, heads)?))).as_ref())?;
+    let val_len = whole("attention.value_length", val(&k("attention.value_length"), Some(Meta::Int(key_len))).as_ref())?;
     let iv = val(&k("full_attention_interval"), Some(Meta::Int(0)));
-    let interval = if truthy(iv.as_ref()) { py_int(iv.as_ref())? } else { 0 };
+    let interval = if truthy(iv.as_ref()) { whole("full_attention_interval", iv.as_ref())? } else { 0 };
     let ssm = val(&k("ssm.inner_size"), None).is_some();
     let n_attn = if interval != 0 { int_floordiv(n_main, interval)? } else { n_main };
 
-    // all_tensors(): every shard of a split name, in order
+    // model_parts() and all_tensors(): every shard of a split name, in order
     let mut tensors: Vec<(String, i128)> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     match split_name(&a.model) {
-        None => tensors.extend(r.tensors.iter().cloned()),
+        None => {
+            tensors.extend(r.tensors.iter().cloned());
+            parts.push(a.model.clone());
+        }
         Some((start, d1, d2)) => {
             let count: u128 = d2.parse().unwrap_or(u128::MAX);
             let width = d1.chars().count();
@@ -771,8 +793,28 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
                 } else {
                     tensors.extend(mini_gguf(&part)?.tensors);
                 }
+                parts.push(part);
                 i += 1;
             }
+        }
+    }
+    // plan.py: a count larger than the files can hold is refused (every block has tensors; every expert, head and embedding value stores a weight)
+    let mut bytes: i128 = 0;
+    for part in &parts {
+        let len = std::fs::metadata(part).map_err(|e| PyErr::from(mc_gguf::os_err(e, part)))?.len();
+        bytes = bytes.checked_add(len as i128).map_or_else(|| unsupported("an integer past i128"), Ok)?;
+    }
+    let bits = bytes.checked_mul(8).map_or_else(|| unsupported("an integer past i128"), Ok)?;
+    let n_t = tensors.len() as i128;
+    for (key, n, cap, what) in [
+        (k("block_count"), n_blocks, n_t, format!("the model's {n_t} tensors")),
+        (k("expert_count"), n_exp, bits, format!("its {bytes} bytes can hold")),
+        (k(kv_heads_key), kv_heads, bits, format!("its {bytes} bytes can hold")),
+        (k("attention.head_count"), heads, bits, format!("its {bytes} bytes can hold")),
+        (k("embedding_length"), embd, bits, format!("its {bytes} bytes can hold")),
+    ] {
+        if n > cap {
+            return raise("PlanError", format!("{}: the header's {key} is {n}, more than {what}: cannot plan this model", a.model));
         }
     }
     let mut exp_layer: Vec<(i128, i128)> = Vec::new(); // insertion-ordered, as the defaultdict
