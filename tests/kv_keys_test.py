@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---
     class Stop(Exception):
         pass
-    def limits_of(cmd):
+    def limits_of(cmd, argv=("--dry",), keys=("ctk", "ctv")):
         got = {}
         real = at.key_parts
         def spy(*args, **kw):
@@ -224,12 +224,12 @@ with tempfile.TemporaryDirectory() as tmp:
         saved_cd = mc.CACHE_DIR
         mc.CACHE_DIR = os.path.join(tmp, "cache")
         try:
-            mc.autotune_stage(a, ["--dry"], [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
+            mc.autotune_stage(a, list(argv), [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
         except Stop:
             pass
         finally:
             at.key_parts, mc.CACHE_DIR = real, saved_cd
-        return {k: v for k, v in got.get("limits", {}).items() if k in ("ctk", "ctv")}
+        return {k: v for k, v in got.get("limits", {}).items() if k in keys}
     with env_kv():
         l_none, l_q8, l_mix = limits_of([]), limits_of(["-ctk", "q8_0", "-ctv", "q8_0"]), limits_of(["-ctk", "q8_0", "-ctv", "q4_0"])
     with env_kv("q4_0", "q4_0"):
@@ -242,6 +242,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check(l_none == {} and l_q8 == {"ctk": "q8_0"}, f"pick key: no type -> no KV entry, q8_0 / q8_0 -> ctk only: the keys stored before still match ({l_none}, {l_q8})")
     check(l_mix == {"ctk": "q8_0", "ctv": "q4_0"}, f"pick key: K q8_0 / V q4_0 is its own key (was the same as q8_0 / q8_0) ({l_mix})")
     check(l_env == {"ctk": "q4_0"} and l_env != l_none, f"pick key: LLAMA_ARG_CACHE_TYPE q4_0 is its own key (was the f16 one) ({l_env})")
+
+    # LAUNCHER-1986 (Codex review ded466e7 finding 22): the pick key carries the VALUES of what the user fixed, not only the names of the dimensions
+    with env_kv():
+        ex = lambda *u: limits_of(list(u), argv=list(u), keys=("explicit",))
+        e_none, e_t4, e_t16, e_t4b = ex(), ex("-t", "4"), ex("-t", "16"), ex("-t", "4")
+        e_ub, e_ub2 = ex("-ub", "256"), ex("-ub", "512")
+        e_ot = ex("-ot", "blk\\.1\\.ffn=CPU")
+    check(e_none == {} and e_t4 == e_t4b != e_t16 and e_t4 and e_t16, f"pick key: -t 4 and -t 16 are two keys, the same -t twice is one, nothing fixed adds nothing ({e_none}, {e_t4}, {e_t16})")
+    check(e_ub != e_ub2 and e_ub and e_ub2 and e_ot and "ncmoe" in e_ot["explicit"], f"pick key: -ub 256 / 512 differ, a -ot placement is keyed ({e_ub}, {e_ub2}, {e_ot})")
 
     # --- warm-keeper saved-state name: a real start (run_child faked) with --agent; the name carries the KV types llama-server runs with ---
     def warm(opts, extra):
