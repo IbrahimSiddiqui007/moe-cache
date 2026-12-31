@@ -463,7 +463,8 @@ def dedicated_for(name, ded):
     then the same name after dropping (R), (TM), (C) and extra blanks. Otherwise the registry name and the listed name may differ by a suffix (the
     Vulkan name carries the driver, the registry adds "Graphics"): a name whose words are a run of the other's words (at least 8 letters) is the same adapter when the words
     left over, outside parentheses, are only "Graphics", "Series" or a vendor word (AMD, NVIDIA, Intel, GeForce); the largest such match wins. Left-over laptop words (Laptop GPU, Mobile, Max-Q) count only
-    when those matches give one figure. Any other left-over word (Ti, XT, Ada, Generation, Blackwell, a size), or a name inside the other by letters
+    when the listed name has them and those matches give one figure: a laptop entry never answers for a listing that does not say laptop
+    (LAUNCHER-2015: a stale RTX 3080 Laptop GPU entry's 16 GiB would read for a desktop RTX 3080 with 10). Any other left-over word (Ti, XT, Ada, Generation, Blackwell, a size), or a name inside the other by letters
     only (4070 in 4070S), is another card (LAUNCHER-2012, 2014: a desktop RTX 4060 read a stale RTX 4060 Ti entry's 16 GiB, an RTX 4000 an RTX 4000
     Ada's 20 GiB): not used, and one line says the memory is unknown. -1 = not found."""
     def norm(t):
@@ -487,6 +488,7 @@ def dedicated_for(name, ded):
         if len(nk) < 8 or len(n) < 8:
             continue
         rest = within(n, nk)
+        listed_inside = rest is not None   # the registry name has the extra words: a laptop word there is not in the listed name
         if rest is None:
             rest = within(nk, n)
         if rest is None:
@@ -496,7 +498,7 @@ def dedicated_for(name, ded):
         words = re.sub(r"\([^)]*\)", " ", " ".join(rest)).split()
         if all(w in DED_SAME for w in words):
             same.append(v)
-        elif all(w in DED_SAME or w in DED_LAPTOP for w in words):
+        elif all(w in DED_SAME or w in DED_LAPTOP for w in words) and not listed_inside:
             laptop.append(v)
         else:                         # any other word (Ti, XT, Ada, Generation, Blackwell, a size) names another card
             other.append(k)
