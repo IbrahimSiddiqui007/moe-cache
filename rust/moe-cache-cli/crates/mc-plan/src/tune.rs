@@ -1,5 +1,6 @@
 //! gguf_plan.tune: the one placement decision (micro-batch, GPU expert cache or static expert layers, the long-prompt block's room, the never-slower
-//! floor), with Python's number, text and error rules kept. Shown equal to Python on every planner fuzz case (tests/oracle.rs tune_matches_python).
+//! floor), with Python's number, text and error rules kept. Shown equal to Python on every case of the planner fuzz's input space (tests/oracle.rs
+//! tune_matches_python; the input space is tests/launch_plan_contract_test.py _fuzz_inputs).
 //!
 //! Ported: the main path on a plain or MTP model, the plugin and the stock engine, a free figure given or none (the launcher's reread=False: the
 //! caller has already asked its own machine), recorded loads with their weights, KV, overhead, MTP draft and compute buffers at each -ub (the
@@ -16,11 +17,16 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 const MIB: i128 = 1048576;
-const SMALL_OUTPUTS_BUILD: i128 = 12651;
-const STOCK_ROW_MIN_FREE: f64 = 6e9;
+pub const SMALL_OUTPUTS_BUILD: i128 = 12651;
+pub const STOCK_ROW_MIN_FREE: f64 = 6e9;
 const GAP_SOURCES: [&str; 2] = ["nvidia-smi", "nvidia-smi-free"];
-const BLOCK_HEADROOM_MIN_MIB: i128 = 128;
-const COMPUTE_TABLE_LABEL: &str =
+pub const BLOCK_HEADROOM_MIN_MIB: i128 = 128;
+/// Python's PLAN_RULE_DEFAULT_ON and FLOOR_BLOCK_WINS: this port follows their values (False, empty); the drift guard checks Python still has them.
+pub const PLAN_RULE_DEFAULT_ON: bool = false;
+pub const FLOOR_BLOCK_WINS: [&str; 0] = [];
+/// _PROMPT_GAIN
+pub const PROMPT_GAIN: [(i128, f64); 3] = [(512, 1.0), (1024, 1.26), (2048, 1.58)];
+pub const COMPUTE_TABLE_LABEL: &str =
     "a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start";
 
 /// One recorded load at a -ub (measured["buffers"][ub]): only the two figures this port reads.
@@ -736,11 +742,7 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     why.push(if ub == 4096 {
         "micro-batch 4096 (long-prompt mode: the memory plan leaves room for it)".to_string()
     } else {
-        let gain = match ub {
-            1024 => 1.26,
-            2048 => 1.58,
-            _ => 1.0,
-        };
+        let gain = PROMPT_GAIN.iter().find(|g| g.0 == ub).map_or(1.0, |g| g.1);
         format!("micro-batch {ub} (about {}x the prompt speed of 512)", py_fixed(gain, 2))
     });
     let comp = if fixed_ub.is_some() || best.is_none() || ub == 4096 { t.cbm(ub, true)? } else { t.cbm(ub, false)? };

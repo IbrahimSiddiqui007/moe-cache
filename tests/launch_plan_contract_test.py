@@ -1063,6 +1063,33 @@ def _fuzz_inputs(rnd, n_main):
                          "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
         if rnd.random() < 0.5:
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
+    # critic N1 (d1c port): the rest of the input space the Rust tune has fields for, drawn from a generator of its own (one draw of rnd), so the draws above
+    # keep their values: KV type names and pairs, the stock row and the MTP head, the draft micro-batch, the build at the boundary, the "room" free figure,
+    # int-typed and zero recorded figures, and the environment values tune reads (set around its call, never MOE_CACHE_PLAN_RULE on: Rust refuses that)
+    w = type(rnd)(rnd.random())
+    if w.random() < 0.3:
+        t["kv_q8"] = w.choice(["q4_0", "f16", "bf16", "q5_1", "zz9", ("q8_0", "q4_0"), ("f16", "f16")])
+    if w.random() < 0.15:
+        t.update(plugin=False, stock_row_ok=True, ctx=w.choice([65536, 65536, t["ctx"]]), kv_q8=w.choice([False, "f16", t["kv_q8"]]))
+    t["mtp_head_loaded"] = w.random() < 0.3
+    t["mtp_draft_ub"] = w.choice([None, None, None, 256, 512, 2048, 4096])
+    if w.random() < 0.3:
+        t["llama_build"] = w.choice([12650, 12651, 12652])
+    if w.random() < 0.15:
+        t["free_source"] = w.choice(["room", "room", ""])
+    if "measured" in t and w.random() < 0.5:
+        mm = t["measured"]
+        for k in ("non_expert_mib", "gap_mib", "draft_mib"):
+            if k in mm and w.random() < 0.5:
+                mm[k] = w.choice([0, w.randint(1, 9000)])
+        for v in mm["buffers"].values():
+            for k in ("compute_mib", "context_mib"):
+                if w.random() < 0.4:
+                    v[k] = w.choice([0, 0.0, w.randint(1, 3000)])
+    t["env"] = {k: w.choice(vals) for k, vals in (("MOE_CACHE_PREFILL_NO_LAYER_LOSS", [None, None, "1", " On ", "no", "true"]),
+                                                    ("MOE_CACHE_ROOM_GAP_MIB", [None, None, "600", " 250 ", "0", "x"]),
+                                                    ("MOE_CACHE_FLOOR_BLOCK_SHARE", [None, None, "0.9", "0.1", "abc"]),
+                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""])) if w.random() < 0.3}
     # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: given here, or read from the stubbed machine below
     p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "f16", "q8_0", "q8_0", "q4_0", "bf16"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]),
          "ram_gib": rnd.uniform(4, 128), "profile": rnd.choice([None, None, None, "", "p.usage"])}   # bf16: plan.py refuses it (PlanError)
@@ -1215,7 +1242,9 @@ def fuzz_tables(gp):
                            "arch_table_factor": pairs(gp._ARCH_TABLE_FACTOR), "shape_compute_2048": [[list(k), [list(x) for x in v]] for k, v in gp._SHAPE_COMPUTE_2048.items()],
                            "scalable_shapes": [list(s) for s in gp.SCALABLE_SHAPES], "qwen35b_dims": pairs(gp.QWEN35B_DIMS),
                            "numbers": {k: getattr(gp, k) for k in ("_SHAPE_FLOOR_MIB", "SCALE_MARGIN", "SCALE_DOWN_MARGIN", "SMI_GAP_GIB", "SMI_FREE_GAP_GIB", "FLOOR_BLOCK_PAYS_SHARE",
-                                                                    "ROOM_GAP_FIRST_START_MIB", "BLOCK_FULL_CTX", "BLOCK_MIN_WEIGHT_SHARE")}})
+                                                                    "ROOM_GAP_FIRST_START_MIB", "BLOCK_FULL_CTX", "BLOCK_MIN_WEIGHT_SHARE",
+                                                                    "SMALL_OUTPUTS_BUILD", "STOCK_ROW_MIN_FREE", "PLAN_RULE_DEFAULT_ON", "BLOCK_HEADROOM_MIN_MIB")},
+                           "floor_block_wins": list(gp.FLOOR_BLOCK_WINS), "prompt_gain": pairs(gp._PROMPT_GAIN), "compute_table_label": gp.COMPUTE_TABLE_LABEL})
 
 
 def fuzz_check(out_dir, seed, n):
@@ -1291,7 +1320,15 @@ def fuzz_check(out_dir, seed, n):
             pinfo = gguf_build.enc(pi)
             if mach is not None:
                 pinfo["machine"] = gguf_build.enc(fuzz_machine(d, mach)[2])
-            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
+            tenv = ti.pop("env", {})
+            def tune_out():
+                os.environ.update({k: v for k, v in tenv.items() if v is not None})
+                try:
+                    return run(lambda: gp.tune(p, reread=False, **ti))
+                finally:
+                    for k in tenv:
+                        os.environ.pop(k, None)
+            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_env": tenv, "tune_out": tune_out(),     # reread=False: free=None never reads this machine's GPU
                           "plan_info": pinfo, "plan_info_out": plan_out(),
                           "tbl": gguf_build.enc(bi), "tbl_out": _fuzz_tables(gp, p, bi, run),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
