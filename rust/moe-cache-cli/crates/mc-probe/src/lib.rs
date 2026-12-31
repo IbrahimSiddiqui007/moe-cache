@@ -744,7 +744,7 @@ fn ded_norm(t: &str) -> String {
 
 /// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes}, as bin/mcinc_sysinfo.py: the exact name, then
 /// the same name after dropping trademark signs and extra blanks (the largest), then a name whose words are a run of the other's (at least 8 letters), whose left-over
-/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, Qualcomm, GeForce; the largest); laptop words only when both names are laptop parts and those give one figure; any other left-over word, or a
+/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, Qualcomm, Apple, Microsoft, GeForce; the largest); laptop words only when both names are laptop parts and those give one figure; any other left-over word, or a
 /// name inside the other by letters only, is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
 /// matched; the line is the launcher's, not this reader's.)
 pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
@@ -767,7 +767,7 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
         let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
         let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
-        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "geforce"].contains(w);
+        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "apple", "microsoft", "geforce"].contains(w);
         if words.iter().all(same_w) {
             same.push(*v);
         } else if py_split(short).iter().any(|w| lap.contains(w)) && words.iter().all(|w| same_w(w) || lap.contains(w)) {
