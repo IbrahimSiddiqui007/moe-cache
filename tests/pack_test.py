@@ -269,6 +269,32 @@ class PackTest(unittest.TestCase):
         mp.pack_main([self.m])
         self.assertTrue(os.path.exists(out))
 
+    def test_lock_file_is_kept_and_a_late_waiter_cannot_share_the_lock(self):
+        """the lock file is never removed: a packer that opened it before the holder finished, and a third packer that starts after, reach the same file, so only one of the two gets the lock"""
+        out = os.path.join(self.d, "m.moepack")
+        holder = mp._lock_file(out + ".lock", out)
+        waiter = open(out + ".lock", "a+b")              # opened while the holder is still running (it has not tried the lock yet)
+        mp._release_lock(holder)                          # the holder is done
+        self.assertTrue(os.path.exists(out + ".lock"), "the lock file stays")
+        self.assertEqual(os.path.getsize(out + ".lock"), 0)
+        third = mp._lock_file(out + ".lock", out)         # a third packer starts and takes the lock
+        try:
+            if os.name == "nt":
+                import msvcrt
+                waiter.seek(0)
+                with self.assertRaises(OSError):
+                    msvcrt.locking(waiter.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                with self.assertRaises(OSError):
+                    fcntl.flock(waiter, fcntl.LOCK_EX | fcntl.LOCK_NB)      # the old waiter is refused: it is the same file
+        finally:
+            waiter.close()
+            mp._release_lock(third)
+        mp.pack_main([self.m])
+        self.assertTrue(os.path.exists(out))
+        self.assertTrue(os.path.exists(out + ".lock"), "a finished pack leaves the lock file")
+
     def test_second_packer_is_refused(self):
         out = os.path.join(self.d, "m.moepack")
         held = mp._lock_file(out + ".lock", out)

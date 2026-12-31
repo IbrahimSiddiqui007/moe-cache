@@ -292,15 +292,17 @@ def pack_main(argv):
             raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
     lock = _lock_file(out + ".lock", out)
     try:
-        rc = _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
-        if os.name != "nt":                # removed while the lock is still held (a Windows file cannot be removed while open): no process can hold a lock on a different file of that name
-            try:
-                os.remove(out + ".lock")
-            except OSError:
-                pass
-        return rc
+        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
     finally:
-        lock.close()
+        _release_lock(lock)
+
+
+def _release_lock(lock):
+    """Let go of the packer's lock. The lock file is NEVER removed, on any system: it stays beside the output as an empty file. A removed file is a race: a packer that had opened
+    the old file gets its lock once the holder closes, while a third packer creates and locks a new file of the same name, and two packers write one output. On POSIX the
+    lock is on the file itself (flock), so everyone who opens the name reaches the same file for good; on Windows a file cannot be removed while open, and the lock is a byte range of
+    the same file, so it cannot race that way either."""
+    lock.close()
 
 
 def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib):
