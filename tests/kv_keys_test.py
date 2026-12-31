@@ -272,6 +272,94 @@ with tempfile.TemporaryDirectory() as tmp:
           f"warm state, LLAMA_ARG_CACHE_TYPE q4_0: its own name, never the f16 state's ({i4[-1:]}, {t4[:1]})")
     check(te and t0 and te[0] == t0[0], "warm state, empty variables: the same name as no type")
 
+    # --- LAUNCHER-1985: after the f16 KV retry the warm keeper names its saved states after the f16 command that runs, not the quantized one that failed ---
+    def warm_retry(opts):
+        got = {}
+        saved = (mc.run_child, mc.port_busy, mc.warm_keeper)
+        def fake_keeper(*a_, **k_):
+            got["tag"], got["fn"], got["on_tag"] = a_[3], k_.get("tag_fn"), k_.get("on_tag")
+        def fake_run_child(cmd, env, **kw):
+            for _ in range(100):
+                if "fn" in got:
+                    break
+                time.sleep(0.02)
+            got["before"] = got["fn"]() if got.get("fn") else None
+            r = kw.get("kv_retry")
+            got["retried"] = r() if r else None
+            got["after"] = got["fn"]() if got.get("fn") else None
+            return 1
+        mc.run_child, mc.port_busy, mc.warm_keeper = fake_run_child, (lambda port: False), fake_keeper
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"] + opts, [], model, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper = saved
+        return got
+    with env_kv():
+        wr = warm_retry(["--fast=kv"])
+    check(wr.get("tag", "").endswith("q8_0-q8_0") and (wr.get("before") or "").endswith("q8_0-q8_0") and wr.get("retried") and (wr.get("after") or "").endswith("f16-f16"),
+          f"warm state: the name follows the f16 KV retry (start {wr.get('tag')}, before the retry {wr.get('before')}, after {wr.get('after')})")
+    check(callable(wr.get("on_tag")), "warm state: the old-save cleanup runs with the final name, inside the keeper (after the retry)")
+    src_w = lp.launcher_src.read_launcher_src() if hasattr(lp, "launcher_src") else open(os.path.join(HERE, "bin", "mcinc_warm.py"), encoding="utf-8").read()
+    i_r = src_w.index("def restore():")
+    check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
+          "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
+    # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
+    #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---
+    import threading as _th, time as _time, shutil as _sh
+    def project_restore(fast, saved_with, retry):
+        """saved_with: "q8" or "f16": the identity the saved project file carries; retry: run kv_retry (the f16 command) before the server is healthy."""
+        sd = os.path.join(tmp, "cache", "slots", "p")         # the project folder the launcher chooses (CACHE_DIR of launch_plan_test)
+        _sh.rmtree(sd, ignore_errors=True); os.makedirs(sd)
+        open(os.path.join(sd, "p.bin"), "wb").write(b"x")     # there before the launch: the restore thread only starts for a saved file
+        box = {"sd": sd}
+        other = mc.model_identity(model, 65536, "q8_0", "q8_0") if saved_with == "q8" else mc.model_identity(model, 65536, None, None)   # the identity the file was saved under
+        open(os.path.join(sd, "p.bin.id"), "w", encoding="utf-8").write(other + "\n")       # there before the launch, as a real `project save` left it
+        up, calls, said = _th.Event(), [], []
+        saved = (mc.run_child, mc.port_busy, mc.healthy, mc.http, mc.start_check_wait, mc.say)
+        def ident():
+            return open(os.path.join(box["sd"], "server.id"), encoding="utf-8").read()
+        def fake_run_child(cmd, env, **kw):
+            q8_id = ident()                                   # written by the launcher from the first command
+            r = kw.get("kv_retry")
+            if retry and r:
+                r()                                           # the f16 command: server.id is rewritten
+            f16_id = ident()
+
+            up.set()
+            end = _time.time() + 3
+            while _time.time() < end and not calls and not any("not restoring" in x for x in said):
+                _time.sleep(0.02)
+            return 1
+        mc.run_child, mc.port_busy = fake_run_child, (lambda port: False)
+        mc.healthy = lambda *a_, **k_: up.wait(5)
+        mc.http = lambda url, *a_, **k_: (calls.append(url), (200, "{}"))[1]
+        mc.start_check_wait = lambda *a_, **k_: None
+        mc.say = lambda m, err=False: said.append(str(m))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    lp.run_case("linux", ["--ram", "12", "--ctx", "65536", "--project", "p"] + fast, [], model, tmp, flag="--agent")
+                except SystemExit:
+                    pass
+        finally:
+            mc.run_child, mc.port_busy, mc.healthy, mc.http, mc.start_check_wait, mc.say = saved
+        _sh.rmtree(sd, ignore_errors=True)
+        return [c for c in calls if "action=restore" in c], [x for x in said if "not restoring" in x]
+    with env_kv():
+        r_ok, m_ok = project_restore(["--fast=kv"], "q8", False)
+        r_x1, m_x1 = project_restore(["--fast=kv"], "q8", True)
+        r_x2, m_x2 = project_restore(["--fast=kv"], "f16", True)
+        r_f, m_f = project_restore([], "f16", False)
+        r_x3, m_x3 = project_restore([], "q8", False)
+    check(len(r_ok) == 1 and not m_ok, f"project restore: a q8_0 state on a q8_0 server is restored ({r_ok}, {m_ok})")
+    check(not r_x1 and len(m_x1) == 1, f"project restore: after the f16 retry a state saved with q8_0 is NOT restored, and it is said ({r_x1}, {m_x1})")
+    check(len(r_x2) == 1 and not m_x2, f"project restore: after the f16 retry a state saved with f16 is restored ({r_x2}, {m_x2})")
+    check(len(r_f) == 1 and not m_f, f"project restore: an f16 state on an f16 server is restored ({r_f}, {m_f})")
+    check(not r_x3 and len(m_x3) == 1, f"project restore: a q8_0 state is not restored into an f16 server ({r_x3}, {m_x3})")
+
     # --- plan file: the kv_type row names the environment ---
     def kv_row(extra):
         import re
