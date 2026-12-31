@@ -423,6 +423,17 @@ def template_sha(url, api_key=""):
         return None
 
 
+def cache_prompt_of(runs):
+    """TEST-1184 N2: 'on', 'OFF (every turn re-reads the history)' or 'mixed (see runs[].cache_prompt)', from every run (a run file older than the option was made with it on)."""
+    vs = {bool(r.get("cache_prompt", True)) for r in runs}
+    return "mixed (see runs[].cache_prompt)" if len(vs) > 1 else ("on" if vs.pop() else "OFF (every turn re-reads the history)")
+
+
+def decode_warnings(run):
+    """TEST-1184 N1: the warnings that qualify the run's decode figure (a depth band with no decode turn, decode only from the shallow turns), for the record."""
+    return [w for w in (run.get("answer_stats") or {}).get("warnings") or [] if w.startswith("band ") or w.startswith("decode tok/s comes from")]
+
+
 def temp_of(runs):
     """The sampling temperature the runs had (critic b16e4ae9: it was written as 0 whatever --temperature said); 'mixed' when they differ."""
     if not runs or any(r.get("temperature") is None for r in runs):
@@ -445,7 +456,7 @@ def load_answers(path):
 
 # What a forced run must share with the reference run, or its prompts are not the reference's (critic 7d636f2a med 3)
 FORCE_SAME = ("ctx", "max_tokens", "seed", "temperature", "no_think", "answer_hint", "system_sha256", "hint_sha256", "script_sha256", "ignore_eos",
-              "ignore_eos_from_depth", "empty_marker", "model", "reasoning_effort_sent", "template_sha256")      # critic b16e4ae9: the request outside the messages too
+              "ignore_eos_from_depth", "empty_marker", "model", "reasoning_effort_sent", "template_sha256", "cache_prompt")      # critic b16e4ae9: the request outside the messages too; TEST-1184 N2: cache_prompt
 # the stop reasons of a run that ended normally; any other (an error) leaves the answers file marked incomplete, so it can never force a run (critic b16e4ae9 high 3)
 CLEAN_STOPS = ("max turns reached", "context full", "script ended", "reference answers ended")
 
@@ -468,10 +479,11 @@ def check_reference(ref, mine, path):
         raise ValueError(f"{path}: the reference run did not finish (no 'complete' mark): its answers cannot force a whole run")
     if not all(isinstance(ref.get(k), list) and len(ref[k]) == len(ref["answers"]) for k in ("attempts", "prompt_sha256", "depth_after")):
         raise ValueError(f"{path}: written by an older --save-answers (no turn picks or request hashes): run the reference again")
-    diff = [k for k in FORCE_SAME if ref.get(k) != mine.get(k)]
+    dflt = {"cache_prompt": True}           # TEST-1184 N2: an answers file older than --no-cache-prompt was made with the cache on
+    diff = [k for k in FORCE_SAME if ref.get(k, dflt.get(k)) != mine.get(k, dflt.get(k))]
     if diff:
         raise ValueError(f"{path}: the reference was run with other settings, so the prompts would differ: "
-                         + ", ".join(f"{k} {ref.get(k)!r} (this run {mine.get(k)!r})" for k in diff))
+                         + ", ".join(f"{k} {ref.get(k, dflt.get(k))!r} (this run {mine.get(k, dflt.get(k))!r})" for k in diff))
 
 
 def save_answers_file(path, answers, meta):
@@ -531,7 +543,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     meta = {"arm": arm, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "temperature": temperature, "no_think": bool(no_think), "answer_hint": bool(answer_hint),
             "system_sha256": sha(SYSTEM if system is None else system), "hint_sha256": sha(hint if answer_hint else ""),
             "script_sha256": sha(json.dumps(script, sort_keys=True)) if script else None, "ignore_eos": bool(ignore_eos),
-            "ignore_eos_from_depth": ignore_eos_from_depth, "empty_marker": empty_marker, "model": model,
+            "ignore_eos_from_depth": ignore_eos_from_depth, "empty_marker": empty_marker, "model": model, "cache_prompt": cache_prompt,
             "reasoning_effort_sent": effort_value(reasoning_effort) if effort_on else None, "template_sha256": template_sha(url, api_key)}
     refrun = None
     if force_answers:            # KV27B-2: teacher forcing: the history takes the reference run's answers, so the prompts equal the reference's
@@ -995,6 +1007,8 @@ def build_record(runs, a):
                                                            "text_sha256": answers_sha256(run)}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["decode_tps_incl_first"] = rr.rnd(o["decode_tps_incl_first"], 2) if o["decode_tps_incl_first"] is not None else rr.NR     # TEST-1184: the old basis (n / ms)
+        e["cache_prompt"] = bool(run.get("cache_prompt", True))      # TEST-1184 N2: per run
+        e["decode_warnings"] = decode_warnings(run)
         e["decode_turns"], e["deepest_decode_turn_depth"] = o["decode_turns"], o["deepest_decode_turn_depth"] if o["deepest_decode_turn_depth"] is not None else rr.NR
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
         for k in ("logical_expert_gb", "disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
@@ -1017,7 +1031,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": temp_of(runs), "seed": 42, "sampler": sampler_of(runs) + ", cache_prompt " + ("on" if r0.get("cache_prompt", True) else "OFF (every turn re-reads the history)") + ", chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": temp_of(runs), "seed": 42, "sampler": sampler_of(runs) + ", cache_prompt " + cache_prompt_of(runs) + ", chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)
@@ -1030,7 +1044,7 @@ def build_record(runs, a):
     cond = rr.conditions_now(cold={"cold": True, "warm": False}.get(a.cache), baseline=a.baseline, other_programs=a.other_programs)
     rec = rr.assemble(env, st, cond, proto, entries, reproduce={"commands": ["python tools/conversation_bench.py run --ctx %d --max-tokens %d --seed %d ..." % (r0["ctx"], r0["max_tokens"], r0["seed"])],
                                                                 "kit": rr.NR, "model_url": rr.nr(a.model_url)},
-                      notes=["conversation benchmark: the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache on",
+                      notes=["conversation benchmark: the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache " + cache_prompt_of(runs),
                              "decode tok/s (whole run and per band) = " + DECODE_BASIS + "; records made before 2026-12-31 counted the first token too (about 1 % higher)",
                              "runs in this order: " + ", ".join(seq),
                              f"settings in this record: {src}; each run carries its own settings, server-log facts, resource peaks, load time and disk reads (runs[]), "
@@ -1038,7 +1052,8 @@ def build_record(runs, a):
                              "resource peaks come from the bench-report sampler on llama-server's process tree; VRAM is the server's own share when the OS reports it, else the whole "
                              "card (runs[].vram_source says which). Storage reads use OS counters where available. Logical expert loads include cache hits in mapped files.",
                              "Sampling window: " + (r0.get("monitor_window") or "conversation only when --monitor-pid is supplied"),
-                             "per-turn and per-depth-band numbers are in runs[].turns and runs[].bands; the summary below is the mean over whole runs"])
+                             "per-turn and per-depth-band numbers are in runs[].turns and runs[].bands; the summary below is the mean over whole runs"]
+                            + [f"run {i} ({r['arm']}): {w}" for i, r in enumerate(runs, 1) for w in decode_warnings(r)])      # TEST-1184 N1: the label travels with the number
     rec["outputs"]["identical_to_baseline"] = "not checked"
     return rec
 

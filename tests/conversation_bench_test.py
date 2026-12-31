@@ -235,6 +235,19 @@ check(rec5["software"]["plugin_file"] == "ggml-moe-cache-api3.dll" and rec5["sof
       "plugin_file and its hash come from the DLL the server ran when it exists here")
 check(rr.validate(rec4, rr.load_schema()) == [] and rr.validate(rec5, rr.load_schema()) == [], "both records still validate")
 rec6 = cb.build_record([dict(rs), dict(rs)], ns4)
+# ---- TEST-1184 N1-N3 (critic 3c859cd7): the cache_prompt label and note follow every run; the decode warnings travel into the record
+_warn = "decode tok/s comes from 2 of 9 turns, the deepest at depth 900 of the 4000 reached: it is not the decode speed at the run's depth"
+_off = dict(rs, cache_prompt=False, answer_stats=dict(rs.get("answer_stats") or {}, warnings=[_warn, "the median answer is 4 tokens"]))
+rec8 = cb.build_record([dict(rs), _off], ns4)
+check("cache_prompt mixed" in rec8["protocol"]["sampler"] and "prompt cache mixed" in rec8["notes"][0] and [r["cache_prompt"] for r in rec8["runs"]] == [True, False],
+      f"TEST-1184 N2/N3: runs with the cache on and off: the label says mixed, the note does not claim 'on', each run carries its own setting ({rec8['notes'][0]})")
+rec9 = cb.build_record([dict(_off), dict(_off)], ns4)
+check("cache_prompt OFF" in rec9["protocol"]["sampler"] and "prompt cache on" not in rec9["notes"][0] and "prompt cache on" in rec6["notes"][0],
+      "TEST-1184 N3: the note says OFF when every run had the cache off, on for the default runs")
+check(any(n_.startswith("run 2 (") and _warn in n_ for n_ in rec8["notes"]) and rec8["runs"][1]["decode_warnings"] == [_warn] and rec8["runs"][0]["decode_warnings"] == []
+      and not any("median answer" in n_ for n_ in rec8["notes"]) and rr.validate(rec8, rr.load_schema()) == [],
+      "TEST-1184 N1: the shallow-decode warning reaches the record's notes and its run entry (other answer warnings stay in the run file); the record validates")
+check("cache_prompt" in cb.FORCE_SAME, "TEST-1184 N2: a forced run must share cache_prompt with its reference")
 check(rec6["software"]["plugin_file"] == rr.NR, "a record without a NJAE_LIB says the plugin is not recorded (no file search)")
 check("version: 12064 (51fe42c5d)" in rr._run([sys.executable, "-c", "import sys; sys.stderr.write('version: 12064 (51fe42c5d)\\n')"], both=True)
       and rr._run([sys.executable, "-c", "import sys; sys.stderr.write('x')"]) == "", "_run(both=True) keeps stderr, where llama-server prints --version")
