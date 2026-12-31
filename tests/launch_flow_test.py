@@ -1823,9 +1823,37 @@ def old_model_identity(model, ctx=None, ctk=None, ctv=None):       # the launche
     except OSError:
         return ""
     return "-".join([re.sub(r"[^A-Za-z0-9_]", "_", os.path.basename(model))[:40], str(size), h.hexdigest()[:16], f"c{ctx}", ctk or "f16", ctv or "f16"])
-files = [x1, x2, s1] + ([a] if make_moe else [])
+files = [x1, x2] + ([a] if make_moe else [])
 check(all(mm.slot_id(f, c, k, v) == old_model_identity(f, c, k, v) for f in files for c, k, v in ((8192, None, None), (131072, "q8_0", "q8_0"), (None, "f16", "q4_0"))),
-      "slot_id equals the old model_identity for every file and setting (saved sessions are still found)")
+      "slot_id equals the old model_identity for every single file and setting (saved sessions are still found)")
+# a one-shard split name keeps the old key; a split model with a missing later shard keys as that one file (the launch fails on the missing part anyway)
+o1 = p("o", "one-00001-of-00001.gguf"); make_gguf(o1, seed=5)
+check(mm.slot_id(o1, 8192) == old_model_identity(o1, 8192) and mm.legacy_slot_id(o1, 8192) == "", "a -00001-of-00001 name is one file: the old key, no legacy key")
+m1 = p("m", "miss-00001-of-00002.gguf"); make_gguf(m1, seed=6)
+check(mm.slot_id(m1, 8192) == old_model_identity(m1, 8192), "a split model with a missing later shard keys as one file")
+t1, t2 = p("t", "two-00001-of-00002.gguf"), p("t", "two-00002-of-00002.gguf")
+make_gguf(t1, n_layers=3); make_gguf(t2, n_layers=2, seed=3)
+check(mm.legacy_slot_id(t1, 8192) == old_model_identity(t1, 8192) and mm.slot_id(t1, 8192) != mm.legacy_slot_id(t1, 8192), "a split model's legacy key is the first-shard-only key")
+# critic c303efb9 F3: a same-size rewrite of a sampled region with the modification time put back is not served from the cache (change time and inode are in its key)
+r1 = p("r", "rewrite.gguf"); make_gguf(r1, seed=7)
+k_r1 = mm.slot_id(r1, 8192)
+st_r = os.stat(r1)
+with open(r1, "r+b") as fh:
+    fh.seek(st_r.st_size // 2); b0 = fh.read(1); fh.seek(st_r.st_size // 2); fh.write(bytes([b0[0] ^ 0xFF]))
+os.utime(r1, ns=(st_r.st_atime_ns, st_r.st_mtime_ns))
+check(os.stat(r1).st_mtime_ns == st_r.st_mtime_ns and os.path.getsize(r1) == st_r.st_size and mm.slot_id(r1, 8192) != k_r1,
+      "a sampled byte rewritten with the same size and the old modification time gives another key (the cache does not return the old fingerprint)")
+# LAUNCHER-1981: a split model's key covers the later shards: another second file of the same name and size gives another key; the same bytes the same key
+k_a = mm.slot_id(t1, 8192)
+mm._CACHE.clear(); sf_a = mm.identity(t1).sample_fp
+make_gguf(t2, n_layers=2, seed=4)            # another second shard: same header shape, same name and size, other weights
+mm._CACHE.clear()
+check(os.path.getsize(t2) == os.path.getsize(p("t", "two-00002-of-00002.gguf")) and k_a != mm.slot_id(t1, 8192) and sf_a != mm.identity(t1).sample_fp,
+      "split model: a later shard with other weights (same name, size and header shape) gives another saved-state key and sample hash (LAUNCHER-1981)")
+make_gguf(t2, n_layers=2, seed=3)
+mm._CACHE.clear()
+check(k_a == mm.slot_id(t1, 8192) and sf_a == mm.identity(t1).sample_fp and "s" in k_a.split("-")[-4] and mm.slot_id(t1, 8192) != old_model_identity(t1, 8192),
+      "split model: the same shard bytes give the same key again; the key differs from the first-shard-only key (old states of a split model are not reused)")
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc  # noqa: E402
 check(mc.model_identity(x1, 4096, "q8_0", "q8_0") == old_model_identity(x1, 4096, "q8_0", "q8_0") and mc.model_identity(os.path.join(TMP, "nope.gguf")) == "", "the launcher's model_identity is slot_id; an unreadable file gives \"\"")
@@ -2290,7 +2318,8 @@ def _ded(name, d):
     with contextlib.redirect_stderr(io.StringIO()) as e:
         return mc.dedicated_for(name, d), e.getvalue()
 PC_REG = {"NVIDIA GeForce RTX 4060 Laptop GPU": 8585740288, "AMD Radeon(TM) Graphics": 536870912, "AMD Radeon RX 9070 XT": 17095983104}
-for nm, want, line in (("AMD Radeon RX 9070 XT (RADV GFX1201)", 17095983104, ""), ("AMD Radeon Graphics", 536870912, ""), ("NVIDIA GeForce RTX 4060", 8585740288, ""),
+for nm, want, line in (("AMD Radeon RX 9070 XT (RADV GFX1201)", 17095983104, ""), ("AMD Radeon Graphics", 536870912, ""), ("NVIDIA GeForce RTX 4060", -1, "only other cards (NVIDIA GeForce RTX 4060 Laptop GPU)"),
+                       ("NVIDIA GeForce RTX 4060 Laptop GPU", 8585740288, ""),
                        ("AMD Radeon RX 9070", -1, "only other cards (AMD Radeon RX 9070 XT)")):
     got, said = _ded(nm, PC_REG)
     check(got == want and (line in said if line else said == ""), f"dedicated VRAM on the PC's registry (a stale RTX 4060 Laptop GPU entry): {nm!r} -> {got}, {said!r}")
@@ -2298,7 +2327,24 @@ for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 
                                ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 16 << 30, "NVIDIA GeForce RTX 4060": 8 << 30}, 8 << 30, "", "the exact name beside a Ti"),
                                ("NVIDIA GeForce RTX 3060", {"NVIDIA GeForce RTX 3060 8GB": 8 << 30}, -1, "only other cards", "a size word is another card"),
                                ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8 << 30, "NVIDIA GeForce RTX 4060 Max-Q": 6 << 30}, -1,
-                                "laptop entries with different sizes", "two laptop entries with different sizes"),
+                                "only other cards", "laptop entries never answer for a desktop listing (LAUNCHER-2015)"),
+                               ("NVIDIA GeForce RTX 3080", {"NVIDIA GeForce RTX 3080 Laptop GPU": 16 << 30}, -1, "only other cards",
+                                "a stale laptop entry is not the desktop card (LAUNCHER-2015; was 16 GiB for a 10 GiB card)"),
+                               ("NVIDIA GeForce RTX 3080 Laptop GPU", {"NVIDIA GeForce RTX 3080": 10 << 30}, -1, "only other cards",
+                                "a desktop entry is not the laptop card (LAUNCHER-2015; an 8 GiB laptop 3080 read 10)"),
+                               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop": 8 << 30}, 8 << 30, "", "both laptop parts: the same adapter"),
+                               ("Intel Arc 140V", {"Intel Arc 140V GPU (16GB)": 16 << 30}, 16 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Intel Arc 140V GPU (16GB)", {"Intel Arc 140V": 16 << 30}, 16 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Qualcomm Adreno 750", {"Qualcomm Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm Adreno(TM) 750 GPU", {"Qualcomm Adreno 750": 4 << 30}, 4 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Qualcomm Snapdragon X1-85", {"Qualcomm Snapdragon X1-85 GPU": 4 << 30}, 4 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm Snapdragon X1-85 GPU", {"Qualcomm Snapdragon X1-85": 4 << 30}, 4 << 30, "", "a GPU word on one side only, the other way"),
+                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XTX GPU": 24 << 30}, 24 << 30, "", "a GPU word on one side only (critic-2 on 2015)"),
+                               ("AMD Radeon RX 7900 XTX GPU", {"AMD Radeon RX 7900 XTX": 24 << 30}, 24 << 30, "", "a GPU word on one side only, the other way"),
+                               ("Adreno (TM) 750", {"Qualcomm(R) Adreno(TM) 750 GPU": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only (critic-2 on 2015)"),
+                               ("Qualcomm(R) Adreno(TM) 750 GPU", {"Adreno (TM) 750": 4 << 30}, 4 << 30, "", "a Qualcomm word on one side only, the other way"),
+                               ("NVIDIA GeForce RTX 4060 Laptop GPU", {"NVIDIA GeForce RTX 4060 Laptop GPU Max-Q": 8 << 30, "NVIDIA GeForce RTX 4060 Laptop GPU Mobile": 6 << 30}, -1,
+                                "laptop entries with different sizes", "a laptop listing with two laptop entries of different sizes"),
                                ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
                                ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter"),
                                ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "only other cards", "XT is not a part of XTX (whole words; was 24 GiB)"),

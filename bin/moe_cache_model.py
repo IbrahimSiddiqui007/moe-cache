@@ -120,13 +120,56 @@ def sample_hash(path, size=None):
     return h.hexdigest()[:16]
 
 
+_FP_CACHE = {}
+
+
+def _file_fp(path):
+    """sample_hash of one file. On POSIX cached per (path, size, modification time, change time, inode): a launch reads each shard once, and a same-size rewrite with the
+    modification time put back is still seen (cp -p, rsync -t and tar set the modification time, not the change time). On Windows st_ctime is the CREATION time, which a
+    rewrite does not change, so nothing is cached there: correct beats fast (critic acc72d09 F3-W)."""
+    st = os.stat(path)
+    if os.name == "nt":
+        return sample_hash(path, st.st_size)
+    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    if k not in _FP_CACHE:
+        _FP_CACHE[k] = sample_hash(path, st.st_size)
+    return _FP_CACHE[k]
+
+
+def shards_sample_hash(files):
+    """sample_hash of the first file, as before, and for a split model (LAUNCHER-1981, Codex review ded466e7 finding 8) a suffix "s" + 8 hex characters over the size and the
+    samples of every later shard: a later shard replaced by another file of the same name and size changes the key. One file: the same 16 characters as before, so
+    states saved for single-file models are still found (a split model's earlier states were not safe and are not found)."""
+    first = _file_fp(files[0])
+    if len(files) < 2:
+        return first
+    h = hashlib.sha256()
+    for p in files[1:]:
+        h.update(struct.pack("<Q", os.path.getsize(p)))
+        h.update(_file_fp(p).encode())
+    return first + "s" + h.hexdigest()[:8]
+
+
+def legacy_slot_id(model, ctx=None, ctk=None, ctv=None):
+    """The key a SPLIT model's saved prompt states had before the later shards counted (first shard only): "" for a single file or an unreadable one. Used only to tell
+    the user that such states are not reused any more."""
+    try:
+        files = shard_paths(model)
+        if len(files) < 2:
+            return ""
+        size = os.path.getsize(model)
+        return "-".join([re.sub(r"[^A-Za-z0-9_]", "_", os.path.basename(model))[:40], str(size), _file_fp(model), f"c{ctx}", ctk or "f16", ctv or "f16"])
+    except OSError:
+        return ""
+
+
 def slot_id(model, ctx=None, ctk=None, ctv=None):
     """The key of a saved prompt state: file name (first 40 safe characters), size, a hash of the header region and three samples inside the file, context size and
-    KV cache types. Same on Linux and Windows; reads about 1.2 MiB. "" when the file cannot be read (then nothing is saved under it or restored). The same string
-    as before the model identity existed: states saved by earlier versions are still found."""
+    KV cache types. Same on Linux and Windows; reads about 1.2 MiB per file of the model. "" when the file cannot be read (then nothing is saved under it or restored). The same string
+    as before the model identity existed for a single file: states saved by earlier versions are still found; a split model's key also covers its later shards (LAUNCHER-1981)."""
     try:
         size = os.path.getsize(model)
-        fp = sample_hash(model, size)
+        fp = shards_sample_hash(shard_paths(model) or [model])
     except OSError:
         return ""
     return "-".join([re.sub(r"[^A-Za-z0-9_]", "_", os.path.basename(model))[:40], str(size), fp, f"c{ctx}", ctk or "f16", ctv or "f16"])
@@ -180,7 +223,7 @@ def identity(path):
     m.shards = shards
     m.size = sum(s for _, s in shards)
     m.header_fp = h.hexdigest()[:16]
-    m.sample_fp = sample_hash(files[0], shards[0][1])
+    m.sample_fp = shards_sample_hash(files)      # LAUNCHER-1981: every shard, not the first one only
     kv = first["kv"]
     m.arch = kv.get("general.architecture") or ""
     m.title = kv.get("general.name") or ""
