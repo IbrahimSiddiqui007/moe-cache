@@ -610,6 +610,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
             out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg, "neutral_patches": nd, **({"fit_text": fit_text} if fit_text else {})}
     if fa and "compute_mib" not in out:
+        # LAUNCHER-2033 (rule 8): each entry is read through this engine's own window (_engine_view, as the other-build scan above): the entry's top level
+        # is the engine loaded LAST, so reading it skipped this engine's own load at another KV type whenever the other engine had loaded last.
         # LAUNCHER-1676 (q4kv pair, PC 12-24): no compute buffer for THIS KV type, so the newest one of another KV type at the same machine, build, model, context,
         # micro-batch, engine, MTP and flash attention, plus kv_other_margin. Our PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k -ub 2048 stock, b13565: f16 632 MiB, q4_0 632 MiB
         # (n=1 each). Without it the first q4_0 start used our 1750 MiB table and kept 5 expert layers on the CPU where 0 fitted. The KV cache itself stays sized per type.
@@ -620,7 +622,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             except ValueError:
                 continue
             if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] == build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
-                    and v[5] != kv_name(kv) and isinstance(e2, dict) and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
+                    and v[5] != kv_name(kv) and isinstance(e2, dict) and isinstance(e2 := _engine_view(e2, engine), dict) and e2.get("engine") == engine
+                    and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
                     and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
                 if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
                     best = (v[5], e2)
