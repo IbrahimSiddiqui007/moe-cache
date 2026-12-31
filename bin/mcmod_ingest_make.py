@@ -118,15 +118,25 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                 say(f"njae ingest: the cached GGUF is not used: {reason}; converting again")
         return None
 
+    def early_want():
+        """LAUNCHER-1989: the tools that ARE found are compared with the cached file's record, each on its own (a missing quantize tool no longer switches the converter's and the
+        matrix tool's comparison off); a tool that is not found is said, never skipped in silence (a moved llama.cpp must not lose a made GGUF)."""
+        return {k: v for k, v in tools.items() if v is not None}
+
+    def early_said(got):
+        missing = [w for w, ok in (("the converter", bool(conv)), ("llama-quantize", bool(native or qz)), ("llama-imatrix", bool(im_tool) or not build)) if not ok]
+        if missing:
+            say(f"njae ingest: {', '.join(missing)} not found, so the tool(s) that made the cached file could not be compared with the installed ones; reusing {got}")
+        if build and im_tool:
+            say(f"njae ingest: the matrix tool compared with the cached file's record: {im_tool} (sha256 {tools['imatrix_tool_sha256'][:12]}); only this binary is hashed, not a wrapper script or the "
+                "shared libraries it loads")
+
     # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
     known = None if force else hash_inputs(folder, models, memo_only=True)
     if known:
-        got = reuse(known[1], {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        got = reuse(known[1], early_want())
         if got:
-            if not conv:
-                say("njae ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
-            elif build and not im_tool:          # LAUNCHER-1989: said, not silent: the matrix tool could not be compared (a moved llama.cpp must not lose a made GGUF)
-                say("njae ingest: llama-imatrix was not found, so the tool that built the cached file's matrix could not be compared with the installed one")
+            early_said(got)
             return got
     if lookup_only and STALE[0]:
         raise Refuse(f"{folder} is made but stale ({STALE[0]}): a `server` start (or `njae ingest {folder}`) makes it again; check and doctor never convert")
@@ -135,8 +145,9 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     if not known and not force and not dry_run and glob.glob(os.path.join(glob.escape(models), "*", glob.escape(model_stem(cfg, folder)) + "-*.ingest.json")):
         say("njae ingest: a file made from a folder with this name exists in the cache; hashing the inputs to look for it before anything else is checked")
         hashes, key = hash_inputs(folder, models)
-        got = reuse(key, {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        got = reuse(key, early_want())
         if got:
+            early_said(got)
             return got
     if not conv:
         raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set NJAE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
