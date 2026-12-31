@@ -556,8 +556,28 @@ with tempfile.TemporaryDirectory() as t:
     mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
     t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
-    check(kvc > 0.1 * 2**30 and "-np" not in n8 and "KV cache for the layers kept on the CPU" in t8, f"RAM floor: the KV of the CPU layers ({kvc / 2**30:.2f} GiB) is counted ({t8[-160:]})")
+    # LAUNCHER-2020 (rule 8, main 12-31): over the 2.0 GiB crash mark the RAM floor gives way (PC plan-only 12-31: 27B UD-IQ4_XS 64k, 2.3 GiB over, 1.7 GiB of RAM left: warned only)
+    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "the RAM guards still apply" in t8 and "not applied" not in t8,
+          f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
+    t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
+    _hint = []; _real_hint = mc.dense_ctx_fit_hint; mc.dense_ctx_fit_hint = lambda *x, **k: _hint.append(x[1])
+    mc.mem_available_now = lambda: _mb + 2**30 - 2 * 2**30           # no RAM left for the CPU layers at all
+    t10, n10, a10 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    mc.dense_ctx_fit_hint = _real_hint
+    check("-np" not in n10 and "dense spill margin not applied" in t10 and _hint == [65536], f"LAUNCHER-2020: over the crash mark with no RAM left: not applied, the --ctx hint is asked for ({_hint})")
     mc.mem_available_now = lambda: 64 * 2**30
+    # the hint itself: the largest --ctx in 4k steps whose plan fits; the context is not changed
+    _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
+    mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
+    mc.kv_fit_entry = lambda tr, *x, **k: dict(SPILL, fits=tr <= 40960, need_gib=12.0 if tr <= 40960 else 15.9, free_gib=13.5)
+    out = []; mc.say = lambda x, **k: out.append(x)
+    try:
+        a_h = mc.parse_server([m])[0]; a_h.model = m
+        got = mc.dense_ctx_fit_hint(a_h, 65536, mach, "ls", ["llama-server", "-m", m])
+    finally:
+        mc.say = real_say; mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
+    check(got == 40960 and any("--ctx 40960 would fit" in o and "keeps your context 65536" in o for o in out), f"LAUNCHER-2020: hint names --ctx 40960 and keeps 65536 ({got}, {out})")
     # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
     tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")

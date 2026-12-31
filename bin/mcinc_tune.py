@@ -433,6 +433,23 @@ DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
 
+def dense_ctx_fit_hint(a, ctx, machine, ls, cmd):
+    """LAUNCHER-2020 (main 12-31): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it keeps on the CPU). The launcher does not shorten
+    the context by itself (that overrides "never a shorter context": the owner decides); it names the largest --ctx, in 4k steps, whose plan fits the GPU room. Returns it, or None."""
+    try:
+        c = (int(ctx) // 4096 - 1) * 4096
+        while c >= 8192:
+            tr = dense_gpu_fit_pair(a, a.model, c, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+            fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
+            if fo and fo.get("fits"):
+                say(f"njae: --ctx {c} would fit the GPU room with this plan ({fo['need_gib']:.1f} GiB of {fo['free_gib']:.1f} GiB); the launcher keeps your context {int(ctx)} and does not shorten it by itself", err=True)
+                return c
+            c -= 4096
+    except Exception:
+        pass
+    return None
+
+
 def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 default (owner decision 2026-12-20: on, with its checks; after a plan review): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
     by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
@@ -503,10 +520,19 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         kv_cpu = margin * 2**20 * min(1.0, kv_frac)      # LAUNCHER-1932 (compact-1 Q4): the KV cache of the layers the margin keeps on the CPU lives in RAM too (its share of the margin, from the GGUF estimate; forecast)
         if avail and mbytes:
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
-            if left < DENSE_MARGIN_MIN_FREE_GIB:
+            crash = round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB
+            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and left >= 0 and not asked:
+                # LAUNCHER-2020 (rule 8, main 12-31): over the crash mark a plan left as it is can hang the GPU (the 12-29 PC bluescreen ran 2.4 GiB over); the layers the margin keeps
+                # on the CPU only make RAM tighter, which the RAM guards (commit, memory cap) still watch. So the RAM floor gives way there, and the line says so
+                say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
+                    f"held in RAM: the plan is {fit['over_gib']:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a "
+                    f"tight RAM (the RAM guards still apply); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+            elif left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
                         f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
+                    if crash:
+                        dense_ctx_fit_hint(a, ctx, machine, ls, cmd)
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
