@@ -744,8 +744,8 @@ fn ded_norm(t: &str) -> String {
 
 /// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes}, as bin/mcinc_sysinfo.py: the exact name, then
 /// the same name after dropping trademark signs and extra blanks (the largest), then a name whose words are a run of the other's (at least 8 letters), whose left-over
-/// words outside parentheses are no model words (the largest); a left-over laptop word only when those give one figure; a left-over Ti, Super, XT,
-/// XTX, GRE or a word with a digit is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
+/// words outside parentheses are only Graphics or Series (the largest); laptop words only when those give one figure; any other left-over word, or a
+/// name inside the other by letters only, is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
 /// matched; the line is the launcher's, not this reader's.)
 pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
     if let Some((_, v)) = ded.iter().find(|(k, _)| k == name) {
@@ -761,17 +761,16 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
         if nk.chars().count() < 8 || n.chars().count() < 8 {
             continue;
         }
+        // inside by letters only (a model letter glued on), or by words: Python's within(), then the left-over words
         let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
         let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
-        if words.iter().any(|w| ["ti", "super", "xt", "xtx", "gre"].contains(w) || w.chars().any(|c| c.is_ascii_digit())) {
-            continue; // another card of the family: never this adapter's figure
-        }
-        if words.iter().any(|w| ["laptop", "mobile", "max-q", "gpu"].contains(w)) {
-            laptop.push(*v);
-        } else {
+        let same_w = |w: &&str| ["graphics", "series"].contains(w);
+        if words.iter().all(same_w) {
             same.push(*v);
-        }
+        } else if words.iter().all(|w| same_w(w) || ["laptop", "mobile", "max-q", "gpu"].contains(w)) {
+            laptop.push(*v);
+        } // any other word (Ti, XT, Ada, Generation, Blackwell, a size) names another card: never this adapter's figure
     }
     if let Some(v) = same.iter().max() {
         return *v;
