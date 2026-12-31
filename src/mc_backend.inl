@@ -237,6 +237,7 @@ struct moe_cache_backend_ctx {
         std::vector<int64_t>         sig;    // shape signature of the block it was built for
     };
     std::unordered_map<int, hb_pg_t> hpg;    // by layer
+    std::vector<std::shared_ptr<void>> hb_keep;   // ENGINE-1972: host buffers of async hybrid copies whose completion could not be confirmed: kept until teardown
 };
 
 // PLUGIN-1869: where the block buffer really landed, one line at the default log level per allocation or growth. The spill watch

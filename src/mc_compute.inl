@@ -479,11 +479,11 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
 // hybrid_group with the same guard (PREFILL-172). The group's inputs and outputs are only written after the GPU graph finished (the CPU part writes the
 // miss rows, the copy-back writes the hit rows), and a group that returns false is computed again completely by the executor / stock path, so a throw
 // at any point leaves nothing the CPU path does not overwrite. MOE_CACHE_GPU_CATCH=2 injects one fault here too (its own once-flag).
-bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out) {
+bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out, enum ggml_status & fst) {
     static const int catch_mode = mcguard::catch_mode(njae_getenv("MOE_CACHE_GPU_CATCH"));
     static bool injected = false;
     int last = last_out;
-    const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last); }, [&](const char * what) {
+    const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last, fst); }, [&](const char * what) {
         fprintf(stderr, "njae: the hybrid GPU block threw (%s): this and later groups run on the CPU (NJAE_GPU_CATCH=0 turns this guard off)\n", what);
         gpu_failed_cleanup(c, s);
     });
@@ -740,9 +740,14 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 break;                 // AUD-007: a real ABORTED / ALLOC_FAILED must not be overwritten by the next (empty, successful) exec_run_nodes below
             }
             int last = i;
-            if (st == GGML_STATUS_SUCCESS && hybrid_group_guarded(c, s, cg, i, last)) {
+            enum ggml_status hst = GGML_STATUS_SUCCESS;
+            if (st == GGML_STATUS_SUCCESS && hybrid_group_guarded(c, s, cg, i, last, hst)) {
                 i = last;
                 continue;
+            }
+            if (hst != GGML_STATUS_SUCCESS) {      // ENGINE-1971: the group failed (not "not done here"): the graph fails with its status
+                st = hst;
+                break;
             }
         }
         if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end() && !stock_uses_tiled(nd)) {

@@ -383,6 +383,10 @@
                 fprintf(stderr, "njae: hybrid: per layer step (us): scan %.0f, build graph %.0f, input copies %.0f, launch %.0f, CPU misses %.0f, GPU wait %.0f, read-back %.0f\n",
                         hyb_ph_ns[0] / g / 1e3, hyb_ph_ns[1] / g / 1e3, hyb_ph_ns[2] / g / 1e3, hyb_ph_ns[3] / g / 1e3, hyb_ph_ns[4] / g / 1e3, hyb_ph_ns[5] / g / 1e3, hyb_ph_ns[6] / g / 1e3);
             }
+            if (hyb_cpu_failed || hyb_pg_rebuilds) {      // ENGINE-1971 / ENGINE-1973
+                fprintf(stderr, "njae: hybrid: %llu groups whose CPU part failed (their graphs failed), %llu kept GPU graphs rebuilt because the block's inputs changed\n",
+                        (unsigned long long) hyb_cpu_failed, (unsigned long long) hyb_pg_rebuilds);
+            }
             if (hyb_swaps) {
                 fprintf(stderr, "njae: hybrid: %llu experts swapped into the bank while running (%llu of them profile experts brought back; %.2f s uploading)\n",
                         (unsigned long long) hyb_swaps, (unsigned long long) hyb_reverts, hyb_swap_ns / 1e9);
