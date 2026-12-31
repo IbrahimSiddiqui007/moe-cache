@@ -14,6 +14,24 @@ function Check([bool]$ok, [string]$what) { if ($ok) { Write-Host "  ok   $what" 
 $py = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $py) { $py = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if (-not $py) { Write-Host 'no Python on this machine: cannot run the install test'; exit 1 }
+# LAUNCHER-2009: Move-DirRetry (the unpack Move of the kit's own Python failed with "Access ... is denied" while a scan held a file in the folder, windows.yml 52862507743)
+$fnAst = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Move-DirRetry' }, $true)
+Check ($null -ne $fnAst) 'Move-DirRetry exists in install.ps1'
+if ($fnAst) {
+    Invoke-Expression $fnAst.Extent.Text
+    $script:said = @(); function Say([string]$m) { $script:said += $m }
+    $mv = Join-Path $T 'mvtest'; New-Item -ItemType Directory -Force -Path (Join-Path $mv 'a') | Out-Null
+    Set-Content -LiteralPath (Join-Path $mv 'a\f.txt') -Value 'x'
+    $held = [IO.File]::Open((Join-Path $mv 'a\f.txt'), 'Open', 'Read', 'Read')      # a scan holds a file inside the folder: renaming the folder is refused
+    $moved = $true; try { Move-DirRetry (Join-Path $mv 'a') (Join-Path $mv 'b') 3 10 } catch { $moved = $false }
+    Check ((-not $moved) -and (Test-Path (Join-Path $mv 'a')) -and -not (Test-Path (Join-Path $mv 'b'))) 'Move-DirRetry: a folder that stays held is tried again, then the error is raised and nothing is half moved'
+    Check ($script:said.Count -eq 1 -and $script:said[0] -match 'held by another program') 'Move-DirRetry: one line says it is trying again'
+    $script:said = @()
+    Move-DirRetry (Join-Path $mv 'a') (Join-Path $mv 'b') 5 10 { if ($held) { $held.Dispose(); $script:held = $null } }
+    Check ((Test-Path (Join-Path $mv 'b\f.txt')) -and -not (Test-Path (Join-Path $mv 'a')) -and $script:said.Count -eq 1) 'Move-DirRetry: held once, then free: the folder moves and the one line was said'
+    $t0 = Get-Date; $failed = $false; try { Move-DirRetry (Join-Path $mv 'missing') (Join-Path $mv 'c') 8 500 } catch { $failed = $true }
+    Check ($failed -and ((Get-Date) - $t0).TotalSeconds -lt 1.5) 'Move-DirRetry: a missing source fails at once (no back-off)'
+}
 $maker = Join-Path $T 'make_release.py'
 @'
 import hashlib, os, sys, zipfile
