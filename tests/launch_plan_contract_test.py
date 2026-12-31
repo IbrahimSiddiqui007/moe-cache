@@ -1063,8 +1063,8 @@ def _fuzz_inputs(rnd, n_main):
                          "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
         if rnd.random() < 0.5:
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
-    # critic N1 (d1c port): the rest of the input space the Rust tune has fields for, drawn from a generator of its own (one draw of rnd), so the draws above
-    # keep their values: KV type names and pairs, the stock row and the MTP head, the draft micro-batch, the build at the boundary, the "room" free figure,
+    # critic N1 (d1c port): the rest of the input space the Rust tune has fields for, drawn from a generator seeded by one draw of rnd (the draws above keep
+    # their values in this case; every later case's draws move, rnd being one stream for all cases): KV type names and pairs, the stock row and the MTP head, the draft micro-batch, the build at the boundary, the "room" free figure,
     # int-typed and zero recorded figures, and the environment values tune reads (set around its call, never MOE_CACHE_PLAN_RULE on: Rust refuses that)
     w = type(rnd)(rnd.random())
     if w.random() < 0.3:
@@ -1364,6 +1364,7 @@ def fuzz_coverage(cases, models, n):
     kv = [c["kv_out"]["kv_bytes"] for c in cases]
     big = {m for m in models if int(m[4:7]) % 50 == 7}       # gguf_build.fuzz_model: header i % 50 == 7 claims 513 or 600 blocks (fuzz007, fuzz057)
     tbl = [v for c in cases for v in c["tbl_out"].values()]
+    tok = [c["tune_out"]["ok"] for c in cases if "ok" in c["tune_out"]]
     floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 2),                 # CI: PlanError, ValueError
               ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
@@ -1374,6 +1375,11 @@ def fuzz_coverage(cases, models, n):
               ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
               ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 19 // 100),  # CI: 2486
               ("plan_info cases on an old kernel's meminfo", sum(1 for c in cases if (c["plan_info"].get("machine") or {}).get("mem_line") == "old_kernel"), n * 5 // 100),  # expected ~620
+              # the thin tune branches the wider inputs reach (local 3.14 emit = CI's posix oracle: 4 / 37 / 24 / 7)
+              ("tune cases on the stock engine's shape row", sum(1 for t in tok if any("on the stock engine" in r["why"] for r in t["inputs"])), 3),
+              ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
+              ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
+              ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
