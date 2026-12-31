@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def spy2(*args, **kw):
             raise Stop
         at.key_parts = spy2
-        a2 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=False)
+        a2 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True)
         saved_cd = mc.CACHE_DIR
         mc.CACHE_DIR = os.path.join(tmp, "cache")
         try:
@@ -283,8 +283,11 @@ with tempfile.TemporaryDirectory() as tmp:
     big = os.path.join(tmp, "big-sample.gguf")
     with open(big, "wb") as f_:
         f_.truncate(300 * 2**20)
+    small = os.path.join(tmp, "small-sample.gguf")
+    with open(small, "wb") as f_:
+        f_.truncate(1 * 2**20)
     mc._SAMPLE_SAID.discard(big)
-    got_big, got_small = said_for(big), said_for(model)
+    got_big, got_small = said_for(big), said_for(small)
     check(len(got_big) == 1 and "256 MiB" in got_big[0] and got_small == [], f"auto-tune: a model above the full-hash limit says once that its pick is keyed by a sample; a small one says nothing ({got_big}, {got_small})")
 
     # --- warm-keeper saved-state name: a real start (run_child faked) with --agent; the name carries the KV types llama-server runs with ---
