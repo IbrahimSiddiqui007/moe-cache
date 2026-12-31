@@ -368,12 +368,37 @@ pub fn run_text(prog: &std::ffi::OsStr, args: &[&str]) -> Option<(i64, String)> 
     run_capture(prog, args, None, &[], 5).map(|(rc, out, _)| (rc, out))
 }
 
-/// The same with a working folder, extra environment and a time limit in seconds: (returncode, stdout, stderr), each with universal newlines.
+/// The most a probe keeps of each of the child's output streams; the rest is read and thrown away so the child never blocks on a full pipe.
+pub const CAPTURE_MAX: u64 = 16 << 20;
+
+/// Kill the child and everything it started (its process group on Unix; the direct child elsewhere), then reap the child.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if let Ok(pid) = i32::try_from(child.id()) {
+            unsafe { kill(-pid, 9) };       // SIGKILL to the whole group: a descendant that holds the pipes open cannot keep the readers alive
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The same with a working folder, extra environment and a time limit in seconds: (returncode, stdout, stderr), each with universal newlines. At most CAPTURE_MAX bytes of
+/// each stream are kept. On a time limit, or when a descendant still holds the pipes after the child ended, the whole process group is killed (Unix) and None is returned:
+/// no reader thread is left waiting on a pipe.
 pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], timeout_s: u64) -> Option<(i64, String, String)> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(prog);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).envs(env.iter().copied());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
@@ -382,24 +407,31 @@ pub fn run_capture(prog: &std::ffi::OsStr, args: &[&str], cwd: Option<&Path>, en
     let mut err = child.stderr.take()?;
     let (otx, orx) = std::sync::mpsc::channel();
     let (etx, erx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { let mut b = Vec::new(); let _ = out.read_to_end(&mut b); let _ = otx.send(b); });
-    std::thread::spawn(move || { let mut b = Vec::new(); let _ = err.read_to_end(&mut b); let _ = etx.send(b); });
+    fn drain(mut r: impl Read, tx: std::sync::mpsc::Sender<Vec<u8>>) {
+        let mut b = Vec::new();
+        let _ = (&mut r).take(CAPTURE_MAX).read_to_end(&mut b);
+        let _ = std::io::copy(&mut r, &mut std::io::sink());
+        let _ = tx.send(b);
+    }
+    std::thread::spawn(move || drain(&mut out, otx));
+    std::thread::spawn(move || drain(&mut err, etx));
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() < std::time::Duration::from_secs(timeout_s) => std::thread::sleep(std::time::Duration::from_millis(10)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return None;
             }
         }
     };
     // Python's communicate(timeout) also waits for the pipes to close (a grandchild may hold them): the same limit covers that wait
     let left = |_: ()| std::time::Duration::from_secs(timeout_s).saturating_sub(start.elapsed());
-    let b = orx.recv_timeout(left(())).ok()?;
-    let e = erx.recv_timeout(left(())).ok()?;
+    let (Ok(b), Ok(e)) = (orx.recv_timeout(left(())), erx.recv_timeout(left(()))) else {
+        kill_tree(&mut child);
+        return None;
+    };
     #[cfg(unix)]
     let rc = { use std::os::unix::process::ExitStatusExt; status.code().map_or_else(|| -i64::from(status.signal().unwrap_or(1)), i64::from) };
     #[cfg(not(unix))]
@@ -1683,6 +1715,30 @@ pub fn root_path(p: &Path) -> Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_leaves_no_descendant_and_bounds_output() {
+        let dir = std::env::temp_dir().join(format!("mc-probe-rc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidf = dir.join("pid");
+        // the child ends at once, a descendant keeps the pipes open: the pipe wait times out, the whole group is killed, no reader thread is left
+        let script = format!("sleep 60 & echo $! > {}; echo hi", pidf.display());
+        let t0 = std::time::Instant::now();
+        assert!(run_capture(std::ffi::OsStr::new("sh"), &["-c", &script], None, &[], 1).is_none());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        let pid = std::fs::read_to_string(&pidf).unwrap().trim().to_string();
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
+        });
+        assert!(gone, "the descendant (pid {pid}) is still running after the time limit");
+        // an output past the limit is cut, not held whole, and the child is not left blocked on a full pipe
+        let (rc, out, _) = run_capture(std::ffi::OsStr::new("sh"), &["-c", "head -c 40000000 /dev/zero"], None, &[], 20).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(out.len() as u64, CAPTURE_MAX);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn python_text_rules() {
