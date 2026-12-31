@@ -641,6 +641,10 @@ with tempfile.TemporaryDirectory() as t:
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
+    # LAUNCHER-2022 (PC plan-only 01-01, kit ed98292d: other programs held 11.2 GiB, room 3.6 GiB, 11.8 GiB over, margin capped at 3260 of 11768 MiB): past the crash mark no card cap
+    t5b, n5b, a5b = run(room_gib=3.6, fit=dict(SPILL, over_gib=11.8, need_gib=15.4))
+    check(a5b.dense_margin_mib == int(15408 - 3.6 * 1024) and "not capped at 20 % of the card" in t5b and "capped from" not in t5b,
+          f"LAUNCHER-2022: 11.8 GiB over (room 3.6): the margin is the whole gap, not capped, said ({a5b.dense_margin_mib} MiB)")
     # LAUNCHER-1932 (main 12-29): --device picks the card; naming the measured card keeps the margin, another card or several still skip
     td, nd, ad = run(user=["--", "--device", "Vulkan"], cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--device", "Vulkan"])
     check("-np" in nd and getattr(ad, "dense_margin_mib", None), "--device naming the measured card (room_gpu Vulkan): the margin still applies")
