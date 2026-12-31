@@ -1182,7 +1182,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             const int64_t n_used = ids->ne[0];
             const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
             // G3: this scan runs only with the expert cache on (cache off: llama.cpp's own kernels see the ids)
-            const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, the ids are not changed)
+            const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, unless BAD_ID_REAL below writes it)
             // ENGINE-1970 (Codex review ded466e7 P0 #2): with MOE_CACHE_TEST_BAD_ID_REAL=1 the switch writes a real id past the last expert into the last pick of
             // token 0, so the paths after the scan (tiled ops left to llama.cpp, the GPU block) meet a real bad id, not only a count
             static const bool inj_real = mcenv::env_on("MOE_CACHE_TEST_BAD_ID_REAL");

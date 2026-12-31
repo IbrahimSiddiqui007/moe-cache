@@ -1087,7 +1087,7 @@ def fuzz_machine(d, m):
     # nvidia-smi: two GPUs give the first one's figure; text that is not a number, or no output, gives None (plan.py's smi() catches the error)
     mem_ok = m.get("mem", "ok") == "ok"
     want = {"smi_free": float(mib) * 2**20 if m["smi"] in ("rows", "cli", "cli_two") else None, "amd_free": best[1] if best else None,
-            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else None)}     # Windows: a failed query assumes 8 GiB
+            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else 1024)}     # Windows: a failed query assumes 8 GiB; Linux: MemFree + Buffers + Cached (1 kB)
     meminfo = f"MemTotal:       99999999 kB\nMemAvailable:   {m['mem_kib']} kB\n" if mem_ok else "MemTotal:       99999999 kB\nMemFree:        1 kB\n"
 
     def check_output(cmd, **kw):
@@ -1270,7 +1270,7 @@ def fuzz_check(out_dir, seed, n):
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a planner answer that changes fails the emit (a generator or planner change
 # records the new value, printed by the emit; Python 3.14 gave the Linux hash). Windows answers differently by design (a failed memory query assumes
 # 8 GiB; backslashes in its messages count): its value is taken from its CI run's emit line.
-FUZZ_SHA = {(20261230, 10000, "posix"): "2f7af4468efd96f1176b162ea51b5748603a185894a27d601922d516cfefdc42",
+FUZZ_SHA = {(20261230, 10000, "posix"): "d13bd4950b006b9f4edc977f9fe90278034bbc63290b24bb2c6f177b144060cb",
             (20261230, 10000, "nt"): "4f52173f3491a903b31c46e84098415a0a4ed18ad18d2bcf0c1fe69b6d4eb2b7"}      # nt: windows run 52869294580 (rust-windows, cbe0aa14)
 
 

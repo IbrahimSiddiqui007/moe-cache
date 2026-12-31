@@ -74,7 +74,8 @@ function Move-DirRetry([string]$From, [string]$To, [int]$Tries = 8, [int]$DelayM
         try { [IO.Directory]::Move($From, $To); return } catch {
             $ex = $_.Exception; while ($ex.InnerException -and -not ($ex -is [UnauthorizedAccessException] -or $ex -is [IO.IOException])) { $ex = $ex.InnerException }      # a .NET call from PowerShell arrives wrapped (MethodInvocationException): look at what is inside (windows.yml 52866975027: the held folder was not retried because of this)
             # held = an access or sharing error; a missing source, a path too long and an existing target are not
-            $retryable = ($ex -is [UnauthorizedAccessException]) -or (($ex -is [IO.IOException]) -and -not ($ex -is [IO.DirectoryNotFoundException] -or $ex -is [IO.FileNotFoundException] -or $ex -is [IO.PathTooLongException]) -and (-2147024713 -ne $ex.HResult))
+            $win32 = $ex.HResult -band 0xFFFF      # 17 = another drive (a rename cannot cross volumes), 183 = the target exists, 206 = path too long: tries cannot change any of them
+            $retryable = ($ex -is [UnauthorizedAccessException]) -or (($ex -is [IO.IOException]) -and -not ($ex -is [IO.DirectoryNotFoundException] -or $ex -is [IO.FileNotFoundException] -or $ex -is [IO.PathTooLongException]) -and (@(17, 183, 206) -notcontains $win32))
             if (-not $retryable -or $i -ge $Tries) { throw }
             if ($i -eq 1) { Say "njae install: $From is held by another program (a virus scan?): trying again for a few seconds" }
             if ($OnRetry) { & $OnRetry }
@@ -352,6 +353,7 @@ function Install-MoeCache {
             # kit.part -> kit; the old kit is deleted last, after the command and the record are written
             try {
                 if (Test-Path -LiteralPath $kitOld) { Remove-Tree $kitOld }
+                # no Move-DirRetry here on purpose: a held old kit (a running llama-server or python in it) must fail loudly and at once, with nothing changed, never wait and then maybe swap under a running server
                 if (Test-Path -LiteralPath $kit) { [IO.Directory]::Move($kit, $kitOld) }
                 try { Move-DirRetry $stage $kit } catch { if ((Test-Path -LiteralPath $kitOld) -and -not (Test-Path -LiteralPath $kit)) { [IO.Directory]::Move($kitOld, $kit) }; throw }
                 $swapped = $true
