@@ -138,6 +138,7 @@ struct exec_pool_t {
     const int hybrid_mode = mcccd::hybrid_phase_mode(hybrid_word.c_str(), mcccd::HYBRID_OFF, &hybrid_bad);
     std::atomic<int> n_ecore{0};       // workers pinned to an efficiency core (t_core_kind 2): the ones MOE_CACHE_HYBRID_PHASE can keep out
     std::atomic<int> n_typed{0};       // workers past their pin and core-type read (critic-2 F2: the start line waits for them, so its count is whole)
+    std::atomic<int> n_ready{0};       // ENGINE-1978: workers that have read the job generation: every later job reaches them
     bool opt_said = false;             // the fast-barrier line and the bad-word note, once, at the first pool job
     bool hybrid_said = false;          // the E-core line, once, at the first pool job after every worker read its core type
     alignas(64) std::atomic<int> parked{0};
@@ -388,6 +389,7 @@ struct exec_pool_t {
                     return v < 1000 ? 1000 : (v > 2000000 ? 2000000 : v);
                 }();
                 uint32_t seen = gen.load(std::memory_order_acquire);
+                n_ready.fetch_add(1, std::memory_order_release);     // after `seen`: a job published from now on is one this worker sees change
                 for (;;) {
                     int spins = 0;
                     while (gen.load(std::memory_order_acquire) == seen) {
@@ -520,7 +522,10 @@ struct exec_pool_t {
             for (int i = 0; i < n_tasks; i++) {
                 gweight[(size_t) i] = tasks[i].ncol;
             }
-            j->nosteal = l3hot_on && l3_nosteal && ccd.pin_experts && 2 * j->ngroups <= mcccd::MAXG;
+            // ENGINE-1978 (Codex ded466e7 #31, disputed): a hot list is taken only by its own group's threads until that group is far behind; a worker that
+            // started after a job was published waits for the NEXT job, so if every worker of a group did, its short hot list was never taken and run()
+            // spun on done < total. Hot lists are used only once every worker has read the generation (n_ready); before that a job uses the shared lists.
+            j->nosteal = l3hot_on && l3_nosteal && ccd.pin_experts && 2 * j->ngroups <= mcccd::MAXG && n_ready.load(std::memory_order_acquire) >= (int) th.size();
             j->l3pf = l3hot_on ? l3_pf : 0;
             j->steal_hot.store(false, std::memory_order_relaxed);
             if (j->nosteal) {      // ENGINE-1873 P4: hot lists (own threads) and shared lists per group
