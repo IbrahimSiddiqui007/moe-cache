@@ -666,6 +666,15 @@ def gpu_plan_test(model):
             del os.environ["LLAMA_ARG_CACHE_TYPE_K"], os.environ["LLAMA_ARG_CACHE_TYPE_V"]
         l4 = [l for l in rq4["stdout"].splitlines() if "GPU plan at" in l]
         check(l4 and " KV q4_0:" in l4[0], f"--gpu-plan reads LLAMA_ARG_CACHE_TYPE_K / _V from the inherited environment ({l4[:1]})")
+        # LAUNCHER-2008 (N-F1): an empty launcher value does not hide a real inherited type; a non-empty launcher value still wins
+        os.environ["LLAMA_ARG_CACHE_TYPE_K"], os.environ["LLAMA_ARG_CACHE_TYPE_V"] = "q4_0", "q8_0"
+        try:
+            check(mc.inherited_kv_env([("LLAMA_ARG_CACHE_TYPE_K", "")]) == [("LLAMA_ARG_CACHE_TYPE_K", "q4_0"), ("LLAMA_ARG_CACHE_TYPE_V", "q8_0")], "inherited KV types: an empty value in the launcher's env list does not hide the inherited one")
+            check(mc.inherited_kv_env([("LLAMA_ARG_CACHE_TYPE_K", "f16")]) == [("LLAMA_ARG_CACHE_TYPE_V", "q8_0")], "inherited KV types: a non-empty launcher value still wins")
+            os.environ["LLAMA_ARG_CACHE_TYPE_V"] = ""
+            check(mc.inherited_kv_env([]) == [("LLAMA_ARG_CACHE_TYPE_K", "q4_0")], "inherited KV types: an empty inherited value counts as not set")
+        finally:
+            del os.environ["LLAMA_ARG_CACHE_TYPE_K"], os.environ["LLAMA_ARG_CACHE_TYPE_V"]
         # the parts from the command itself
         base = ["llama-server", "-m", model, "-c", "32768", "-ub", "512", "-np", "1", "-ctk", "f16", "-ctv", "f16", "--n-cpu-moe", "0"]
         p0 = gp.gpu_plan_parts(model, base, [], 8.0, None)

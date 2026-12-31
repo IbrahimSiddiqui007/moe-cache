@@ -1,4 +1,11 @@
 # mcinc_launch_body: part of bin/moe_cache.py (dense spill stage, served-edge checks, commit stage and _launch_plan; CLEANUP-1697 P6), run into its globals
+def inherited_kv_env(env):
+    """(name, value) of LLAMA_ARG_CACHE_TYPE_K / _V in the inherited environment that the launcher's own env list does not already set (LAUNCHER-2008, critic N-F1):
+    an empty value counts as not set on both sides, as kv_given and llama-server treat it, so an empty launcher value does not hide a real inherited one."""
+    have = {k for k, v in env if v}
+    return [(n, os.environ[n]) for n in KV_ENV if os.environ.get(n) and n not in have]
+
+
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
     -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner decision 2026-12-19: dense_spill_ub). Measured scope: PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
@@ -673,7 +680,7 @@ def _launch_plan(a, extra, argv, machine):
         import gguf_plan
         free_mib = getattr(a, "plan_free_mib", None)
         # N2: llama-server also reads LLAMA_ARG_CACHE_TYPE_K / _V from the INHERITED environment (kv_given); `env` holds only what the launcher adds
-        kv_env = [(n, os.environ[n]) for n in KV_ENV if os.environ.get(n) and n not in dict(env)]
+        kv_env = inherited_kv_env(env)
         gp = gguf_plan.gpu_plan_parts(model, cmd, list(env) + kv_env, free_mib / 1024 if free_mib else (planner_info or {}).get("free_vram_GiB") or None, getattr(a, "room_used_gib", None))
         if getattr(a, "gpu_plan", False):
             for line in gguf_plan.gpu_plan_lines(gp):

@@ -3125,7 +3125,7 @@ s0 = ps.index("$cmd = @("); shim = ps[s0:ps.index(") -join", s0)]
 order = [shim.index(s) for s in ('%MOE_CACHE_PYTHON%', '..\\python\\%PYV%\\.moe-cache-complete', '"%KIT%\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
 check(order == sorted(order), "install.ps1 shim: the same finder order")
 f = ps[ps.index("function Install-KitPython"):ps.index("function Get-File")]
-check(f.index("Copy-Item") < f.index("python$tag._pth") < f.index("python.exe') -c") < f.index("[IO.Directory]::Move($part, $dst)") < f.index(".moe-cache-complete'), \"$v"),
+check(f.index("Copy-Item") < f.index("python$tag._pth") < f.index("python.exe') -c") < f.index("Move-DirRetry $part $dst") < f.index(".moe-cache-complete'), \"$v"),
       "install.ps1: copy, absolute ._pth, run check, rename, complete marker last")
 check("'..\\..\\kit\\bin', '..\\..\\kit\\planner'" in f and "Join-Path $root 'kit\\bin'" not in f,
       "install.ps1: the installed ._pth names the kit's bin\\ and planner\\ relative to itself (critic 9435bc08 F1: no absolute, non-ASCII path in an ASCII file)")
