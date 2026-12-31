@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---
     class Stop(Exception):
         pass
-    def limits_of(cmd):
+    def limits_of(cmd, argv=("--dry",), keys=("ctk", "ctv"), **attrs):
         got = {}
         real = at.key_parts
         def spy(*args, **kw):
@@ -221,15 +221,17 @@ with tempfile.TemporaryDirectory() as tmp:
             raise Stop
         at.key_parts = spy
         a = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=False)
+        for k_, v_ in attrs.items():
+            setattr(a, k_, v_)
         saved_cd = mc.CACHE_DIR
         mc.CACHE_DIR = os.path.join(tmp, "cache")
         try:
-            mc.autotune_stage(a, ["--dry"], [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
+            mc.autotune_stage(a, list(argv), [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
         except Stop:
             pass
         finally:
             at.key_parts, mc.CACHE_DIR = real, saved_cd
-        return {k: v for k, v in got.get("limits", {}).items() if k in ("ctk", "ctv")}
+        return {k: v for k, v in got.get("limits", {}).items() if k in keys}
     with env_kv():
         l_none, l_q8, l_mix = limits_of([]), limits_of(["-ctk", "q8_0", "-ctv", "q8_0"]), limits_of(["-ctk", "q8_0", "-ctv", "q4_0"])
     with env_kv("q4_0", "q4_0"):
@@ -242,6 +244,51 @@ with tempfile.TemporaryDirectory() as tmp:
     check(l_none == {} and l_q8 == {"ctk": "q8_0"}, f"pick key: no type -> no KV entry, q8_0 / q8_0 -> ctk only: the keys stored before still match ({l_none}, {l_q8})")
     check(l_mix == {"ctk": "q8_0", "ctv": "q4_0"}, f"pick key: K q8_0 / V q4_0 is its own key (was the same as q8_0 / q8_0) ({l_mix})")
     check(l_env == {"ctk": "q4_0"} and l_env != l_none, f"pick key: LLAMA_ARG_CACHE_TYPE q4_0 is its own key (was the f16 one) ({l_env})")
+
+    # LAUNCHER-1986 (Codex review ded466e7 finding 22): the pick key carries the VALUES of what the user fixed, not only the names of the dimensions
+    with env_kv():
+        ex = lambda *u: limits_of(list(u), argv=list(u), keys=("explicit",))
+        e_none, e_t4, e_t16, e_t4b = ex(), ex("-t", "4"), ex("-t", "16"), ex("-t", "4")
+        e_ub, e_ub2 = ex("-ub", "256"), ex("-ub", "512")
+        e_ot = ex("-ot", "blk\\.1\\.ffn=CPU")
+    check(e_none == {} and e_t4 == e_t4b != e_t16 and e_t4 and e_t16, f"pick key: -t 4 and -t 16 are two keys, the same -t twice is one, nothing fixed adds nothing ({e_none}, {e_t4}, {e_t16})")
+    check(e_ub != e_ub2 and e_ub and e_ub2 and e_ot and "ncmoe" in e_ot["explicit"], f"pick key: -ub 256 / 512 differ, a -ot placement is keyed ({e_ub}, {e_ub2}, {e_ot})")
+
+    # LAUNCHER-1986 (critic 1233d7d3, rule 8): the key is built from the RESOLVED values (a.ub, a.n_cpu_moe, a.hybrid, a.mtp), so a value a profile or the environment set, with no flag in
+    # argv and none in the command, still changes the key
+    with env_kv():
+        r = lambda **kw: limits_of([], argv=["--dry"], keys=("explicit",), **kw)
+        r_none, r_ub256, r_ub512, r_nc8, r_nc9, r_hy, r_mtp, r_nomtp = (r(), r(ub="256"), r(ub="512"), r(n_cpu_moe="8"), r(n_cpu_moe="9"), r(hybrid=True), r(mtp=True), r(mtp=False))
+    check(r_none == {} and r_ub256 and r_ub256 != r_ub512 and r_nc8 and r_nc8 != r_nc9 and r_hy and r_hy != r_nc8 and r_mtp and r_mtp != r_nomtp,
+          f"pick key: values a profile or the environment resolved (no flag in argv) change the key ({r_none}, {r_ub256}, {r_ub512}, {r_nc8}, {r_nc9}, {r_hy}, {r_mtp}, {r_nomtp})")
+
+    # LAUNCHER-1986 (critic 1233d7d3): a model above the full-hash limit says once that its pick is keyed by a sample; a small one says nothing
+    def said_for(path):
+        lines, real = [], at.key_parts
+        def spy2(*args, **kw):
+            raise Stop
+        at.key_parts = spy2
+        a2 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True)
+        saved_cd = mc.CACHE_DIR
+        mc.CACHE_DIR = os.path.join(tmp, "cache")
+        try:
+            for _ in range(2):
+                try:
+                    mc.autotune_stage(a2, ["--dry"], [LS, "-m", path, "-c", "65536"], [], [], path, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: lines.append(t))
+                except Stop:
+                    pass
+        finally:
+            at.key_parts, mc.CACHE_DIR = real, saved_cd
+        return [x for x in lines if "keyed by the model's name, size and a sample" in x]
+    big = os.path.join(tmp, "big-sample.gguf")
+    with open(big, "wb") as f_:
+        f_.truncate(300 * 2**20)
+    small = os.path.join(tmp, "small-sample.gguf")
+    with open(small, "wb") as f_:
+        f_.truncate(1 * 2**20)
+    mc._SAMPLE_SAID.discard(big)
+    got_big, got_small = said_for(big), said_for(small)
+    check(len(got_big) == 1 and "256 MiB" in got_big[0] and got_small == [], f"auto-tune: a model above the full-hash limit says once that its pick is keyed by a sample; a small one says nothing ({got_big}, {got_small})")
 
     # --- warm-keeper saved-state name: a real start (run_child faked) with --agent; the name carries the KV types llama-server runs with ---
     def warm(opts, extra):

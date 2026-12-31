@@ -1,4 +1,41 @@
 # mcinc_tune: part of bin/moe_cache.py (autotune, dense spill -ub, n-gram and hand-over stages; CLEANUP-1697 P6), run into its globals
+_SAMPLE_SAID = set()
+AUTOTUNE_EXPLICIT = {"ub": ("-ub", "--ubatch-size", "-b", "--batch-size"), "threads": ("-t", "--threads"), "np": ("-np", "--parallel"),
+                     "ncmoe": ("--n-cpu-moe", "-ncmoe", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "--cpu-moe"),
+                     "mtp": ("--spec-type", "--model-draft", "-md", "--mtp", "--no-mtp")}
+
+
+# the resolved settings of `a` (command line, profile or environment all end here) that stand for a fixed dimension: the key reads these first, the command's own flags after
+AUTOTUNE_RESOLVED = {"ub": ("ub",), "ncmoe": ("n_cpu_moe", "hybrid"), "mtp": ("mtp",)}
+
+
+def autotune_explicit(cmd, locked, a=None):
+    """LAUNCHER-1986: the key of a stored pick carried only the NAMES of the dimensions the user fixed ("threads"), so -t 4 and -t 16 shared one pick, measured under one and replayed
+    under the other. For every dimension the user fixed (a reason that starts with "your") this is the value the command carries for its flags (a long value, an -ot pattern, as a
+    short hash), and for "your NJAE_RAM_LOCK / DROP_READAHEAD" the two variables' values. {"explicit": {...}}, or {} when the user fixed none."""
+    import hashlib
+    out = {}
+    for dim, why in locked.items():
+        if not str(why).startswith("your"):
+            continue
+        if dim == "ramlock":
+            vals = [f"{n}={os.environ.get(n, '')}" for n in ("MOE_CACHE_RAM_LOCK", "MOE_CACHE_DROP_READAHEAD")]
+        else:
+            vals = []
+            for n in AUTOTUNE_RESOLVED.get(dim, ()):          # rule 8: a value set by a profile or the environment has no flag in argv, but it is in the resolved settings
+                v = getattr(a, n, None) if a is not None else None
+                if v is not None and v is not False and not (n == "ub" and str(v) == "auto"):
+                    vals.append(f"{n}={v}")
+            for n in AUTOTUNE_EXPLICIT.get(dim, ()):
+                if n in cmd or any(isinstance(x, str) and x.startswith(n + "=") for x in cmd):
+                    v = arg_after(cmd, n)
+                    vals.append(f"{n}={'' if v is None else v}")
+        vals = [x if len(x) <= 48 else x[:24] + "~" + hashlib.sha256(x.encode()).hexdigest()[:12] for x in vals]
+        if vals:
+            out[dim] = ",".join(vals)
+    return {"explicit": out} if out else {}
+
+
 def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, n_layers, say_fn=None, runner=None, size=None, avail=None, fits=None, vram_user=_VRAM_AS_GIVEN):
     """LAUNCHER-994: returns (cmd, env, info). info is None when the tuner does not apply (silent: --exact / --stock / NJAE_NO_AUTOTUNE), else a dict for the plan:
     {"state": cached|tuned|too_slow|pending|..., "lines": [...], "picked", "rows", ...}. Reads the stored pick for this model + machine + context; measures only when
@@ -37,6 +74,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     if getattr(a, "mtp_layout", None) and "ncmoe" not in locked:
         limits["mtp_layout"] = "1"           # DEFAULTS-1478: a tune with the layout candidate and the conversation score is kept apart from older MTP tunes
     limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
+    limits.update(autotune_explicit(cmd, locked, a))          # LAUNCHER-1986: the values of the settings the user gave, not only their names
     if vram_user is not _VRAM_AS_GIVEN:
         # gpu_stage / multi_gpu_start overwrite a.vram with the free memory of the moment (Windows AMD / Intel: "14.65"); keyed on that, a stored pick was found again only when free
         # GPU memory was the same to 0.01 GiB, so nearly every start measured anew (up to 180 s). Only the --vram the USER gave is a limit of the key. (Found by the outside review of 7c3d024.)
@@ -49,6 +87,11 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         build = build_id(ls)
     except Exception:
         build = ""
+    # said once per model and process, and only on a real start (a dry run / --plan-json text stays the golden plan): not silent about what the stored pick is keyed by
+    if getattr(a, "autotune_probe", False) and autotune_id_is_sample(model) and model not in _SAMPLE_SAID:
+        _SAMPLE_SAID.add(model)
+        say_fn("njae: auto-tune: the stored pick is keyed by the model's name, size and a sample of its bytes (the file is above 256 MiB, so it is not hashed whole): "
+               "a different file that agrees on size and every sampled spot would share the pick; --retune measures again")
     parts = at.key_parts(autotune_model_id(model), ctx, autotune_machine_sig(machine, ls), locked, a.agent, engine, limits, launcher=VERSION, build=build)
     def apply_stored(stored):
         if stored.get("state") == "too_slow":
