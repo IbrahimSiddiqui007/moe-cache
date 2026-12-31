@@ -788,18 +788,43 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 rb_th = std::thread([this] { mcthr::mark_own(); rb_main(); });
                 fprintf(stderr, "njae: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
             }
-            {   // DECODE-1741 (critic-2 7dc570c7 F1): the pause count's short graph is a decode step, or a draft check when drafting is set up
-                const mcargs::server_args & sa = server_args();
+            {   // DECODE-1741 (critic-2 7dc570c7 F1, 7ff3dfe6 N2): the pause count's short graph is a decode step, or a draft check when drafting is set up.
+                // As llama-server reads its settings: config.ini (system, then user file), then the environment, then the command line (each later one wins
+                // for the draft maximum; spec types add up)
+                bool drafting = false, from_ini = false;
+                int dmax = -1;
+                std::vector<std::string> inis;
+#ifdef _WIN32
+                if (const char * pd = getenv("PROGRAMDATA")) { inis.push_back(std::string(pd) + "\\llama.cpp\\config.ini"); }
+                if (const char * ad = getenv("APPDATA")) { inis.push_back(std::string(ad) + "\\llama.cpp\\config.ini"); }
+#else
+                inis.push_back("/etc/llama.cpp/config.ini");
+                if (const char * xd = getenv("XDG_CONFIG_HOME")) { inis.push_back(std::string(xd) + "/llama.cpp/config.ini"); }
+                else if (const char * hd = getenv("HOME")) { inis.push_back(std::string(hd) + "/.config/llama.cpp/config.ini"); }
+#endif
+                for (const std::string & path : inis) {
+                    if (FILE * f = fopen(path.c_str(), "rb")) {
+                        std::string txt; char buf[4096]; size_t n;
+                        while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && txt.size() < (1u << 20)) { txt.append(buf, n); }
+                        fclose(f);
+                        const bool d0 = drafting; const int m0 = dmax;
+                        mcargs::ini_drafting(txt, drafting, dmax);
+                        from_ini = from_ini || drafting != d0 || dmax != m0;
+                    }
+                }
                 const char * est = njae_getenv("LLAMA_ARG_SPEC_TYPE");
-                const bool drafting = sa.drafting || (est && *est && strcmp(est, "none") != 0) || njae_getenv("LLAMA_ARG_MODEL_DRAFT") != nullptr;
-                int dmax = sa.draft_max;
-                if (dmax <= 0) { mcargs::parse_int(njae_getenv("LLAMA_ARG_DRAFT_MAX"), dmax); }
+                drafting = drafting || (est && *est && strcmp(est, "none") != 0) || njae_getenv("LLAMA_ARG_SPEC_DRAFT_MODEL") != nullptr ||
+                           njae_getenv("LLAMA_ARG_SPEC_DRAFT_HF_REPO") != nullptr;
+                mcargs::parse_int(njae_getenv("LLAMA_ARG_SPEC_DRAFT_N_MAX"), dmax);
+                const mcargs::server_args & sa = server_args();
+                drafting = drafting || sa.drafting;
+                if (sa.draft_max > 0) { dmax = sa.draft_max; }
                 const bool fallback = drafting && dmax <= 0;
                 gapw.limit = drafting ? 1 + (dmax > 0 ? dmax : 48) : 1;
-                fprintf(stderr, "njae: pause count: gaps of 100 ms or more between two graphs of at most %lld token(s) (%s)\n", (long long) gapw.limit,
-                        !drafting ? "no drafting on the command line: decode steps only"
+                fprintf(stderr, "njae: pause count: gaps of 100 ms or more between two graphs of at most %lld new token(s) (%s%s)\n", (long long) gapw.limit,
+                        !drafting ? "no drafting set up: decode steps only"
                         : fallback ? "drafting on, no draft maximum given: 1 + 48, the longest n-gram draft seen in llama-server's logs on our PC (a rule of ours)"
-                                   : "drafting on: 1 + the draft maximum from the command line");
+                                   : "drafting on: 1 + the draft maximum", from_ini ? "; a llama.cpp config.ini set part of it" : "");
             }
         }
         if (const char * v = njae_getenv("MOE_CACHE_ROUTE")) {
