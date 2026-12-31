@@ -4,7 +4,7 @@
 
 use mc_gguf::Meta;
 use mc_plan::tables::{self, Shape};
-use mc_plan::{Buf, KvOne, KvType, Machine, Measured, Num, PlanArgs, PyErr, Tune, TuneArgs};
+use mc_plan::{KvOne, KvType, Machine, Measured, Num, PlanArgs, PyErr, Raw, Tune, TuneArgs};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -419,21 +419,26 @@ fn tune_args(t: &Value, env: &Value, order: &[String]) -> TuneArgs {
                                floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE") };
     if let Some(m) = t.get("measured").filter(|m| !m.is_null()) {
         for k in m.as_object().expect("measured").keys() {
-            assert!(["non_expert_mib", "gap_mib", "draft_mib", "buffers"].contains(&k.as_str()), "a measured key this port does not read: {k}");
+            assert!(["non_expert_mib", "gap_mib", "draft_mib", "buffers"].contains(&k.as_str()), "a measured key the fuzz is not meant to give: {k}");
         }
+        // through the caller's boundary (Measured::from_raw), buffers in the case's own key order
+        let raw = |v: &Value| -> Raw {
+            match v {
+                Value::Null => Raw::None,
+                Value::Bool(b) => Raw::Bool(*b),
+                Value::String(s) => Raw::Str(s.clone()),
+                other => Raw::Num(dec_num(other)),
+            }
+        };
         let bufs = &m["buffers"];
-        a.measured = Some(Measured {
-            non_expert_mib: m.get("non_expert_mib").and_then(opt_num),
-            gap_mib: m.get("gap_mib").and_then(opt_num),
-            draft_mib: m.get("draft_mib").and_then(opt_num),
-            buffers: order.iter().map(|u| {
-                let v = &bufs[u.as_str()];
-                for k in v.as_object().expect("a buffer").keys() {
-                    assert!(["compute_mib", "context_mib"].contains(&k.as_str()), "a buffer key this port does not read: {k}");
-                }
-                (u.parse::<i128>().expect("a -ub key"), Buf { compute_mib: v.get("compute_mib").and_then(opt_num), context_mib: v.get("context_mib").and_then(opt_num) })
-            }).collect(),
-        });
+        let mut top: Vec<(String, Raw)> = ["non_expert_mib", "gap_mib", "draft_mib"].iter().filter_map(|k| m.get(*k).map(|v| (k.to_string(), raw(v)))).collect();
+        if !bufs.is_null() {
+            top.push(("buffers".into(), Raw::Map(order.iter().map(|u| {
+                let e = bufs[u.as_str()].as_object().expect("a buffer");
+                (u.clone(), Raw::Map(e.iter().map(|(k, v)| (k.clone(), raw(v))).collect()))
+            }).collect())));
+        }
+        a.measured = Some(Measured::from_raw(&top).expect("the boundary refused a fuzz case"));
     }
     a
 }

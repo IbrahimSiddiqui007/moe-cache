@@ -164,6 +164,154 @@ pub struct Tune {
     pub rest: Option<TuneRest>,
 }
 
+// ---------------------------------------------------------------- the caller's boundary (critic N3, N4)
+
+/// A value of the record lookup's answer as the caller holds it (planner/load_record.py lookup, bin/mcinc_loads.py measured_loads): a JSON-like
+/// tree with Python's types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Raw {
+    None,
+    Bool(bool),
+    Num(Num),
+    Str(String),
+    List(Vec<Raw>),
+    Map(Vec<(String, Raw)>),
+    /// A dict whose keys are not all strings (measured["buffers"] keyed by ints, floats or bools, as a Python caller may hold it).
+    Dict(Vec<(Raw, Raw)>),
+}
+
+/// The longest digit string Python's int() converts (sys.get_int_max_str_digits() default; past it int() raises ValueError).
+const PY_INT_MAX_STR_DIGITS: usize = 4300;
+
+/// int(k) of one -ub key of measured["buffers"], as Python's `{int(k): v}` does it.
+fn raw_key_int(k: &Raw) -> Result<i128> {
+    match k {
+        Raw::Str(s) if s.chars().filter(char::is_ascii_digit).count() > PY_INT_MAX_STR_DIGITS => {
+            unsupported("int() of a -ub key past Python's 4300-digit limit")
+        }
+        Raw::Str(s) => crate::py_int(Some(&Meta::Str(s.clone()))),
+        Raw::Num(Num::Int(i)) => Ok(*i),
+        Raw::Num(Num::Float(x)) => crate::py_int(Some(&Meta::Float(*x))),
+        Raw::Bool(b) => Ok(*b as i128),
+        Raw::None => crate::py_int(None),
+        _ => unsupported("a -ub key that is a list or a dict (unhashable in Python)"),
+    }
+}
+
+/// Keys of `measured` that tune reads and this port does not carry: a caller holding one gets Unsupported, never a plan made without it.
+pub const MEASURED_NOT_PORTED: [&str; 8] = ["miss_weights", "gap_mib_how", "gap_mib_at", "drafts", "drafts_shared_compute", "twin", "miss_by_ub", "miss"];
+/// The same for one recorded load in measured["buffers"].
+pub const BUFFER_NOT_PORTED: [&str; 8] = ["buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv", "buffer_legacy", "buffer_loads", "compute_mib_at"];
+
+fn raw_num(what: &str, v: &Raw) -> Result<Option<Num>> {
+    match v {
+        Raw::None => Ok(None),
+        Raw::Bool(b) => Ok(Some(Num::Int(*b as i128))),
+        Raw::Num(n) => Ok(Some(*n)),
+        _ => unsupported(&format!("a recorded figure that is not a number ({what})")),
+    }
+}
+
+impl Measured {
+    /// measured_loads' answer as tune reads it: -ub keys through Python's `{int(k): v}` (a key int() refuses raises its ValueError; keys equal as ints
+    /// keep the first one's place and the last one's value), and Unsupported for every key tune reads that this port does not carry (with a value
+    /// other than None). Keys tune does not read are left out, as Python leaves them unread.
+    pub fn from_raw(m: &[(String, Raw)]) -> Result<Measured> {
+        let mut out = Measured::default();
+        for (k, v) in m {
+            if MEASURED_NOT_PORTED.contains(&k.as_str()) && *v != Raw::None {
+                return unsupported(&format!("the recorded load's {k:?} (not ported)"));
+            }
+            match k.as_str() {
+                "non_expert_mib" => out.non_expert_mib = raw_num(k, v)?,
+                "gap_mib" => out.gap_mib = raw_num(k, v)?,
+                "draft_mib" => out.draft_mib = raw_num(k, v)?,
+                "buffers" => {
+                    let b: Vec<(Raw, &Raw)> = match v {
+                        Raw::None => continue,
+                        Raw::Map(b) => b.iter().map(|(k, e)| (Raw::Str(k.clone()), e)).collect(),
+                        Raw::Dict(b) => b.iter().map(|(k, e)| (k.clone(), e)).collect(),
+                        _ => return unsupported("measured[\"buffers\"] that is not a dict"),
+                    };
+                    let mut bufs: Vec<(i128, Buf)> = Vec::new();
+                    for (u, e) in b {
+                        let u = raw_key_int(&u)?;
+                        let Raw::Map(e) = e else { return unsupported("a recorded load that is not a dict") };
+                        let mut buf = Buf::default();
+                        for (bk, bv) in e {
+                            if BUFFER_NOT_PORTED.contains(&bk.as_str()) && *bv != Raw::None {
+                                return unsupported(&format!("the recorded load's {bk:?} at -ub {u} (not ported)"));
+                            }
+                            match bk.as_str() {
+                                "compute_mib" => buf.compute_mib = raw_num(bk, bv)?,
+                                "context_mib" => buf.context_mib = raw_num(bk, bv)?,
+                                _ => {}
+                            }
+                        }
+                        match bufs.iter_mut().find(|x| x.0 == u) {
+                            Some(x) => x.1 = buf,
+                            None => bufs.push((u, buf)),
+                        }
+                    }
+                    out.buffers = bufs;
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl TuneEnv {
+    /// The four values tune reads, from this process's environment (unset: None). A value that is not UTF-8 is Unsupported.
+    pub fn from_env() -> Result<TuneEnv> {
+        let get = |k: &str| match std::env::var(k) {
+            Ok(v) => Ok(Some(v)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => unsupported(&format!("{k} that is not UTF-8")),
+        };
+        Ok(TuneEnv { plan_rule: get("MOE_CACHE_PLAN_RULE")?, prefill_no_layer_loss: get("MOE_CACHE_PREFILL_NO_LAYER_LOSS")?,
+                     room_gap_mib: get("MOE_CACHE_ROOM_GAP_MIB")?, floor_block_share: get("MOE_CACHE_FLOOR_BLOCK_SHARE")? })
+    }
+}
+
+/// A caller's whole tune() call, the arguments this port leaves out included: each one that is set is refused (Unsupported) before planning, so a
+/// caller that has one never gets a plan made without it. [`Default`] gives Python's defaults (reread on).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TuneRequest {
+    pub args: TuneArgs,
+    pub loop_ubs: Option<Vec<i128>>,
+    pub loop_n_head: Option<i128>,
+    pub loop_compact: bool,
+    pub draft_model: Option<String>,
+    pub fit_params: Option<String>,
+    pub mtp_draft_shared: bool,
+    /// op-offload's staging room (MiB) of a looped model; tune adds it to the compute buffer when non-zero, with or without loop_compact.
+    pub loop_stage_mib: Num,
+    /// Python's reread: with no free figure, tune reads this machine's GPU itself (this port has no GPU read). The launcher passes false.
+    pub reread: bool,
+}
+
+impl Default for TuneRequest {
+    fn default() -> Self {
+        TuneRequest { args: TuneArgs::new(), loop_ubs: None, loop_n_head: None, loop_compact: false, draft_model: None, fit_params: None,
+                      mtp_draft_shared: false, loop_stage_mib: Num::Int(0), reread: true }
+    }
+}
+
+/// tune() for a [`TuneRequest`].
+pub fn tune_request(path: &str, r: &TuneRequest) -> Result<Tune> {
+    for (set, what) in [(r.loop_ubs.is_some(), "loop_ubs (a looped model's rule)"), (r.loop_n_head.is_some_and(|h| h != 0), "loop_n_head"),
+                        (r.loop_compact, "loop_compact"), (r.draft_model.is_some(), "a draft model (-md)"), (r.fit_params.is_some(), "fit_params"),
+                        (r.mtp_draft_shared, "mtp_draft_shared"), (r.loop_stage_mib.f() != 0.0, "loop_stage_mib (op-offload's staging)"),
+                        (r.reread && r.args.free.is_none(), "no free figure and reread on (Python reads the GPU itself)")] {
+        if set {
+            return unsupported(&format!("tune with {what} (not ported)"));
+        }
+    }
+    tune(path, &r.args)
+}
+
 // ---------------------------------------------------------------- Python's number and text rules
 
 fn truthy(x: Num) -> bool {
@@ -880,9 +1028,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_boundary_refuses_what_it_cannot_carry() {
+        let f = |x: f64| Raw::Num(Num::Float(x));
+        let load = |c: f64| Raw::Map(vec![("compute_mib".into(), f(c)), ("context_mib".into(), f(1.0))]);
+        // {int(k): v}: "512" and "0512" are one key, in the first one's place with the last one's value; "x" raises int()'s ValueError
+        let m = Measured::from_raw(&[("buffers".into(), Raw::Map(vec![("512".into(), load(1.0)), ("1024".into(), load(2.0)), ("0512".into(), load(3.0))]))]).unwrap();
+        assert_eq!(m.buffers.iter().map(|b| (b.0, b.1.compute_mib)).collect::<Vec<_>>(), vec![(512, Some(Num::Float(3.0))), (1024, Some(Num::Float(2.0)))]);
+        let e = Measured::from_raw(&[("buffers".into(), Raw::Map(vec![("x".into(), load(1.0))]))]).unwrap_err();
+        assert_eq!((e.class.as_str(), e.msg.as_str()), ("ValueError", "invalid literal for int() with base 10: 'x'"));
+        for k in MEASURED_NOT_PORTED {
+            assert_eq!(Measured::from_raw(&[(k.into(), Raw::Str("y".into()))]).unwrap_err().class, "Unsupported", "{k}");
+            assert!(Measured::from_raw(&[(k.into(), Raw::None)]).is_ok(), "{k} None");
+        }
+        for k in BUFFER_NOT_PORTED {
+            let b = Raw::Map(vec![("512".into(), Raw::Map(vec![(k.into(), Raw::Bool(true))]))]);
+            assert_eq!(Measured::from_raw(&[("buffers".into(), b)]).unwrap_err().class, "Unsupported", "{k}");
+        }
+        assert!(Measured::from_raw(&[("non_expert_mib_at".into(), Raw::Str("2027-01-01".into()))]).is_ok()); // not read by tune
+        // keys a Python caller may hold as numbers: True is 1, 512.0 and 512.7 are 512 (int() truncates), all in first-place / last-value order
+        let d = Raw::Dict(vec![(Raw::Num(Num::Float(512.7)), load(1.0)), (Raw::Bool(true), load(2.0)), (Raw::Num(Num::Int(512)), load(3.0))]);
+        let m = Measured::from_raw(&[("buffers".into(), d)]).unwrap();
+        assert_eq!(m.buffers.iter().map(|b| (b.0, b.1.compute_mib)).collect::<Vec<_>>(), vec![(512, Some(Num::Float(3.0))), (1, Some(Num::Float(2.0)))]);
+        for (k, class) in [(Raw::Num(Num::Float(f64::NAN)), "ValueError"), (Raw::Num(Num::Float(f64::INFINITY)), "OverflowError"), (Raw::None, "TypeError"),
+                           (Raw::Str(format!("{}512", "0".repeat(4300))), "Unsupported"), (Raw::List(vec![]), "Unsupported")] {
+            let e = Measured::from_raw(&[("buffers".into(), Raw::Dict(vec![(k.clone(), load(1.0))]))]).unwrap_err();
+            assert_eq!(e.class, class, "{k:?}");
+        }
+        assert!(Measured::from_raw(&[("buffers".into(), Raw::Map(vec![(format!("{}512", "0".repeat(4296)), load(1.0))]))]).is_ok()); // 4299 digits
+        let ok = TuneRequest { reread: false, ..Default::default() };
+        assert_ne!(tune_request("no-such-file.gguf", &ok).map_err(|e| e.class), Err("Unsupported".to_string()));
+        let fr = TuneRequest { args: TuneArgs { free: Some(Num::Int(8 << 30)), ..TuneArgs::new() }, ..Default::default() };
+        assert_ne!(tune_request("no-such-file.gguf", &fr).map_err(|e| e.class), Err("Unsupported".to_string()));
+        // each left-out argument alone (reread off, so only it can refuse), then Python's default call with no free figure
+        for (r, word) in [(TuneRequest { loop_ubs: Some(vec![128]), ..Default::default() }, "loop_ubs"), (TuneRequest { draft_model: Some("d.gguf".into()), ..Default::default() }, "draft model"),
+                          (TuneRequest { fit_params: Some("f".into()), ..Default::default() }, "fit_params"), (TuneRequest { loop_compact: true, ..Default::default() }, "loop_compact"),
+                          (TuneRequest { mtp_draft_shared: true, ..Default::default() }, "mtp_draft_shared"), (TuneRequest { loop_n_head: Some(4), ..Default::default() }, "loop_n_head"),
+                          (TuneRequest { loop_stage_mib: Num::Float(0.5), ..Default::default() }, "loop_stage_mib"),
+                          (TuneRequest { loop_stage_mib: Num::Float(f64::NAN), ..Default::default() }, "loop_stage_mib")] {
+            let e = tune_request("no-such-file.gguf", &TuneRequest { reread: false, ..r.clone() }).unwrap_err();
+            assert_eq!(e.class, "Unsupported", "{r:?}");
+            assert!(e.msg.contains(word), "{word}: {}", e.msg);
+        }
+        let e = tune_request("no-such-file.gguf", &TuneRequest::default()).unwrap_err();
+        assert!(e.class == "Unsupported" && e.msg.contains("reread"), "{e:?}");
+    }
+
+    #[test]
     fn plan_rule_env_is_refused_as_python_turns_it_on() {
         // plan_rule_on: any value but unset, "" and "0" turns the rule on (" " and "0 " too): refused before the file is read
-        for v in ["1", " ", "0 ", "yes"] {
+        for v in ["1", " ", "0 ", "yes", "\t", "0\u{a0}", "\u{e9}"] {
             let a = TuneArgs { env: TuneEnv { plan_rule: Some(v.into()), ..TuneEnv::default() }, ..TuneArgs::new() };
             assert_eq!(tune("no-such-file.gguf", &a).unwrap_err().class, "Unsupported", "{v:?}");
         }
