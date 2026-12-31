@@ -2598,7 +2598,7 @@ def model_kind(path):
         if k not in _KIND:
             mc.planner_path()
             from gguf_plan import read_tensors, shards
-            _KIND[k] = "moe" if any("_exps" in n for n, _ in read_tensors(shards(path)[0])) else "dense"
+            _KIND[k] = "moe" if any("_exps" in n for sp in shards(path) for n, _ in read_tensors(sp)) else "dense"      # LAUNCHER-1984: every shard (a dense first shard hid the experts of a later one)
         return _KIND[k]
     except Exception:
         return "moe"                      # unreadable: the planner's usual assumption

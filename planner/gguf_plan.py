@@ -393,8 +393,20 @@ def mtp_layers(path):
 
 
 def shards(path):
+    """Every part of a split model, "name-00001-of-00003.gguf" and its siblings, sorted; [path] when the name is not a split name. LAUNCHER-1984 (Codex review ded466e7
+    finding 20): a part is the same name, the same index width, a number from 1 to the total, and the same total: "model-Q4-00001-of-00002.gguf" is another model's part, not one of
+    "model-00001-of-00002.gguf" (the old glob "<name>-*-of-N.gguf" took anything between). The folder is listed, not globbed: its own text is never a pattern."""
     m = re.match(r"(.*)-(\d+)-of-(\d+)\.gguf$", path)
-    return sorted(glob.glob(glob.escape(m.group(1)) + f"-*-of-{m.group(3)}.gguf")) if m else [path]      # the folder and name are the user's text
+    if not m:
+        return [path]
+    folder, base = os.path.split(m.group(1))
+    want = re.compile(re.escape(os.path.normcase(base)) + r"-(\d{%d})-of-%s\.gguf" % (len(m.group(2)), re.escape(m.group(3))))
+    total = int(m.group(3))
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return []
+    return sorted(os.path.join(folder, n) for n in names if (k := want.fullmatch(os.path.normcase(n))) and 1 <= int(k.group(1)) <= total)
 
 
 LLAMA_MAX_LAYERS = 512        # llama.cpp src/llama-hparams.h (b12931): llama-model.cpp asserts n_layer_all <= this when it loads a model

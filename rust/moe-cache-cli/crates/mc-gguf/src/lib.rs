@@ -481,6 +481,12 @@ pub fn shards(path: &str) -> Vec<String> {
     let Some((prefix, total)) = split_name(path) else {
         return vec![path.to_string()];
     };
+    // The index of the given name: the digits between "<prefix>-" and "-of-<total>", the width every part must have (a sibling quant is not a part).
+    let width = path.trim_end_matches('\n').strip_suffix(".gguf").map_or(0, |s| {
+        let s = &s[prefix.len() + 1..];
+        s.len() - "-of-".len() - total.len()
+    });
+    let total_n: u128 = total.parse().unwrap_or(u128::MAX);
     let dir = path_head(prefix);
     let base = &prefix[prefix.rfind(path_sep).map_or(if cfg!(windows) { win_drive_len(prefix).min(prefix.len()) } else { 0 }, |i| i + 1)..];
     let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
@@ -492,7 +498,12 @@ pub fn shards(path: &str) -> Vec<String> {
             let n = e.file_name();
             let Some(n) = n.to_str() else { continue };
             let f = fold(n);
-            if f.len() >= head.len() + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) {
+            if f.len() == head.len() + width + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) && {
+                // the same name and total, an index of the same width that is a number from 1 to the total (Python: a part is not "<name>-*-of-N")
+                f.get(head.len()..head.len() + width).is_some_and(|idx| {
+                    width > 0 && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u128>().map_or(true, |k| k >= 1 && k <= total_n)
+                })
+            } {
                 out.push(if dir.is_empty() { n.to_string() } else { path_join(dir, n) });
             }
         }
@@ -1480,6 +1491,24 @@ mod tests {
         for bad in [r#"[]"#, r#"[["a",-1]]"#, r#"[["a",1.0]]"#, r#"[["a",true]]"#, r#"[[1,2]]"#, r#"[["a",1,2]]"#, r#"{"a":1}"#] {
             assert_eq!(entry_ok(serde_json::from_str::<J>(bad).ok().as_ref()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn shards_exact_parts() {
+        // a part has the same name, an index of the same width from 1 to the total, and the same total (Python gguf_plan.shards)
+        let dir = std::env::temp_dir().join(format!("mc-gguf-shards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf", "m-0001-of-00002.gguf",
+                  "m-00003-of-00002.gguf", "m-00000-of-00002.gguf", "m-00001-of-00003.gguf", "m-x1-of-00002.gguf"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let d = dir.to_str().unwrap();
+        let names = |p: String| shards(&p).iter().map(|x| x.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(format!("{d}/m-00001-of-00002.gguf")), ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]);
+        assert_eq!(names(format!("{d}/m-Q4-00002-of-00002.gguf")), ["m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf"]);
+        assert_eq!(names(format!("{d}/m-0001-of-00002.gguf")), ["m-0001-of-00002.gguf"]);
+        assert_eq!(shards("x.gguf"), ["x.gguf"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

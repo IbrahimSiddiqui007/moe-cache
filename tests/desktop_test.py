@@ -801,6 +801,13 @@ import moe_cache_pick as picker  # noqa: E402
 d = os.path.join(tmp, "models [new]")
 first = os.path.join(d, "Big [Q4]-00001-of-00003.gguf")
 check(len(gguf_plan.shards(first)) == 3, "the planner's shards() finds all 3 in a folder with brackets")
+# LAUNCHER-1984: a sibling quant of the same name prefix and another index width are not parts of this model
+for n in ("Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf", "Big [Q4]-0001-of-00003.gguf", "Big [Q4]-00004-of-00003.gguf", "Big [Q4]-00000-of-00003.gguf"):
+    open(os.path.join(d, n), "wb").write(b"x")
+check([os.path.basename(x) for x in gguf_plan.shards(first)] == [f"Big [Q4]-{i:05d}-of-00003.gguf" for i in (1, 2, 3)],
+      "shards(): another quant's parts, another index width and an index past the total are not parts of this model (LAUNCHER-1984)")
+check([os.path.basename(x) for x in gguf_plan.shards(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
+      "shards(): the sibling quant's own parts are found from its name")
 open(os.path.join(d, "Other [x].gguf"), "wb").write(b"x")
 picker.MODELS = dict(picker.MODELS, probe=dict(name="p", size=1, pattern=r"^Other \[x\]\.gguf$", repo="r", include="i"))
 picker.is_draft_head = lambda p: False
