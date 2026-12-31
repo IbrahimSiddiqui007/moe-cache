@@ -535,6 +535,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     const bool use_pg = persist && !compact && !has_bank_scale;
     std::vector<int64_t> sig;
     moe_cache_backend_ctx::hb_pg_t * pg = nullptr;
+    bool pg_rebuilt = false;            // ENGINE-2019: the kept graph of this shape is built again (inputs changed, or the test switch): not a new shape
     if (use_pg) {
         sig.push_back(n_used); sig.push_back(n_tok);
         // ENGINE-1973 (Codex ded466e7 #5): types and shapes alone let a graph whose inputs are shared one call and distinct the next reuse the wrong pairing;
@@ -607,6 +608,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         }
         if (pg_bad || k_in != pg->in.size()) {      // the kept graph does not fit this call: it is built again (the old entry is freed when the new one replaces it)
             s.hyb_pg_rebuilds++;
+            pg_rebuilt = true;
             uploads.clear();
             pg = nullptr;
         }
@@ -707,9 +709,9 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             auto & e = c->hpg[layer];
             // ENGINE-1974 (Codex ded466e7 #14): the entry built for this layer's old shape: its allocator and context were dropped unfreed here. Its last use ended
             // with the synchronize at the end of the call that used it (or that call's release), so they are freed before the new entry takes the place.
-            if (e.g) {
-                s.hyb_pg_replaced++;        // critic-2 a691a7ac N3: an entry of the old shape is freed here (counted so a run shows this path ran)
-            }
+            if (e.g && !pg_rebuilt) {
+                s.hyb_pg_replaced++;        // critic-2 a691a7ac N3: an entry of the old shape is freed here (counted so a run shows this path ran); ENGINE-2019: a rebuild of
+            }                               // the same shape (counted in hyb_pg_rebuilds) is not counted here, so "replaced" means the shape changed
             if (e.ga) { ggml_gallocr_free(e.ga); }
             if (e.ctx) { ggml_free(e.ctx); }
             e = {};
