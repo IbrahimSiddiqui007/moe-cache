@@ -6,6 +6,19 @@ def inherited_kv_env(env):
     return [(n, os.environ[n]) for n in KV_ENV if os.environ.get(n) and n not in have]
 
 
+def dense_rule_off_note(a, cmd, ctx, ls, machine):
+    """LAUNCHER-2022 (critic-2 N1): NJAE_DENSE_SPILL_RULE=0 at 128k+: the over line (and the loud one past 2.0 GiB) for the plan as it runs; nothing is changed (your switch)."""
+    try:
+        tr = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+        fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
+        if fo and not fo.get("fits") and fo.get("need_gib") is not None and fo.get("free_gib") is not None:
+            dense_over_note(ctx, np_in(cmd), fo["need_gib"], fo["free_gib"], fo["over_gib"], "estimated from the GGUF header", " (NJAE_DENSE_SPILL_RULE=0: the rule is off, the plan runs as planned)",
+                            np1_hint=str(np_in(cmd)) != "1")
+    except Exception as e:
+        if os.environ.get("MOE_CACHE_DEBUG"):
+            say(f"njae: dense rule-off line skipped ({type(e).__name__}: {e})", err=True)
+
+
 def ctx_after_dense(a, ctx):
     """LAUNCHER-2020 (critic-2 N4): the context the later stages plan at: the one dense_spill_stage shortened to (dense_ctx_shrink), else ctx."""
     return a.dense_ctx_shrunk[1] if getattr(a, "dense_ctx_shrunk", None) else ctx
@@ -31,6 +44,8 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     if sw == "0":
         if dense and not a.exact and int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX:
             dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)       # critic-opus-20 low: the rule's own switch off still says the plan spills
+        elif dense and not a.exact and machine.windows:          # LAUNCHER-2022 (critic-2 N1 on ab783995): at 128k+ the switch off said nothing, even 4 GiB over
+            dense_rule_off_note(a, cmd, ctx, ls, machine)
         return cmd, ub
     if a.exact or not dense:
         return cmd, ub
@@ -84,14 +99,18 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     ub_saves = dense_spill_ub_saves(rub)
     after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - ub_saves, 0.0)
     a.dense_spill_after_gib = after
+    c_run = ctx
+    if round(after, 1) > DENSE_OVER_LOUD_GIB and machine.windows:       # LAUNCHER-2022 (rule 8; critic-2 F2): still past the crash mark after the rule: shrink FIRST, then the note is for the plan that runs
+        shr = dense_ctx_shrink(a, ctx, machine, ls, new, after, credit=ub_saves, why=f"the -np 1 / -ub {rub} rule leaves it there")
+        if shr:
+            new = shr
+            _, c_run, after = (getattr(a, "dense_ctx_shrunk", None) or (ctx, ctx, after))[:3]
     if after > 0 and machine.windows and fit.get("need_gib") is not None and fit.get("free_gib") is not None:      # critic-2 N4: a forced rule elsewhere says nothing of shared memory       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
-        dense_over_note(ctx, 1, fit["need_gib"] - (fit["over_gib"] - after), fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub), "", np1_hint=False)
+        dense_over_note(c_run, 1, fit["free_gib"] + after, fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub) + (f" at the shortened context" if c_run != ctx else ""), "", np1_hint=False)
     say(f"njae: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")
         + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; NJAE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed") + ("; the learned FFN-in-RAM placement in this command stays (the estimate does not count it)" if any(str(x).endswith(".weight=CPU") for x in cmd) else ""))
-    if round(after, 1) > DENSE_OVER_LOUD_GIB and machine.windows:       # LAUNCHER-2022 (rule 8): still past the crash mark after the rule: the launcher's own context is shortened (said)
-        new = dense_ctx_shrink(a, ctx, machine, ls, new, after, credit=max(ub_saves, 0.0)) or new
     return new, str(rub)
 
 

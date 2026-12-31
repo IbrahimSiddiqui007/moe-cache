@@ -118,9 +118,9 @@ def head_cpu_on(a):
     return True
 
 
-def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0):
+def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is left to keep layers on the CPU"):
     """LAUNCHER-2020 (owner E-596 12-31, "yes"; critic-2 2cc84d88 F1, N1, N2): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it
-    keeps on the CPU; LAUNCHER-2022: or at 128k+ after the -np 1 / -ub rule, credit = the GiB its -ub saves, which the per-context estimate does not count). The launcher's own context is shortened, in 4k steps from the largest multiple of 4096 below it, until the plan is at most DENSE_OVER_LOUD_GIB over the GPU
+    keeps on the CPU; LAUNCHER-2022: or at 128k+ after the -np 1 / -ub rule, credit = the GiB its -ub saves (signed: negative when it costs) against the estimate's -ub 512; why = the reason the line gives). The launcher's own context is shortened, in 4k steps from the largest multiple of 4096 below it, until the plan is at most DENSE_OVER_LOUD_GIB over the GPU
     room, with a line; never below 8192, and in agent / project mode never below the agent's 64000 window. A --ctx you typed is not shortened (rule 6: your own value wins): the
     line names the context that would fit. Returns the new command, or None (said; the loud warning follows)."""
     typed = bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False)
@@ -134,16 +134,18 @@ def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0):
         for c in steps:
             tr = dense_gpu_fit_pair(a, a.model, c, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
             fo = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
-            left_over = max(fo.get("over_gib", 99) - credit, 0.0) if fo else 99      # LAUNCHER-2022: credit = what the 128k rule's -ub saves, which the estimate does not count
-            if fo and (fo.get("fits") or round(left_over, 1) <= DENSE_OVER_LOUD_GIB):
-                at = "within the room" if fo.get("fits") or left_over <= 0 else f"{left_over:.1f} GiB over"
+            # LAUNCHER-2022 (critic-2 F1 on ab783995): signed credit: -ub 1024 COSTS 0.274 GiB against the estimate's -ub 512, so it adds to the over
+            left_over = max(float(fo.get("over_gib") or 0.0) - credit, 0.0) if fo else 99.0
+            if fo and round(left_over, 1) <= DENSE_OVER_LOUD_GIB:
+                at = "within the room" if left_over <= 0 else f"{left_over:.1f} GiB over"
                 if typed:
                     say(f"njae: --ctx {c} would bring this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room ({at}); your --ctx {int(ctx)} is kept (the launcher shortens only its own "
                         f"context), see the warning below", err=True)
                     return None
-                a.dense_ctx_shrunk = (int(ctx), c)
+                a.dense_ctx_shrunk = (int(ctx), c, left_over)
+                PLAN_OVER_MIB[0] = left_over * 1024 if left_over > 0 else None      # critic-2 F2: the spill watch judges the plan that runs, not the one before the shrink
                 say(f"njae: context shortened from {int(ctx)} to {c} tokens: the plan was {over:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash "
-                    f"on our test PC, and no RAM is left to keep layers on the CPU; at {c} it is {at}" + (" (the agent window is at least 64000)" if agent else "") +
+                    f"on our test PC, and {why}; at {c} it is {at}" + (" (the agent window is at least 64000)" if agent else "") +
                     "; --ctx N or --exact keeps a context of yours, closing programs gives more room", err=True)
                 return set_cmd_flag(list(cmd), "-c", str(c), ("--ctx-size",))
     except Exception as e:

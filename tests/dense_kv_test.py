@@ -586,7 +586,7 @@ with tempfile.TemporaryDirectory() as t:
     # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
     _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
     mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
-    def _shr(over_at, argv=(), ctx=65536, tried=None):
+    def _shr(over_at, argv=(), ctx=65536, tried=None, credit=0.0):
         def _kv(tr, *x, **k):
             if tried is not None: tried.append(tr)
             return dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
@@ -594,7 +594,7 @@ with tempfile.TemporaryDirectory() as t:
         out = []; mc.say = lambda x, **k: out.append(x)
         try:
             a_h = mc.parse_server([m] + list(argv))[0]; a_h.model = m
-            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4), " ".join(out), a_h
+            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4, credit=credit), " ".join(out), a_h
         finally:
             mc.say = real_say
     try:
@@ -607,14 +607,23 @@ with tempfile.TemporaryDirectory() as t:
         g4, o4, h4 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--ctx", "65536"])
         # N2: a context that is not a multiple of 4096 tries the largest multiple below it first
         tried5 = []; g5, o5, h5 = _shr(lambda c: 2.0, ctx=65000, tried=tried5)
+        # critic-2 F1 on ab783995: the -ub credit is signed: -ub 1024 costs 0.274 GiB, so an estimate 1.9 over is 2.17 over (refused) and 1.7 is 1.97 (taken)
+        g6, o6, h6 = _shr(lambda c: 1.9, credit=-0.274)
+        g7, o7, h7 = _shr(lambda c: 1.7, credit=-0.274); _po7 = mc.PLAN_OVER_MIB[0]
+        g8, o8, h8 = _shr(lambda c: 2.1, credit=0.137)
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
-    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk == (65536, 49152) and "context shortened from 65536 to 49152" in o1
+    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk[:2] == (65536, 49152) and "context shortened from 65536 to 49152" in o1
           and "2.0 GiB over" in o1 and "--exact keeps a context of yours" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
     check(g2 is None and "no context down to 8192" in o2, f"LAUNCHER-2020: no ctx fits: None, said ({o2})")
     check(g3 is None and getattr(h3, "dense_ctx_shrunk", None) is None and "no context down to 64000" in o3 and "agent" in o3, f"critic-2 F1: agent mode, 65536, nothing fits at 64000+: kept, the line names the agent floor ({o3})")
     check(g3b and g3b[g3b.index("-c") + 1] == "64000" and "agent window" in o3b, f"critic-2 F1: agent mode: the floor 64000 itself is tried and taken ({g3b}, {o3b})")
     check(g4 is None and getattr(h4, "dense_ctx_shrunk", None) is None and "--ctx 49152 would bring this plan" in o4 and "your --ctx 65536 is kept" in o4, f"critic-2 N1: a typed --ctx is kept, the hint names 49152 ({o4})")
+    check(g6 is None and "no context down to 8192" in o6, f"critic-2 F1: estimate 1.9 over, credit -0.274 (true 2.17): refused ({o6[-120:]})")
+    check(g7 and h7.dense_ctx_shrunk[1] == 61440 and abs(h7.dense_ctx_shrunk[2] - 1.974) < 0.001 and "at 61440 it is 2.0 GiB over" in o7 and _po7 and abs(_po7 - 1.974 * 1024) < 1,
+          f"critic-2 F1/F2: estimate 1.7, credit -0.274: taken at 61440, 1.97 over said, the spill watch keeps 1.97 GiB ({h7.dense_ctx_shrunk}, {_po7}, {o7[-160:]})")
+    check(g8 and abs(h8.dense_ctx_shrunk[2] - 1.963) < 0.001, f"critic-2 F1: a positive credit (-ub 256 saves 0.137) lowers the over ({h8.dense_ctx_shrunk})")
+    mc.PLAN_OVER_MIB[0] = None
     check(tried5[:1] == [61440] and g5 and g5[g5.index("-c") + 1] == "61440", f"critic-2 N2: 65000 tries 61440 first ({tried5[:3]})")
     # N3 + N4: the stage resets the shortened context of an earlier plan, and the later stages plan at the shortened one (ctx_after_dense, called right after the stage in _launch_plan)
     a_n = mc.parse_server([m])[0]; a_n.dense_ctx_shrunk = (65536, 49152); a_n.exact = True
@@ -715,7 +724,7 @@ with tempfile.TemporaryDirectory() as t:
         mach = type("M", (), {"windows": True})()
         real_say = mc.say
         def run(fit, cmd, ctx=65536, exact=False, user=(), machine=None):
-            mc.kv_fit_entry = lambda *x, **k: fit
+            mc.kv_fit_entry = fit if callable(fit) else (lambda *x, **k: fit)
             a.exact = exact
             out = []; mc.say = lambda x, **k: out.append(x)
             try:
@@ -777,16 +786,37 @@ with tempfile.TemporaryDirectory() as t:
         m_af = _re.search(CK, t_af)
         check("dense spill rule" in t_af and m_af and abs(float(m_af.group(1)) - (3.0 - 0.44 - mc.dense_spill_ub_saves(int(n_af[n_af.index("-ub") + 1])))) < 0.06 and "-- -np 1" not in t_af,
               f"128k, still over after the rule: the plain line with what is left, no -np 1 hint ({t_af[-200:]})")
+        # LAUNCHER-2022 (critic-2 F2 on ab783995): the real shrink at 128k runs BEFORE the over note; the note and the spill-watch figure are for the shortened plan; no stale WARNING
+        _rfp = mc.dense_gpu_fit_pair
+        mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
+        _ov = lambda tr, *x, **k: dict(spill, over_gib=round(4.0 if tr == 131072 else 3.56 - (131072 - tr) / 4096 * 0.1, 3), need_gib=17.5, free_gib=13.5)
+        try:
+            t_f2, n_f2, ub_f2 = run(_ov, base, ctx=131072)
+        finally:
+            mc.dense_gpu_fit_pair = _rfp
+        _cr = mc.dense_spill_ub_saves(int(ub_f2))
+        _c2 = int(n_f2[n_f2.index("-c") + 1]) if "-c" in n_f2 else None
+        _left = round(3.56 - (131072 - (_c2 or 0)) / 4096 * 0.1, 3) - _cr
+        check(_c2 and _c2 < 131072 and round(_left, 1) <= 2.0 and "WARNING" not in t_f2 and t_f2.index("context shortened from 131072") < t_f2.index("dense model at " + str(_c2 // 1024) + "k")
+              and f"rule leaves it there" in t_f2 and "no RAM is left" not in t_f2 and abs(mc.PLAN_OVER_MIB[0] - _left * 1024) < 2,
+              f"critic-2 F2: 128k, 4.0 over: shortened to {_c2} first, then the note for the plan that runs ({_left:.2f} GiB, credit {_cr:+.3f}), no stale WARNING ({t_f2[:300]})")
+        # critic-2 N1: NJAE_DENSE_SPILL_RULE=0 at 128k+ says the plan is over and runs as planned (it said nothing)
+        os.environ["MOE_CACHE_DENSE_SPILL_RULE"] = "0"
+        try:
+            t_n1r, n_n1r, _ = run(dict(spill, over_gib=4.0, need_gib=17.5), base, ctx=131072)
+        finally:
+            del os.environ["MOE_CACHE_DENSE_SPILL_RULE"]
+        check("the rule is off, the plan runs as planned" in t_n1r and "WARNING" in t_n1r and "-np" not in n_n1r, f"critic-2 N1: rule off at 128k, 4.0 over: said, with the loud line ({t_n1r[-200:]})")
         # LAUNCHER-2022 (rule 8): 128k, still past the crash mark after the rule: the shrink runs on the rule's command with the -ub saving as credit; under the mark it does not
         _sh2 = []; _real_sh2 = mc.dense_ctx_shrink
-        mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_, credit=0.0: (_sh2.append((c_, round(o_, 2), round(credit, 2), "-np" in cmd_)), mc.set_cmd_flag(list(cmd_), "-c", "114688", ("--ctx-size",)))[1]
+        mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_, credit=0.0, why="": (_sh2.append((c_, round(o_, 2), round(credit, 2), "-np" in cmd_)), mc.set_cmd_flag(list(cmd_), "-c", "114688", ("--ctx-size",)))[1]
         try:
             t_s1, n_s1, _ = run(dict(spill, over_gib=4.0, need_gib=17.5), base, ctx=131072)
             t_s2, n_s2, _ = run(dict(spill, over_gib=2.0, need_gib=15.5), base, ctx=131072)
         finally:
             mc.dense_ctx_shrink = _real_sh2
         _ub1 = mc.dense_spill_ub_saves(int(n_s1[n_s1.index("-ub") + 1]))
-        check(len(_sh2) == 1 and _sh2[0][0] == 131072 and _sh2[0][3] and abs(_sh2[0][2] - max(_ub1, 0.0)) < 0.01 and n_s1[n_s1.index("-c") + 1] == "114688" and "-np" in n_s1,
+        check(len(_sh2) == 1 and _sh2[0][0] == 131072 and _sh2[0][3] and abs(_sh2[0][2] - _ub1) < 0.01 and n_s1[n_s1.index("-c") + 1] == "114688" and "-np" in n_s1,
               f"LAUNCHER-2022: 128k, 4.0 GiB over, still past 2.0 after the rule: shrink called on the rule's command with the -ub credit, its command runs ({_sh2}, {n_s1})")
         check("-c" not in n_s2 or n_s2[n_s2.index("-c") + 1] != "114688", "LAUNCHER-2022: 128k, under the mark after the rule: no shrink")
         t_lx, _, _ = run(far, base + ["-np", "2"], ctx=131072, user=["-np", "2"], machine=type("M", (), {"windows": False})())
