@@ -109,7 +109,7 @@ in CI so far: `gguf_tensors_v1.json` (the Rust parity test reads Python's file a
 
 ## Cut-over
 
-Python stays the truth until every item of the track plan's cut-over rule holds. A Python change to the plan shape changes the schema here in the same
+Python stays the truth until the Rust launcher gives Python's answer on every contract item above (C1 to C7). A Python change to the plan shape changes the schema here in the same
 branch (version 2 and a line below).
 
 ## Change log
