@@ -49,6 +49,13 @@ inline fit_t device_local_fit(size_t driver_free, size_t total, size_t others, s
     return { others_known && total > 0 && left >= m, left, m };
 }
 
+// PLUGIN-1928 F3a (LAUNCHER-1685, PC 12-31): the block size the check judges. Windows: the FULL block (whole expert tensors, as a 2048-token batch uploads
+// them: 502 MiB on 12-31), not the first block's (123 MiB), so a VRAM-only block never leaves the card under the margin later. Elsewhere the first block's
+// size, as before (that change is held for the owner: PLUGIN-1928 F3b).
+inline size_t fit_need(bool windows, size_t need_full, size_t need_first) {
+    return windows ? need_full : need_first;
+}
+
 // Windows: the driver's free figure there can leave other programs' GPU use in (Windows AMD, LAUNCHER-1133), so only a measured figure is trusted
 inline bool others_known(bool others_set, bool windows) {
     return others_set || !windows;
