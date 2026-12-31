@@ -452,17 +452,19 @@ def win_driver_version(name):
     return ""
 
 
-DED_SAME = {"graphics", "series", "amd", "nvidia", "intel", "geforce"}   # the only left-over words that keep the same adapter (with parenthesised driver
+DED_SAME = {"graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "geforce"}   # the only left-over words that keep the same adapter (with parenthesised driver
 # text): Graphics and Series, and a vendor or brand word one of the names leaves out (Radeon RX 7800 XT against AMD Radeon RX 7800 XT)
-DED_LAPTOP = {"laptop", "mobile", "max-q", "gpu"}           # the laptop form of the same chip: the same adapter only when it is the one figure
+DED_LAPTOP = {"laptop", "mobile", "max-q"}           # the laptop form of the same chip: the same adapter only when it is the one figure
 
 
 def dedicated_for(name, ded):
     """DOCS-058 item 19: dedicated VRAM of the adapter `name` that llama.cpp lists, from win_dedicated_vram()'s {registry name: bytes}. Exact name first,
     then the same name after dropping (R), (TM), (C) and extra blanks. Otherwise the registry name and the listed name may differ by a suffix (the
     Vulkan name carries the driver, the registry adds "Graphics"): a name whose words are a run of the other's words (at least 8 letters) is the same adapter when the words
-    left over, outside parentheses, are only "Graphics", "Series" or a vendor word (AMD, NVIDIA, Intel, GeForce); the largest such match wins. Left-over laptop words (Laptop GPU, Mobile, Max-Q) count only
-    when those matches give one figure. Any other left-over word (Ti, XT, Ada, Generation, Blackwell, a size), or a name inside the other by letters
+    left over, outside parentheses, are only "Graphics", "Series" or a vendor word (AMD, NVIDIA, Intel, Qualcomm, GeForce); the largest such match wins. Left-over laptop words (Laptop GPU, Mobile, Max-Q) count only
+    when both names are laptop parts and those matches give one figure: a laptop entry never answers for a desktop listing, nor a desktop entry
+    for a laptop listing (LAUNCHER-2015: a stale RTX 3080 Laptop GPU entry's 16 GiB read for a desktop RTX 3080 with 10, and a desktop 3080's
+    10 GiB for an 8 GiB laptop one). Any other left-over word (Ti, XT, Ada, Generation, Blackwell, a size), or a name inside the other by letters
     only (4070 in 4070S), is another card (LAUNCHER-2012, 2014: a desktop RTX 4060 read a stale RTX 4060 Ti entry's 16 GiB, an RTX 4000 an RTX 4000
     Ada's 20 GiB): not used, and one line says the memory is unknown. -1 = not found."""
     def norm(t):
@@ -486,6 +488,7 @@ def dedicated_for(name, ded):
         if len(nk) < 8 or len(n) < 8:
             continue
         rest = within(n, nk)
+        short = n if rest is not None else nk   # the name with fewer words: a left-over laptop word counts only when this one is a laptop part too
         if rest is None:
             rest = within(nk, n)
         if rest is None:
@@ -495,7 +498,7 @@ def dedicated_for(name, ded):
         words = re.sub(r"\([^)]*\)", " ", " ".join(rest)).split()
         if all(w in DED_SAME for w in words):
             same.append(v)
-        elif all(w in DED_SAME or w in DED_LAPTOP for w in words):
+        elif all(w in DED_SAME or w in DED_LAPTOP for w in words) and any(w in DED_LAPTOP for w in short.split()):
             laptop.append(v)
         else:                         # any other word (Ti, XT, Ada, Generation, Blackwell, a size) names another card
             other.append(k)

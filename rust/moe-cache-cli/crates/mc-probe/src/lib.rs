@@ -744,7 +744,7 @@ fn ded_norm(t: &str) -> String {
 
 /// dedicated_for: dedicated VRAM of the adapter `name` from win_dedicated_vram()'s {registry name: bytes}, as bin/mcinc_sysinfo.py: the exact name, then
 /// the same name after dropping trademark signs and extra blanks (the largest), then a name whose words are a run of the other's (at least 8 letters), whose left-over
-/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, GeForce; the largest); laptop words only when those give one figure; any other left-over word, or a
+/// words outside parentheses are only Graphics, Series or a vendor word (AMD, NVIDIA, Intel, Qualcomm, GeForce; the largest); laptop words only when both names are laptop parts and those give one figure; any other left-over word, or a
 /// name inside the other by letters only, is another card. -1 = not found. (Python also says one line when only another card or unequal laptop entries
 /// matched; the line is the launcher's, not this reader's.)
 pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
@@ -762,13 +762,15 @@ pub fn dedicated_for(name: &str, ded: &[(String, i128)]) -> i128 {
             continue;
         }
         // inside by letters only (a model letter glued on), or by words: Python's within(), then the left-over words
+        let lap = ["laptop", "mobile", "max-q"];
+        let short = if within(&n, &nk).is_some() { &n } else { &nk }; // the name with fewer words: a laptop word left over counts only when this one is a laptop part
         let Some(rest) = within(&n, &nk).or_else(|| within(&nk, &n)) else { continue };
         let words = drop_parens(&rest.join(" "));
         let words = py_split(&words);
-        let same_w = |w: &&str| ["graphics", "series", "amd", "nvidia", "intel", "geforce"].contains(w);
+        let same_w = |w: &&str| ["graphics", "series", "gpu", "amd", "nvidia", "intel", "qualcomm", "geforce"].contains(w);
         if words.iter().all(same_w) {
             same.push(*v);
-        } else if words.iter().all(|w| same_w(w) || ["laptop", "mobile", "max-q", "gpu"].contains(w)) {
+        } else if py_split(short).iter().any(|w| lap.contains(w)) && words.iter().all(|w| same_w(w) || lap.contains(w)) {
             laptop.push(*v);
         } // any other word (Ti, XT, Ada, Generation, Blackwell, a size) names another card: never this adapter's figure
     }
