@@ -3576,7 +3576,7 @@ ALLOW = {
     ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
     ("bin/moe_cache_probe.py", "-?????-of-"): "probe cache key: the signatures of the parts that exist",
     ("src/mc_state.inl", "-%05d-of-%05d.gguf"): "the plugin opens every part and stops with 'cannot read <part>' on a missing one",
-    ("src/mc_state.inl", "sscanf"): "reads the index and count out of the name (the lines below build the parts: see the entry above)",
+    ("src/mc_state.inl", "\"-%d-of-%d.gguf\""): "reads the index and count out of the name (the lines below build the parts: see the entry above)",
     ("tools/expert_mix.py", "-{i:05d}-of-{n:05d}"): "checks every part itself and refuses with its own message",
     ("tools/expert_mix.py", "NAME-00001-of-{n:05d}"): "the text of its refusal message, not a list",
     ("tools/quality_gate.py", "-%05d-of-%s.gguf"): "the gate hashes and opens every part: a missing part fails on open (no silent fallback)",
