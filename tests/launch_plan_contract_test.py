@@ -1213,6 +1213,17 @@ def fuzz_check(out_dir, seed, n):
             models.append(names[0])
             for name in names:
                 fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name, pl)})
+        # LAUNCHER-1984 F2: split-model names (a sibling quant, another index width, an index past or at zero, a missing part, a count that is not real, Arabic-Indic digits): the
+        # reader oracle records shards() for each, so Python and Rust are compared on the rule itself (small files: the readers refuse them and say so, both sides)
+        shard_names = ("shardcase-00001-of-00002.gguf", "shardcase-00002-of-00002.gguf", "shardcase-Q4-00001-of-00002.gguf", "shardcase-Q4-00002-of-00002.gguf",
+                     "shardcase-0001-of-00002.gguf", "shardcase-00003-of-00002.gguf", "shardcase-00000-of-00002.gguf", "shardmiss-00002-of-00003.gguf",
+                     "shardhuge-00001-of-99999.gguf", "shardhuge-00001-of-99999999999999999999999999999999999999999.gguf",
+                     "shardu-\u0660\u0660\u0660\u0660\u0661-of-00002.gguf", "shardu-00001-of-00002.gguf", "shardu-00002-of-00002.gguf")
+        for name in shard_names:             # every file first: a fixture's shards() lists its siblings
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"GGUF")
+        for name in shard_names:
+            fixtures.append({"file": name, "exists": True, "size": 4, **gguf_build.oracle(gp, d, name, pl)})
         mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
         cases = []
         for k in range(n):

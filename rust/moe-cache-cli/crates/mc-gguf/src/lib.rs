@@ -473,6 +473,18 @@ fn path_join(head: &str, name: &str) -> String {
     }
 }
 
+/// A split count past this is not real: gguf_plan.MAX_SHARDS.
+const MAX_SHARDS: u32 = 10000;
+
+/// gguf_plan.missing_parts: the names of the parts of a split model that are not files next to `path`, none for a model that is not split or is complete.
+pub fn missing_parts(path: &str) -> Vec<String> {
+    let Some((prefix, total)) = split_name(path) else { return Vec::new() };
+    let Some(n) = total.parse::<u32>().ok().filter(|n| *n <= MAX_SHARDS) else { return vec![format!("{total} parts (not a real count)")] };
+    let w = path.trim_end_matches('\n').strip_suffix(".gguf").map_or(0, |s| s[prefix.len() + 1..].len() - "-of-".len() - total.len());
+    let (dir, base) = (path_head(prefix), &prefix[prefix.rfind(path_sep).map_or(0, |i| i + 1)..]);
+    (1..=n).map(|i| format!("{base}-{i:0w$}-of-{total}.gguf")).filter(|name| !std::path::Path::new(&path_join(dir, name)).is_file()).collect()
+}
+
 /// gguf_plan.shards: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
 /// split name. Like Python's glob, a folder that cannot be listed gives no parts, and each part is os.path.join(folder, name). On Windows names match
 /// case-insensitively (glob's os.path.normcase). Owed: a folder name with glob's special characters (*?[: Python then lists the folder by pattern),
@@ -486,23 +498,23 @@ pub fn shards(path: &str) -> Vec<String> {
         let s = &s[prefix.len() + 1..];
         s.len() - "-of-".len() - total.len()
     });
-    let total_n: u128 = total.parse().unwrap_or(u128::MAX);
+    let Some(total_n) = total.parse::<u32>().ok().filter(|n| *n <= MAX_SHARDS) else { return vec![path.to_string()] };      // not a real count: a single file, as Python
     let dir = path_head(prefix);
     let base = &prefix[prefix.rfind(path_sep).map_or(if cfg!(windows) { win_drive_len(prefix).min(prefix.len()) } else { 0 }, |i| i + 1)..];
     let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
     let head = fold(&format!("{base}-"));
     let tail = fold(&format!("-of-{total}.gguf"));
+    let (hc, tc) = (head.chars().count(), tail.chars().count());      // by characters: a lower-cased name can change its byte length (Windows)
     let mut out: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "." } else { dir }) {
         for e in rd.flatten() {
             let n = e.file_name();
             let Some(n) = n.to_str() else { continue };
             let f = fold(n);
-            if f.len() == head.len() + width + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) && {
+            if f.chars().count() == hc + width + tc && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) && {
                 // the same name and total, an index of the same width that is a number from 1 to the total (Python: a part is not "<name>-*-of-N")
-                f.get(head.len()..head.len() + width).is_some_and(|idx| {
-                    width > 0 && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u128>().map_or(true, |k| k >= 1 && k <= total_n)
-                })
+                let idx: String = f.chars().skip(hc).take(width).collect();
+                width > 0 && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u32>().is_ok_and(|k| k >= 1 && k <= total_n)
             } {
                 out.push(if dir.is_empty() { n.to_string() } else { path_join(dir, n) });
             }
@@ -1508,6 +1520,13 @@ mod tests {
         assert_eq!(names(format!("{d}/m-Q4-00002-of-00002.gguf")), ["m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf"]);
         assert_eq!(names(format!("{d}/m-0001-of-00002.gguf")), ["m-0001-of-00002.gguf"]);
         assert_eq!(shards("x.gguf"), ["x.gguf"]);
+        // a part missing is named, a complete set and a name that is not split give nothing; a count that is not real is one file (Python: gguf_plan.missing_parts)
+        std::fs::remove_file(dir.join("m-00002-of-00002.gguf")).unwrap();
+        assert_eq!(missing_parts(&format!("{d}/m-00001-of-00002.gguf")), ["m-00002-of-00002.gguf"]);
+        assert_eq!(missing_parts(&format!("{d}/m-00002-of-00003.gguf")), ["m-00002-of-00003.gguf", "m-00003-of-00003.gguf"]);
+        assert!(missing_parts(&format!("{d}/m-Q4-00001-of-00002.gguf")).is_empty() && missing_parts("x.gguf").is_empty());
+        assert_eq!(missing_parts(&format!("{d}/m-00001-of-99999.gguf")), ["99999 parts (not a real count)"]);
+        assert_eq!(shards(&format!("{d}/m-00001-of-99999.gguf")), [format!("{d}/m-00001-of-99999.gguf")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

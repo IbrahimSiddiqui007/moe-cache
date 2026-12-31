@@ -195,7 +195,11 @@ def _compute(a):
             out += list(r.tensors if part == a.model else open_gguf(part).tensors)
         return out
 
-    parts = model_parts(); tensors = all_tensors(parts)
+    parts = model_parts()
+    gone = [os.path.basename(x) for x in parts if not os.path.isfile(x)]      # LAUNCHER-1984: a split model with a part missing is not planned over the parts that are there
+    if gone and len(parts) > 1:
+        raise PlanError(f"{a.model}: one part of a split model, but not found next to it: {', '.join(gone)}")
+    tensors = all_tensors(parts)
     # LAUNCHER-1968: a count larger than the file can hold is refused (a 21-digit block_count made the layer walk below run for ever): every block has
     # tensors, and every expert, head and embedding value stores at least one weight, so at least one bit of the files
     bits = 8 * sum(os.path.getsize(part) for part in parts)

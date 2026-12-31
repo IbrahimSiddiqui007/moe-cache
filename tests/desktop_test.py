@@ -806,6 +806,11 @@ for n in ("Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf", 
     open(os.path.join(d, n), "wb").write(b"x")
 check([os.path.basename(x) for x in gguf_plan.shards(first)] == [f"Big [Q4]-{i:05d}-of-00003.gguf" for i in (1, 2, 3)],
       "shards(): another quant's parts, another index width and an index past the total are not parts of this model (LAUNCHER-1984)")
+check(gguf_plan.missing_parts(first) == [] and gguf_plan.missing_parts(os.path.join(d, "one.gguf")) == [], "missing_parts(): none for a complete set or a name that is not split (LAUNCHER-1984)")
+os.remove(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"))
+check(gguf_plan.missing_parts(first) == ["Big [Q4]-00002-of-00003.gguf"] and gguf_plan.missing_parts(os.path.join(d, "Big [Q4]-00001-of-99999.gguf")) == ["99999 parts (not a real count)"],
+      "missing_parts(): names the part that is not there; a count that is not real is named (LAUNCHER-1984)")
+open(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"), "wb").write(b"x")
 check([os.path.basename(x) for x in gguf_plan.shards(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
       "shards(): the sibling quant's own parts are found from its name")
 open(os.path.join(d, "Other [x].gguf"), "wb").write(b"x")

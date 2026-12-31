@@ -410,6 +410,11 @@ def _launch_plan(a, extra, argv, machine):
         say("njae: --hybrid replaces --gpu-cache: the GPU memory goes to the hybrid bank"); gcache = "off"
     if not os.path.isfile(model):
         raise SystemExit(f"usage: njae-server MODEL.gguf [options]  (model file not found: '{model}')")
+    planner_path()
+    from gguf_plan import missing_parts
+    gap = missing_parts(model)      # LAUNCHER-1984: a split model with a part missing is never planned over the parts that are there (part 1 missing would read a later part as the header)
+    if gap:
+        raise SystemExit(f"njae: {os.path.basename(model)} is one part of a split model, but not found next to it: {', '.join(gap)}; put every part in the same folder")
     ls = model_compat_stage(a, ls, model, argv)
     approx_stage(a, model)
     if a.stock and (a.fast or a.hybrid or a.always_plugin):

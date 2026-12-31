@@ -392,21 +392,38 @@ def mtp_layers(path):
     return len(head), declared
 
 
+MAX_SHARDS = 10000        # a split count past this is not real (model_file_bytes uses the same bound); shards() and missing_parts() treat such a name as a single file / refuse it
+
+
 def shards(path):
     """Every part of a split model, "name-00001-of-00003.gguf" and its siblings, sorted; [path] when the name is not a split name. LAUNCHER-1984 (Codex review ded466e7
-    finding 20): a part is the same name, the same index width, a number from 1 to the total, and the same total: "model-Q4-00001-of-00002.gguf" is another model's part, not one of
-    "model-00001-of-00002.gguf" (the old glob "<name>-*-of-N.gguf" took anything between). The folder is listed, not globbed: its own text is never a pattern."""
-    m = re.match(r"(.*)-(\d+)-of-(\d+)\.gguf$", path)
-    if not m:
+    finding 20): a part is the same name, the same index width and a number from 1 to the total, with the same total: "model-Q4-00001-of-00002.gguf" is another model's part, not one of
+    "model-00001-of-00002.gguf" (the old glob "<name>-*-of-N.gguf" took anything between). Digits are ASCII only (the Rust twin's rule). The folder is listed, not globbed: its own
+    text is never a pattern. Only the parts that exist are returned: missing_parts() says which are not there, and the launcher stops on them."""
+    m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\.gguf$", path)
+    if not m or int(m.group(3)) > MAX_SHARDS:
         return [path]
     folder, base = os.path.split(m.group(1))
-    want = re.compile(re.escape(os.path.normcase(base)) + r"-(\d{%d})-of-%s\.gguf" % (len(m.group(2)), re.escape(m.group(3))))
+    want = re.compile(re.escape(os.path.normcase(base)) + r"-([0-9]{%d})-of-%s\.gguf" % (len(m.group(2)), re.escape(m.group(3))))
     total = int(m.group(3))
     try:
         names = os.listdir(folder or ".")
     except OSError:
         return []
     return sorted(os.path.join(folder, n) for n in names if (k := want.fullmatch(os.path.normcase(n))) and 1 <= int(k.group(1)) <= total)
+
+
+def missing_parts(path):
+    """LAUNCHER-1984 (critic f5e52744 F1): the names of the parts of a split model that are not files next to `path`, [] for a model that is not split or is complete. Callers take
+    shards(path)[0] as the model's header: with part 1 missing that would be a later part, and a plan over some parts only is wrong, so the launcher and plan.py stop on this list."""
+    m = re.match(r"(.*)-([0-9]+)-of-([0-9]+)\.gguf$", path)
+    if not m:
+        return []
+    total = int(m.group(3))
+    if total > MAX_SHARDS:
+        return [f"{total} parts (not a real count)"]
+    return [name for name in (f"{os.path.basename(m.group(1))}-{i:0{len(m.group(2))}d}-of-{m.group(3)}.gguf" for i in range(1, total + 1))
+            if not os.path.isfile(os.path.join(os.path.dirname(m.group(1)), name))]
 
 
 LLAMA_MAX_LAYERS = 512        # llama.cpp src/llama-hparams.h (b12931): llama-model.cpp asserts n_layer_all <= this when it loads a model

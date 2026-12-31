@@ -897,6 +897,13 @@ for i in (1, 2, 3):
 s3 = _plan._compute(_plan_ns(_sh))[1]
 check(abs(s3["per_layer"] - 3 * s1["per_layer"]) < 0.05 * s1["per_layer"],
       f"a -1-of-3 name is read as all 3 shards (experts per layer {s3['per_layer'] / 1e9:.1f} GB vs 3 x {s1['per_layer'] / 1e9:.1f} GB)")
+# LAUNCHER-1984: a part missing is a refusal that names it, not a plan over the parts that are there
+os.remove(os.path.join(_TMP, "moe-2-of-3.gguf"))
+try:
+    _plan._compute(_plan_ns(_sh)); _gone = None
+except _plan.PlanError as e:
+    _gone = str(e)
+check(_gone is not None and "moe-2-of-3.gguf" in _gone and "moe-1-of-3" not in _gone.split("not found next to it:")[-1], f"a split model with part 2 missing is refused, naming the part ({_gone})")
 os.environ.pop("MOE_PLAN_MINI")
 
 # LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)
