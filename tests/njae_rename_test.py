@@ -126,8 +126,21 @@ import moe_cache_update  # noqa: E402
 res = [moe_cache_update.verify_new({"kind": "linux", "prefix": "/nonexistent"}, "v0.4.0", "cmd", run=(lambda f: lambda *x, **k: type("R", (), {"returncode": 0, "stdout": f + "\n", "stderr": ""})())(f)) for f in ("moe-cache 0.4.0", "njae 0.4.0", "other 0.4.0")]
 check("--version" not in res[0] and "--version" not in res[1] and "--version" in res[2], "update: verify_new accepts 'moe-cache X' and 'njae X' as line 1 and refuses another name")
 # ---- the tool refuses where it must
-r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
-check(("changed: 0 files" in r.stdout) if r.returncode == 0 else bool(r.stderr.strip() or r.stdout.strip()), "apply on the finished tree changes nothing (or refuses with a message on a protected branch / dirty tree)")
+# TOOLS-2017: a test never rewrites the real tree. The real tree gets the read-only plan; apply runs on a throwaway clone of the commit.
+import shutil
+import tempfile as _tf
+_before = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=HERE).stdout
+r = subprocess.run([sys.executable, "tools/njae_rename.py", "plan", "--root", HERE], capture_output=True, text=True, cwd=HERE)
+check(r.returncode == 0 and "would change: 0 files" in r.stdout, "plan on the real tree: nothing left to rename (read-only)")
+_clone = _tf.mkdtemp(prefix="njae-rename-")
+try:
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", HERE, _clone], capture_output=True, text=True, check=True)
+    r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", _clone, "--allow-protected"], capture_output=True, text=True, cwd=HERE)
+    check(r.returncode == 0 and "changed: 0 files" in r.stdout, "apply on a throwaway clone of the finished tree changes nothing (" + (r.stdout.strip().splitlines() or [r.stderr.strip()])[-1][:80] + ")")
+finally:
+    shutil.rmtree(_clone, ignore_errors=True)
+_after = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=HERE).stdout
+check(_before == _after, "the test left the real tree as it found it")
 # ---- LAUNCHER-1946: njae migrate is a report: classes, the stay list, and not one byte written
 import hashlib
 import tempfile
