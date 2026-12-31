@@ -136,18 +136,23 @@ int main() {
                 const char * tdir = getenv("TMPDIR");
                 std::string path = std::string(tdir && *tdir ? tdir : "/tmp") + "/ccd_pool_note_XXXXXX";
                 const int fd = mkstemp(&path[0]);
-                fflush(stderr);
-                const int saved = dup(2);
-                dup2(fd, 2);
-                bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
-                fflush(stderr);
-                dup2(saved, 2);
-                close(saved);
-                std::string note(4096, '\0');
-                note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
-                close(fd);
-                unlink(path.c_str());
-                CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
+                CHECK(fd >= 0);      // Haiku 6468b2b0 N2: no temp file = the note cannot be read back, a failure (not a pass)
+                if (fd < 0) {
+                    bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                } else {
+                    fflush(stderr);
+                    const int saved = dup(2);
+                    dup2(fd, 2);
+                    bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                    fflush(stderr);
+                    dup2(saved, 2);
+                    close(saved);
+                    std::string note(4096, '\0');
+                    note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
+                    close(fd);
+                    unlink(path.c_str());
+                    CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
+                }
 #else
                 bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
 #endif
@@ -192,6 +197,8 @@ int main() {
             CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
+        // ENGINE-1978: hot lists wait for every worker to have read the job generation; the count must reach the workers, or no-steal would be off for good
+        CHECK(ns.n_ready.load() == 5 && fbns.n_ready.load() == 5);
         CHECK(plain_ecore > 0);
         CHECK(tok4_ecore > 0);              // n_tok 4: E-core workers took rows             // so the == 0 checks of p_only and auto are not empty: E-core workers do take rows without the skip
         printf("%d groups: %llu chunks taken from another group (split), %llu (pinned)\n", groups, (unsigned long long) split.ccd_stolen.load(),
