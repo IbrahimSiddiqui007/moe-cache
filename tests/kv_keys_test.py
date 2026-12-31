@@ -473,13 +473,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # a case variant: one folder on Windows (normcase), two on Linux (the case is part of the name)
     _case = {_id(_one), _id(os.path.join(os.path.dirname(_one), "AGENT"))}
     check(len(_case) == (1 if os.name == "nt" else 2), f"a case variant of the folder name: {'one' if os.name == 'nt' else 'two'} marker id(s) here ({len(_case)})")
-    # an upgrade that changes the id: the marker under the old id is removed, the new one is written (nothing is left behind in the notes folder)
+    # an upgrade that changes the id: the marker under the old id (sha256 of the real path, as the version before normcase wrote it) is removed, the new one is written
     _cased = os.path.join(tmp, "cache", "slots", "CaseDir"); os.makedirs(_cased, exist_ok=True)
+    _real_nc = os.path.normcase
+    _fold = lambda p_: os.path.join(os.path.dirname(p_), os.path.basename(p_).swapcase()) if os.path.basename(p_) == 'CaseDir' else _real_nc(p_)      # a folding of this folder's name that differs from none and from lower case; every other path is folded as before
     with env_kv():
-        start_in(_cased, True)                                    # normcase as it is here: marker under id A
+        os.path.normcase = lambda p_: p_                          # no folding: the id is the old one, sha256(realpath), on every system: marker O
+        try:
+            start_in(_cased, True)
+        finally:
+            os.path.normcase = _real_nc
         _before = set(os.listdir(notes))
-        _real_nc = os.path.normcase
-        os.path.normcase = lambda p_: os.path.join(os.path.dirname(p_), os.path.basename(p_).swapcase()) if os.path.basename(p_) == 'CaseDir' else _real_nc(p_)      # a folding of this folder's name that is neither the one in use on Linux (none) nor on Windows (lower case): the id changes to B; every other path is folded as before
+        os.path.normcase = _fold                                  # the new id B differs from O
         try:
             start_in(_cased, True)
         finally:
