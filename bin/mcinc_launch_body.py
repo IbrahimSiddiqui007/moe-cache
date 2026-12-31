@@ -672,7 +672,9 @@ def _launch_plan(a, extra, argv, machine):
         # LAUNCHER-1954: the final command's GPU memory per part (--gpu-plan) and the hard KV floor (--kv-pool GIB: a plan under it is refused, never shrunk silently)
         import gguf_plan
         free_mib = getattr(a, "plan_free_mib", None)
-        gp = gguf_plan.gpu_plan_parts(model, cmd, env, free_mib / 1024 if free_mib else (planner_info or {}).get("free_vram_GiB") or None, getattr(a, "room_used_gib", None))
+        # N2: llama-server also reads LLAMA_ARG_CACHE_TYPE_K / _V from the INHERITED environment (kv_given); `env` holds only what the launcher adds
+        kv_env = [(n, os.environ[n]) for n in KV_ENV if os.environ.get(n) and n not in dict(env)]
+        gp = gguf_plan.gpu_plan_parts(model, cmd, list(env) + kv_env, free_mib / 1024 if free_mib else (planner_info or {}).get("free_vram_GiB") or None, getattr(a, "room_used_gib", None))
         if getattr(a, "gpu_plan", False):
             for line in gguf_plan.gpu_plan_lines(gp):
                 say(line)

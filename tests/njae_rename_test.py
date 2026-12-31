@@ -375,6 +375,15 @@ with tempfile.TemporaryDirectory() as lk:
         nm.link_target = lambda p, _t=pre + "UNC\\srv\\share\\moe-cache": _t
         check(nm._same("/u/njae", "\\\\srv\\share\\moe-cache", real=lambda x: x), "link: %rUNC\\... is the plain \\\\srv\\... path" % pre)
         check(not nm._same("/u/njae", "\\\\srv\\share\\other", real=lambda x: x), "link: %rUNC\\... with another share folder does not match" % pre)
+    # agy follow-up N1: a junction to a \\?\Volume{GUID}\ target (a volume with no drive letter) must keep its prefix: stripped, it would read as a relative path
+    for pre in ("\\\\?\\", "\\??\\"):
+        vol = pre + "Volume{1b2c3d4e-0000-0000-0000-100000000000}\\u\\moe-cache"
+        check(nm._strip_nt_prefix(vol) == vol, "link: a %rVolume{...} target keeps its prefix (stripped it would lose its root)" % pre)
+        nm.link_target = lambda p, _t=vol: _t
+        check(nm._same("/u/njae", vol, real=lambda x: x), "link: the same Volume{...} folder on both sides matches (%r)" % pre)
+        check(not nm._same("/u/njae", "/u/moe-cache", real=lambda x: x), "link: a Volume{...} target does not match a plain folder (%r)" % pre)
+        check(not nm._same("/u/njae", vol.replace("1b2c", "ffff"), real=lambda x: x), "link: another volume's folder does not match (%r)" % pre)
+    check(nm._strip_nt_prefix("\\\\?\\C:\\u") == "C:\\u", "link: a drive-letter target still loses its prefix")
     nm.link_target = _orig_link_target      # put the module's own function back (the loop shadowed it with lambdas)
     check(nm.link_target is _orig_link_target, "link: the module's own link_target is restored after the prefix checks")
     calls = []

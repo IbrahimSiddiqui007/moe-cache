@@ -441,6 +441,8 @@ def _strip_nt_prefix(x):
     """Strip Windows \\\\?\\ / \\??\\ prefixes (converting UNC\\ to \\\\) before os.path.realpath so ntpath does not prepend a drive letter."""
     for pre in _NT_PREFIXES:
         if x.startswith(pre):
+            if x[len(pre):].upper().startswith("VOLUME{"):
+                return x                      # \\?\Volume{GUID}\... has no drive letter: without the prefix it would read as a relative path and lose its root
             x = x[len(pre):]
             if x.upper().startswith("UNC\\"):
                 x = "\\\\" + x[4:]
