@@ -252,6 +252,10 @@ const SWA_NOT_STANDARD: [&str; 4] = ["llama4", "gemma-embedding", "gemma-embeddi
 
 /// gguf_plan.swa_layers (only called for an architecture of SWA_DEFAULT_PATTERN, with n_layer = n_main).
 fn swa_layers(arch: &str, g: &G, n_layer: i128) -> Option<Vec<bool>> {
+    if n_layer > 512 {
+        // gguf_plan.blocks_fit, its own guard here: past llama.cpp's LLAMA_MAX_LAYERS no model loads, and the per-layer list would be built that long
+        return None;
+    }
     let (_, dn, dense_first) = *SWA_DEFAULT_PATTERN.iter().find(|e| e.0 == arch)?;
     let pat = g.g("attention.sliding_window_pattern");
     if let Some(Meta::List(p)) = pat {

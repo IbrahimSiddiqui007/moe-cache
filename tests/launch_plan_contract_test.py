@@ -7,7 +7,7 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
 (the input half of the contract, read by the Rust side). CPU only, no download.
    python3 tests/launch_plan_contract_test.py                 check
    python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
-   python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a drift NOTE otherwise)
+   python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a new or dropped name fails otherwise)
    python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness,
                                                               and DIR/_manifest.json with the run counts
    python3 tests/launch_plan_contract_test.py --emit-gguf DIR also write the GGUF reader fixtures and DIR/oracle.json (what planner/gguf_plan.py's reader gives
@@ -111,7 +111,7 @@ def field_identical(a, b):
 
 def env_names():
     """C1b: every environment name the launcher and planner read (NJAE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
-    (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
+    (critic b6568ea4 F6: a file list failed every branch that moved code); a name added or dropped fails the run (record it with --write-env, and the Rust port owes it); a changed parse rule alone is a NOTE."""
     import glob, re
     import ast
     out, uses = {}, {}
@@ -1300,7 +1300,7 @@ def fuzz_check(out_dir, seed, n):
 
 
 def fuzz_coverage(cases, models, n):
-    """The fuzz's own floor, so a generator change cannot make the comparison trivial: -> the shortfalls (printed). Each floor is about half of what the CI
+    """The fuzz's own floor, so a generator change cannot make the comparison trivial: -> the shortfalls (printed). Each count floor is about 80 % of what the CI
     run gives (seed 20261230, 10000 cases, 100 headers): it holds there and fails when a branch stops being reached. A smaller run is not held to it."""
     if n < 10000:
         return []
@@ -1312,12 +1312,12 @@ def fuzz_coverage(cases, models, n):
     floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 2),                 # CI: PlanError, ValueError
               ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
-              ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 38 // 100),          # CI: 7709
-              ("kv_bytes cases with None", sum(1 for o in kv if "ok" in o and o["ok"] is None), n // 10),           # CI: 1985
-              ("kv_bytes cases that raise", sum(1 for o in kv if "err" in o), n * 15 // 1000),                       # CI: 306
+              ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 50 // 100),          # CI: 6335
+              ("kv_bytes cases with None", sum(1 for o in kv if "ok" in o and o["ok"] is None), n * 25 // 100),    # CI: 3241
+              ("kv_bytes cases that raise", sum(1 for o in kv if "err" in o), n * 33 // 1000),                       # CI: 424
               ("headers past 512 blocks with kv_bytes None", len({c["model"] for c, o in zip(cases, kv) if "ok" in o and o["ok"] is None and c["model"] in big}), 2),
               ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
-              ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 12 // 100),  # CI: 2441
+              ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 19 // 100),  # CI: 2486
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
@@ -1369,8 +1369,9 @@ def compare_fuzz(a, b):
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
         mems = [((c.get("plan_info") or {}).get("machine") or {}).get("mem_avail", 0) for c in (x, y)]
         if cross and sorted(mems) == [1024, 8 * 2**30] and x != y:
-            osd.append(i)                             # fuzz_machine mem "no_line": Linux's MemFree + Buffers + Cached (1 kB), a failed Windows query (8 GiB assumed)
-            continue
+            osd.append(i)                             # fuzz_machine mem "no_line": Linux's MemFree + Buffers + Cached (1 kB), a failed Windows query (8 GiB assumed):
+            x, y = ({**c, "plan_info": {**c["plan_info"], "machine": {**c["plan_info"]["machine"], "mem_avail": None}}, "plan_info_out": None} for c in (x, y))
+            # only the memory figure and the plan made from it are set apart; the case's other answers (tune, tables, kv) are still compared
         for k in sorted(set(x) | set(y)):
             xv, yv = x.get(k), y.get(k)
             if k == "tbl_out" and isinstance(xv, dict) and isinstance(yv, dict) and xv.get("sum_floats") != yv.get("sum_floats"):
@@ -1385,7 +1386,7 @@ def compare_fuzz(a, b):
     print(f"  fuzz compare: {nt} more cases differ only in an error's words (listed, not counted)" + "".join(f"; {k}: {len(v)} cases {v}" for k, v in text.items()))
     if cross:
         print(f"  fuzz compare: oracles of two OSes ({ca.get('os')} against {cb.get('os')}): <DIR> separators as /; {len(osd)} cases on a machine with no"
-              f" memory line differ by design (listed, not counted): {osd}")
+              f" memory line differ by design in the memory figure and its plan (listed, not counted; their other answers counted): {osd}")
     print(f"  fuzz compare: {len(own)} cases differ in sum() of floats itself (Python's own sum, compensated only from 3.12 on; listed, not counted): {own}")
     for k, v in text.items():                         # every distinct wording pair, once
         pairs = sorted({(json.dumps(ca["cases"][i][k])[:200], json.dumps(cb["cases"][i][k])[:200]) for i in v})
@@ -1433,7 +1434,9 @@ def main():
     elif not os.path.exists(env_file) or json.load(open(env_file)) != got_env:
         old_env = json.load(open(env_file)) if os.path.exists(env_file) else {"names": [], "uses": {}}
         old = set(old_env["names"])
-        print("  NOTE env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
+        moved = sorted(set(got_env["names"]) ^ old)
+        bad += 1 if moved else 0                  # a name added or dropped fails: the Rust port must know every name; a changed parse rule alone is a NOTE
+        print(f"  {'FAIL' if moved else 'NOTE'} env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
               "dropped", sorted(old - set(got_env["names"])), "uses changed:", sorted(k for k, v in got_env["uses"].items() if old_env.get("uses", {}).get(k) != v))
     _Reads.install()
     d = lp._mkdtemp()
