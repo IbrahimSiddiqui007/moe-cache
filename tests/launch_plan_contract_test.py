@@ -1070,7 +1070,8 @@ def _fuzz_inputs(rnd, n_main):
     if rnd.random() < 0.25:
         m = {"smi": rnd.choice(["rows", "rows", "cli", "rows_none", "none", "cli_two", "cli_garbage", "cli_empty"]), "smi_mib": rnd.choice([0, rnd.randint(1, 49152)]),
              "cards": sorted(rnd.sample(range(len(FUZZ_CARDS)), rnd.randint(0, 3))), "mem_kib": rnd.randint(0, 64 << 20),
-             "mem": rnd.choice(["ok", "ok", "ok", "no_line"])}      # no_line: /proc/meminfo without MemAvailable (Windows: the memory query fails)
+             "mem": rnd.choice(["ok", "ok", "old_kernel", "no_line"])}      # no_line: /proc/meminfo with MemFree only (Windows: the memory query fails);
+        # old_kernel: no MemAvailable, but MemFree, Buffers, Cached and Shmem (fuzz_machine; Windows: the query works)
         p["machine"] = m
         if rnd.random() < 0.8:
             p["vram_gib"] = None
@@ -1117,10 +1118,16 @@ def fuzz_machine(d, m):
         if v == "0x1002" and used is not None and tot >= 2**30 and (best is None or tot > best[0]):
             best = (tot, tot - used)
     # nvidia-smi: two GPUs give the first one's figure; text that is not a number, or no output, gives None (plan.py's smi() catches the error)
-    mem_ok = m.get("mem", "ok") == "ok"
+    mode = m.get("mem", "ok")
+    mem_ok = mode != "no_line"                       # Windows: GlobalMemoryStatusEx answers mem_kib unless no_line
+    k = m["mem_kib"]
+    # old_kernel's lines from mem_kib (no draw of its own): Shmem past Buffers + Cached on odd mem_kib (the estimate stops at MemFree), under it on even
+    free, buf, cached, shmem = k // 4, k // 16, k // 2, (k * 7 // 10 if k % 2 else k // 8)
+    linux = {"ok": k * 1024, "no_line": 1024, "old_kernel": max(free, free + buf + cached - shmem) * 1024}[mode]   # plan.py: MemAvailable; else MemFree + Buffers + Cached - Shmem, never under MemFree
     want = {"smi_free": float(mib) * 2**20 if m["smi"] in ("rows", "cli", "cli_two") else None, "amd_free": best[1] if best else None,
-            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else 1024)}     # Windows: a failed query assumes 8 GiB; Linux: MemFree + Buffers + Cached (1 kB)
-    meminfo = f"MemTotal:       99999999 kB\nMemAvailable:   {m['mem_kib']} kB\n" if mem_ok else "MemTotal:       99999999 kB\nMemFree:        1 kB\n"
+            "mem_avail": (k * 1024 if mem_ok else 8 * 2**30) if os.name == "nt" else linux, "mem_line": mode}   # Windows: a failed query assumes 8 GiB
+    meminfo = {"ok": f"MemTotal:       99999999 kB\nMemAvailable:   {k} kB\n", "no_line": "MemTotal:       99999999 kB\nMemFree:        1 kB\n",
+               "old_kernel": f"MemTotal:       99999999 kB\nMemFree:   {free} kB\nBuffers:   {buf} kB\nCached:   {cached} kB\nShmem:   {shmem} kB\n"}[mode]
 
     def check_output(cmd, **kw):
         out = {"cli": f"{mib}\n", "cli_two": f"{mib}\n77\n", "cli_garbage": "[N/A]\n", "cli_empty": ""}.get(m["smi"])
@@ -1329,6 +1336,7 @@ def fuzz_coverage(cases, models, n):
               ("headers past 512 blocks with kv_bytes None", len({c["model"] for c, o in zip(cases, kv) if "ok" in o and o["ok"] is None and c["model"] in big}), 2),
               ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
               ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 19 // 100),  # CI: 2486
+              ("plan_info cases on an old kernel's meminfo", sum(1 for c in cases if (c["plan_info"].get("machine") or {}).get("mem_line") == "old_kernel"), n * 5 // 100),  # expected ~620
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
@@ -1339,8 +1347,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "bc650103f05c63d281034ac99be31539220bafcd432097ed314cdeb05fefb995",
-            (20261230, 10000, "nt"): "24fb638e7fe0f54b3dfe7a3d05925ccaeb5c38fbf868113b9d0a71fa5388ac0e"}      # nt 24fb638e: the rust-windows emit of windows run 52980078042 (tip 9330ee37: shard list checked in one place + the looped KV following -ub and --swa-full); it failed on the older pin 54cbb57c
+FUZZ_SHA = {(20261230, 10000, "posix"): "50e3badcba35364de5bd9401dce7e032aa8d89f16824a01d2610aa98d9bc2c98",   # posix 50e3badc: the quick-rust emit of quick run 52993059008 (tip 3559a745)
+            (20261230, 10000, "nt"): "067ea9350c61082f80472405f6c55810f123d7aabc1b847b75e721b43ebf208b"}      # nt 067ea935: the rust-windows emit of windows run 52993057046 (tip 3559a745); both moved with the old-kernel and no-line meminfo cases (were bc650103 / 24fb638e)
 
 
 def fuzz_sha(d):
@@ -1361,6 +1369,17 @@ def _dir_slashes(js):
     return re.sub(r'<DIR>(?:\\\\|[^"\\])*', lambda m: m.group(0).replace("\\\\", "/"), js)
 
 
+PLAN_RAM_KEYS = ("ram_available_GiB", "cache_GiB", "cache_holds_all_cpu_experts")     # the plan_info keys made from free RAM (plan.py _compute)
+
+
+def _mem_masked(c):
+    """A fuzz case with its machine's free-RAM figure and the plan keys made from it set to None (compare_fuzz across OSes)."""
+    out = c.get("plan_info_out")
+    if isinstance(out, dict) and isinstance(out.get("ok"), dict):
+        out = {**out, "ok": {k: (None if k in PLAN_RAM_KEYS else v) for k, v in out["ok"].items()}}
+    return {**c, "plan_info": {**c["plan_info"], "machine": {**c["plan_info"]["machine"], "mem_avail": None}}, "plan_info_out": out}
+
+
 def compare_fuzz(a, b):
     """Two fuzz oracles (cases.json of --emit-fuzz with the same seed and N, made by different Pythons): every case whose answers differ, by output.
     -> the number of cases that differ in an answer, an error class, or the figures of an error text (main() fails the run on any). A difference only
@@ -1378,11 +1397,10 @@ def compare_fuzz(a, b):
         ca, cb = ({**c, "cases": json.loads(_dir_slashes(json.dumps(c["cases"])))} for c in (ca, cb))
     diff, text, own, osd = {}, {}, [], []
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
-        mems = [((c.get("plan_info") or {}).get("machine") or {}).get("mem_avail", 0) for c in (x, y)]
-        if cross and sorted(mems) == [1024, 8 * 2**30] and x != y:
-            osd.append(i)                             # fuzz_machine mem "no_line": Linux's MemFree + Buffers + Cached (1 kB), a failed Windows query (8 GiB assumed):
-            x, y = ({**c, "plan_info": {**c["plan_info"], "machine": {**c["plan_info"]["machine"], "mem_avail": None}}, "plan_info_out": None} for c in (x, y))
-            # only the memory figure and the plan made from it are set apart; the case's other answers (tune, tables, kv) are still compared
+        ms = [((c.get("plan_info") or {}).get("machine") or {}) for c in (x, y)]
+        if cross and ms[0].get("mem_line") in ("no_line", "old_kernel") and ms[0].get("mem_avail") != ms[1].get("mem_avail"):
+            osd.append(i)        # fuzz_machine mem no_line / old_kernel: Linux reads /proc/meminfo's older lines, Windows its own query (8 GiB when it fails):
+            x, y = (_mem_masked(c) for c in (x, y))   # only the free-RAM figure and the three plan keys made from it are set apart; every other answer counts
         for k in sorted(set(x) | set(y)):
             xv, yv = x.get(k), y.get(k)
             if k == "tbl_out" and isinstance(xv, dict) and isinstance(yv, dict) and xv.get("sum_floats") != yv.get("sum_floats"):
@@ -1397,7 +1415,7 @@ def compare_fuzz(a, b):
     print(f"  fuzz compare: {nt} more cases differ only in an error's words (listed, not counted)" + "".join(f"; {k}: {len(v)} cases {v}" for k, v in text.items()))
     if cross:
         print(f"  fuzz compare: oracles of two OSes ({ca.get('os')} against {cb.get('os')}): <DIR> separators as /; {len(osd)} cases on a machine with no"
-              f" memory line differ by design in the memory figure and its plan (listed, not counted; their other answers counted): {osd}")
+              f" memory line or with an old kernel's lines differ by design in the free-RAM figure and its three plan keys (listed, not counted; every other answer counted): {osd}")
     print(f"  fuzz compare: {len(own)} cases differ in sum() of floats itself (Python's own sum, compensated only from 3.12 on; listed, not counted): {own}")
     for k, v in text.items():                         # every distinct wording pair, once
         pairs = sorted({(json.dumps(ca["cases"][i][k])[:200], json.dumps(cb["cases"][i][k])[:200]) for i in v})

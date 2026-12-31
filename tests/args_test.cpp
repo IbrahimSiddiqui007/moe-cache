@@ -25,6 +25,29 @@ int main() {
           CHECK(parse_server_args(V{ "s", "--mtp" }, nullptr, nullptr, nullptr).drafting);
           CHECK(parse_server_args(V{ "s", "--spec-type", "ngram-simple", "--spec-draft-n-max", "24" }, nullptr, nullptr, nullptr).draft_max == 24);
           CHECK(parse_server_args(V{ "s", "--draft-max", "16", "--draft_max", "8" }, nullptr, nullptr, nullptr).draft_max == 8); }   // last wins, _ as -
+        // DECODE-1741 N2 (critic-2 7ff3dfe6): --spec-draft-model / -hfd count; config.ini as the server reads it
+        { CHECK(parse_server_args(V{ "s", "--spec-draft-model", "d.gguf" }, nullptr, nullptr, nullptr).drafting);
+          CHECK(parse_server_args(V{ "s", "-hfd", "org/repo" }, nullptr, nullptr, nullptr).drafting);
+          bool d = false; int m = -1;
+          mcargs::ini_drafting("spec-type = ngram-simple ; a comment\nspec-draft-n-max=24#x\n[other]\nspec-draft-n-max = 99\n", d, m);
+          CHECK(d && m == 24);                                               // before any header = default; another section is not read
+          d = false; m = -1;
+          mcargs::ini_drafting("[*]\nspec-type = none\n[default]\nLLAMA_ARG_SPEC_DRAFT_MODEL = d.gguf\n", d, m);
+          CHECK(d && m == -1);                                               // "none" adds nothing; a draft model alone is drafting
+          d = false; m = -1;
+          mcargs::ini_drafting("[default]\nspec-draft-n-max = 8\n[default]\nmodel = x\n", d, m);
+          CHECK(!d && m == -1);                                              // a repeated header resets its section
+          d = false; m = -1;
+          mcargs::ini_drafting("# only a comment\n[ * ]\nspec-type=mtp\n", d, m);
+          CHECK(!d); }                                                       // "[ * ]" keeps the blank before "]": not the "*" section (as the server)
+        // DECODE-1741 N3 (critic-2 565166c7): the config.ini files, as the pinned server finds them; empty = unset; the passwd home when HOME is unset
+        { using P = std::vector<std::string>;
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, "/x", "/h", "/p") == P({ "/etc/llama.cpp/config.ini", "/x/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, "", "/h", "/p") == P({ "/etc/llama.cpp/config.ini", "/h/.config/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, nullptr, nullptr, "/p") == P({ "/etc/llama.cpp/config.ini", "/p/.config/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(false, nullptr, nullptr, nullptr, "", nullptr) == P({ "/etc/llama.cpp/config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(true, "C:\\PD", "C:\\AD", "/x", "/h", "/p") == P({ "C:\\PD\\llama.cpp\\config.ini", "C:\\AD\\llama.cpp\\config.ini" }));
+          CHECK(mcargs::llama_config_ini_paths(true, nullptr, "", nullptr, nullptr, nullptr).empty()); }
         CHECK(!parse_server_args(V{ "s", "--no-repack" }, nullptr, nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "0", nullptr, nullptr).repack);
         CHECK(!parse_server_args(V{ "s" }, "disabled", nullptr, nullptr).repack);
