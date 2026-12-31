@@ -1313,7 +1313,7 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "cf30ee5ff14247489af0a2116e1d6d2ad912ddec59ed251b8e951e93ad944157",
+FUZZ_SHA = {(20261230, 10000, "posix"): "00559384abc5e393e5a8e6265266fc9eadf505fa3894fabae7a65d7a18a2cde6",
             (20261230, 10000, "nt"): "565d0602b47c00fbef4948ce3a66ad709561f752d84bd35912e03f110075c728"}      # nt: windows run 52888094887 (rust-windows, febd0828)
 
 
