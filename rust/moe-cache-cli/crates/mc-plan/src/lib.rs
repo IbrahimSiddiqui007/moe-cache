@@ -250,17 +250,6 @@ pub fn py_str(v: Option<&Meta>) -> String {
     }
 }
 
-/// A header number for arithmetic: an int (bool too) or a float. A str or a list: Python's arithmetic on it raises TypeError at the latest when it is
-/// multiplied by a float, which every use here does, so it raises here (the class and the text are not part of any answer: the callers catch it).
-fn num(v: Option<&Meta>) -> Result<Num> {
-    match v {
-        Some(Meta::Int(i)) => Ok(Num::Int(*i)),
-        Some(Meta::Bool(b)) => Ok(Num::Int(*b as i128)),
-        Some(Meta::Float(x)) => Ok(Num::Float(*x)),
-        _ => raise("TypeError", "unsupported operand type"),
-    }
-}
-
 fn is_int(v: Option<&Meta>) -> bool {
     matches!(v, Some(Meta::Int(_) | Meta::Bool(_)))
 }
@@ -520,6 +509,63 @@ fn slice_bounds(len: usize, a: i128, b: i128) -> (usize, usize) {
     (a as usize, b.max(a) as usize)
 }
 
+/// A Python value in mtp_draft_kv_bytes' arithmetic: a number with its type's name (a header bool stays "bool" for the error texts), a str or a list
+/// (only the type matters: a str or list times an int repeats it, and every path ends in a product with a float or a TypeError, as Python's does).
+#[derive(Clone, Copy)]
+enum Pv {
+    N(Num, &'static str),
+    S,
+    L,
+}
+
+impl Pv {
+    fn of(v: &Meta) -> Pv {
+        match v {
+            Meta::Int(i) => Pv::N(Num::Int(*i), "int"),
+            Meta::Bool(b) => Pv::N(Num::Int(*b as i128), "bool"),
+            Meta::Float(x) => Pv::N(Num::Float(*x), "float"),
+            Meta::Str(_) => Pv::S,
+            Meta::List(_) => Pv::L,
+        }
+    }
+    fn num(x: Num) -> Pv {
+        Pv::N(x, if matches!(x, Num::Float(_)) { "float" } else { "int" })
+    }
+    fn tn(self) -> &'static str {
+        match self {
+            Pv::N(_, t) => t,
+            Pv::S => "str",
+            Pv::L => "list",
+        }
+    }
+    fn mul(self, b: Pv) -> Result<Pv> {
+        let seq = |s: Pv, o: Pv| match o {
+            Pv::N(_, "int" | "bool") => Ok(s),
+            _ => raise("TypeError", format!("can't multiply sequence by non-int of type '{}'", o.tn())),
+        };
+        match (self, b) {
+            (Pv::N(x, _), Pv::N(y, _)) => Ok(Pv::num(mul(x, y)?)),
+            (Pv::N(_, _), s) => seq(s, self),
+            (s, o) => seq(s, o),
+        }
+    }
+    fn add(self, b: Pv) -> Result<Pv> {
+        match (self, b) {
+            (Pv::N(x, _), Pv::N(y, _)) => Ok(Pv::num(add(x, y)?)),
+            (Pv::S, Pv::S) => Ok(Pv::S),
+            (Pv::L, Pv::L) => Ok(Pv::L),
+            (Pv::S | Pv::L, o) => raise("TypeError", format!("can only concatenate {t} (not \"{}\") to {t}", o.tn(), t = self.tn())),
+            (n, o) => raise("TypeError", format!("unsupported operand type(s) for +: '{}' and '{}'", n.tn(), o.tn())),
+        }
+    }
+    fn into_num(self) -> Num {
+        match self {
+            Pv::N(x, _) => x,
+            _ => unreachable!("a sequence past a product with a float"),
+        }
+    }
+}
+
 /// gguf_plan.mtp_draft_kv_bytes(path, ctx): the MTP draft's KV cache in bytes (an int 0 or a float).
 pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
     let Some(first) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()) else { return Ok(Num::Int(0)) };
@@ -542,7 +588,7 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
         if !(is_int(rank) && is_int(rope)) {
             return Ok(Num::Int(0));
         }
-        let idx = if truthy(ikl) { mul(mul(two_next, num(ikl)?)?, Num::Float(2.0))? } else { Num::Int(0) };
+        let idx = if truthy(ikl) { Pv::num(two_next).mul(Pv::of(ikl.unwrap()))?.mul(Pv::num(Num::Float(2.0)))?.into_num() } else { Num::Int(0) };
         let rr = add(Num::Int(int_of(rank.unwrap())), Num::Int(int_of(rope.unwrap())))?;
         let inner = add(mul(mul(Num::Int(n_next), rr)?, Num::Float(2.0))?, idx)?;
         return mul(Num::Int(ctx), inner);
@@ -573,27 +619,28 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
             for x in &l[a..b] {
                 s = add(s, Num::Int(int_of(x)))?;
             }
-            s
+            Pv::num(s)
         }
-        _ => mul(Num::Int(n_next), if truthy(kvh) { num(kvh)? } else { Num::Int(heads_i) })?,
+        _ => Pv::num(Num::Int(n_next)).mul(if truthy(kvh) { Pv::of(kvh.unwrap()) } else { Pv::num(Num::Int(heads_i)) })?,
     };
     let kl = g("attention.key_length");
     let k_len = if truthy(kl) {
-        num(kl)?
+        Pv::of(kl.unwrap())
     } else {
         match g("embedding_length") {
-            None => Num::Int(0),
-            e => match num(e)? {
-                Num::Int(i) => Num::Int(int_floordiv(i, heads_i)?),
-                Num::Float(x) => Num::Float(py_floordiv(x, heads_i as f64)?),
+            None => Pv::num(Num::Int(0)),
+            Some(e) => match Pv::of(e) {
+                Pv::N(Num::Int(i), _) => Pv::num(Num::Int(int_floordiv(i, heads_i)?)),
+                Pv::N(Num::Float(x), _) => Pv::num(Num::Float(py_floordiv(x, heads_i as f64)?)),
+                o => return raise("TypeError", format!("unsupported operand type(s) for //: '{}' and 'int'", o.tn())),
             },
         }
     };
     let vl = g("attention.value_length");
-    let v_len = if truthy(vl) { num(vl)? } else { k_len };
-    let mut per_tok = mul(mul(n_kv, add(k_len, v_len)?)?, Num::Float(2.0))?;
+    let v_len = if truthy(vl) { Pv::of(vl.unwrap()) } else { k_len };
+    let mut per_tok = n_kv.mul(k_len.add(v_len)?)?.mul(Pv::num(Num::Float(2.0)))?.into_num();
     if truthy(ikl) {
-        per_tok = add(per_tok, mul(mul(two_next, num(ikl)?)?, Num::Float(2.0))?)?;
+        per_tok = add(per_tok, Pv::num(two_next).mul(Pv::of(ikl.unwrap()))?.mul(Pv::num(Num::Float(2.0)))?.into_num())?;
     }
     mul(Num::Int(ctx), per_tok)
 }
