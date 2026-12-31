@@ -796,40 +796,6 @@ def autotune_machine_sig(machine, ls):
             "os": "windows" if machine.windows else sys.platform, "llama_server": build}
 
 
-def _deep_sample(path, points=32, block=64 << 10):
-    """LAUNCHER-1986: sha256 (12 hex) of POINTS spread-out BLOCKs of a file, on top of content_id's 8 samples, for a file too big to hash whole (a finetune that agrees on
-    those 8 spots and the size is told apart here; still a sample, not a full hash). "" for a small file (content_id hashed it whole)."""
-    import hashlib
-    from load_record import FULL_HASH_MAX
-    size = os.path.getsize(path)
-    if size <= FULL_HASH_MAX:
-        return ""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for i in range(points):
-            f.seek(max(0, (size - block) * i // max(points - 1, 1)))
-            h.update(f.read(block))
-    return h.hexdigest()[:12]
-
-
-def autotune_model_id(model):
-    """Name, size and a content sample (LAUNCHER-1251: a model copied again, e.g. to another drive or over the network, keeps its stored pick). LAUNCHER-1986: of a split
-    model every part counts (the number of parts, the sum of the sizes, a fingerprint of each part), not the first part alone, and a file too big to hash whole gets
-    a deeper sample on top of content_id's."""
-    try:
-        planner_path()
-        from load_record import content_id
-        parts = model_parts(model) or [model]
-        total = sum(os.path.getsize(q) for q in parts)
-        cid = content_id(parts[0]) + _deep_sample(parts[0])
-        if len(parts) > 1:
-            import hashlib
-            cid += "+" + hashlib.sha256("|".join(f"{os.path.getsize(q)}:{content_id(q)}{_deep_sample(q)}" for q in parts[1:]).encode()).hexdigest()[:12] + f"x{len(parts)}"
-        return f"{os.path.basename(model)}:{total}:{cid}"
-    except Exception:
-        return os.path.basename(model)
-
-
 AUTOTUNE_PROMPT = ("The lighthouse keeper had kept a logbook for thirty-one years, and in all that time he had never once written down a lie. "
                    "So when the ship appeared on the horizon on the first calm morning of October, with no flag, no lights and no one on deck, "
                    "he sat at his small wooden table for a long while before he picked up the pen. ")
