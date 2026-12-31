@@ -826,6 +826,16 @@ def _deep_sample(path, points=32, block=64 << 10):
     return h.hexdigest()[:12]
 
 
+def autotune_id_is_sample(model):
+    """LAUNCHER-1986: True when some part of the model is above the full-hash limit, so the id of its stored auto-tune pick is a sample of the file, not a full hash."""
+    try:
+        planner_path()
+        from load_record import FULL_HASH_MAX
+        return any(os.path.getsize(q) > FULL_HASH_MAX for q in (model_parts(model) or [model]))
+    except Exception:
+        return False
+
+
 def autotune_model_id(model):
     """Name, size and a content sample (LAUNCHER-1251: a model copied again, e.g. to another drive or over the network, keeps its stored pick). LAUNCHER-1986: of a split
     model every part counts (the number of parts, the sum of the sizes, a fingerprint of each part), not the first part alone, and a file too big to hash whole gets
