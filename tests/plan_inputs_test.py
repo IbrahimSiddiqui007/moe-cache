@@ -202,7 +202,7 @@ check(mc.block_cap_stage([("A", "1")], t, False, "3") == [("A", "1")], "your --n
 _rr = dict(mc.REAL_ROOM)
 try:
     mc.REAL_ROOM.clear()
-    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], "others not measured (Linux, no counters): MOE_CACHE_GPU_OTHERS_MIB not passed")
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], "others not measured (Linux, no counters): the others name not passed")
     mc.REAL_ROOM.update(others_mib=1147.0, total_mib=16304.0, driver_mib=15419.0)
     check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1"), ("MOE_CACHE_GPU_OTHERS_MIB", "262")], "PC 12-31 (others 1147, card 16304, start figure 15419): 1147 - 885 = 262 MiB passed")
     mc.REAL_ROOM.update(others_mib=2665.0)
