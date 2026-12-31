@@ -8,6 +8,11 @@
 name: lavapipe-block
 on:
   workflow_dispatch:
+    inputs:
+      hybrid_only:
+        description: "Run only the hybrid-bank step (ENGINE-1971..1974), not the 87-minute long-prompt block"
+        type: boolean
+        default: false
   push:
     branches: [ci/lavapipe-block, 'ci/lavapipe-block-**']
 
@@ -58,7 +63,19 @@ jobs:
         run: |
           VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) vulkaninfo --summary 2>&1 | grep -E "deviceName|deviceType|driverInfo" || true
           GGML_VK_VISIBLE_DEVICES=0 llama.cpp/build/bin/llama-server --list-devices 2>&1 | tail -5 || true
+      - name: "Hybrid bank on lavapipe: a failed CPU part fails its graph, and kept GPU graphs are rebuilt across shapes (ENGINE-1971..1974)"
+        env:
+          LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          DEVICE: Vulkan0
+          GGML_VK_VISIBLE_DEVICES: "0"
+          IDENT_KEEP: hybcpu
+        run: |
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export LD_LIBRARY_PATH=$PWD/llama.cpp/build/bin
+          tests/read_alloc_fail.sh dl/granite.gguf hybcpu | tee hybcpu.txt
       - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; no garbage)"
+        if: ${{ !inputs.hybrid_only }}
         run: |
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --require-count --ctx 8192 --load-timeout 900 --long-tokens 3400 --post-timeout 3000 \
@@ -67,5 +84,6 @@ jobs:
       - name: Evidence (what ran, shown even when the step above failed)
         if: always()
         run: |
+          for f in hybcpu/plugin.log hybcpu/profile_run.log; do [ -f "$f" ] && { echo "== $f"; grep -E "njae: (hybrid|the CPU part)|this graph is failed|ggml_vulkan|Vulkan" "$f" | head -20; }; done || true
           ls lavapipe_block.* 2>/dev/null && cat lavapipe_block.txt || echo "no result file"
           for f in /tmp/*.ub*.log; do echo "== $f"; grep -E "njae: (VRAM|long-prompt block|WARNING|the GPU)|ggml_vulkan|Vulkan" "$f" | head -12; done 2>/dev/null || true
