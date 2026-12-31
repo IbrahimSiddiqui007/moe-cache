@@ -136,18 +136,23 @@ int main() {
                 const char * tdir = getenv("TMPDIR");
                 std::string path = std::string(tdir && *tdir ? tdir : "/tmp") + "/ccd_pool_note_XXXXXX";
                 const int fd = mkstemp(&path[0]);
-                fflush(stderr);
-                const int saved = dup(2);
-                dup2(fd, 2);
-                bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
-                fflush(stderr);
-                dup2(saved, 2);
-                close(saved);
-                std::string note(4096, '\0');
-                note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
-                close(fd);
-                unlink(path.c_str());
-                CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
+                CHECK(fd >= 0);      // Haiku 6468b2b0 N2: no temp file = the note cannot be read back, a failure (not a pass)
+                if (fd < 0) {
+                    bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                } else {
+                    fflush(stderr);
+                    const int saved = dup(2);
+                    dup2(fd, 2);
+                    bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
+                    fflush(stderr);
+                    dup2(saved, 2);
+                    close(saved);
+                    std::string note(4096, '\0');
+                    note.resize((size_t) std::max<ssize_t>(0, pread(fd, &note[0], note.size(), 0)));
+                    close(fd);
+                    unlink(path.c_str());
+                    CHECK(note.find("NJAE_HYBRID_PHASE=auot is not a value it knows (auto, p-only or off): it stays off") != std::string::npos);
+                }
 #else
                 bw.run(tbw.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "badword");
 #endif

@@ -100,5 +100,20 @@ inline bool bad_id_inject_now() {
     }
     return false;
 }
+// test switch MOE_CACHE_TEST_REF_FAIL=N (CI only, ENGINE-1977): with MOE_CACHE_EXEC_CHECK=1, the Nth executor check of the process takes llama.cpp's reference
+// compute as failed (the reference still runs; only its status is replaced), so the failed-reference path is exercised
+inline bool ref_fail_inject_now() {
+    static std::atomic<long> left = [] { const char * e = njae_getenv("MOE_CACHE_TEST_REF_FAIL"); return e ? atol(e) : 0L; }();
+    long v = left.load(std::memory_order_relaxed);
+    if (v > 0 && !test_armed()) {
+        return false;
+    }
+    while (v > 0) {
+        if (left.compare_exchange_weak(v, v - 1, std::memory_order_relaxed)) {
+            return v == 1;
+        }
+    }
+    return false;
+}
 
 }  // namespace mcreadfail

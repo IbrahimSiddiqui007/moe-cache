@@ -782,7 +782,19 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 const size_t nb = ggml_nbytes(nd);
                 std::vector<char> mine((const char *) nd->data, (const char *) nd->data + nb);
                 memset(nd->data, 0, nb);
-                exec_run_nodes(c, cg, std::vector<int>{ i });
+                enum ggml_status rst = exec_run_nodes(c, cg, std::vector<int>{ i });
+                if (rst == GGML_STATUS_SUCCESS && mcreadfail::ref_fail_inject_now()) {
+                    rst = GGML_STATUS_FAILED;      // CI test switch MOE_CACHE_TEST_REF_FAIL (tests/read_alloc_fail.sh reffail)
+                }
+                if (rst != GGML_STATUS_SUCCESS) {
+                    // ENGINE-1977 (Codex ded466e7 #17): a reference that failed compared nothing: put the executor's output back, count it apart, pass the failure on
+                    memcpy(nd->data, mine.data(), nb);
+                    if (++s.exec_check_failed <= 8) {
+                        fprintf(stderr, "njae: executor check of %s: llama.cpp's reference compute failed (status %d); not counted as a comparison\n", nd->name, (int) rst);
+                    }
+                    st = rst;
+                    break;
+                }
                 s.exec_checked++;
                 if (memcmp(mine.data(), nd->data, nb) != 0) {
                     if (++s.exec_mismatch <= 8) {   // say where: weight type, tokens in the batch, first differing value
