@@ -252,7 +252,7 @@ def read_journal(prog, sig, layers):
             txt = f.read(JOURNAL_MAX + 1).decode("utf-8", "replace")
     except OSError:
         return None
-    lines = txt.split("\n")
+    lines = txt.replace("\r\n", "\n").split("\n")        # a journal written in text mode on Windows ends its lines with CR LF
     if not lines or lines[0] != sig:
         return None
     got, clash = {}, set()
@@ -290,13 +290,15 @@ def _scratch_check(out, part, prog, lockp):
                 raise SystemExit(f"njae pack: the {what} {p} is the same file as {other}; remove it and run again (the pack {out} is untouched)")
 
 
-def _fresh(path, mode):
+def _fresh(path, binary=False):
     """A new empty scratch file: the old name is removed first (that removes only the name, never the bytes of another name), then created exclusively."""
     try:
         os.remove(path)
     except FileNotFoundError:
         pass
-    return open(path, mode)
+    if binary:
+        return open(path, "xb")
+    return open(path, "x", encoding="utf-8", newline="\n")
 
 
 def _lock_file(path, out):
@@ -435,13 +437,13 @@ def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header
             if done:
                 print(f"njae pack: resuming {part}: {len(done)} of {len(layers)} layers already written and checked")
     if not done:
-        with _fresh(prog, "x") as f:
+        with _fresh(prog) as f:
             f.write(sig + "\n")
             f.flush()
             os.fsync(f.fileno())
-        _fresh(part, "xb").close()
+        _fresh(part, binary=True).close()
     else:                                             # rewrite the journal with the layers that passed the check (a failed one is written again below)
-        with _fresh(prog, "x") as f:
+        with _fresh(prog) as f:
             f.write(sig + "\n" + "".join(f"{l} {crcs[l]}\n" for l in sorted(done)))
             f.flush()
             os.fsync(f.fileno())
