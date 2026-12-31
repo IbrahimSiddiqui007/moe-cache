@@ -257,6 +257,13 @@ def model_identity(model, ctx=None, ctk=None, ctv=None):
     return slot_id(model, ctx, ctk, ctv)
 
 
+def legacy_model_identity(model, ctx=None, ctk=None, ctv=None):
+    """model_identity as it was for a SPLIT model before the later shards counted (first shard only); "" for a single file or an unreadable one (LAUNCHER-1981)."""
+    path_first(os.path.join(HERE, "bin"))
+    from moe_cache_model import legacy_slot_id
+    return legacy_slot_id(model, ctx, ctk, ctv)
+
+
 def write_server_id(slotdir, model, ctx, cmd):
     """who runs on this project folder now: `project save` stamps the saved file with server.id, a restore requires the same. Written from the FINAL command line (after
     the long-prompt stage may have undone the q8_0 KV cache) and again when the f16 KV retry changes it; a KV type that differs from the saved state's gives another id."""

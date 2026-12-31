@@ -163,7 +163,7 @@ seen_env = [(c, e) for c, e in seen_env if c[0] == "fp-x"]; check(len(seen_env) 
 with env_kv("q4_0", None):
     bl = bench.plan_summary(LS + " -m m.gguf --cache-type-k q8_0 --cache-type-v q8_0")
 check("-ctk q8_0" in bl and "q4_0" not in bl, f"bench plan summary: --cache-type-k q8_0 wins over LLAMA_ARG_CACHE_TYPE_K=q4_0 ({bl})")
-ui = open(os.path.join(HERE, "ui", "index.html")).read()
+ui = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
 check('includes("not known")' in ui and "kv_source" in ui and '"not known"' in ui, "UI: the KV label reads kv_source and shows 'not known' when llama-server's environment is not readable")
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -315,6 +315,103 @@ with tempfile.TemporaryDirectory() as tmp:
     i_r = src_w.index("def restore():")
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
           "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
+    # --- LAUNCHER-1981 F1: a split model's warm states made under the old key (first shard only) are named once at the start, only when such files exist ---
+    def split_start(old_file, split=True, fresh=True, days=None):
+        import shutil as _sh2
+        mdl = os.path.join(tmp, "spl", "sp-00001-of-00002.gguf") if split else model
+        if split:
+            os.makedirs(os.path.dirname(mdl), exist_ok=True)
+            for nm in ("sp-00001-of-00002.gguf", "sp-00002-of-00002.gguf"):      # links: the synthetic model is a big sparse file, a copy would fill the disk
+                if not os.path.lexists(os.path.join(tmp, "spl", nm)):
+                    try:
+                        os.symlink(model, os.path.join(tmp, "spl", nm))
+                    except OSError:                  # Windows without the symlink right: a hard link is the same file, nothing copied
+                        os.link(model, os.path.join(tmp, "spl", nm))
+        slotdir = os.path.join(tmp, "cache", "slots", "agent")
+        if fresh:
+            _sh2.rmtree(slotdir, ignore_errors=True)
+            _sh2.rmtree(os.path.join(tmp, "cache", "notes"), ignore_errors=True)      # the once-per-model marker lives in the launcher's own folder
+        os.makedirs(slotdir, exist_ok=True)
+        old_ident = mc.legacy_model_identity(mdl, 65536) if split else mc.model_identity(mdl, 65536)
+        if old_file:
+            open(os.path.join(slotdir, re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{old_ident}").rstrip("-_") + "-s0.bin"), "wb").write(b"x")
+        said = []
+        saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
+        mc.run_child, mc.port_busy, mc.warm_keeper = (lambda cmd, env, **kw: 1), (lambda port: False), (lambda *a_, **k_: None)
+        mc.say = lambda m, err=False: said.append(str(m))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], mdl, tmp, flag="--agent",
+                            call=(lambda: os.environ.update({"MOE_CACHE_SLOT_SAVE_DAYS": days})) if days is not None else None)      # run_case clears MOE_CACHE_* first and restores it after
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.say = saved
+        return [x for x in said if "older version" in x]
+    import re
+    with env_kv():
+        s_yes, s_no, s_single = split_start(True), split_start(False), split_start(True, split=False)
+    check(len(s_yes) == 1 and "split model" in s_yes[0] and "removed after 30 days" in s_yes[0], f"split model with an old-key warm state: one line says it is not reused ({s_yes})")
+    check(not s_no and not s_single, f"no old-key file, or a single-file model: no line ({s_no}, {s_single})")
+    # critic c303efb9 F1: the clause follows the days the cleanup really uses; F2: said once per split model (a marker next to the old files)
+    with env_kv():
+        s_d7, s_d0 = split_start(True, days="7"), split_start(True, days="0")
+        s_off = split_start(True, days="off")
+        s_first = split_start(True); s_again = split_start(True, fresh=False)
+    check(len(s_d7) == 1 and "removed after 7 days" in s_d7[0], f"split model line: the clause says the number of days in use ({s_d7})")
+    check(len(s_d0) == 1 and "removed" not in s_d0[0] and len(s_off) == 1 and "removed" not in s_off[0], f"split model line: cleanup off (0 / off): no removal promised ({s_d0}, {s_off})")
+    check(len(s_first) == 1 and s_again == [], f"split model line: said once, not again at the next start ({len(s_first)}, {s_again})")
+    check(not [n for n in os.listdir(os.path.join(tmp, "cache", "slots", "agent")) if n.endswith(".legacy-noted")] and os.listdir(os.path.join(tmp, "cache", "notes")),
+          "split model line: the marker is in the launcher's own notes folder, never in the slot folder")
+    # critic acc72d09 N1: when no old file is left the marker goes, so the line comes back if old files appear again
+    with env_kv():
+        s_gone = split_start(False, fresh=False)                 # same folder, the old file removed below by hand
+    sdir = os.path.join(tmp, "cache", "slots", "agent")
+    for n in os.listdir(sdir):
+        os.remove(os.path.join(sdir, n))
+    with env_kv():
+        split_start(False, fresh=False)
+        s_back = split_start(True, fresh=False)                  # the old file is back, the marker was removed
+    check(len(s_back) == 1, f"split model line: comes back when old files reappear after they were gone ({s_back})")
+    # critic e97fde4b N3: two slot folders, one model: each folder has its own marker; the clean one never removes the other's
+    with env_kv():
+        sa = split_start(True)                                    # folder "agent": the line, its marker written
+        notes = os.path.join(tmp, "cache", "notes")
+        m_agent = sorted(os.listdir(notes))
+        other = os.path.join(tmp, "cache", "slots", "other")
+        os.makedirs(other, exist_ok=True)
+    def start_in(folder, with_old):
+        said = []
+        saved2 = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.say)
+        mc.run_child, mc.port_busy, mc.warm_keeper = (lambda cmd, env, **kw: 1), (lambda port: False), (lambda *a_, **k_: None)
+        mc.say = lambda m, err=False: said.append(str(m))
+        mdl = os.path.join(tmp, "spl", "sp-00001-of-00002.gguf")
+        old_tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{mc.default_alias(mdl)}-{mc.legacy_model_identity(mdl, 65536)}").rstrip("-_")
+        for n in os.listdir(folder):
+            os.remove(os.path.join(folder, n))
+        if with_old:
+            open(os.path.join(folder, old_tag + "-s0.bin"), "wb").write(b"x")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], ["--slot-save-path", folder], mdl, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.say = saved2
+        return [x for x in said if "older version" in x]
+    with env_kv():
+        o1 = start_in(other, True)                                # folder "other" has old files too: its own line, its own marker
+        m_both = sorted(os.listdir(notes))
+        o2 = start_in(other, True)                                # said once there
+        for n in os.listdir(os.path.join(tmp, "cache", "slots", "agent")):
+            os.remove(os.path.join(tmp, "cache", "slots", "agent", n))
+        a_clean = split_start(False, fresh=False)                 # folder "agent" without old files: removes ITS marker only
+        m_after = sorted(os.listdir(notes))
+    check(len(sa) == 1 and len(o1) == 1 and o2 == [] and len(m_both) == len(m_agent) + 1,
+          f"two slot folders, one model: each says it once and has its own marker ({len(sa)}, {len(o1)}, {o2}, {m_agent} -> {m_both})")
+    check(len(m_after) == len(m_both) - 1 and any(n in m_after for n in m_both),
+          f"two slot folders: the folder with no old files removes only its own marker ({m_both} -> {m_after})")
+
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---
     import threading as _th, time as _time, shutil as _sh
