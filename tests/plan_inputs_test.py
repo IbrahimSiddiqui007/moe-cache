@@ -198,6 +198,30 @@ env = mc.block_cap_stage([("A", "1")], t, False, None)
 check(("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(t["block_cap_mib"])) in env, f"launcher passes the cut room to the plugin ({env[-1]})")
 check(mc.block_cap_stage([("A", "1")], t, True, None) == [("A", "1")], "stock: no cap")
 check(mc.block_cap_stage([("A", "1")], t, False, "3") == [("A", "1")], "your --n-cpu-moe: no cap (the plan's room is not what runs)")
+# PLUGIN-1928 F3a/F3c (LAUNCHER-1685, PC 12-31): the launcher passes other programs' use of the card ABOVE what llama-server's start figure already holds back
+_rr = dict(mc.REAL_ROOM)
+try:
+    mc.REAL_ROOM.clear()
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], "others not measured (Linux, no counters): MOE_CACHE_GPU_OTHERS_MIB not passed")
+    mc.REAL_ROOM.update(others_mib=1147.0, total_mib=16304.0, driver_mib=15419.0)
+    check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1"), ("MOE_CACHE_GPU_OTHERS_MIB", "262")], "PC 12-31 (others 1147, card 16304, start figure 15419): 1147 - 885 = 262 MiB passed")
+    mc.REAL_ROOM.update(others_mib=2665.0)
+    check(mc.gpu_others_stage([], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "1780")], "PC 12-31 03:01 (others 2665, the same start figure): 1780 MiB")
+    mc.REAL_ROOM.update(others_mib=600.0)
+    check(mc.gpu_others_stage([], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "0")], "others under what the budget holds back: 0")
+    mc.REAL_ROOM.pop("driver_mib")
+    check(mc.gpu_others_stage([], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "600")], "no start figure: the full others (the careful side)")
+    check(mc.gpu_others_stage([("A", "1")], True) == [("A", "1")], "stock: not passed")
+    check(mc.gpu_others_stage([("MOE_CACHE_GPU_OTHERS_MIB", "7")], False) == [("MOE_CACHE_GPU_OTHERS_MIB", "7")], "a value already in env stands")
+    for k in ("MOE_CACHE_GPU_OTHERS_MIB", "NJAE_GPU_OTHERS_MIB"):
+        os.environ[k] = "9"
+        check(mc.gpu_others_stage([("A", "1")], False) == [("A", "1")], f"your {k} stands")
+        del os.environ[k]
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "mc_backend.inl"), encoding="utf-8").read()
+    i = src.index("PLUGIN-1928 F3a (LAUNCHER-1685")
+    check("const size_t need = need_for(0);" in src[i:i + 900] and src.rfind("#ifdef _WIN32", 0, i) > i - 60, "the plugin's Windows check judges the full block (need_for(0)); Linux keeps the first block's size (F3b held)")
+finally:
+    mc.REAL_ROOM.clear(); mc.REAL_ROOM.update(_rr)
 check(mc.block_cap_stage([("A", "1")], plan(TWIN, 65536, 14.0), False, None) == [("A", "1")], "64k: no cap (full room, as before)")
 check(mc.block_cap_stage([("MOE_CACHE_GPU_BLOCK_CAP_MIB", "9")], t, False, None) == [("MOE_CACHE_GPU_BLOCK_CAP_MIB", "9")], "a value already set wins")
 check(mc.block_cap_stage([], None, False, None) == [], "no plan: nothing")

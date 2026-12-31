@@ -275,6 +275,7 @@ def real_room_stage(a, g, machine, extra=None):
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         REAL_ROOM["gpu_dev"] = g[0]          # the device id llama-server is placed on (Vulkan1 ...): the demand check counts only its buffers, not an iGPU's
+        REAL_ROOM["driver_mib"] = driver    # LAUNCHER-1685 F3c: llama-server's free figure at start (a fixed budget on Windows AMD: 15419 MiB at others 2665 and at 1191, PC 12-31)
         REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
         text = machine.gpu_process_text()
         # ENGINE-1876 (review item 11): the card's adapter LUID, resolved once: the other programs' use here, the spill watch and the paging watch read only its counters

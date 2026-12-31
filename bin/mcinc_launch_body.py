@@ -586,6 +586,7 @@ def _launch_plan(a, extra, argv, machine):
     env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
     env = scale_block_guard_stage(env, model, stock, a=a, lib=lib, ncmoe=ncmoe, extra=extra)
     env = block_cap_stage(env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra, user_extra)      # ENGINE-1652 S4: no block room to cap when the block is off
+    env = gpu_others_stage(env, stock)          # PLUGIN-1928 F3a: the plugin's VRAM-only block buffer fit check gets the others the driver's figure does not leave out
     env = floor_block_off_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe, extra, user_extra)                     # the guard has the block off already: not the floor's doing
     env = pinned_block_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra, user_extra)  # LAUNCHER-1892: your --n-cpu-moe, the same room check
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
