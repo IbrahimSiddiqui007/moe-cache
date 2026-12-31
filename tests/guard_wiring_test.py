@@ -50,7 +50,7 @@ def check_gpu_catch(compute, backend, hybrid):
         calls = [m.start() for m in re.finditer(r"(?<![\w:])" + fn + r"\(", rest)]
         if calls:
             p.append(f"{fn}() is called outside its guarded wrapper ({len(calls)} place(s) in mc_compute.inl)")
-    if not re.search(r"hybrid_group_guarded\(c, s, cg, i, last\)", rest):
+    if not re.search(r"hybrid_group_guarded\(c, s, cg, i, last, hst\)", rest):
         p.append("the decode path does not call hybrid_group_guarded()")
     if len(re.findall(r"gpu_segment_guarded\(", rest)) < 1:
         p.append("the decode path does not call gpu_segment_guarded()")
@@ -103,14 +103,14 @@ def mutate(text, old, new, what):
 # the same checks must fail when the guarded call is deleted or bypassed (the proof that this test can fail)
 m = mutate(compute, "return mcguard::guarded(catch_mode, injected, [&] {", "return ([&] {", "gpu_segment_guarded without mcguard::guarded")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: gpu_segment_guarded without mcguard::guarded() is caught")
-m = mutate(compute, "const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last); }, [&](const char * what) {",
-           "const bool ok = ([&] { return hybrid_group(c, s, cg, first, last); })() || ([&](const char * what) {", "hybrid_group_guarded without mcguard::guarded")
+m = mutate(compute, "const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last, fst); }, [&](const char * what) {",
+           "const bool ok = ([&] { return hybrid_group(c, s, cg, first, last, fst); })() || ([&](const char * what) {", "hybrid_group_guarded without mcguard::guarded")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: hybrid_group_guarded without mcguard::guarded() is caught")
 m = mutate(compute, "bool ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);", "bool ok = gpu_segment(c, s, cg, gr.first, gr.last, seg);", "decode path calls gpu_segment directly")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: the decode path calls gpu_segment() directly is caught")
 m = mutate(backend, "mcseg::inner_nodes_private(", "mcseg_removed(", "CACHE-1230 reader check removed")
 if m: check(check_gpu_catch(compute, m, hybrid), "mutation: removing the CACHE-1230 outside-reader check is caught")
-m = mutate(compute, "hybrid_group_guarded(c, s, cg, i, last)", "hybrid_group(c, s, cg, i, last)", "decode path calls hybrid_group directly")
+m = mutate(compute, "hybrid_group_guarded(c, s, cg, i, last, hst)", "hybrid_group(c, s, cg, i, last, hst)", "decode path calls hybrid_group directly")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: the decode path calls hybrid_group() directly is caught")
 m = mutate(compute, "        gpu_failed_cleanup(c, s);\n        seg.clear();", "        seg.clear();", "no cleanup after the throw")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: no cleanup after a caught throw is caught")

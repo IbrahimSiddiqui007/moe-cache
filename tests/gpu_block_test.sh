@@ -33,22 +33,25 @@ if [ $RC -ne 0 ]; then echo "FAIL: the tokens differ from the stock server's (id
 # The safety net itself (critic 12-10): a deliberately spoiled result (MOE_CACHE_TEST_POISON_GPU_BLOCK=1: the first checked block gets a NaN) must be found,
 # that block computed again on the CPU, and nothing broken may reach the next layer. Once for a whole block, once for a block split into parts with
 # MOE_CACHE_GPU_COMPACT=1 (its own return path). The tokens are printed but not judged: one block computed on the CPU instead of the GPU may round
-# differently from the stock server, which computes long prompts on the GPU too. GPU_BLOCK_SKIP_POISON=1 skips these two runs.
+# differently from the stock server, which computes long prompts on the GPU too. GPU_BLOCK_SKIP_POISON=1 skips these three runs.
 if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
-  for CASE in "whole|" "split|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1"; do
-    NAME=${CASE%%|*}; EXTRA=${CASE#*|}; K=$(mktemp -d)
-    IDENT_KEEP="$K" IDENT_PLUGIN_ENV="NJAE_STATS=1 NJAE_TEST_POISON_GPU_BLOCK=1 $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
+  # ENGINE-1975: "sum" spoils the SECOND check of the run, which in a split block is its GPU sum (router-weight multiply + expert sum): that sum must be
+  # thrown away and the tail left to the CPU
+  for CASE in "whole|1|" "split|1|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1" "sum|2|NJAE_GPU_CHUNKS=3 NJAE_GPU_COMPACT=1"; do
+    NAME=${CASE%%|*}; REST=${CASE#*|}; PN=${REST%%|*}; EXTRA=${REST#*|}; K=$(mktemp -d)
+    IDENT_KEEP="$K" IDENT_PLUGIN_ENV="NJAE_STATS=1 NJAE_TEST_POISON_GPU_BLOCK=$PN $EXTRA" "$HERE/tests/identity.sh" "$@" --long > "$K/identity.out" 2>&1
     PL="$K/plugin.log"; W=0; [ -f "$PL" ] && W=$(grep -c "WARNING: a long-prompt block computed on .* returned NaN or inf" "$PL")
     NP=$(sed -n 's/.*long-prompt blocks computed on the GPU \([0-9][0-9]*\) (in parts \([0-9][0-9]*\).*/\1 \2/p' "$PL" 2>/dev/null | tail -1)
     echo "poison ($NAME): $W warning(s), GPU blocks and parts: ${NP:-none}; $(grep '^identical prompts' "$K/identity.out")"
     grep "njae: GPU block check" "$PL" 2>/dev/null | cut -c1-200
     if [ "$W" -ne 1 ]; then echo "FAIL: poison ($NAME): expected exactly one NaN warning, got $W (the spoiled block was not found, or more blocks went bad)"; FAIL=1; fi
     if ! grep -q "GPU block check: 1 of " "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the stats do not say that 1 block was computed again on the CPU"; FAIL=1; fi
-    if ! grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the CPU-fallback line does not name the NaN/inf reason"; FAIL=1; fi
+    if [ "$NAME" != sum ] && ! grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the CPU-fallback line does not name the NaN/inf reason"; FAIL=1; fi
     if grep -q "picked the same" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): broken values reached the next layer (the CPU redo did not replace the spoiled result)"; FAIL=1; fi
     NB=${NP%% *}; NPARTS=${NP##* }
     if [ -z "$NB" ] || [ "$NB" -eq 0 ]; then echo "FAIL: poison ($NAME): no block ran on the GPU after the spoiled one"; FAIL=1; fi
-    if [ "$NAME" = split ] && { [ -z "$NPARTS" ] || [ "$NPARTS" -eq 0 ]; }; then echo "FAIL: poison (split): no block was computed in parts, so the split path was not tested"; FAIL=1; fi
+    if [ "$NAME" = sum ] && ! grep -q "1 of the bad results were the sum of a split block" "$PL" 2>/dev/null; then echo "FAIL: poison (sum): the spoiled check was not a split block's sum (no sum ran on the GPU?)"; FAIL=1; fi
+    if [ "$NAME" != whole ] && { [ -z "$NPARTS" ] || [ "$NPARTS" -eq 0 ]; }; then echo "FAIL: poison (split): no block was computed in parts, so the split path was not tested"; FAIL=1; fi
     rm -rf "$K"
   done
 fi

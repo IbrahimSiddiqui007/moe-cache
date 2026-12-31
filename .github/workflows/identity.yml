@@ -633,7 +633,7 @@ jobs:
         run: |
           tests/dup_ids.sh granite.gguf 7 | tee dup_ids_route.txt
           grep -q "expert groups kept every pick: llama.cpp computes them itself" dup_ids_route/plugin.log || { echo "FAIL: no tiled group was kept whole with routing on"; exit 1; }
-          grep -qE "approximate routing \(skip\): [0-9]+ low-ranked picks looked at" dup_ids_route/plugin.log || { echo "FAIL: routing was not on"; exit 1; }
+          grep -qE "approximate routing \(skip\): [0-9]+ low-ranked picks looked at, [1-9][0-9]* given up" dup_ids_route/plugin.log || { echo "FAIL: routing was not on, or gave up no pick"; exit 1; }
 
       - name: Mutant check - a build with the old expert count and no task split must fail the repeated-ids step
         env:
@@ -692,6 +692,8 @@ jobs:
           IDENT_KEEP=id_fail tests/read_alloc_fail.sh granite.gguf id | tee id_fail.txt
           # ENGINE-1970 (Codex P0 #2): a REAL id past the last expert in an op llama.cpp tiles itself (repeated picks, 4-token ubatches on the executor path)
           IDENT_KEEP=idreal_fail tests/read_alloc_fail.sh granite.gguf idreal | tee idreal_fail.txt
+          # ENGINE-1977 (Codex #17): an executor check whose llama.cpp reference fails fails that graph and is not counted as a comparison
+          IDENT_KEEP=reffail tests/read_alloc_fail.sh granite.gguf reffail | tee reffail.txt
 
       - name: Mutant check - the old direct read over the pages shared with neighbouring experts must fail the poisoned-reads step
         env:

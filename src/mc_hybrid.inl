@@ -398,7 +398,8 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
 }
 
 // One expert block (gate, up, activation, down: MUL_MAT_ID / GLU nodes sharing the same ids) starting at node `first`. Returns false to leave it to the executor.
-bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out) {
+// returns true = the group is done; false = not done here (the caller computes it again on the CPU path) when fst stays SUCCESS, or a failure (ENGINE-1971) when fst is set
+bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out, enum ggml_status & fst) {
     auto tp = std::chrono::steady_clock::now();
     uint64_t ph[7] = {};
     auto lap = [&](int i) {
@@ -536,13 +537,20 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     moe_cache_backend_ctx::hb_pg_t * pg = nullptr;
     if (use_pg) {
         sig.push_back(n_used); sig.push_back(n_tok);
+        // ENGINE-1973 (Codex ded466e7 #5): types and shapes alone let a graph whose inputs are shared one call and distinct the next reuse the wrong pairing;
+        // each source also records WHICH tensor it is (a segment node: -(its index + 2), else the order the build first meets it), and each node its op params
+        std::unordered_map<const ggml_tensor *, int64_t> ord;
+        for (size_t j = 0; j < seg.size(); j++) { ord[seg[j]] = -(int64_t) j - 2; }
+        int64_t n_ext = 0;
         for (ggml_tensor * n : seg) {
             sig.push_back(n->op); sig.push_back(n->type);
             for (int k = 0; k < GGML_MAX_DIMS; k++) { sig.push_back(n->ne[k]); }
+            for (size_t p = 0; p < sizeof(n->op_params) / sizeof(n->op_params[0]); p++) { sig.push_back(n->op_params[p]); }
             for (int k = 0; k < GGML_MAX_SRC; k++) {
                 const ggml_tensor * src = n->src[k];
                 sig.push_back(src ? (int64_t) src->type * 8 + src->ne[0] : -1);
-                if (src && n->op == GGML_OP_MUL_MAT_ID && k == 0) { sig.push_back(c->hb.at(s.by_tensor.at(src)).first->ne[2]); }
+                if (src) { auto oi = ord.find(src); if (oi == ord.end()) { oi = ord.emplace(src, n_ext++).first; } sig.push_back(oi->second); }
+                if (src && n->op == GGML_OP_MUL_MAT_ID && k == 0) { sig.push_back(c->hb.at(s.by_tensor.at(src)).first->ne[2]); sig.push_back(s.by_tensor.at(src)); }
                 if (src) { for (int d = 1; d < GGML_MAX_DIMS; d++) { sig.push_back(src->ne[d]); } sig.push_back((int64_t) ggml_is_contiguous(src)); }
             }
         }
@@ -577,16 +585,30 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         gids = pg->gids; gout = pg->gout; g = pg->g;
         std::unordered_set<const ggml_tensor *> in_seg(seg.begin(), seg.end()), seen;
         size_t k_in = 0;
+        bool pg_bad = false;
         for (ggml_tensor * n : seg) {
-            for (int k = 0; k < GGML_MAX_SRC; k++) {
+            for (int k = 0; k < GGML_MAX_SRC && !pg_bad; k++) {
                 const ggml_tensor * src = n->src[k];
                 if (!src || in_seg.count(src) || (n->op == GGML_OP_MUL_MAT_ID && (k == 0 || k == 2)) || !seen.insert(src).second) {
                     continue;
                 }
-                uploads.emplace_back(src, pg->in[k_in++]);
+                // ENGINE-1973: never index past the graph's inputs, and an input must still hold this source's type and size
+                ggml_tensor * gi = k_in < pg->in.size() ? pg->in[k_in] : nullptr;
+                if (!gi || gi->type != src->type || ggml_nelements(gi) != ggml_nelements(src)) {
+                    pg_bad = true;
+                    break;
+                }
+                k_in++;
+                uploads.emplace_back(src, gi);
             }
         }
-    } else {
+        if (pg_bad || k_in != pg->in.size()) {      // the kept graph does not fit this call: it is built again (the old entry is freed when the new one replaces it)
+            s.hyb_pg_rebuilds++;
+            uploads.clear();
+            pg = nullptr;
+        }
+    }
+    if (!pg) {
         const size_t n_slots = mcctx::slots(seg.size(), GGML_MAX_SRC);           // CACHE-988: worst case from the real node count
         ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
         ctx = ctx_new(c, ip);
@@ -680,6 +702,10 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (use_pg) {                       // keep it: the context and allocator now belong to the layer's entry
             ctx_keep(c, ctx);
             auto & e = c->hpg[layer];
+            // ENGINE-1974 (Codex ded466e7 #14): the entry built for this layer's old shape: its allocator and context were dropped unfreed here. Its last use ended
+            // with the synchronize at the end of the call that used it (or that call's release), so they are freed before the new entry takes the place.
+            if (e.ga) { ggml_gallocr_free(e.ga); }
+            if (e.ctx) { ggml_free(e.ctx); }
             e = {};
             e.ctx = ctx; e.ga = own_ga; e.g = g; e.gids = gids; e.gout = gout; e.sig = sig;
             for (auto & up : uploads) { e.in.push_back(up.second); }
@@ -690,6 +716,29 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     // MOE_CACHE_HYBRID_ASYNC=1 (default off; implied by PERSIST): the input copies are queued on the GPU stream without waiting each, and the result comes back with one wait
     static const bool hasync = mcenv::env_on("MOE_CACHE_HYBRID_ASYNC");
     const bool aio = (pg != nullptr || hasync) && !compact;
+    std::vector<uint8_t> pack;
+    std::vector<std::vector<uint8_t>> packs;      // persistent path: async copies still read these when the loop moves on
+    std::vector<float> res((size_t) ggml_nelements(seg.back()));
+    // ENGINE-1972 (Codex ded466e7 #4): with async copies the GPU reads rid / packs and writes res after the call that queued them; a throw (an allocation in
+    // the CPU part, a backend error) unwound these vectors before the outer guard synchronized. This guard, declared after them, is destroyed first: it waits
+    // for the GPU, and if that wait cannot be confirmed the buffers stay with the backend context until teardown instead of being freed under the GPU.
+    struct async_guard_t {
+        moe_cache_backend_ctx * c; std::vector<int32_t> & rid; std::vector<std::vector<uint8_t>> & packs; std::vector<float> & res; bool armed;
+        ~async_guard_t() {
+            if (!armed) {
+                return;
+            }
+            bool done = false;
+            try { ggml_backend_synchronize(c->gpu); done = true; } catch (...) {}
+            if (!done) {
+                try {
+                    c->hb_keep.push_back(std::make_shared<std::vector<int32_t>>(std::move(rid)));
+                    c->hb_keep.push_back(std::make_shared<std::vector<std::vector<uint8_t>>>(std::move(packs)));
+                    c->hb_keep.push_back(std::make_shared<std::vector<float>>(std::move(res)));
+                } catch (...) {}
+            }
+        }
+    } aguard{ c, rid, packs, res, aio };
     if (compact) {
         ggml_backend_tensor_set(gids, crid.data(), 0, crid.size() * sizeof(int32_t));
     } else if (aio) {
@@ -697,8 +746,6 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     } else {
         ggml_backend_tensor_set(gids, rid.data(), 0, rid.size() * sizeof(int32_t));
     }
-    std::vector<uint8_t> pack;
-    std::vector<std::vector<uint8_t>> packs;      // persistent path: async copies still read these when the loop moves on
     for (auto & up : uploads) {
         const ggml_tensor * t = up.first;
         if (compact) {          // one input row per hit pick
@@ -744,26 +791,47 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     lap(2);
     if (ggml_backend_graph_compute_async(c->gpu, g) != GGML_STATUS_SUCCESS) {
         ggml_backend_synchronize(c->gpu);    // part of it may have been submitted: let it finish before the buffers are used again
+        aguard.armed = false;
         release();
         return false;
     }
     lap(3);
     // meanwhile the CPU computes the misses (the activation node runs for all picks; the hit picks' values are replaced below)
     if (n_hit < n_used * n_tok) {
-        for (int j = 0; j < (int) seg.size(); j++) {
+        // ENGINE-1971 (Codex ded466e7 #3): a failed CPU step (the activation between the projections, a cancelled read) stops here: the next projection
+        // would read its invalid rows, and the group was reported complete
+        enum ggml_status cst = GGML_STATUS_SUCCESS;
+        for (int j = 0; j < (int) seg.size() && cst == GGML_STATUS_SUCCESS; j++) {
             if (seg[(size_t) j]->op == GGML_OP_MUL_MAT_ID) {
                 exec_one_op(s, seg[(size_t) j], &hit);
+                if (mcabort::stop_requested(mcabort::global())) {
+                    cst = GGML_STATUS_ABORTED;      // a chunk may have been skipped for a cancelled load
+                }
             } else {
-                exec_run_nodes(c, cg, std::vector<int>{ first + j });
+                cst = exec_run_nodes(c, cg, std::vector<int>{ first + j });
+                if (cst == GGML_STATUS_SUCCESS && mcreadfail::hyb_cpu_fail_inject_now()) {
+                    cst = GGML_STATUS_ALLOC_FAILED;     // CI test switch MOE_CACHE_TEST_HYB_CPU_FAIL
+                }
             }
+        }
+        if (cst != GGML_STATUS_SUCCESS) {
+            ggml_backend_synchronize(c->gpu);       // the GPU part was submitted: it finishes before its buffers go
+            aguard.armed = false;
+            s.hyb_cpu_failed++;
+            fprintf(stderr, "njae: the CPU part of a hybrid group failed (status %d): this graph is failed, not reported complete\n", (int) cst);
+            if (!pg) {
+                ctx_free(c, ctx);
+            }
+            fst = cst;
+            return false;
         }
     }
     lap(4);
     ggml_tensor * out = seg.back();
-    std::vector<float> res((size_t) ggml_nelements(out));
     if (aio) {                               // one wait for the compute and the copy back
         ggml_backend_tensor_get_async(c->gpu, gout, res.data(), 0, ggml_nbytes(gout));
         ggml_backend_synchronize(c->gpu);
+        aguard.armed = false;
         lap(5);
     } else {
         ggml_backend_synchronize(c->gpu);
