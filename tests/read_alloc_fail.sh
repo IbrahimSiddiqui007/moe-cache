@@ -72,7 +72,9 @@ if [ "$MODE" = hybcpu ]; then       # the bank ran (groups split between GPU and
   # critic-2 a691a7ac N3: NJAE_TEST_HYB_PG_BAD sends one kept graph down the rebuild path (ENGINE-1973); prompt and decode shapes alternate, so entries
   # of the old shape are freed and replaced (ENGINE-1974, with the async guard of ENGINE-1972 on every call); the end line counts both. ENGINE-2019:
   # "replaced" no longer counts the forced rebuild (that is "rebuilt"), so replaced >= 1 shows a real shape change
-  grep -qE "[1-9][0-9]* kept GPU graphs rebuilt because the block's inputs changed" "$TMP/plugin.log" || { echo "FAIL: the rebuild path did not run (NJAE_TEST_HYB_PG_BAD)"; ok=0; }
+  # critic-2 981a50fa N3: the test switch fires on exactly one reuse (mc_readfail.h, one-shot), and nothing else should rebuild a kept graph of the same
+  # shape, so exactly 1 rebuilt: a forced rebuild cannot then pass as a shape change, and a stray rebuild shows up
+  grep -qE ", 1 kept GPU graphs rebuilt because the block's inputs changed" "$TMP/plugin.log" || { echo "FAIL: not exactly 1 kept graph rebuilt (the one NJAE_TEST_HYB_PG_BAD forces): $(grep -oE '[0-9]+ kept GPU graphs rebuilt' "$TMP/plugin.log" | tail -1)"; ok=0; }
   grep -qE "[1-9][0-9]* kept GPU graphs replaced for a new shape" "$TMP/plugin.log" || { echo "FAIL: no kept graph was replaced for a new shape (prompt and decode did not alternate?)"; ok=0; }
 fi
 if [ "$MODE" = reffail ]; then      # ENGINE-1977: the end line counts the failed reference apart, and the comparisons that did run all agreed

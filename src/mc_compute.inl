@@ -993,6 +993,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     struct total_t { state_t & s; std::chrono::steady_clock::time_point t; bool times; bool e1;
                      ~total_t() { s.ns_total += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count();
                                   if (times) { e1s::exit_graph(); s.last_exit_ns = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); const uint64_t f = state_t::process_faults(); s.last_exit_faults = f; if (s.entry_faults) s.in_faults += f - s.entry_faults; if (e1) { const uint64_t cp = state_t::cpu_ns(false), ct = state_t::cpu_ns(true); s.e1_last_cpu = cp; s.e1_last_tcpu = ct; if (s.e1_ent_cpu) { s.e1_in_cpu_ns += cp - s.e1_ent_cpu.load(); s.e1_in_tcpu_ns += ct - s.e1_ent_tcpu.load(); } } } } } total_guard{ s, t_in, seg_times, e1 };
+    struct gapw_scope_t { state_t & s;                    // DECODE-1741: always on, one clock read at each end of a graph (mc_rebalance.h gapwatch_t)
+                          static uint64_t now() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+                          gapw_scope_t(state_t & st) : s(st) { s.gapw.enter(now()); s.gapw_ntok = -1; }
+                          ~gapw_scope_t() { s.gapw.leave(now(), s.gapw_ntok); } } gapw_scope{ s };
     struct graph_scope_t { state_t & s; bool on;
                            graph_scope_t(state_t & st) : s(st), on(st.rb_on) { if (on) { s.graph_enter(); } }
                            ~graph_scope_t() { if (on) { s.graph_leave(); } } } graph_scope{ s };   // the idle rebalance stops while a graph runs
@@ -1230,6 +1234,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             const auto p0 = std::chrono::steady_clock::now();
             s.cur_decode = n_tok == 1;
             s.cur_ntok = n_tok;
+            s.gapw_ntok = n_tok;
             if (n_tok == 1 && g_vram_watch.on) {
                 g_vram_watch.end_prompt();
             }
