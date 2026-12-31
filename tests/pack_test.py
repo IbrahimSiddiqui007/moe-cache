@@ -182,6 +182,24 @@ class PackTest(unittest.TestCase):
         mp.pack_main([self.m, "--force"])
         self.assertEqual(struct.unpack_from("<Q", open(out, "rb").read(104), 96)[0], st.st_mtime_ns + 1000)
 
+    def test_symlinked_model_records_the_target(self):
+        """critic-2 c103ba7 N1: a model reached through a symlink (download cache snapshots) is packed with the TARGET's size and time, the values the
+        plugin reads from its open handle; the link's own time would make the plugin refuse the pack on every start"""
+        link = os.path.join(self.d, "linked.gguf")
+        try:
+            os.symlink(self.m, link)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest("no symlinks here: %s" % e)
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(link, ns=(1, 1), follow_symlinks=False)                                     # the link's own time differs from the target's
+        out = os.path.join(self.d, "linked.moepack")
+        self.assertEqual(mp.pack_main([link, "--out", out]), 0)
+        data = open(out, "rb").read(104)
+        st = os.stat(self.m)
+        self.assertEqual(struct.unpack_from("<Q", data, 32)[0], st.st_size)
+        self.assertEqual(struct.unpack_from("<Q", data, 96)[0], st.st_mtime_ns)
+        self.assertEqual(mp.pack_main([link, "--out", out]), 0)                                   # and it is complete when asked again
+
     def _partial(self, journal_layers, damage=None):
         """A finished pack turned into a stopped one: the partial file with every layer's bytes, a journal (LAUNCHER-1980: "layer crc") for JOURNAL_LAYERS; returns
         (the finished bytes, out path, layer table). DAMAGE(f, lay, layers) may break the partial before the journal is written."""

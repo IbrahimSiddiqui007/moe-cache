@@ -89,7 +89,8 @@ int main() {
         CHECK(t.find("pack built from a different model file") == 0 && t.find("rebuild it with: njae pack --force m.gguf") != std::string::npos);
         CHECK(source_mismatch(2, 100, 7, 101, true, 7, f).find("another size") != std::string::npos);
         CHECK(!source_mismatch(2, 0, 7, 0, true, 7, f).empty());                     // a missing or empty model file never matches
-        CHECK(source_mismatch(2, 100, 7, 100, false, 7, f).find("cannot read the time") != std::string::npos);
+        CHECK(source_mismatch(2, 100, 7, 100, false, 7, f).find("cannot read the size and time") != std::string::npos);
+        CHECK(source_mismatch(2, 100, 7, 0, false, 0, f).find("cannot read the size and time") != std::string::npos);   // a failed handle query is not "another size"
         CHECK(!source_mismatch(2, 100, 0, 100, true, 7, f).empty());                 // a time of 0 in the header (unused slot) never passes for a real file
         // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
         CHECK(SAMPLES == 64);

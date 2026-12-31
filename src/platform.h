@@ -199,27 +199,31 @@ inline FILE * fopen_utf8(const char * path, const char * mode) {
 
 // ENGINE-2024: modification time of a file in ns since 1970, the same number Python's os.stat(path).st_mtime_ns gives (bin/moe_cache_pack.py records it in the
 // pack header). Windows: the last-write FILETIME (100 ns steps since 1601), as CPython converts it. false: the file cannot be asked.
-inline bool file_mtime_ns(const char * path, uint64_t & out) {
+// size and last-write time (ns since 1970, the value Python's os.stat gives as st_mtime_ns) of an OPEN file: the handle the plugin reads from, so a
+// symlinked model (a download cache snapshot) is measured at its target, as os.stat does, and the file cannot be swapped between the check and the reads
+inline bool file_size_mtime(const file_t & f, uint64_t & size, uint64_t & mtime_ns) {
 #ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    if (!GetFileAttributesExW(widen(path).c_str(), GetFileExInfoStandard, &d)) {
+    BY_HANDLE_FILE_INFORMATION d;
+    if (!f.ok() || !GetFileInformationByHandle(f.h, &d)) {
         return false;
     }
+    size = ((uint64_t) d.nFileSizeHigh << 32) | d.nFileSizeLow;
     const uint64_t ft = ((uint64_t) d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
     const uint64_t epoch = 116444736000000000ull;       // 1601-01-01 to 1970-01-01 in 100 ns steps
-    out = ft > epoch ? (ft - epoch) * 100 : 0;
+    mtime_ns = ft > epoch ? (ft - epoch) * 100 : 0;
     return true;
 #else
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (!f.ok() || fstat(f.fd, &st) != 0) {
         return false;
     }
+    size = st.st_size > 0 ? (uint64_t) st.st_size : 0;
 #  if defined(__APPLE__)
     const int64_t ns = (int64_t) st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec;
 #  else
     const int64_t ns = (int64_t) st.st_mtim.tv_sec * 1000000000ll + st.st_mtim.tv_nsec;
 #  endif
-    out = ns > 0 ? (uint64_t) ns : 0;
+    mtime_ns = ns > 0 ? (uint64_t) ns : 0;
     return true;
 #endif
 }

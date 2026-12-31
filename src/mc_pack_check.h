@@ -113,11 +113,11 @@ inline std::string source_mismatch(uint32_t version, uint64_t want_size, uint64_
     if (version != FORMAT) {
         return "another format version (" + std::to_string(version) + "); rebuild it with: njae pack --force " + file;
     }
+    if (!have_mtime) {                                   // the open handle could not be asked: say so, never "another size"
+        return "cannot read the size and time of the model file " + file + " to check the pack";
+    }
     if (size == 0 || size != want_size) {
         return "pack built from a different model file (" + file + " has another size); rebuild it with: njae pack --force " + file;
-    }
-    if (!have_mtime) {
-        return "cannot read the time of the model file " + file + " to check the pack";
     }
     if (mtime != want_mtime) {
         return "pack built from a different model file (" + file + " was changed, replaced or copied without its time since the pack was made); rebuild it with: njae pack --force " + file;

@@ -64,11 +64,8 @@
             return;
         }
         for (uint32_t i = 0; i < n_files; i++) {
-            FILE * g = plat::fopen_utf8(shard_paths[i].c_str(), "rb");
-            const uint64_t sz = g ? file_size_of(g) : 0;
-            if (g) { fclose(g); }
-            uint64_t mt = 0;
-            const bool have_mt = plat::file_mtime_ns(shard_paths[i].c_str(), mt);
+            uint64_t sz = 0, mt = 0;
+            const bool have_mt = plat::file_size_mtime(fds[i], sz, mt);       // the handle the experts are read from (follows a symlink like os.stat; critic-2 c103ba7 N1)
             // ENGINE-2024 (Codex b501df42 #1): the size and the file time the packer recorded; a model changed between the sampled pages keeps its size but not its time
             // (known gap, critic-2 N4, low risk: a tool that rewrites the model in place and then sets its old time back passes; no ctime here: on NTFS it is the creation time)
             const std::string why = mcpack::source_mismatch(version, rd64(h, 32 + 8 * i), rd64(h, 96 + 8 * i), sz, have_mt, mt, shard_paths[i]);
