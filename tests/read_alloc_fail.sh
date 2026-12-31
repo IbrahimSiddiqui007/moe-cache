@@ -23,13 +23,13 @@ XSW=""; XARG=""; GLINE="this graph is failed"
 case "$MODE" in alloc) SW="MOE_CACHE_TEST_FAIL_ALLOC=${FAIL_N:-40}"; WANT="out of memory for";; id) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; WANT="expert pick(s) outside the expert tensor";;
   idreal) SW="MOE_CACHE_TEST_BAD_ID=${FAIL_N:-6}"; XSW="MOE_CACHE_TEST_BAD_ID_REAL=1 MOE_CACHE_TEST_DUP_IDS=8"; XARG="-b 4 -ub 4"; WANT="expert pick(s) outside the expert tensor";;
   reffail) SW="MOE_CACHE_TEST_REF_FAIL=${FAIL_N:-6}"; XSW="MOE_CACHE_EXEC_CHECK=1"; WANT="reference compute failed"; GLINE="not counted as a comparison";;
-  hybcpu) SW="MOE_CACHE_TEST_HYB_CPU_FAIL=${FAIL_N:-6}"; XSW="MOE_CACHE_HYBRID=${HYB_MIB:-256} MOE_CACHE_HYBRID_PERSIST=1"; WANT="the CPU part of a hybrid group failed"; GLINE="this graph is failed, not reported complete";;
+  hybcpu) SW="MOE_CACHE_TEST_HYB_CPU_FAIL=${FAIL_N:-6}"; XSW="NJAE_HYBRID=${HYB_MIB:-256} NJAE_HYBRID_PERSIST=1"; WANT="the CPU part of a hybrid group failed"; GLINE="this graph is failed, not reported complete";;
   *) echo "MODE alloc|id|idreal|reffail|hybcpu"; exit 1;; esac
 TMP=$(mktemp -d); trap 'kill $SPID 2>/dev/null || true; [ -n "$IDENT_KEEP" ] && mkdir -p "$IDENT_KEEP" && cp "$TMP"/* "$IDENT_KEEP"/ 2>/dev/null; rm -rf "$TMP"' EXIT
 if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then echo "port $PORT is already in use (a leftover server?)"; exit 1; fi
 . "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$HERE/build/libggml-moe-cache.so}" "${METHOD:-auto}"
 if [ "$MODE" = hybcpu ]; then       # the bank is chosen from a usage profile: one plain run writes it (saved when the server stops)
-  XSW="$XSW MOE_CACHE_PROFILE=$TMP/profile.bin"
+  XSW="$XSW NJAE_PROFILE=$TMP/profile.bin"
   env "${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL" MOE_CACHE_SIZE_GIB="${FAIL_CACHE_GIB:-0.2}" MOE_CACHE_PROFILE="$TMP/profile.bin" \
     "$LS" -m "$MODEL" ${DEVICE:+--device $DEVICE} -ngl 99 --n-cpu-moe 999 -c 4096 -np 1 -fa on --load-mode mmap --no-warmup --no-repack --port $PORT --seed 42 \
     > "$TMP/profile_run.log" 2>&1 & PPID2=$!
