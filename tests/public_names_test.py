@@ -14,6 +14,10 @@ SESSION_PATH = re.compile(r"handover[ /]" + "sessions|(?<![\\w.])" + "sessions/[
 # a mechanical path swap once left broken sentences (critic c1448b25 M1); and other private handover/ paths lead nowhere for a reader either (L1)
 OTHER_PRIVATE = re.compile(r"handover/(?:parts|tools|[\w.-]+\.md\b|moe-cache-t7)")
 BROKEN_SWAP = re.compile(r"\b(?:of|in) kept outside|repository,[0-9]|kept \(kept|\bwith [a-z ]{3,30} is kept outside")
+# The Rust crates and their contract are public text (rule: no row codes or critic ids there): a ledger code (PREFIX-1234), a critic id, a slice
+# name of the private plan (A.2d, Track A) in any file under rust/moe-cache-cli/ fails. Standard names with a number (IEEE-754, UTF-8) are not codes.
+RUST_PUBLIC = "rust/moe-cache-cli/"
+RUST_PRIVATE = re.compile(r"\b(?!IEEE-754\b|UTF-\d+\b|ISO-\d+\b|SHA-\d+\b)[A-Z]{3,}-\d{3,5}\b|\bcritic [0-9a-f]{6,}\b|\bTrack A\b|\bA\.[1-9][a-z0-9]*(?:\.[0-9a-z]+)?\b")
 EXEMPT_FILES = {
     "tests/public_names_test.py",      # this file names them
     "tests/kl_batch_text.txt",         # fixed prose input of the KL test (changing it changes the measurement); owner decides
@@ -94,6 +98,8 @@ if __name__ == "__main__":
                     bad.append(f"{f}:{n}: {what}: {rx.search(line).group(0)}")
             if SESSION_PATH.search(line):
                 bad.append(f"{f}:{n}: an internal session folder path (say 'kept outside this repository'): {SESSION_PATH.search(line).group(0)}")
+            if f.startswith(RUST_PUBLIC) and "/target/" not in f and RUST_PRIVATE.search(line):
+                bad.append(f"{f}:{n}: a row code, critic id or plan slice name in the public Rust crates (say what it means): {RUST_PRIVATE.search(line).group(0)}")
     if bad:
         print("public files name another project (owner rule: no claims or comparisons; one credit line in the README only):")
         print("\n".join(bad))

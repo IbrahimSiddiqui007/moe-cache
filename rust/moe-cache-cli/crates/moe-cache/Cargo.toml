@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "moe-cache launcher (Rust port, Track A scaffold)"
+description = "moe-cache launcher (Rust port, scaffold)"
 
 [[bin]]
 name = "moe-cache"
