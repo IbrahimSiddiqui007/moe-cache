@@ -29,6 +29,22 @@ if ($fnAst) {
     $script:said = @()
     Move-DirRetry (Join-Path $mv 'a') (Join-Path $mv 'b') 5 10 { if ($held) { $held.Dispose(); $script:held = $null } }
     Check ((Test-Path (Join-Path $mv 'b\f.txt')) -and -not (Test-Path (Join-Path $mv 'a')) -and $script:said.Count -eq 1) 'Move-DirRetry: held once, then free: the folder moves and the one line was said'
+    # LAUNCHER-2009 N3: an existing target and a path that is too long are not "held": no back-off, no retry line
+    New-Item -ItemType Directory -Force -Path (Join-Path $mv 'src2'), (Join-Path $mv 'taken') | Out-Null
+    function Get-Root($e) { while ($e.InnerException) { $e = $e.InnerException }; $e }      # the call from PowerShell wraps what .NET raised (the helper itself unwraps it the same way)
+    $script:said = @(); $t0 = Get-Date; $ex = $null
+    try { Move-DirRetry (Join-Path $mv 'src2') (Join-Path $mv 'taken') 8 500 } catch { $ex = Get-Root $_.Exception }
+    $w32 = if ($ex) { $ex.HResult -band 0xFFFF } else { 0 }
+    Check ($ex -and $w32 -eq 183 -and ((Get-Date) - $t0).TotalSeconds -lt 1.5 -and $script:said.Count -eq 0 -and (Test-Path (Join-Path $mv 'src2'))) "Move-DirRetry: an existing target (Win32 183) fails at once, no retry line, nothing moved [$($ex.GetType().Name) $w32]"
+    # a destination whose PARENT exists and whose full path is over 260 characters (one name of 250 characters, under the 255 limit of a name): PathTooLong / Win32 206 where the runtime keeps the old limit;
+    # where it takes long paths (.NET on PowerShell 7 adds \\?\ itself) the move simply works. Either way it is never a missing parent and never tried again.
+    $script:said = @(); $t0 = Get-Date; $ex = $null
+    $longDst = Join-Path $mv ('x' * 250)
+    try { Move-DirRetry (Join-Path $mv 'src2') $longDst 8 500 } catch { $ex = Get-Root $_.Exception }
+    $w32 = if ($ex) { $ex.HResult -band 0xFFFF } else { 0 }
+    $okPath = (-not $ex) -and (Test-Path -LiteralPath $longDst)
+    $tooLong = $ex -and (($ex -is [IO.PathTooLongException]) -or $w32 -eq 206)
+    Check ($longDst.Length -gt 260 -and ($okPath -or $tooLong) -and -not ($ex -is [IO.DirectoryNotFoundException]) -and ((Get-Date) - $t0).TotalSeconds -lt 1.5 -and $script:said.Count -eq 0) "Move-DirRetry: a path over 260 characters (parent exists) is not tried again: moved where long paths work, else PathTooLong or 206 [length $($longDst.Length), $(if ($ex) { $ex.GetType().Name + ' ' + $w32 } else { 'moved' })]"
     $t0 = Get-Date; $failed = $false; try { Move-DirRetry (Join-Path $mv 'missing') (Join-Path $mv 'c') 8 500 } catch { $failed = $true }
     Check ($failed -and ((Get-Date) - $t0).TotalSeconds -lt 1.5) 'Move-DirRetry: a missing source fails at once (no back-off)'
 }

@@ -319,22 +319,17 @@ with tempfile.TemporaryDirectory() as tmp:
         open(os.path.join(sd, "p.bin.id"), "w", encoding="utf-8").write(other + "\n")       # there before the launch, as a real `project save` left it
         up, calls, said = _th.Event(), [], []
         saved = (mc.run_child, mc.port_busy, mc.healthy, mc.http, mc.start_check_wait, mc.say)
-        def ident():
-            return open(os.path.join(box["sd"], "server.id"), encoding="utf-8").read()
         def fake_run_child(cmd, env, **kw):
-            q8_id = ident()                                   # written by the launcher from the first command
             r = kw.get("kv_retry")
             if retry and r:
-                r()                                           # the f16 command: server.id is rewritten
-            f16_id = ident()
-
+                r()                                           # the f16 command: the launcher rewrites server.id
             up.set()
-            end = _time.time() + 3
+            end = _time.time() + 30                           # leaves at once when the restore or the refusal came; the long bound is for a slow runner (critic 375b533a N2)
             while _time.time() < end and not calls and not any("not restoring" in x for x in said):
                 _time.sleep(0.02)
             return 1
         mc.run_child, mc.port_busy = fake_run_child, (lambda port: False)
-        mc.healthy = lambda *a_, **k_: up.wait(5)
+        mc.healthy = lambda *a_, **k_: up.wait(30)
         mc.http = lambda url, *a_, **k_: (calls.append(url), (200, "{}"))[1]
         mc.start_check_wait = lambda *a_, **k_: None
         mc.say = lambda m, err=False: said.append(str(m))
