@@ -3,8 +3,9 @@
 //! arguments) and on every reader fixture; the rest is the same rule by reading, not shown equal: the owed list below says what.
 //!
 //! Ported so far: planner/plan.py (the built-in GGUF reader `MiniGGUF` with its count checks, `plan_info` with header_int and the count caps), the figure of gguf_plan.mtp_draft_estimate_mib that plan_info uses, and the
-//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), and the compute-buffer tables, long-prompt block and layout helpers
-//! of tune() (module tables).
+//! KV cache size from the header (module kv: kv_bytes and its rules, _kv_or_flat), the compute-buffer tables, long-prompt block and layout helpers
+//! of tune() (module tables), gguf_plan.mtp_draft_estimate_mib with its words, and tune() itself on its main path (module tune: what it leaves out is
+//! listed there).
 //! What Python reads from the machine (nvidia-smi, the AMD sysfs files, free RAM, the home folder) is an argument here: [`Machine`].
 //!
 //! Owed (not ported, or not the same yet):
@@ -27,6 +28,8 @@
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
 pub mod tables;
+pub mod tune;
+pub use tune::{Buf, Measured, Tune, TuneArgs, TuneEnv, tune};
 
 use mc_gguf::Meta;
 use std::fs::File;
@@ -598,9 +601,31 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
 /// gguf_plan.mtp_draft_estimate_mib(path, ctx, draft_ub)[0] (shared=False, floor=True): the MTP draft context's GPU memory in MiB. An error is what
 /// Python raises (plan.py then takes 0.85 GiB).
 pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f64> {
+    Ok(mtp_draft_estimate(path, ctx, draft_ub)?.0)
+}
+
+/// gguf_plan.mtp_draft_estimate_mib(path, ctx, draft_ub) (shared=False, floor=True): (MiB, the parts in words).
+pub fn mtp_draft_estimate(path: &str, ctx: i128, draft_ub: i128) -> Result<(f64, String)> {
     let kv = match mtp_draft_kv_bytes(path, ctx)? {
         Num::Int(i) => int_truediv(i, 1048576)?,
         Num::Float(x) => x / 1048576.0,
+    };
+    // the try block: an unreadable header, or int() of nextn_predict_layers raising, makes both False
+    let (mla, has_next) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()).and_then(|f| mc_gguf::read_meta(&f).ok()).and_then(|m| {
+        let arch = py_str(mc_gguf::get(&m, "general.architecture"));
+        let at = |k: &str| mc_gguf::get(&m, &format!("{arch}.{k}"));
+        let mla = at("attention.kv_lora_rank").is_some() || at("attention.key_length_mla").is_some();
+        let nx = at("nextn_predict_layers");
+        let next = if truthy(nx) { py_int(nx).ok()? } else { 0 };
+        Some((mla, next > 0))
+    }).unwrap_or((false, false));
+    let kv_text = if kv != 0.0 {
+        format!("KV cache {} MiB at this context (header, f16{})", tune::py_fixed(kv, 0),
+                if mla { "; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" } else { "" })
+    } else if has_next {
+        "KV cache not modelled for this model's layout (only the floor below covers it)".to_string()
+    } else {
+        "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)".to_string()
     };
     let indexer = mc_gguf::mtp_has_indexer(path);
     let comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub as f64;
@@ -617,7 +642,24 @@ pub fn mtp_draft_estimate_mib(path: &str, ctx: i128, draft_ub: i128) -> Result<f
     };
     let est = kv + hn + comp + score + mask;
     let floor_mib = MTP_DRAFT_GIB * 1024.0;
-    Ok(if floor_mib > est { floor_mib } else { est })
+    let f = tune::py_fixed;
+    let mut parts = format!("{kv_text} + h_nextn {}", f(hn, 0));
+    if hn != MTP_DRAFT_HNEXTN_MIB {
+        parts += " (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)";
+    }
+    parts += &format!(" + compute buffer {} at the draft micro-batch {draft_ub} (our laptop, one model, 32k, -ub 512 and 2048: a forecast{})", f(comp, 0),
+                      if draft_ub > 2048 { "; -ub 4096 is past the measured points" } else { "" });
+    if score != 0.0 {
+        parts += &format!(" + indexer scores {} for the context above 32k (assumed: ub x ctx x 4 B, not measured; a mask of 2 B x ub x ctx may come on top of it on such a model, not checked: no draft log of one above 32k)", f(score, 0));
+    }
+    if mask != 0.0 {
+        parts += &format!(" + attention mask {} for the context above 32k (draft micro-batch x context x 2 B; measured on our PC at 128k and 256k, one model: a forecast for others, it errs high there by about 360 MiB)", f(mask, 0));
+    }
+    parts += &format!(" = {} MiB", f(est, 0));
+    if est < floor_mib {
+        parts += &format!(", raised to the {} MiB floor (one model on our PC)", f(floor_mib, 0));
+    }
+    Ok((if floor_mib > est { floor_mib } else { est }, parts))
 }
 
 // ---------------------------------------------------------------- plan.py plan_info
