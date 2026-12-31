@@ -1175,6 +1175,13 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
             // G3: this scan runs only with the expert cache on (cache off: llama.cpp's own kernels see the ids)
             const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, the ids are not changed)
+            // ENGINE-1970 (Codex review ded466e7 P0 #2): with MOE_CACHE_TEST_BAD_ID_REAL=1 the switch writes a real id past the last expert into the last pick of
+            // token 0, so the paths after the scan (tiled ops left to llama.cpp, the GPU block) meet a real bad id, not only a count
+            static const bool inj_real = mcenv::env_on("MOE_CACHE_TEST_BAD_ID_REAL");
+            const bool inj_written = inj_bad && inj_real && ids->type == GGML_TYPE_I32 && n_used > 0 && n_tok > 0;
+            if (inj_written) {
+                *(int32_t *) ((char *) ids->data + (n_used - 1) * ids->nb[0]) = (int32_t) used.size();
+            }
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
                     const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
@@ -1182,7 +1189,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     if (in_range) {
                         used[(size_t) e]++;
                     }
-                    if ((!in_range && e != -1) || (inj_bad && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
+                    if ((!in_range && e != -1) || (inj_bad && !inj_written && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
                         if (pre_bad_ids++ == 0) {
                             fprintf(stderr, "njae: expert id %d out of range (0..%d) in %s%s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
                                     (int) e, (int) used.size() - 1, node->src[0]->name, in_range ? " (test switch: the id itself is valid)" : "");
