@@ -1823,9 +1823,22 @@ def old_model_identity(model, ctx=None, ctk=None, ctv=None):       # the launche
     except OSError:
         return ""
     return "-".join([re.sub(r"[^A-Za-z0-9_]", "_", os.path.basename(model))[:40], str(size), h.hexdigest()[:16], f"c{ctx}", ctk or "f16", ctv or "f16"])
-files = [x1, x2, s1] + ([a] if make_moe else [])
+files = [x1, x2] + ([a] if make_moe else [])
 check(all(mm.slot_id(f, c, k, v) == old_model_identity(f, c, k, v) for f in files for c, k, v in ((8192, None, None), (131072, "q8_0", "q8_0"), (None, "f16", "q4_0"))),
-      "slot_id equals the old model_identity for every file and setting (saved sessions are still found)")
+      "slot_id equals the old model_identity for every single file and setting (saved sessions are still found)")
+# LAUNCHER-1981: a split model's key covers the later shards: another second file of the same name and size gives another key; the same bytes the same key
+t1, t2 = p("t", "two-00001-of-00002.gguf"), p("t", "two-00002-of-00002.gguf")
+make_gguf(t1, n_layers=3); make_gguf(t2, n_layers=2, seed=3)
+k_a = mm.slot_id(t1, 8192)
+mm._CACHE.clear(); sf_a = mm.identity(t1).sample_fp
+make_gguf(t2, n_layers=2, seed=4)            # another second shard: same header shape, same name and size, other weights
+mm._CACHE.clear()
+check(os.path.getsize(t2) == os.path.getsize(p("t", "two-00002-of-00002.gguf")) and k_a != mm.slot_id(t1, 8192) and sf_a != mm.identity(t1).sample_fp,
+      "split model: a later shard with other weights (same name, size and header shape) gives another saved-state key and sample hash (LAUNCHER-1981)")
+make_gguf(t2, n_layers=2, seed=3)
+mm._CACHE.clear()
+check(k_a == mm.slot_id(t1, 8192) and sf_a == mm.identity(t1).sample_fp and "s" in k_a.split("-")[-4] and mm.slot_id(t1, 8192) != old_model_identity(t1, 8192),
+      "split model: the same shard bytes give the same key again; the key differs from the first-shard-only key (old states of a split model are not reused)")
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc  # noqa: E402
 check(mc.model_identity(x1, 4096, "q8_0", "q8_0") == old_model_identity(x1, 4096, "q8_0", "q8_0") and mc.model_identity(os.path.join(TMP, "nope.gguf")) == "", "the launcher's model_identity is slot_id; an unreadable file gives \"\"")
