@@ -216,7 +216,8 @@ jobs:
           # the oracle must not depend on the run: a second emit into another folder gives the same bytes (paths are masked)
           python3.15 tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz_again" 20261230 10000 > /dev/null
           for f in cases.json oracle.json; do cmp "$RUNNER_TEMP/mc_fuzz/fuzz/$f" "$RUNNER_TEMP/mc_fuzz_again/fuzz/$f"; sha256sum "$RUNNER_TEMP/mc_fuzz/fuzz/$f"; done
-          # the same oracle from Python 3.8 and 3.12: every case whose answer differs is listed (a finding to read; the Rust planner follows 3.15.3)
+          # the same oracle from Python 3.8 and 3.12: a case whose answer, error class or error figures differ fails this step (the launcher runs on
+          # them too); a difference only in an error's words is listed. The Rust planner follows 3.15.3
           for v in 3.8 3.12; do
             python$v tests/launch_plan_contract_test.py --emit-fuzz "$RUNNER_TEMP/mc_fuzz_$v" 20261230 10000 > /dev/null
             python3.15 tests/launch_plan_contract_test.py --compare-fuzz "$RUNNER_TEMP/mc_fuzz" "$RUNNER_TEMP/mc_fuzz_$v"
