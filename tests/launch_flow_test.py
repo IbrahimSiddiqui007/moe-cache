@@ -2284,6 +2284,31 @@ D = {"AMD Radeon(TM) RX 9070 XT": 16 << 30, "AMD Radeon(TM) Graphics": 512 << 20
 check(mc.dedicated_for("AMD Radeon(TM) RX 9070 XT", D) == 16 << 30, "dedicated VRAM: exact name")
 check(mc.dedicated_for("AMD Radeon RX 9070 XT (RADV GFX1201)", D) == 16 << 30, "dedicated VRAM: listed name has no (TM) and a driver suffix")
 check(mc.dedicated_for("NVIDIA GeForce RTX 4090", D) == -1, "dedicated VRAM: unknown adapter -1")
+# LAUNCHER-2012: a contained name is the same adapter only when the words left over are no model words; another card of the family is never used
+def _ded(name, d):
+    mc._SAID_ONCE.clear()
+    with contextlib.redirect_stderr(io.StringIO()) as e:
+        return mc.dedicated_for(name, d), e.getvalue()
+PC_REG = {"NVIDIA GeForce RTX 4060 Laptop GPU": 8585740288, "AMD Radeon(TM) Graphics": 536870912, "AMD Radeon RX 9070 XT": 17095983104}
+for nm, want, line in (("AMD Radeon RX 9070 XT (RADV GFX1201)", 17095983104, ""), ("AMD Radeon Graphics", 536870912, ""), ("NVIDIA GeForce RTX 4060", 8585740288, ""),
+                       ("AMD Radeon RX 9070", -1, "only other cards (AMD Radeon RX 9070 XT)")):
+    got, said = _ded(nm, PC_REG)
+    check(got == want and (line in said if line else said == ""), f"dedicated VRAM on the PC's registry (a stale RTX 4060 Laptop GPU entry): {nm!r} -> {got}, {said!r}")
+for nm, d, want, line, why in (("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 16 << 30}, -1, "only other cards", "a Ti entry is another card (was 16 GiB)"),
+                               ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Ti": 16 << 30, "NVIDIA GeForce RTX 4060": 8 << 30}, 8 << 30, "", "the exact name beside a Ti"),
+                               ("NVIDIA GeForce RTX 3060", {"NVIDIA GeForce RTX 3060 8GB": 8 << 30}, -1, "only other cards", "a size word is another card"),
+                               ("NVIDIA GeForce RTX 4060", {"NVIDIA GeForce RTX 4060 Laptop GPU": 8 << 30, "NVIDIA GeForce RTX 4060 Max-Q": 6 << 30}, -1,
+                                "laptop entries with different sizes", "two laptop entries with different sizes"),
+                               ("NVIDIA GeForce RTX 4060 Super", {"NVIDIA GeForce RTX 4060": 8 << 30}, -1, "only other cards", "the listed name has the model word"),
+                               ("Intel® Arc™ A770", {"Intel(R) Arc(TM) A770 Graphics": 16 << 30}, 16 << 30, "", "a Graphics suffix is the same adapter"),
+                               ("AMD Radeon RX 7900 XT", {"AMD Radeon RX 7900 XTX": 24 << 30}, -1, "", "XT is not a part of XTX (whole words; was 24 GiB)"),
+                               ("AMD Radeon RX 7900 XTX", {"AMD Radeon RX 7900 XT": 20 << 30}, -1, "", "XTX is not XT plus a letter (was 20 GiB)"),
+                               ("AMD Radeon RX 6800", {"AMD Radeon RX 6800M": 12 << 30}, -1, "", "6800 is not a part of 6800M (was 12 GiB)"),
+                               ("AMD Radeon RX 6800M", {"AMD Radeon RX 6800": 16 << 30}, -1, "", "6800M is not 6800 plus a letter (was 16 GiB)"),
+                               ("NVIDIA GeForce RTX 4070", {"NVIDIA GeForce RTX 4070S": 12 << 30}, -1, "", "a model letter glued to the number is another card"),
+                               ("NVIDIA GeForce RTX 4070S", {"NVIDIA GeForce RTX 4070": 12 << 30}, -1, "", "the listed name has the glued letter")):
+    got, said = _ded(nm, d)
+    check(got == want and (line in said if line else said == ""), f"dedicated VRAM: {why}: {got}, {said!r}")
 lst = "Available devices:\n  Vulkan0: AMD Radeon Graphics (2048 MiB, 2000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
 mc.win_dedicated_vram = lambda: D
 check(mc.pick_gpu_full(lst)[1] == "AMD Radeon RX 9070 XT", "the discrete card wins although the registry spells its name differently")
