@@ -3547,3 +3547,46 @@ check("685 tok/s" in rd and "43.0 tok/s" in rd and rd.count("claim:2026-12-29_pc
 print("chainkit_merge_runs_test: " + ("all passed" if not fails else f"{fails} failed"))
 sys.exit(1 if fails else 0)
 # ==== end: chainkit_merge_runs_test ====
+
+# ==== case: shard_list_one_place_test ====
+#!/usr/bin/env python3
+"""LAUNCHER-1984 F1 (main's decision): the list of parts of a split model is built in ONE place (planner/gguf_plan.py shards / shards_found; Rust mc-gguf shards /
+shards_found). A file that builds a list from a "-of-" name by glob, listing or a counted range must be on this allowlist with its reason; a new one fails here."""
+import os, re, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+ALLOW = {
+    "planner/gguf_plan.py": "the one place (shards, shards_found, missing_parts)",
+    "rust/moe-cache-cli/crates/mc-gguf/src/lib.rs": "the one place in Rust (shards, shards_found, missing_parts)",
+    "bin/moe_cache_model.py": "the identity key: reads the parts' sizes and prints for the saved-state key (shard_paths)",
+    "bin/moe_cache_probe.py": "probe cache key: the signatures of the parts that exist",
+    "bin/mcmod_pick_find.py": "picker listing: counts parts present of the total and shows a part-missing line",
+    "tools/expert_mix.py": "checks every part itself and refuses with its own message",
+}
+files = subprocess.check_output(["git", "ls-files", "bin", "planner", "tools", "rust"], cwd=ROOT, text=True).split()
+fs = re.compile(r"glob\.glob\(|os\.listdir|isfile\(|\.exists\(|path\.exists|read_dir|is_file\(|Path::new")
+found = {}
+for f in files:
+    if not f.endswith((".py", ".rs")):
+        continue
+    try:
+        lines = open(os.path.join(ROOT, f), encoding="utf-8").read().splitlines()
+    except Exception:
+        continue
+    for i, l in enumerate(lines):
+        if "-of-" in l and not l.strip().startswith(("#", "//")) and "mixture-of-experts" not in l:
+            if fs.search("\n".join(lines[max(0, i - 3):i + 4])):
+                found.setdefault(f, []).append(i + 1)
+extra = sorted(set(found) - set(ALLOW))
+check(not extra, f"no file outside the allowlist builds a shard list from a -of- name ({extra}): use gguf_plan.shards / shards_found (Rust: mc_gguf::shards / shards_found)")
+gone = sorted(set(ALLOW) - set(found))
+check(not gone, f"every allowlist entry still builds one (remove the stale ones: {gone})")
+sys.exit(1 if fails else 0)
+
+# ==== end: shard_list_one_place_test ====

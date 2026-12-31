@@ -395,7 +395,20 @@ def mtp_layers(path):
 MAX_SHARDS = 10000        # a split count past this is not real (model_file_bytes uses the same bound); shards() and missing_parts() treat such a name as a single file / refuse it
 
 
+class SplitModelError(OSError):
+    """A split model with a part missing: shards() refuses it (LAUNCHER-1984), so no reader takes a later part's header for the model's or sizes a model from some of its parts."""
+
+
 def shards(path):
+    """The checked list of parts of a model (LAUNCHER-1984 F1: the ONE place that builds it): shards_found(path), but a split model with a part missing raises
+    SplitModelError naming the part(s), the same text the launcher stops with. Readers that only print names or sizes use shards_found()."""
+    gone = missing_parts(path)
+    if gone:
+        raise SplitModelError(f"{path}: one part of a split model, but not found next to it: {', '.join(gone)}")
+    return shards_found(path)
+
+
+def shards_found(path):
     """Every part of a split model, "name-00001-of-00003.gguf" and its siblings, sorted; [path] when the name is not a split name. LAUNCHER-1984 (Codex review ded466e7
     finding 20): a part is the same name, the same index width and a number from 1 to the total, with the same total: "model-Q4-00001-of-00002.gguf" is another model's part, not one of
     "model-00001-of-00002.gguf" (the old glob "<name>-*-of-N.gguf" took anything between). Digits are ASCII only (the Rust twin's rule). The folder is listed, not globbed: its own

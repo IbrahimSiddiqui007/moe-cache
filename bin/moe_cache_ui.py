@@ -625,7 +625,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
         vb = None
     try:
         mc.planner_path()
-        from gguf_plan import kv_bytes, shards
+        from gguf_plan import kv_bytes, shards_found as shards      # a listing line (LAUNCHER-1984)
         kvb = kv_bytes(shards(path)[0], int(ctx))
     except Exception:
         kvb = None
@@ -2597,7 +2597,7 @@ def model_kind(path):
         k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
         if k not in _KIND:
             mc.planner_path()
-            from gguf_plan import read_tensors, shards
+            from gguf_plan import read_tensors, shards_found as shards      # a listing line (LAUNCHER-1984)
             _KIND[k] = "moe" if any("_exps" in n for sp in shards(path) for n, _ in read_tensors(sp)) else "dense"      # LAUNCHER-1984: every shard (a dense first shard hid the experts of a later one)
         return _KIND[k]
     except Exception:

@@ -522,7 +522,7 @@ def mtp_sidecar(model):
     here = os.path.dirname(os.path.abspath(model))
     try:
         _mc.planner_path()
-        from gguf_plan import mtp_layers, sampling_meta, shards, head_shape
+        from gguf_plan import mtp_layers, sampling_meta, shards_found as shards, head_shape      # sizes for a listing (LAUNCHER-1984)
         mine, arch = _mc._name_tokens(model), sampling_meta(model).get("arch")
         shape = head_shape(model)
     except Exception:

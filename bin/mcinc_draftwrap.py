@@ -407,7 +407,7 @@ def model_file_bytes(model, strict=False):
     raises OSError instead of falling back to the first file's size (a rule that decides by the size must not decide on an undercount)."""
     try:
         planner_path()
-        from gguf_plan import shards
+        from gguf_plan import shards_found as shards      # model_file_bytes checks the parts itself (strict) or falls back
         paths = shards(model)
         m = re.search(r"-(\d+)-of-(\d+)\.gguf$", model)
         if strict and m:

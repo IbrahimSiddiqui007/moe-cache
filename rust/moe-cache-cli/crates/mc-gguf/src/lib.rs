@@ -44,6 +44,8 @@ pub enum Error {
     Os(String),
     /// IndexError: `shards(path)[0]` when the split-name glob finds no part
     Index(String),
+    /// SplitModelError (gguf_plan.SplitModelError, an OSError): a split model with a part missing
+    Split(String),
 }
 
 impl Error {
@@ -55,13 +57,14 @@ impl Error {
             Error::NotFound(_) => "FileNotFoundError",
             Error::Os(_) => "OSError",
             Error::Index(_) => "IndexError",
+            Error::Split(_) => "SplitModelError",
         }
     }
 
     /// The message, as Python's str(exception).
     pub fn msg(&self) -> &str {
         match self {
-            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) | Error::Index(m) => m,
+            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) | Error::Index(m) | Error::Split(m) => m,
         }
     }
 }
@@ -485,11 +488,17 @@ pub fn missing_parts(path: &str) -> Vec<String> {
     (1..=n).map(|i| format!("{base}-{i:0w$}-of-{total}.gguf")).filter(|name| !std::path::Path::new(&path_join(dir, name)).is_file()).collect()
 }
 
-/// gguf_plan.shards: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
+/// gguf_plan.shards (the checked list, the one place that builds it): shards_found(), but a split model with a part missing is refused with SplitModelError naming the part(s).
+pub fn shards(path: &str) -> Result<Vec<String>> {
+    let gone = missing_parts(path);
+    if gone.is_empty() { Ok(shards_found(path)) } else { Err(Error::Split(format!("{path}: one part of a split model, but not found next to it: {}", gone.join(", ")))) }
+}
+
+/// gguf_plan.shards_found: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
 /// split name. Like Python's glob, a folder that cannot be listed gives no parts, and each part is os.path.join(folder, name). On Windows names match
 /// case-insensitively (glob's os.path.normcase). Owed: a folder name with glob's special characters (*?[: Python then lists the folder by pattern),
 /// and a Windows model path that is a bare UNC share.
-pub fn shards(path: &str) -> Vec<String> {
+pub fn shards_found(path: &str) -> Vec<String> {
     let Some((prefix, total)) = split_name(path) else {
         return vec![path.to_string()];
     };
@@ -672,7 +681,7 @@ pub fn read_meta(path: &str) -> Result<Vec<(String, Meta)>> {
 
 /// shards(path)[0]
 fn first_shard(path: &str) -> Result<String> {
-    shards(path).into_iter().next().ok_or_else(|| Error::Index("list index out of range".to_string()))
+    shards(path)?.into_iter().next().ok_or_else(|| Error::Index("list index out of range".to_string()))
 }
 
 /// gguf_plan.sampling_meta
@@ -1247,7 +1256,7 @@ fn ratio(a: u128, b: u128) -> f64 {
 
 /// gguf_plan.mtp_layers: (layers with blk.N.nextn.* tensors in the files, <arch>.nextn_predict_layers of the first file or 0).
 pub fn mtp_layers(path: &str) -> Result<(usize, i128)> {
-    let files = shards(path);
+    let files = shards(path)?;
     let first = files.first().ok_or_else(|| Error::Index("list index out of range".to_string()))?;
     let Some(idx) = kv_index(first)? else { return Ok((0, 0)) };
     let mut declared = 0i128;
@@ -1294,7 +1303,7 @@ pub fn model_layout(path: &str) -> Result<Layout> {
     let (mut layers, mut tmax, mut other_by_block) = (BTreeMap::<u128, u128>::new(), BTreeMap::<u128, u128>::new(), HashMap::<u128, u128>::new());
     let mut mtp = BTreeSet::new();
     let (mut other, mut table, mut emb, mut has_output) = (0u128, 0u128, 0u128, false);
-    for p in shards(path) {
+    for p in shards(path)? {
         for (name, size) in read_tensors(&p)? {
             let size = size as u128;
             let b = blk(&name);
@@ -1355,7 +1364,7 @@ pub fn nextn_bytes(path: &str) -> u128 {
         }
         let first = (blocks - n_next) as u128;
         let (mut total, mut has) = (0u128, false);
-        for p in shards(path) {
+        for p in shards(path).ok()? {
             for (name, size) in read_tensors(&p).ok()? {
                 if let Some((d, _)) = blk(&name) {
                     if blk_index(d) >= first {
@@ -1515,18 +1524,19 @@ mod tests {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         let d = dir.to_str().unwrap();
-        let names = |p: String| shards(&p).iter().map(|x| x.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>();
+        let names = |p: String| shards_found(&p).iter().map(|x| x.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(format!("{d}/m-00001-of-00002.gguf")), ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]);
         assert_eq!(names(format!("{d}/m-Q4-00002-of-00002.gguf")), ["m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf"]);
         assert_eq!(names(format!("{d}/m-0001-of-00002.gguf")), ["m-0001-of-00002.gguf"]);
-        assert_eq!(shards("x.gguf"), ["x.gguf"]);
+        assert_eq!(shards_found("x.gguf"), ["x.gguf"]);
         // a part missing is named, a complete set and a name that is not split give nothing; a count that is not real is one file (Python: gguf_plan.missing_parts)
         std::fs::remove_file(dir.join("m-00002-of-00002.gguf")).unwrap();
         assert_eq!(missing_parts(&format!("{d}/m-00001-of-00002.gguf")), ["m-00002-of-00002.gguf"]);
         assert_eq!(missing_parts(&format!("{d}/m-00002-of-00003.gguf")), ["m-00002-of-00003.gguf", "m-00003-of-00003.gguf"]);
         assert!(missing_parts(&format!("{d}/m-Q4-00001-of-00002.gguf")).is_empty() && missing_parts("x.gguf").is_empty());
         assert_eq!(missing_parts(&format!("{d}/m-00001-of-99999.gguf")), ["99999 parts (not a real count)"]);
-        assert_eq!(shards(&format!("{d}/m-00001-of-99999.gguf")), [format!("{d}/m-00001-of-99999.gguf")]);
+        assert_eq!(shards_found(&format!("{d}/m-00001-of-99999.gguf")), [format!("{d}/m-00001-of-99999.gguf")]);
+        assert!(shards(&format!("{d}/m-00001-of-00002.gguf")).unwrap_err().msg().contains("m-00002-of-00002.gguf") && shards(&format!("{d}/m-Q4-00001-of-00002.gguf")).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

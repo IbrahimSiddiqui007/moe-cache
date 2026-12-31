@@ -810,8 +810,15 @@ check(gguf_plan.missing_parts(first) == [] and gguf_plan.missing_parts(os.path.j
 os.remove(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"))
 check(gguf_plan.missing_parts(first) == ["Big [Q4]-00002-of-00003.gguf"] and gguf_plan.missing_parts(os.path.join(d, "Big [Q4]-00001-of-99999.gguf")) == ["99999 parts (not a real count)"],
       "missing_parts(): names the part that is not there; a count that is not real is named (LAUNCHER-1984)")
+# critic f5e52744 F1 (main's decision): the shard list is checked in ONE place: shards() refuses a split model with a part missing and names it; shards_found() lists what is there
+try:
+    gguf_plan.shards(first); _refused = None
+except gguf_plan.SplitModelError as e:
+    _refused = str(e)
+check(_refused is not None and "Big [Q4]-00002-of-00003.gguf" in _refused and "not found next to it" in _refused and len(gguf_plan.shards_found(first)) == 2,
+      f"shards() refuses a split model with part 2 missing and names it; shards_found() lists the 2 that are there ({_refused})")
 open(os.path.join(d, "Big [Q4]-00002-of-00003.gguf"), "wb").write(b"x")
-check([os.path.basename(x) for x in gguf_plan.shards(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
+check([os.path.basename(x) for x in gguf_plan.shards_found(os.path.join(d, "Big [Q4]-Q4-00002-of-00003.gguf"))] == ["Big [Q4]-Q4-00001-of-00003.gguf", "Big [Q4]-Q4-00002-of-00003.gguf"],
       "shards(): the sibling quant's own parts are found from its name")
 open(os.path.join(d, "Other [x].gguf"), "wb").write(b"x")
 picker.MODELS = dict(picker.MODELS, probe=dict(name="p", size=1, pattern=r"^Other \[x\]\.gguf$", repo="r", include="i"))

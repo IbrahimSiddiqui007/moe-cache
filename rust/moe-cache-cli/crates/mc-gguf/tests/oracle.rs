@@ -89,7 +89,7 @@ fn fixture_diffs(dir: &str, fixtures: &[Value]) -> Vec<String> {
             "model_key": res(mc_gguf::model_key(&p), |r| json!(r), &mask),
             "read_tensors": res(mc_gguf::read_tensors_uncached(&p), |r| json!(r.iter().map(|(n, s)| json!([n, s])).collect::<Vec<_>>()), &mask),
             "read_tensor_shapes": res(mc_gguf::read_tensor_shapes(&p), |r| json!(r.iter().map(|(n, d)| json!([n, d])).collect::<Vec<_>>()), &mask),
-            "shards": json!({ "ok": mc_gguf::shards(&p).iter().map(|x| mask(x.as_str())).collect::<Vec<_>>() }),
+            "shards": res(mc_gguf::shards(&p), |v| json!(v.iter().map(|x| mask(x.as_str())).collect::<Vec<_>>()), &mask),
             "read_meta": res(mc_gguf::read_meta(&p), |m| map(&m), &mask),
             "sampling_meta": res(mc_gguf::sampling_meta(&p), |s| json!({
                 "arch": s.arch, "name": s.name, "basename": s.basename, "file_type": opt(&s.file_type), "sampling": map(&s.sampling),
