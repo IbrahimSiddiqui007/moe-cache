@@ -2339,12 +2339,17 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         return false;
     }
     if (split_sum) {
-        if (split_tail_on_gpu(c, s, out, split_tail, split_sum)) {
+        // ENGINE-1975 (Codex ded466e7 #15): the expert rows were checked above, but the router-weight multiply and the sum are a new GPU result: finite
+        // inputs do not make finite products or sums. A bad sum is not used: the tail stays on the CPU (it writes the sum again) and the bad-block rule counts it.
+        bool sum_bad = false;
+        if (split_tail_on_gpu(c, s, out, split_tail, split_sum) && !(sum_bad = gpu_result_bad(c, s, split_sum, seg, gdev))) {
             for (ggml_tensor * n : split_tail) {
                 inside.insert(n);
                 seg.push_back(n);          // done: the caller silences them like the block's own nodes
             }
             sum_taken = true;
+        } else if (sum_bad) {
+            s.gpu_bad_sums++;
         } else {
             static std::atomic<int> said_st{0};
             if (said_st++ == 0) {

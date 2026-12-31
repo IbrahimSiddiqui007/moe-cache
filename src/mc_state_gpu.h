@@ -31,7 +31,7 @@ struct state_gpu_t {
     std::atomic<int> gpu_dl_fit{-1};                    // the fit check at the first block (mc_headroom.h mcdl): -1 not decided yet, 1 VRAM-only, 0 the default buffer
     bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off
     int    test_poison_gpu = 0;                         // MOE_CACHE_TEST_POISON_GPU_BLOCK=N: test switch, the Nth checked block's result gets a NaN before the check (-1: every block)
-    std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0};   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"
+    std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0}, gpu_bad_sums{0};   // gpu_bad_sums (ENGINE-1975): split-block GPU sums thrown away;   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"
     std::atomic<uint64_t> gpu_alloc_rules{0};           // LAUNCHER-1462: allocation rules (kept groups, scratch) of the GPU backend applied to our own graphs
     std::atomic<bool> gpu_blocks_off{false};            // set after the second bad block: no more GPU blocks in this process
 };

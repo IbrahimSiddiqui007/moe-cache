@@ -411,8 +411,9 @@
                         (unsigned long long) gpu_alloc_rules.load());
             }
             if (gpu_bad_blocks || gpu_same_experts) {
-                fprintf(stderr, "njae: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts\n",
-                        (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load());
+                fprintf(stderr, "njae: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts%s\n",
+                        (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load(),
+                        gpu_bad_sums ? ("; " + std::to_string(gpu_bad_sums.load()) + " of the bad results were the sum of a split block (its sum was computed on the CPU)").c_str() : "");
             }
             if (gpu_dev2) {
                 fprintf(stderr, "njae: of those, %llu ran on the second card %s (NJAE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
