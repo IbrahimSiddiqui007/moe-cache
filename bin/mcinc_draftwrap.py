@@ -442,25 +442,17 @@ def model_file_bytes(model, strict=False):
     raises OSError instead of falling back to the first file's size (a rule that decides by the size must not decide on an undercount)."""
     try:
         planner_path()
-        from gguf_plan import shards_found as shards      # model_file_bytes checks the parts itself (strict) or falls back
-        paths = shards(model)
-        m = re.search(r"-(\d+)-of-(\d+)\.gguf$", model)
-        if strict and m:
-            n = int(m.group(2))
-            if n > 10000:
-                raise OSError(f"split GGUF: {n} shards is not a real count")
-            want = {os.path.normpath(model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf") for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
-            have = {os.path.normpath(x): x for x in paths}               # glob keeps the user's spelling (`bin//m-...`): compare normalised, but stat the real path (`link/../` is not `./`)
-            if not want <= set(have):
-                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(have))} not found next to {os.path.basename(model)}")
-        if strict and m:
-            paths = [have[w] for w in sorted(want)]          # the canonical shards only: a stray backup beside a complete set is not counted
+        import gguf_plan
+        # LAUNCHER-2023 N3 (critic dc7af1db): strict takes gguf_plan.shards, the one bounded list (exactly parts 1..N at the name's index width, checked to be
+        # files; a count past MAX_SHARDS or 0, a part number outside 1..N, or a missing part raises SplitModelError, an OSError). Its own :05d names refused an
+        # unpadded set (m-1-of-3.gguf) the planner accepts. Not strict: the parts that are there (shards_found), the old fallback for the other callers.
+        paths = gguf_plan.shards(model) if strict else gguf_plan.shards_found(model)
         if strict and not (paths and all(os.path.isfile(p) for p in paths)):
             raise OSError("not every shard is a file")       # LAUNCHER-1431: a folder with a shard's name has a size too
         return sum(os.path.getsize(p) for p in paths)
-    except Exception:
+    except Exception as e:
         if strict:
-            raise OSError(f"cannot size every shard of {os.path.basename(model)}")
+            raise OSError(f"cannot size every shard of {os.path.basename(model)} ({e})") from e
         return os.path.getsize(model)
 
 

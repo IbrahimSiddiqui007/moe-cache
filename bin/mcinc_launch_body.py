@@ -417,7 +417,10 @@ def _launch_plan(a, extra, argv, machine):
     if not os.path.isfile(model):
         raise SystemExit(f"usage: njae-server MODEL.gguf [options]  (model file not found: '{model}')")
     planner_path()
-    from gguf_plan import missing_parts
+    from gguf_plan import missing_parts, split_refusal, refused_text
+    bad = split_refusal(model)      # LAUNCHER-2023 N1: a name that is not a real part set gets its own advice (rename), not "put every part in the same folder"
+    if bad:
+        raise SystemExit("njae: " + refused_text(os.path.basename(model), bad))
     gap = missing_parts(model)      # LAUNCHER-1984: a split model with a part missing is never planned over the parts that are there (part 1 missing would read a later part as the header)
     if gap:
         raise SystemExit(f"njae: {os.path.basename(model)} is one part of a split model, but not found next to it: {', '.join(gap)}; put every part in the same folder")

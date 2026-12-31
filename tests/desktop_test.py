@@ -863,6 +863,28 @@ check(gguf_plan.missing_parts(os.path.join(u, "m-1-of-0.gguf")) == ["0 parts (no
       and gguf_plan.missing_parts(os.path.join(u, "m-1-of-010001.gguf")) == ["10001 parts (not a real count)"]
       and gguf_plan.shards_found(os.path.join(u, "m-11-of-10.gguf")) == [os.path.join(u, "m-11-of-10.gguf")],
       "LAUNCHER-2023: a zero count, an index outside 1..N and a count past 10,000 are refused with what is wrong")
+# LAUNCHER-2023 N1 (critic dc7af1db): a name that is not a real part set gets its own text in shards(), the launcher gate and the page: rename, not "put every
+# part in the same folder" (that advice is for a missing part)
+try:
+    gguf_plan.shards(os.path.join(u, "m-11-of-10.gguf")); _r11 = None
+except gguf_plan.SplitModelError as e:
+    _r11 = str(e)
+check(_r11 == os.path.join(u, "m-11-of-10.gguf") + ": the name reads as one part of a split model, but part 11 of 10 (not a part number of this split): rename the file "
+      "(a whole model in one file needs no -N-of-M in its name; the parts of a split model are numbered 1 to N)", f"LAUNCHER-2023 N1: shards() refusal text ({_r11})")
+check(gguf_plan.split_refusal(os.path.join(u, "m-1-of-0.gguf")) == "0 parts (not a real count)" and gguf_plan.split_refusal(os.path.join(u, "m-1-of-10.gguf")) is None
+      and gguf_plan.split_refusal(os.path.join(u, "one.gguf")) is None, "LAUNCHER-2023 N1: split_refusal names only a name that is not a real part set")
+import launcher_src as _ls
+_gate = _ls.read_launcher_src()
+_gi = _gate.index("bad = split_refusal(model)")
+check("refused_text(os.path.basename(model), bad)" in _gate[_gi:_gi + 400] and _gate.index("bad = split_refusal(model)") < _gate.index("gap = missing_parts(model)"),
+      "LAUNCHER-2023 N1: the launcher gate checks the name first and says the rename text, before the missing-part check")
+open(os.path.join(u, "m-11-of-10.gguf"), "wb").write(b"x")
+try:
+    _pm11 = _ui.plan_model(os.path.join(u, "m-11-of-10.gguf"), ram="8")
+    check(_pm11.get("kind") == "error" and "rename the file" in " ".join(_pm11.get("reasons", [])) and "same folder" not in " ".join(_pm11.get("reasons", [])),
+          f"LAUNCHER-2023 N1: the page shows the rename text, not 'same folder' ({_pm11.get('verdict')}, {_pm11.get('reasons')})")
+except Exception as e:
+    check(False, f"LAUNCHER-2023 N1: the page check raised {e!r}")
 _gone30 = [f"z-{i}-of-30.gguf" for i in range(1, 31)]
 check(gguf_plan.say_missing("z-1-of-30.gguf", _gone30) == "z-1-of-30.gguf: one part of a split model, but not found next to it: 30 parts, from z-1-of-30.gguf to z-30-of-30.gguf",
       "LAUNCHER-2023: past 20 missing names the line gives the count and the first and last name")

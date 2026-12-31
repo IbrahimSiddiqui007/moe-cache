@@ -426,10 +426,34 @@ def shards(path):
     parts = _split_parts(path)
     if parts is None:
         return [path]
-    gone = [parts] if isinstance(parts, str) else [os.path.basename(x) for x in parts if not os.path.isfile(x)]
+    if isinstance(parts, str):
+        raise SplitModelError(say_refused(path, parts))
+    gone = [os.path.basename(x) for x in parts if not os.path.isfile(x)]
     if gone:
         raise SplitModelError(say_missing(path, gone))
     return parts
+
+
+def split_refusal(path):
+    """LAUNCHER-2023 N1 (critic dc7af1db): why a split-model NAME is not a real part set (a count past MAX_SHARDS or 0, a part number outside 1..N), or None.
+    Its own text, not the missing-part one: the advice "put every part in the same folder" is wrong for a stray or mislabelled name."""
+    parts = _split_parts(path)
+    return parts if isinstance(parts, str) else None
+
+
+def refused_text(path, why):
+    """The refusal text for a split-model name that is not a real part set (split_refusal); the Rust twin is mc_gguf::refused_text."""
+    return (f"{path}: the name reads as one part of a split model, but {why}: rename the file (a whole model in one file needs no -N-of-M in its name; "
+            f"the parts of a split model are numbered 1 to N)")
+
+
+def say_refused(path, why):
+    """refused_text, written to stderr once per model and process like say_missing."""
+    msg = refused_text(path, why)
+    if msg not in _SPLIT_SAID:
+        _SPLIT_SAID.add(msg)
+        sys.stderr.write("njae: " + msg + "\n")
+    return msg
 
 
 def say_missing(path, gone):
@@ -669,7 +693,10 @@ def ffn_layer_mib(path):
     if not r:
         return None
     ffn, blocks, n_next = r
-    main = [v for k, v in ffn.items() if k < blocks - n_next]
+    n_main = main_blocks(blocks, n_next)        # LAUNCHER-2023 N2: a NextN count outside 0..block_count is not a layout (a negative one counted the MTP head's FFN as a main layer)
+    if n_main is None:
+        return None
+    main = [v for k, v in ffn.items() if k < n_main]
     return (sum(main) / len(main) / 1048576) if main else None
 
 

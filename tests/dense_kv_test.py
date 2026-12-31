@@ -917,6 +917,16 @@ with tempfile.TemporaryDirectory() as tmp:
                            f"{_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None or 0.0, 0, False'})")
             except subprocess.TimeoutExpired:
                 check(False, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx} still runs past 30 s")
+    # LAUNCHER-2023 N2 (critic dc7af1db): ffn_layer_mib takes the same range check: a negative NextN count counted the MTP head's FFN (block 2 here) as a main layer
+    _real_ffn_layers = gp.ffn_layers
+    try:
+        _ffn = {0: 100 * 2**20, 1: 100 * 2**20, 2: 40 * 2**20}
+        for _layout, _want in (((_ffn, 3, 1), 100.0), ((_ffn, 3, 0), 80.0), ((_ffn, 3, -1), None), ((_ffn, 3, 4), None)):
+            gp.ffn_layers = lambda path, _l=_layout: _l
+            _got = gp.ffn_layer_mib("x.gguf")
+            check(_got == _want, f"LAUNCHER-2023 N2: ffn_layer_mib with block_count 3, nextn {_layout[2]}: {_got} (want {_want})")
+    finally:
+        gp.ffn_layers = _real_ffn_layers
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
     # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is
