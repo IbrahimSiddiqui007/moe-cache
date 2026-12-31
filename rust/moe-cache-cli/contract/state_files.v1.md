@@ -193,7 +193,7 @@ Most files: write `<final>.<pid>.tmp` in the same folder, then `os.replace`. Exc
   - `{"schema": 1, "model": basename, "port": int, "engine", "context": int, "note": "...", "autotune": {"state","picked"} or null, "settings": [{"setting","value","source","why","class"}...], "launcher_pid": int}`.
   - `launcher_pid` is added only for default-path real starts (:77). `source` is one of probe / measured / constant / user / llama. `class` comes from planner/never_list.json (exact / placement / quality / input / "unknown").
   - `json.dump(rec, f, indent=1)` plus `"\n"`.
-  - Key order and int/float typing are fixed by rust/moe-cache-cli/CONTRACT.md (F5a, "checked in A.2e5").
+  - Key order and int/float typing are fixed by rust/moe-cache-cli/CONTRACT.md (to be checked when the state files are ported).
 - Atomic: tmp `<path>.tmp` (fixed name, no pid), opened `O_WRONLY|O_CREAT|O_TRUNC, 0o600`, then `os.replace`. Writing failure returns False and never stops a launch.
 - Lifetime
   - `remove` deletes the file at exit only if still ours: `launcher_pid == getpid()`, else content-equal to the written record. It retries the delete 9 times, 0.25 s apart.

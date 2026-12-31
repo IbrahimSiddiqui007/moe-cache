@@ -1,4 +1,4 @@
-//! moe-cache launcher, Rust port (LAUNCHER-1747 Track A). A.1 scaffold: `--version` and `contract-check`; the Python launcher (bin/moe_cache.py) is the
+//! moe-cache launcher, Rust port. A scaffold so far: `--version` and `contract-check`; the Python launcher (bin/moe_cache.py) is the
 //! source of truth until the cut-over rule in CONTRACT.md holds. No async runtime, no work at start beyond reading argv.
 use std::process::ExitCode;
 
