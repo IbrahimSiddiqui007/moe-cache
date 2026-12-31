@@ -41,7 +41,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         for piece in (answer[:20], answer[20:]):
             self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}).encode() + b"\n\n"); self.wfile.flush()
-        tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / P_TPS * 1000, "prompt_per_second": P_TPS, "predicted_n": pred, "predicted_ms": pred / D_TPS * 1000, "predicted_per_second": D_TPS}
+        tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / P_TPS * 1000, "prompt_per_second": P_TPS, "predicted_n": pred, "predicted_ms": max(pred - 1, 1) / D_TPS * 1000, "predicted_per_second": D_TPS}     # TEST-1184: (n - 1) / ms, as llama-server
         self.wfile.write(b"data: " + json.dumps({"choices": [], "timings": tm, "usage": {"prompt_tokens": total, "completion_tokens": pred}}).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
         LAST = msgs + [{"role": "assistant", "content": answer}]

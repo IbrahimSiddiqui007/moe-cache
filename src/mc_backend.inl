@@ -1171,7 +1171,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // mcdl::margin() free after it and after other programs' use; otherwise the default buffer type, once for the process, with one line. Not with
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
     if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
+#ifdef _WIN32
+        // PLUGIN-1928 F3a (LAUNCHER-1685, PC 12-31): on Windows the check runs only with the launcher's others figure; it judges the block at its FULL size (whole expert
+        // tensors, as a 2048-token batch uploads them: 502 MiB on 12-31) and not the first block's (123 MiB), so a VRAM-only block never leaves the card under the margin
+        // later. Linux keeps its rule (that change is held for the owner: PLUGIN-1928 F3b).
+        const size_t need = need_for(0);
+#else
         const size_t need = need_for(pack_ids ? pack_used.size() : 0);
+#endif
         const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;

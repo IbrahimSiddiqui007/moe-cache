@@ -27,6 +27,10 @@ MARGIN = 48                 # tokens of slack for the chat template around a tur
 CPT_MARGIN = 1.03           # TEST-905: without /tokenize the sizes follow the characters per token seen so far, plus this 3 % margin
 MIN_PROMPT_N = 64           # a turn that read fewer new tokens does not enter the prompt-speed mean (timer noise)
 MIN_PREDICTED_N = 16        # the same for decode speed
+# TEST-1184: decode tok/s of a run or band is sum(predicted_n - 1) / sum(predicted_ms) over its turns of >= MIN_PREDICTED_N tokens, the same basis as the
+# server's own per-turn predicted_per_second (the first token comes out of the prompt pass, so predicted_ms holds n - 1 decode steps). Records before this
+# change used sum(predicted_n) / sum(predicted_ms): about 1 % higher at 100-token answers, up to 3 % at 32; decode_tps_incl_first keeps that figure.
+DECODE_BASIS = "(predicted_n - 1) / predicted_ms over turns of >= %d tokens (the server's per-turn basis)" % MIN_PREDICTED_N     # TEST-1184
 SYSTEM = "You are a careful coding assistant working in the user's repository. Answer briefly."
 # TEST-699 fix (2026-11-07): with the old settings (thinking on, 128 tokens) the thinking block used the answer length and, from about turn 11, the model copied its own
 # earlier 1-2 token replies, so the deep turns decoded a handful of tokens. The command line now asks for a visible answer: thinking off, 256 tokens, and every user
@@ -419,6 +423,17 @@ def template_sha(url, api_key=""):
         return None
 
 
+def cache_prompt_of(runs):
+    """TEST-1184 N2: 'on', 'OFF (every turn re-reads the history)' or 'mixed (see runs[].cache_prompt)', from every run (a run file older than the option was made with it on)."""
+    vs = {bool(r.get("cache_prompt", True)) for r in runs}
+    return "mixed (see runs[].cache_prompt)" if len(vs) > 1 else ("on" if vs.pop() else "OFF (every turn re-reads the history)")
+
+
+def decode_warnings(run):
+    """TEST-1184 N1: the warnings that qualify the run's decode figure (a depth band with no decode turn, decode only from the shallow turns), for the record."""
+    return [w for w in (run.get("answer_stats") or {}).get("warnings") or [] if w.startswith("band ") or w.startswith("decode tok/s comes from")]
+
+
 def temp_of(runs):
     """The sampling temperature the runs had (critic b16e4ae9: it was written as 0 whatever --temperature said); 'mixed' when they differ."""
     if not runs or any(r.get("temperature") is None for r in runs):
@@ -441,7 +456,7 @@ def load_answers(path):
 
 # What a forced run must share with the reference run, or its prompts are not the reference's (critic 7d636f2a med 3)
 FORCE_SAME = ("ctx", "max_tokens", "seed", "temperature", "no_think", "answer_hint", "system_sha256", "hint_sha256", "script_sha256", "ignore_eos",
-              "ignore_eos_from_depth", "empty_marker", "model", "reasoning_effort_sent", "template_sha256")      # critic b16e4ae9: the request outside the messages too
+              "ignore_eos_from_depth", "empty_marker", "model", "reasoning_effort_sent", "template_sha256", "cache_prompt")      # critic b16e4ae9: the request outside the messages too; TEST-1184 N2: cache_prompt
 # the stop reasons of a run that ended normally; any other (an error) leaves the answers file marked incomplete, so it can never force a run (critic b16e4ae9 high 3)
 CLEAN_STOPS = ("max turns reached", "context full", "script ended", "reference answers ended")
 
@@ -464,10 +479,11 @@ def check_reference(ref, mine, path):
         raise ValueError(f"{path}: the reference run did not finish (no 'complete' mark): its answers cannot force a whole run")
     if not all(isinstance(ref.get(k), list) and len(ref[k]) == len(ref["answers"]) for k in ("attempts", "prompt_sha256", "depth_after")):
         raise ValueError(f"{path}: written by an older --save-answers (no turn picks or request hashes): run the reference again")
-    diff = [k for k in FORCE_SAME if ref.get(k) != mine.get(k)]
+    dflt = {"cache_prompt": True}           # TEST-1184 N2: an answers file older than --no-cache-prompt was made with the cache on
+    diff = [k for k in FORCE_SAME if ref.get(k, dflt.get(k)) != mine.get(k, dflt.get(k))]
     if diff:
         raise ValueError(f"{path}: the reference was run with other settings, so the prompts would differ: "
-                         + ", ".join(f"{k} {ref.get(k)!r} (this run {mine.get(k)!r})" for k in diff))
+                         + ", ".join(f"{k} {ref.get(k, dflt.get(k))!r} (this run {mine.get(k, dflt.get(k))!r})" for k in diff))
 
 
 def save_answers_file(path, answers, meta):
@@ -483,7 +499,7 @@ def save_answers_file(path, answers, meta):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True, full_answers=False):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True, full_answers=False, cache_prompt=True):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -527,7 +543,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     meta = {"arm": arm, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "temperature": temperature, "no_think": bool(no_think), "answer_hint": bool(answer_hint),
             "system_sha256": sha(SYSTEM if system is None else system), "hint_sha256": sha(hint if answer_hint else ""),
             "script_sha256": sha(json.dumps(script, sort_keys=True)) if script else None, "ignore_eos": bool(ignore_eos),
-            "ignore_eos_from_depth": ignore_eos_from_depth, "empty_marker": empty_marker, "model": model,
+            "ignore_eos_from_depth": ignore_eos_from_depth, "empty_marker": empty_marker, "model": model, "cache_prompt": cache_prompt,
             "reasoning_effort_sent": effort_value(reasoning_effort) if effort_on else None, "template_sha256": template_sha(url, api_key)}
     refrun = None
     if force_answers:            # KV27B-2: teacher forcing: the history takes the reference run's answers, so the prompts equal the reference's
@@ -570,7 +586,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
             picks.append(refrun["attempts"][n])
         history.append({"role": "user", "content": pick["text"] + (hint if answer_hint else "")})
         body = {"model": model, "messages": history, "max_tokens": max_tokens, "temperature": temperature, "seed": 42, "stream": True,
-                "stream_options": {"include_usage": True}, "cache_prompt": True}
+                "stream_options": {"include_usage": True}, "cache_prompt": cache_prompt}      # TEST-1184: --no-cache-prompt re-reads the whole history every turn (a cold check of a cached-state answer)
         if no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
             if effort_on:                       # INKLING-1250: this template ignores enable_thinking; it reads reasoning_effort instead
@@ -685,8 +701,10 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     run["thinking_off_note"] = effort_note             # why "thinking off" may not hold (None = checked, or nothing to check)   # None = the template does not read it (or thinking was left on)
     run["answer_hint"] = bool(answer_hint)
     run["ignore_eos_from_depth"] = ignore_eos_from_depth
+    run["cache_prompt"] = cache_prompt
     run["answer_stats"] = answer_stats(turns, min_median, no_think)
     run["answer_stats"]["warnings"] += empty_decode_band_warnings(run["bands"])    # TEST-1184: a band whose answers are all too short has no decode number
+    run["answer_stats"]["warnings"] += shallow_decode_warnings({"turns": turns})                # TEST-1184: the whole-run decode figure comes only from the shallow turns
     for w in run["answer_stats"]["warnings"]:
         log("WARNING: " + w)
     if smp is not None:
@@ -798,6 +816,13 @@ def band_edges(ctx, k=4):
     return [(int(i * w), int((i + 1) * w)) for i in range(k)]
 
 
+def decode_rate(dt, first_token_in_prompt=True):
+    """TEST-1184: decode tok/s over turns dt (each with predicted_n >= MIN_PREDICTED_N and predicted_ms): sum(n - 1) / sum(ms), the server's own per-turn basis;
+    first_token_in_prompt=False gives the old sum(n) / sum(ms) (decode_tps_incl_first, for comparing with records made before this change)."""
+    n = sum(t["predicted_n"] - (1 if first_token_in_prompt else 0) for t in dt)
+    return n / (sum(t["predicted_ms"] for t in dt) / 1000)
+
+
 def bands(turns, ctx):
     """Per depth band (the turn's depth before its answer): turns, prompt tok/s (new tokens / prompt time, turns with >= 64 new tokens), decode tok/s
     (>= 16 generated), the share of the prompt that came from the cache, median time to first token, and the plugin's decode hit rate."""
@@ -809,7 +834,7 @@ def bands(turns, ctx):
         dt = [t for t in ts if (t["predicted_n"] or 0) >= MIN_PREDICTED_N and t["predicted_ms"]]
         d["prompt_tps"] = round(sum(t["prompt_n"] for t in pt) / (sum(t["prompt_ms"] for t in pt) / 1000), 2) if pt else None
         d["prompt_turns"] = len(pt)
-        d["decode_tps"] = round(sum(t["predicted_n"] for t in dt) / (sum(t["predicted_ms"] for t in dt) / 1000), 2) if dt else None
+        d["decode_tps"] = round(decode_rate(dt), 2) if dt else None
         d["decode_turns"] = len(dt)
         tot = sum(t["depth_before"] for t in ts if t["cache_n"] is not None)
         d["cache_reuse_pct"] = round(100 * sum(t["cache_n"] for t in ts if t["cache_n"] is not None) / tot, 1) if tot else None
@@ -827,6 +852,20 @@ def empty_decode_band_warnings(bands_list):
     return [f"band {b['band']}: {b['turns']} turns but none generated >= {MIN_PREDICTED_N} tokens, so its decode tok/s is empty (answers too short; "
             f"use --ignore-eos-from-depth {b['lo']} to force full-length answers from that depth on, the same on every arm)"
             for b in bands_list if b["turns"] > 0 and b["decode_turns"] == 0]
+
+
+def shallow_decode_warnings(run):
+    """TEST-1184: the whole-run decode tok/s is a mean over the turns of >= MIN_PREDICTED_N tokens only. When those all lie in the first half of the depth the
+    run reached (12-29 long46: Qwen3.6-35B-A3B up to 22k and Flash-Next up to 42k of a 64k run), the figure must not be quoted as the decode speed at that depth."""
+    ts = [t for t in run.get("turns") or [] if not t.get("error") and t.get("depth_before") is not None]
+    dt = [t for t in ts if (t.get("predicted_n") or 0) >= MIN_PREDICTED_N and t.get("predicted_ms")]
+    if not ts:
+        return []
+    reach, deep = max(t["depth_before"] for t in ts), max((t["depth_before"] for t in dt), default=None)
+    if deep is None or deep >= reach / 2:
+        return []
+    return [f"decode tok/s comes from {len(dt)} of {len(ts)} turns, the deepest at depth {deep} of the {reach} reached: it is not the decode speed at the run's depth "
+            f"(answers too short past it; --ignore-eos-from-depth forces full-length answers, the same on every arm)"]
 
 
 def answers_sha256(run):
@@ -850,7 +889,9 @@ def overall(run):
     hs, ms = sum(t["hits_dec"] for t in h), sum(t["misses_dec"] for t in h)
     return {"hit_rate_dec_pct": 100 * hs / (hs + ms) if h and hs + ms else None,
             "prompt_tps": sum(t["prompt_n"] for t in pt) / (sum(t["prompt_ms"] for t in pt) / 1000) if pt else None,
-            "decode_tps": sum(t["predicted_n"] for t in dt) / (sum(t["predicted_ms"] for t in dt) / 1000) if dt else None,
+            "decode_tps": decode_rate(dt) if dt else None,
+            "decode_tps_incl_first": decode_rate(dt, False) if dt else None,     # TEST-1184: the old basis, only to compare with older records
+            "decode_turns": len(dt), "deepest_decode_turn_depth": max((t["depth_before"] or 0) for t in dt) if dt else None,
             "ttft_s": statistics.median(tt) if tt else None,
             "cache_hit_pct": 100 * sum(t["cache_n"] for t in ts if t["cache_n"] is not None) / tot if tot else None}
 
@@ -965,6 +1006,11 @@ def build_record(runs, a):
                                                            "error": run["stop_reason"] if run["stop_reason"].startswith("error") else "",
                                                            "text_sha256": answers_sha256(run)}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
+        e["decode_tps_incl_first"] = rr.rnd(o["decode_tps_incl_first"], 2) if o["decode_tps_incl_first"] is not None else rr.NR     # TEST-1184: the old basis (n / ms)
+        e["cache_prompt"] = bool(run.get("cache_prompt", True))      # TEST-1184 N2: per run
+        e["decode_basis"] = "n-1"                                     # TEST-1184 (critic-2 N3): written, never inferred (DECODE_BASIS)
+        e["decode_warnings"] = decode_warnings(run)
+        e["decode_turns"], e["deepest_decode_turn_depth"] = o["decode_turns"], o["deepest_decode_turn_depth"] if o["deepest_decode_turn_depth"] is not None else rr.NR
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
         for k in ("logical_expert_gb", "disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
             e[k] = run.get(k, rr.NR)
@@ -986,7 +1032,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": temp_of(runs), "seed": 42, "sampler": sampler_of(runs) + ", cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": temp_of(runs), "seed": 42, "sampler": sampler_of(runs) + ", cache_prompt " + cache_prompt_of(runs) + ", chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)
@@ -999,14 +1045,16 @@ def build_record(runs, a):
     cond = rr.conditions_now(cold={"cold": True, "warm": False}.get(a.cache), baseline=a.baseline, other_programs=a.other_programs)
     rec = rr.assemble(env, st, cond, proto, entries, reproduce={"commands": ["python tools/conversation_bench.py run --ctx %d --max-tokens %d --seed %d ..." % (r0["ctx"], r0["max_tokens"], r0["seed"])],
                                                                 "kit": rr.NR, "model_url": rr.nr(a.model_url)},
-                      notes=["conversation benchmark: the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache on",
+                      notes=["conversation benchmark: the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache " + cache_prompt_of(runs),
+                             "decode tok/s (whole run and per band) = " + DECODE_BASIS + "; records made before 2026-12-31 counted the first token too (about 1 % higher)",
                              "runs in this order: " + ", ".join(seq),
                              f"settings in this record: {src}; each run carries its own settings, server-log facts, resource peaks, load time and disk reads (runs[]), "
                              "because the arms can start llama-server with different GPU layers",
                              "resource peaks come from the bench-report sampler on llama-server's process tree; VRAM is the server's own share when the OS reports it, else the whole "
                              "card (runs[].vram_source says which). Storage reads use OS counters where available. Logical expert loads include cache hits in mapped files.",
                              "Sampling window: " + (r0.get("monitor_window") or "conversation only when --monitor-pid is supplied"),
-                             "per-turn and per-depth-band numbers are in runs[].turns and runs[].bands; the summary below is the mean over whole runs"])
+                             "per-turn and per-depth-band numbers are in runs[].turns and runs[].bands; the summary below is the mean over whole runs"]
+                            + [f"run {i} ({r['arm']}): {w}" for i, r in enumerate(runs, 1) for w in decode_warnings(r)])      # TEST-1184 N1: the label travels with the number
     rec["outputs"]["identical_to_baseline"] = "not checked"
     return rec
 
@@ -1041,6 +1089,7 @@ def _run_args(p):
     p.add_argument("--hint", help="the sentence added to every user message instead of the default one")
     p.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0, greedy)")
     p.add_argument("--empty-marker", default="(no visible answer)", help="what goes into the history when an answer has no visible text (default '(no visible answer)'; '' stores an empty answer)")
+    p.add_argument("--no-cache-prompt", action="store_true", help="send cache_prompt false, so the server re-reads the whole history every turn (slow; a check that a deep turn's answer is the same without the cached state, not a speed run)")
     p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); assemble leaves it out of the record. Unlike --save-answers (one answers file of a reference run, to force later runs), this keeps EVERY run's own answers beside its result, so the same-meaning gate can read each A/B arm. --no-keep-answers wins")
     p.add_argument("--no-keep-answers", action="store_true", help="do not save the first 400 characters of every answer in the run")
     p.add_argument("--min-median-answer", type=int, default=MIN_MEDIAN_ANSWER, help="warn when the median answer is under this many tokens (default %d)" % MIN_MEDIAN_ANSWER)
@@ -1101,7 +1150,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True), full_answers=getattr(a, "full_answers", False))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True), full_answers=getattr(a, "full_answers", False), cache_prompt=not getattr(a, "no_cache_prompt", False))
     try:
         import moe_cache_record as rr
         lines = []
