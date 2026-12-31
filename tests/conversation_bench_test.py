@@ -86,7 +86,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
         for piece in pieces:
             self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": piece}]}).encode() + b"\n\n"); self.wfile.flush()
         tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / s.p_tps * 1000, "prompt_per_second": s.p_tps, "predicted_n": pred,
-              "predicted_ms": pred / s.d_tps * 1000, "predicted_per_second": s.d_tps}
+              "predicted_ms": max(pred - 1, 1) / s.d_tps * 1000, "predicted_per_second": s.d_tps}     # TEST-1184: as llama-server: the first token comes with the prompt pass
         self.wfile.write(b"data: " + json.dumps({"choices": [], "timings": tm, "usage": {"prompt_tokens": total, "completion_tokens": pred}}).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
         s.last = msgs + [{"role": "assistant", "content": answer}]
@@ -235,6 +235,19 @@ check(rec5["software"]["plugin_file"] == "ggml-moe-cache-api3.dll" and rec5["sof
       "plugin_file and its hash come from the DLL the server ran when it exists here")
 check(rr.validate(rec4, rr.load_schema()) == [] and rr.validate(rec5, rr.load_schema()) == [], "both records still validate")
 rec6 = cb.build_record([dict(rs), dict(rs)], ns4)
+# ---- TEST-1184 N1-N3 (critic 3c859cd7): the cache_prompt label and note follow every run; the decode warnings travel into the record
+_warn = "decode tok/s comes from 2 of 9 turns, the deepest at depth 900 of the 4000 reached: it is not the decode speed at the run's depth"
+_off = dict(rs, cache_prompt=False, answer_stats=dict(rs.get("answer_stats") or {}, warnings=[_warn, "the median answer is 4 tokens"]))
+rec8 = cb.build_record([dict(rs), _off], ns4)
+check("cache_prompt mixed" in rec8["protocol"]["sampler"] and "prompt cache mixed" in rec8["notes"][0] and [r["cache_prompt"] for r in rec8["runs"]] == [True, False],
+      f"TEST-1184 N2/N3: runs with the cache on and off: the label says mixed, the note does not claim 'on', each run carries its own setting ({rec8['notes'][0]})")
+rec9 = cb.build_record([dict(_off), dict(_off)], ns4)
+check("cache_prompt OFF" in rec9["protocol"]["sampler"] and "prompt cache on" not in rec9["notes"][0] and "prompt cache on" in rec6["notes"][0],
+      "TEST-1184 N3: the note says OFF when every run had the cache off, on for the default runs")
+check(any(n_.startswith("run 2 (") and _warn in n_ for n_ in rec8["notes"]) and rec8["runs"][1]["decode_warnings"] == [_warn] and rec8["runs"][0]["decode_warnings"] == []
+      and not any("median answer" in n_ for n_ in rec8["notes"]) and rr.validate(rec8, rr.load_schema()) == [],
+      "TEST-1184 N1: the shallow-decode warning reaches the record's notes and its run entry (other answer warnings stay in the run file); the record validates")
+check("cache_prompt" in cb.FORCE_SAME, "TEST-1184 N2: a forced run must share cache_prompt with its reference")
 check(rec6["software"]["plugin_file"] == rr.NR, "a record without a NJAE_LIB says the plugin is not recorded (no file search)")
 check("version: 12064 (51fe42c5d)" in rr._run([sys.executable, "-c", "import sys; sys.stderr.write('version: 12064 (51fe42c5d)\\n')"], both=True)
       and rr._run([sys.executable, "-c", "import sys; sys.stderr.write('x')"]) == "", "_run(both=True) keeps stderr, where llama-server prints --version")
@@ -357,7 +370,7 @@ check(getattr(T2, "refused", 0) == 0, f"TEST-905: no /tokenize and 1 character p
 # ---- TEST-1184: in the deep depth bands the answers are under 16 tokens, so the band's decode tok/s is empty; --ignore-eos-from-depth forces full-length answers from a depth on
 def shorty(name, n_ctx, **kw):
     s, u = start(name, n_ctx, 100.0, 10.0)
-    for k, v in dict(short_from=2048, **kw).items():   # short_from: from this depth the fake answers in 4 tokens unless the request carries ignore_eos
+    for k, v in {"short_from": 2048, **kw}.items():   # short_from: from this depth the fake answers in 4 tokens unless the request carries ignore_eos
         setattr(s, k, v)
     return s, u
 S9, us9 = shorty("S9", 8192)
@@ -379,7 +392,29 @@ S11, us11 = shorty("S11", 8192)
 rc = cb.main(["run", "--url", us11, "--arm", "stock", "--ctx", "8192", "--max-turns", "4", "--ignore-eos-from-depth", "0",
               "--out", os.path.join(tempfile.mkdtemp(), "r11.json")])
 check(rc == 0 and S11.requests and all(r.get("ignore_eos") for r in S11.requests), "--ignore-eos-from-depth parses and sets ignore_eos in every request body")
+S13, us13 = start("S13", 8192, 100.0, 10.0)
+_o13 = os.path.join(tempfile.mkdtemp(), "r13.json")
+rc = cb.main(["run", "--url", us13, "--arm", "stock", "--ctx", "8192", "--max-turns", "3", "--no-cache-prompt", "--out", _o13])
+check(rc == 0 and S13.requests and all(r.get("cache_prompt") is False for r in S13.requests) and json.load(open(_o13, encoding="utf-8"))["cache_prompt"] is False,
+      "TEST-1184: --no-cache-prompt sends cache_prompt false in every request and the run records it")
+check(all(r.get("cache_prompt") is True for r in S11.requests), "without --no-cache-prompt every request keeps cache_prompt true")
 check(r10["ignore_eos_from_depth"] == 2048 and r9["ignore_eos_from_depth"] is None, "the run records ignore_eos_from_depth (protocol label, R17)")
+S12, us12 = shorty("S12", 8192, short_from=3072)     # long answers up to 3k, then 4 tokens: the run's decode figure comes from the shallow turns only
+r12 = cb.run_conversation(us12, "stock", 8192, 32, 42, "", "m", 30, None, None, None, False, False, quiet, None, None, True)
+check(r12["turns"][0]["predicted_n"] >= 16 and any("not the decode speed at the run's depth" in w for w in r12["answer_stats"]["warnings"])
+      and not any("not the decode speed" in w for w in r10["answer_stats"]["warnings"]),
+      "TEST-1184: a run whose decode turns all lie in the first half of its depth is flagged; with forced answers it is not")
+# ---- TEST-1184: the run and band decode tok/s are sum(n - 1) / sum(ms), the server's per-turn basis (12-29 Flash-Next long46 record: 22.88 old, 22.67 new)
+_t = lambda n, ms, d: {"turn": 0, "error": None, "predicted_n": n, "predicted_ms": ms, "prompt_n": 0, "prompt_ms": 0, "depth_before": d, "cache_n": None, "ttft_s": None,
+                       "hits_dec": None, "misses_dec": None}
+_run = {"turns": [_t(101, 1000.0, 1000), _t(33, 1000.0, 25000), _t(2, 50.0, 60000)]}
+_o = cb.overall(_run)
+check(abs(_o["decode_tps"] - 66.0) < 1e-9 and abs(_o["decode_tps_incl_first"] - 67.0) < 1e-9 and _o["decode_turns"] == 2 and _o["deepest_decode_turn_depth"] == 25000,
+      f"TEST-1184: overall() decode = (100 + 32) / 2 s = 66.0, the old basis 67.0 is kept apart, the 2-token turn is left out ({_o})")
+_b = cb.bands(_run["turns"], 65536)
+check(abs(_b[0]["decode_tps"] - 100.0) < 0.01 and abs(_b[1]["decode_tps"] - 32.0) < 0.01 and _b[3]["decode_tps"] is None,
+      f"TEST-1184: bands() use the same (n - 1) basis (100.0 and 32.0; the 48k-64k band has no decode turn) ({[b['decode_tps'] for b in _b]})")
+check(cb.shallow_decode_warnings(_run) and not cb.shallow_decode_warnings({"turns": _run["turns"][:2]}), "TEST-1184: decode only up to 25k of a run that reached 60k is flagged")
 
 # ---- INKLING-1250: a template that reads reasoning_effort (not enable_thinking) gets the effort; turns that only think are counted
 INK = "{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"
