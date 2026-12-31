@@ -568,7 +568,7 @@
                 }
             }
             if (gapw.n_100ms) {         // DECODE-1741: time spent outside our graphs between two decode steps or draft checks (always counted)
-                fprintf(stderr, "njae: pauses while decoding: %llu gaps of 100 ms or more between two graphs of at most %lld token(s) (decode steps, draft checks), "
+                fprintf(stderr, "njae: pauses while decoding: %llu gaps of 100 ms or more between two graphs of at most %lld new token(s) (decode steps, draft checks), "
                                 "%.2f s; %llu of 1 s or more, %.2f s; longest %.0f ms (time outside the plugin's graphs: llama-server's own work, the GPU's part or the OS; "
                                 "a follow-up request that is cached up to its last %lld token(s), after a wait, counts too)\n",
                         (unsigned long long) gapw.n_100ms.load(), (long long) gapw.limit, gapw.ns_100ms / 1e9, (unsigned long long) gapw.n_1s.load(), gapw.ns_1s / 1e9, gapw.max_ns / 1e6, (long long) gapw.limit);

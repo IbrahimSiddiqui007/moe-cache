@@ -2,6 +2,7 @@
 // Plain C++ without ggml, so tests/args_test.cpp can check it on its own. llama.cpp's common argument parser applies the environment first and
 // then the command line, where the last occurrence wins; flags take their value as the next argument ("--device Vulkan1", no "=" form).
 #pragma once
+#include <map>
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
@@ -226,7 +227,8 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             r.repack = true;
         } else if (a == "--no-host") {
             r.no_host = true;
-        } else if (is_one_of(a, { "--spec-type", "-md", "--model-draft" }) && i + 1 < args.size()) {
+        } else if (is_one_of(a, { "--spec-type", "-md", "--model-draft", "--spec-draft-model", "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf" }) &&
+                   i + 1 < args.size()) {
             r.drafting = r.drafting || (args[++i] != "none");
         } else if (a == "--mtp") {
             r.drafting = true;
@@ -325,6 +327,51 @@ inline bool prompt_cache_unlimited_default(const std::vector<std::string> & args
         }
     }
     return true;
+}
+
+// DECODE-1741 N2 (critic-2 7ff3dfe6): drafting set up in a llama.cpp config.ini (the server applies it before env and CLI: common/preset.cpp). The same
+// parser rules as the launcher's parse_llama_ini (bin/mcinc_loads.py): lines before any header are section "default", a header resets its section, a repeated
+// key keeps its last value, a value ends at the first ';' or '#', blanks around keys and values dropped. Sections "*" then "default"; spec types add up.
+inline void ini_drafting(const std::string & text, bool & drafting, int & draft_max) {
+    std::map<std::string, std::map<std::string, std::string>> ini;
+    std::string sec = "default";
+    ini[sec];
+    auto trim = [](std::string v) { const size_t b = v.find_first_not_of(" \t\r"); if (b == std::string::npos) { return std::string(); } return v.substr(b, v.find_last_not_of(" \t\r") - b + 1); };
+    size_t p = 0;
+    while (p <= text.size()) {
+        size_t e = text.find('\n', p);
+        if (e == std::string::npos) { e = text.size(); }
+        const std::string ln = trim(text.substr(p, e - p));
+        p = e + 1;
+        if (ln.empty() || ln[0] == ';' || ln[0] == '#') { continue; }
+        if (ln[0] == '[' && ln.find(']') != std::string::npos) {
+            sec = ln.substr(1, ln.find(']') - 1);
+            sec.erase(0, std::min(sec.size(), sec.find_first_not_of(" \t")));
+            ini[sec].clear();
+            continue;
+        }
+        const size_t eq = ln.find('=');
+        if (eq == std::string::npos) { continue; }
+        std::string v = ln.substr(eq + 1);
+        v = trim(v.substr(0, v.find_first_of(";#")));
+        ini[sec][trim(ln.substr(0, eq))] = v;
+    }
+    for (const char * sn : { "*", "default" }) {
+        auto it = ini.find(sn);
+        if (it == ini.end()) { continue; }
+        for (const auto & kv : it->second) {
+            const std::string & k = kv.first, & v = kv.second;
+            if (v.empty()) { continue; }
+            if (k == "spec-type" || k == "LLAMA_ARG_SPEC_TYPE") {
+                drafting = drafting || v != "none";
+            } else if (k == "spec-draft-model" || k == "md" || k == "model-draft" || k == "LLAMA_ARG_SPEC_DRAFT_MODEL" || k == "spec-draft-hf" || k == "hfd" ||
+                       k == "hfrd" || k == "hf-repo-draft" || k == "LLAMA_ARG_SPEC_DRAFT_HF_REPO") {
+                drafting = true;
+            } else if (k == "spec-draft-n-max" || k == "draft-max" || k == "draft-n" || k == "draft" || k == "LLAMA_ARG_SPEC_DRAFT_N_MAX") {
+                parse_int(v.c_str(), draft_max);
+            }
+        }
+    }
 }
 
 }  // namespace mcargs
