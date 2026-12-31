@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True      # TOOLS-2017: the test must leave no file in the real tree, not even a __pycache__
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 spec = importlib.util.spec_from_file_location("njae_rename", os.path.join(HERE, "tools", "njae_rename.py"))
@@ -63,7 +64,7 @@ check("NJAE_A" not in env and "MOE_CACHE_A" not in env, "alias: removing the set
 check(njae_env.getenv("NJAE_B", environ={"MOE_CACHE_B": "2"}) == "2" and njae_env.getenv("MOE_CACHE_B", environ={"NJAE_B": "3", "MOE_CACHE_B": "2"}) == "3", "alias: getenv reads either name, NJAE first")
 # ---- the commands: the old and the new name both run, and the old --version line is kept
 def run(cmd, env_extra=None):
-    e = dict(os.environ); e.update(env_extra or {})
+    e = dict(os.environ); e.update(env_extra or {}); e["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.run(cmd, capture_output=True, text=True, env=e, cwd=HERE)
 
 
@@ -126,8 +127,51 @@ import moe_cache_update  # noqa: E402
 res = [moe_cache_update.verify_new({"kind": "linux", "prefix": "/nonexistent"}, "v0.4.0", "cmd", run=(lambda f: lambda *x, **k: type("R", (), {"returncode": 0, "stdout": f + "\n", "stderr": ""})())(f)) for f in ("moe-cache 0.4.0", "njae 0.4.0", "other 0.4.0")]
 check("--version" not in res[0] and "--version" not in res[1] and "--version" in res[2], "update: verify_new accepts 'moe-cache X' and 'njae X' as line 1 and refuses another name")
 # ---- the tool refuses where it must
-r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", HERE], capture_output=True, text=True, cwd=HERE)
-check(("changed: 0 files" in r.stdout) if r.returncode == 0 else bool(r.stderr.strip() or r.stdout.strip()), "apply on the finished tree changes nothing (or refuses with a message on a protected branch / dirty tree)")
+# TOOLS-2017: a test never rewrites the real tree. The real tree gets the read-only plan; apply runs on throwaway copies, and the real tree is compared before and after
+# (status with the ignored files, and the hash of the diff, so a write to a file that was already modified is caught too).
+import hashlib
+import shutil
+import tempfile as _tf
+_NOBC = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+def _tree_state(root):
+    st = subprocess.run(["git", "status", "--porcelain", "--ignored"], capture_output=True, text=True, cwd=root).stdout
+    df = subprocess.run(["git", "diff"], capture_output=True, text=True, cwd=root).stdout
+    return st, hashlib.sha256(df.encode("utf-8", "replace")).hexdigest()
+_before = _tree_state(HERE)
+def _rm(path):
+    shutil.rmtree(path, ignore_errors=True)
+    if os.path.exists(path):
+        print("  note: could not remove the throwaway copy " + path + " (a Windows file lock); it is left behind")
+r = subprocess.run([sys.executable, "tools/njae_rename.py", "plan", "--root", HERE], capture_output=True, text=True, cwd=HERE, env=_NOBC)
+check(r.returncode == 0 and "would change: 0 files" in r.stdout, "plan on the real tree: nothing left to rename (read-only)")
+_clone = _tf.mkdtemp(prefix="njae-rename-")
+try:
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", HERE, _clone], capture_output=True, text=True, check=True)
+    r = subprocess.run([sys.executable, "tools/njae_rename.py", "apply", "--root", _clone, "--allow-protected"], capture_output=True, text=True, cwd=HERE, env=_NOBC)
+    check(r.returncode == 0 and "changed: 0 files" in r.stdout, "apply on a throwaway clone of the finished tree changes nothing (" + (r.stdout.strip().splitlines() or [r.stderr.strip()])[-1][:80] + ")")
+finally:
+    _rm(_clone)
+# apply on a small throwaway repo that still has the old names: they change there, the protected-branch refusal and --allow-protected work, the real tree stays
+_old = _tf.mkdtemp(prefix="njae-rename-old-")
+try:
+    def _g(*a):
+        return subprocess.run(["git"] + list(a), capture_output=True, text=True, cwd=_old)
+    _g("init", "-q", "-b", "work"); _g("config", "user.email", "t@example.com"); _g("config", "user.name", "t"); _g("config", "core.autocrlf", "false")
+    _readme = os.path.join(_old, "README.md")
+    open(_readme, "w", newline="\n").write("Run: moe-cache launch m.gguf\nexport MOE_CACHE_SIZE_GIB=8\n")
+    _g("add", "."); _g("commit", "-q", "-m", "x")
+    _tool = [sys.executable, os.path.join(HERE, "tools", "njae_rename.py"), "apply", "--root", _old]
+    r = subprocess.run(_tool, capture_output=True, text=True, env=_NOBC)
+    check(r.returncode == 0 and "changed: 1 files" in r.stdout and open(_readme, newline="").read() == "Run: njae launch m.gguf\nexport NJAE_SIZE_GIB=8\n",
+          "apply on a copy with old names: the command and the setting names change there")
+    _g("checkout", "-q", "."); _g("checkout", "-q", "-b", "main")
+    r = subprocess.run(_tool, capture_output=True, text=True, env=_NOBC)
+    check(r.returncode != 0 and "protected" in (r.stdout + r.stderr) and "moe-cache launch" in open(_readme, newline="").read(), "apply on a protected branch (main) refuses and writes nothing")
+    r = subprocess.run(_tool + ["--allow-protected"], capture_output=True, text=True, env=_NOBC)
+    check(r.returncode == 0 and "NJAE_SIZE_GIB" in open(_readme, newline="").read(), "apply on a protected branch with --allow-protected goes through")
+finally:
+    _rm(_old)
+check(_before == _tree_state(HERE), "the test left the real tree as it found it (status with ignored files, and the diff hash)")
 # ---- LAUNCHER-1946: njae migrate is a report: classes, the stay list, and not one byte written
 import hashlib
 import tempfile
