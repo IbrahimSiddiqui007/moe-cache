@@ -641,6 +641,13 @@ with tempfile.TemporaryDirectory() as t:
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
+    # LAUNCHER-2022 (main 01-01): the PC case with no RAM left (room 3.6, 11.8 over, agent 65536; the uncapped margin's CPU-layer KV takes RAM under 0): no ctx down to the
+    # agent's 64000 fits, so it warns, and a line names the cause a user can act on (other programs hold the card)
+    mc.mem_available_now = lambda: _mb + 2**30 - 1 * 2**30
+    t5c, n5c, a5c = run(optin=False, user=["--agent"], room_gib=3.6, room_used_gib=11.2, fit=dict(SPILL, over_gib=11.8, need_gib=15.3))
+    mc.mem_available_now = lambda: 64 * 2**30
+    check("dense spill margin not applied" in t5c and "no context down to 64000" in t5c and "other programs hold 11.2 GiB of the GPU" in t5c and "close them or use a smaller --ctx" in t5c
+          and "-c" not in n5c, f"LAUNCHER-2022: room 3.6, 11.8 over, no RAM, agent 65536: warns and names the cause ({t5c[-260:]})")
     # LAUNCHER-2022 (PC plan-only 01-01, kit ed98292d: other programs held 11.2 GiB, room 3.6 GiB, 11.8 GiB over, margin capped at 3260 of 11768 MiB): past the crash mark no card cap
     t5b, n5b, a5b = run(room_gib=3.6, fit=dict(SPILL, over_gib=11.8, need_gib=15.4))
     check(a5b.dense_margin_mib == int(15408 - 3.6 * 1024) and "not capped at 20 % of the card" in t5b and "capped from" not in t5b,

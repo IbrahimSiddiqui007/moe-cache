@@ -118,6 +118,13 @@ def head_cpu_on(a):
     return True
 
 
+def dense_room_cause_line(a):
+    """LAUNCHER-2022 (main 01-01, PC plan-only: other programs held 11.2 GiB of the card): when the plan stays past the crash mark, name the cause a user can act on."""
+    used = getattr(a, "room_used_gib", None)
+    if used and used > 2.0:
+        say(f"njae: other programs hold {used:.1f} GiB of the GPU (the room for this model is {getattr(a, 'room_gib', 0) or 0:.1f} GiB); close them or use a smaller --ctx", err=True)
+
+
 def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is left to keep layers on the CPU"):
     """LAUNCHER-2020 (owner E-596 12-31, "yes"; critic-2 2cc84d88 F1, N1, N2): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it
     keeps on the CPU; LAUNCHER-2022: or at 128k+ after the -np 1 / -ub rule, credit = the GiB its -ub saves (signed: negative when it costs) against the estimate's -ub 512; why = the reason the line gives). The launcher's own context is shortened, in 4k steps from the largest multiple of 4096 below it, until the plan is at most DENSE_OVER_LOUD_GIB over the GPU
@@ -141,6 +148,7 @@ def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is 
                 if typed:
                     say(f"njae: --ctx {c} would bring this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room ({at}); your --ctx {int(ctx)} is kept (the launcher shortens only its own "
                         f"context), see the warning below", err=True)
+                    dense_room_cause_line(a)
                     return None
                 a.dense_ctx_shrunk = (int(ctx), c, left_over)
                 PLAN_OVER_MIB[0] = left_over * 1024 if left_over > 0 else None      # critic-2 F2: the spill watch judges the plan that runs, not the one before the shrink
@@ -153,6 +161,7 @@ def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is 
         return None
     say(f"njae: no context down to {floor}" + (" (the agent's 64000-token window)" if agent else "") + f" brings this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room: "
         "it runs as planned (see the warning below)", err=True)
+    dense_room_cause_line(a)
     return None
 
 
