@@ -118,14 +118,28 @@ def head_cpu_on(a):
     return True
 
 
-def dense_room_cause_line(a):
-    """LAUNCHER-2022 (main 01-01, PC plan-only: other programs held 11.2 GiB of the card): when the plan stays past the crash mark, name the cause a user can act on."""
+def dense_room_cause_line(a, over=None):
+    """LAUNCHER-2022 (main 01-01, PC plan-only: other programs held 11.2 GiB of the card): when the plan stays past the crash mark, name the cause a user can act on; only when
+    the other programs' share explains most of the gap (critic-2 N-c on 05add229: a desktop holds 2-3 GiB), once per start."""
     used = getattr(a, "room_used_gib", None)
-    if used and used > 2.0:
+    if used and used > 2.0 and (over is None or used > over / 2) and not getattr(a, "_room_cause_said", False):
+        a._room_cause_said = True
         say(f"njae: other programs hold {used:.1f} GiB of the GPU (the room for this model is {getattr(a, 'room_gib', 0) or 0:.1f} GiB); close them or use a smaller --ctx", err=True)
 
 
-def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is left to keep layers on the CPU"):
+def dense_margin_past_mark_line(a, left, mbytes, over):
+    """LAUNCHER-2020/2022 (critic-2 F-a, N-b on 05add229): the margin applied past the crash mark under the 4 GiB RAM floor. The layers kept on the CPU are mapped pages of the
+    model file (not commit: the commit check does not see them), so with RAM short they are read from the file: slow, not a crash."""
+    say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
+        f"held in RAM: the plan is {over:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a slow start; "
+        "the layers kept on the CPU are read from the model file; expect it to be slow; closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+    room = getattr(a, "room_gib", None)
+    if room is not None and room < 1.0:
+        say("njae: other programs leave under 1 GiB of the GPU; this runs mostly on the CPU", err=True)
+    dense_room_cause_line(a, over)
+
+
+def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is left to keep layers on the CPU", fail="it runs as planned (see the warning below)"):
     """LAUNCHER-2020 (owner E-596 12-31, "yes"; critic-2 2cc84d88 F1, N1, N2): the plan stays over the crash mark (the margin could not apply: no RAM left for the layers it
     keeps on the CPU; LAUNCHER-2022: or at 128k+ after the -np 1 / -ub rule, credit = the GiB its -ub saves (signed: negative when it costs) against the estimate's -ub 512; why = the reason the line gives). The launcher's own context is shortened, in 4k steps from the largest multiple of 4096 below it, until the plan is at most DENSE_OVER_LOUD_GIB over the GPU
     room, with a line; never below 8192, and in agent / project mode never below the agent's 64000 window. A --ctx you typed is not shortened (rule 6: your own value wins): the
@@ -147,8 +161,8 @@ def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is 
                 at = "within the room" if left_over <= 0 else f"{left_over:.1f} GiB over"
                 if typed:
                     say(f"njae: --ctx {c} would bring this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room ({at}); your --ctx {int(ctx)} is kept (the launcher shortens only its own "
-                        f"context), see the warning below", err=True)
-                    dense_room_cause_line(a)
+                        f"context); {fail}", err=True)
+                    dense_room_cause_line(a, over)
                     return None
                 a.dense_ctx_shrunk = (int(ctx), c, left_over)
                 PLAN_OVER_MIB[0] = left_over * 1024 if left_over > 0 else None      # critic-2 F2: the spill watch judges the plan that runs, not the one before the shrink
@@ -160,8 +174,8 @@ def dense_ctx_shrink(a, ctx, machine, ls, cmd, over, credit=0.0, why="no RAM is 
         say(f"njae: context not shortened ({type(e).__name__}: {e})", err=True)
         return None
     say(f"njae: no context down to {floor}" + (" (the agent's 64000-token window)" if agent else "") + f" brings this plan within {DENSE_OVER_LOUD_GIB:.1f} GiB of the GPU room: "
-        "it runs as planned (see the warning below)", err=True)
-    dense_room_cause_line(a)
+        f"{fail}", err=True)
+    dense_room_cause_line(a, over)
     return None
 
 

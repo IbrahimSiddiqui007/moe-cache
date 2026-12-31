@@ -504,14 +504,12 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if avail and mbytes:
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
             crash = round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB
-            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and not asked:      # LAUNCHER-2022 (main 01-01, A): also under 0 GiB: driver paging is the crash path, CPU layers in RAM the stable one
-                # LAUNCHER-2020 (rule 8, main 12-31): over the crash mark a plan left as it is can hang the GPU (the 12-29 PC bluescreen ran 2.4 GiB over); the layers the margin keeps
-                # on the CPU only make RAM tighter, which the RAM guards (commit, memory cap) still watch. So the RAM floor gives way there, and the line says so
-                say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
-                    f"held in RAM: the plan is {fit['over_gib']:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a "
-                    f"tight RAM" + (" (under 0: Windows pages RAM, and without the margin the same bytes would sit in shared GPU memory, which is system RAM too)" if left < 0 else "") +
-                    f" (the commit check still decides); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
-                dense_room_cause_line(a)
+            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and not asked:      # LAUNCHER-2020/2022 (rule 8; main 01-01): past the crash mark the RAM floor gives way
+                if left < 0:          # main 01-01 (keeps E-596): first a shorter context of the launcher's own (it cuts the KV and the over); the margin anyway only when none fits
+                    new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"], fail="the fit margin is applied anyway (below)")
+                    if new:
+                        return new, ub
+                dense_margin_past_mark_line(a, left, mbytes, fit["over_gib"])
             elif left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "

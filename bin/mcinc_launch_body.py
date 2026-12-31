@@ -99,14 +99,14 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     ub_saves = dense_spill_ub_saves(rub)
     after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - ub_saves, 0.0)
     a.dense_spill_after_gib = after
-    c_run = ctx
+    c_run, after_run = ctx, after          # critic-2 N-a on 05add229: `after` stays the rule's figure at ctx (its line, a.dense_spill_after_gib); after_run is the plan that runs
     if round(after, 1) > DENSE_OVER_LOUD_GIB and machine.windows:       # LAUNCHER-2022 (rule 8; critic-2 F2): still past the crash mark after the rule: shrink FIRST, then the note is for the plan that runs
         shr = dense_ctx_shrink(a, ctx, machine, ls, new, after, credit=ub_saves, why=f"the -np 1 / -ub {rub} rule leaves it there")
         if shr:
             new = shr
-            _, c_run, after = (getattr(a, "dense_ctx_shrunk", None) or (ctx, ctx, after))[:3]
-    if after > 0 and machine.windows and fit.get("need_gib") is not None and fit.get("free_gib") is not None:      # critic-2 N4: a forced rule elsewhere says nothing of shared memory       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
-        dense_over_note(c_run, 1, fit["free_gib"] + after, fit["free_gib"], after, "planner estimate after the rule's -np 1 and -ub " + str(rub) + (f" at the shortened context" if c_run != ctx else ""), "", np1_hint=False)
+            _, c_run, after_run = (getattr(a, "dense_ctx_shrunk", None) or (ctx, ctx, after))[:3]
+    if after_run > 0 and machine.windows and fit.get("need_gib") is not None and fit.get("free_gib") is not None:      # critic-2 N4: a forced rule elsewhere says nothing of shared memory       # LAUNCHER-1932 (critic-2 F4): still over after the rule: the same plain line as below 128k, read by chainkit and the spill watch
+        dense_over_note(c_run, 1, fit["free_gib"] + after_run, fit["free_gib"], after_run, "planner estimate after the rule's -np 1 and -ub " + str(rub) + (f" at the shortened context" if c_run != ctx else ""), "", np1_hint=False)
     say(f"njae: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
         f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)" + (" (a tied model: its output copy of the embedding is on the GPU and counted)" if (fit.get("head") or {}).get("tied") else "")
