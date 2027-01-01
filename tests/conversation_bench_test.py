@@ -75,8 +75,15 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif short_from is not None and total >= short_from:
             pred = 4
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        if getattr(s, "stream_error", False):              # CACHE-2039: llama-server's mid-request failure: HTTP 200, then an error event
-            self.wfile.write(b'data: {"error":{"code":500,"message":"Compute error.","type":"server_error"}}\n\n'); return
+        se = getattr(s, "stream_error", False)              # CACHE-2039: llama-server's mid-request failure after HTTP 200, in the shapes a client can meet
+        if se:
+            self.wfile.write({True: b'data: {"error":{"code":500,"message":"Compute error.","type":"server_error"}}\n\n',
+                              "after_content": b'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\ndata: {"error":{"message":"Compute error."}}\n\n',
+                              "bare": b'{"error":{"code":500,"message":"Compute error."}}\n',
+                              "malformed": b'data: {"error":{"message":"Compute err\n\n',
+                              "body": b'{\n  "error": {\n    "message": "Compute error."\n  }\n}\n',
+                              "ctx": b'data: {"error":{"code":400,"message":"the request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error"}}\n\n'}[se])
+            return
         pieces = [{"content": answer[:20]}, {"content": answer[20:]}]
         if getattr(s, "think_in_text", False):             # INKLING-THINK: a server that does not split the thinking off: it arrives inside content
             pieces = [{"content": "<think>hmm</think>"}] + pieces
@@ -183,9 +190,19 @@ D, ud = start("D", 4096, 100.0, 10.0)
 D.n_ctx = 100            # every request is refused with HTTP 400
 bad = cb.run_conversation(ud, "stock", 4096, 32, 42, "", "m", 30, None, None, None, False, False, quiet)
 check(bad["stop_reason"].startswith("error: HTTP 400") and len(bad["turns"]) == 1, "an HTTP error ends the run with its reason")
-E, _eu = start("err", 4096, 100.0, 10.0); E.stream_error = True
+E, _eu = start("err", 4096, 100.0, 10.0)
+for _k, _want in ((True, "stream error: Compute error."), ("after_content", "stream error: Compute error."), ("bare", "stream error: Compute error."),
+                  ("malformed", "stream error: unparsed event: "), ("body", "stream error: Compute error.")):
+    E.stream_error = _k
+    _r = cb.chat(_eu, {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8}, None, 30)
+    check(str(_r["error"]).startswith(_want) and (_r["text"] == ("Partial" if _k == "after_content" else "")),
+          f"CACHE-2039: {_k}: a server error after HTTP 200 is an error turn, not an empty answer ({_r['error']!r}, text {_r['text']!r})")
+E.stream_error = "ctx"
 _r = cb.chat(_eu, {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8}, None, 30)
-check(_r["error"] == "stream error: Compute error." and _r["text"] == "", f"CACHE-2039: an error event after HTTP 200 is an error, not an empty answer ({_r['error']})")
+check(cb.is_context_error(_r["error"]) and not cb.is_context_error("stream error: Compute error."), f"CACHE-2039 (critic 4): a streamed context refusal is 'context full', like the HTTP 400 ({_r['error']!r})")
+_st = cb.answer_stats([{"turn": 1, "error": "stream error: Compute error."}, {"turn": 2, "error": "HTTP 500: x"}, {"turn": 3, "error": None, "predicted_n": 40, "answer_chars": 90}])
+check(_st["stream_error_turns"] == 1 and _st["http_error_turns"] == 1 and _st["error_turns"] == 2, f"CACHE-2039 (critic 5): stream and HTTP error turns counted apart ({_st})")
+
 
 # ---- full metrics (owner's rule): resource peaks, load time, disk reads, per-run settings; stock hit rate is n/a, not a dash
 E_srv, ue = start("E", 4096, 100.0, 10.0)
