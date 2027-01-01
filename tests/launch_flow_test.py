@@ -4909,6 +4909,11 @@ for f in FEATS:
     n_off = len(re.findall(r"sfp\.off\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src.replace("_sfp.", "sfp.")))
     check(bool(fn) and n_on >= 1 and n_off >= 1 and re.search(r"(?<![\w])(?:\w+:)?" + re.escape(case) + r"(?![\w])", quick) is not None,
           f"{f['name']}: never on in these fixtures, so its own test ({fn}, case {case}) matches its start line on real output (on {n_on}, off {n_off}) and runs in the quick suite")
+with tempfile.TemporaryDirectory() as _tc:          # critic 86ac1b97: a user -C on a hybrid CPU means neither pinning nor the e-cores were used by default, so --exact has nothing to announce
+    for _mn in ("win", "linux"):
+        _rc = lpt.run_case(_mn, ["--ctx", "8192", "--exact"], ["-C", "0xff"], moe, _tc)
+        _l = [x for x in ((_rc.get("stdout") or "") + "\n" + (_rc.get("stderr") or "")).splitlines() if "neither pins nor uses them" in x]
+        check(not _l, f"{_mn}: your own -C with --exact: no 'turns pinning / efficiency cores off' line ({_l})")
 check(bool(seen_quiet), "at least one fixture has pinning and the efficiency cores off by default (the no-line test ran)")
 for _n in ("never-slower floor", "pinning to the performance cores", "expert executor on efficiency cores"):          # critic 2799c66a: no own test exists for these, so the fixtures must show them ON; a silent-off regression fails here by name
     check(_n in seen_on, f"{_n}: ON in the fixtures (a plan that silently stops using it fails here)")

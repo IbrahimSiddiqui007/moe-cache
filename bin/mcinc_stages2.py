@@ -361,7 +361,7 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
         hm0 = hybrid_masks(machine.win_cores()) if win else None
         free_c = not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra)
         off = (["CPU pinning to the performance cores"] if not a.no_pin and free_c and (hm0 or machine.has_cpu_core()) else []) + \
-              (["the efficiency cores of the expert executor"] if not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES") and ((machine.has_cpu_atom() and min(machine.cpu_atom_count(), 4) > 0) or (hm0 and min(len(hm0[1]), 4) > 0)) else [])
+              (["the efficiency cores of the expert executor"] if free_c and not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES") and ((machine.has_cpu_atom() and min(machine.cpu_atom_count(), 4) > 0) or (hm0 and min(len(hm0[1]), 4) > 0)) else [])
         if off:
             say("njae: --exact: " + " and ".join(off) + " off (plain llama.cpp neither pins nor uses them; without --exact both are on)")
     if not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():      # rule 6: --exact turns every speed feature off
