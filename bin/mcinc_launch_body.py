@@ -588,10 +588,11 @@ def _launch_plan(a, extra, argv, machine):
     a.fa_off = flash_attn_off(extra)                         # DEFAULTS-1613: the compact-bias default (loop_compact_ub) needs flash attention: the compact bias exists only inside it
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
     if gcache not in ("", "off") and a.vulkan_listing:        # CACHE-1834 (main 01-01): the one Vulkan measurement, with its label (rule 7); never on by default there
-        say("njae: note: --gpu-cache on Vulkan was 2.1x slower than our default on our test PC (Windows, RX 9070 XT, Qwen3.8-Flash-Next IQ3_XXS, 64k context, "
-            "--stock, 1705 MiB cache, drafting off, 6-turn conversation, 2 runs each, 2027-01-01): with --gpu-cache decode 3.5 tok/s and prompt 264 tok/s, "
-            "without it (our default) decode 23.2 tok/s and prompt 347 tok/s. Measured with one model "
-            "whose experts were larger than RAM; other models and cards are not measured. --gpu-cache off turns it off")
+        # critic-2 on 2a81ed39 N3: printed at plan time, before the load, so it says "if the cache is used" (the load can still refuse or shrink it)
+        say("njae: note: if the GPU expert cache is used on Vulkan, expect it to be slower: on our test PC (Windows, RX 9070 XT, Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS, "
+            "64k context, drafting off, 2 runs each, 2027-01-01) the whole 6-turn conversation took 2.1 times as long with --gpu-cache "
+            "(llama.cpp's own cache, --stock, asked 1705 MiB): 3.5 tok/s decode, 264 prompt; without it (our default launch): 23.2 and 347. "
+            "Measured with one model whose experts were larger than RAM; other models and cards are not measured. --gpu-cache off turns it off")
     # --fast also stores the KV cache as q8_0 (idea I6: KL 0.0045 on its own, RESULTS 53): half the KV memory, which at agent-sized contexts is the
     # VRAM a bigger micro-batch needs. Your own -ctk / -ctv after the -- win.
     # LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 at every context; the 128k+ q8_0 default of 2026-10-30 is gone (quality gate at 4k only; users report lower quality on Flash-Next). q8_0 comes
