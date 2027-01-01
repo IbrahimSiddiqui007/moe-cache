@@ -985,13 +985,22 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
             mul(c, Num::Int(MIB))?
         }
         None => {
-            let kv = kv_or_flat(path, ctx, &a.kv_q8)?;
+            let kvb = crate::kv::kv_bytes(path, ctx, &a.kv_q8, 4, None, false)?;
+            let kv = match kvb {
+                Some(v) => v,
+                None => kv_or_flat(path, ctx, &a.kv_q8)?,
+            };
             let mla = if mc_gguf::kv_is_mla(path) {
                 "; MLA cache counted as latent + rope per layer with no V cache (llama.cpp llama-kv-cache.cpp: has_v = !is_mla); the indexer keys and the layer split are ASSUMED, not measured on a load of this model"
             } else {
                 ""
             };
-            note(&mut inputs, "gpu_kv_mib", Num::Float(div_mib(kv)?), "probe", format!("KV cache and recurrent state at this context and KV type, from the file's header{mla}"))?;
+            let text = if kvb.is_some() {
+                format!("KV cache and recurrent state at this context and KV type, from the file's header{mla}")
+            } else {          // never a silent flat figure
+                "KV cache at this context and KV type: the flat 40 KB per token (f16, scaled by the KV type), because this model's KV layout is not modelled from its header".to_string()
+            };
+            note(&mut inputs, "gpu_kv_mib", Num::Float(div_mib(kv)?), "probe", text)?;
             kv
         }
     };

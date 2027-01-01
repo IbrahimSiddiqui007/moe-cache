@@ -1,7 +1,7 @@
 //! The KV cache size from the header (planner/gguf_plan.py kv_elems, kv_bytes, loop_kv_bytes, _mla_kv_bytes, swa_layers, swa_kv_bytes, _kv_or_flat), with
 //! Python's number rules kept. An exception Python raises here is not caught there either (only the header read is): it is part of the answer.
 
-use crate::{Num, Result, add, int_floordiv, int_of, is_int, mul, py_floordiv, py_int, py_str, raise, slice_bounds, truthy};
+use crate::{Num, Result, add, hnum, int_floordiv, int_of, is_int, mul, py_floordiv, py_int, py_str, raise, slice_bounds, truthy};
 use mc_gguf::Meta;
 
 /// One KV type as the planner holds it: False / True (f16 / q8_0) or a llama.cpp type name.
@@ -74,6 +74,13 @@ impl Kl<'_> {
             Kl::N(x) => num_truthy(x),
         }
     }
+    /// gguf_plan.hnum of the value (a computed number is one)
+    fn is_num(self) -> bool {
+        match self {
+            Kl::M(m) => hnum(Some(m)),
+            Kl::N(_) => true,
+        }
+    }
     fn num(self) -> Result<Num> {
         match self {
             Kl::M(m) => n(Some(m)),
@@ -130,8 +137,12 @@ fn int_or0(v: Option<&Meta>) -> Result<i128> {
 
 /// gguf_plan.main_blocks: blocks - nextn, or None unless 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS (512), checked
 /// before the subtraction: a negative nextn made the derived count larger than the capped block count (a zero-window Gemma 3 header then built per-layer lists
-/// that long), one past blocks a zero or negative estimate. nextn is read as Python's int(nextn or 0): a value int() refuses raises, as before.
+/// that long), one past blocks a zero or negative estimate. A NextN count stored as text, a list or a bool is not modelled (None); a number is
+/// read as Python's int(nextn or 0).
 pub(crate) fn main_blocks(blocks: i128, nextn: Option<&Meta>) -> Result<Option<i128>> {
+    if truthy(nextn) && !hnum(nextn) {
+        return Ok(None);
+    }
     let nx = int_or0(nextn)?;
     Ok(if 0 <= nx && nx <= blocks && blocks <= 512 { Some(blocks - nx) } else { None })
 }
@@ -205,7 +216,8 @@ fn loop_kv_bytes(g: &G, blocks: Option<&Meta>, kv_list: Option<&[i128]>, ctx: i1
     let win = int_of(win.unwrap());
     let k_len = kl_or(g.g("attention.key_length"), Kl::N(Num::Int(0)));
     let v_len = kl_or(g.g("attention.value_length"), k_len);
-    if !k_len.truthy() {
+    let e = g.g("embedding_length");
+    if !k_len.truthy() || !k_len.is_num() || !v_len.is_num() || (truthy(e) && !hnum(e)) {
         return Ok(None);
     }
     let (ek, ev) = kv_elems(kv);
@@ -229,7 +241,6 @@ fn loop_kv_bytes(g: &G, blocks: Option<&Meta>, kv_list: Option<&[i128]>, ctx: i1
     }
     let lc = g.g("shortconv.l_cache");
     if int_gt(lc, 1) {
-        let e = g.g("embedding_length");
         let emb = if truthy(e) { n(e)? } else { Num::Int(0) };
         let x = mul(mul(mul(mul(mul(passes, Num::Int(int_of(lc.unwrap()) - 1))?, Num::Int(3))?, emb)?, Num::Int(4))?, Num::Int(n_seq))?;
         total = add(total, x)?;
@@ -244,10 +255,13 @@ fn mla_kv_bytes(g: &G, blocks: Option<&Meta>, ctx: i128, kv: &KvType) -> Result<
         return Ok(None);
     }
     let Some(n_main) = main_blocks(int_of(blocks.unwrap()), g.g("nextn_predict_layers"))? else { return Ok(None) };
+    let ikl = g.g("attention.indexer.key_length");
+    if truthy(ikl) && !hnum(ikl) {
+        return Ok(None);
+    }
     let (ek, ev) = kv_elems(kv);
     let lr = add(Num::Int(int_of(lora.unwrap())), Num::Int(int_of(rope.unwrap())))?;
     let mut per_tok = mul(mul(Num::Int(n_main), lr)?, Num::Float(ek))?;
-    let ikl = g.g("attention.indexer.key_length");
     if truthy(ikl) {
         let x = mul(mul(mul(Num::Int(2), Num::Int(n_main))?, n(ikl)?)?, Num::Float(ek + ev))?;
         per_tok = add(per_tok, Num::Float(x.f() / 2.0))?;
@@ -333,11 +347,13 @@ fn swa_kv_bytes(arch: &str, g: &G, blocks: Option<&Meta>, heads: Option<&Meta>, 
         }
         p
     } else {
+        if truthy(kvh) && !hnum(kvh) {
+            return Ok(None);
+        }
         let one = py_int(or(kvh, Some(&Meta::Int(heads))))?;
         vec![one; n_main.max(0) as usize]
     };
-    let k_len = k_len_of(g, heads)?;
-    let v_len = kl_or(g.g("attention.value_length"), k_len);
+    let Some((k_len, v_len)) = kv_lens(g, heads)? else { return Ok(None) };
     if !k_len.truthy() {
         return Ok(None);
     }
@@ -370,6 +386,18 @@ fn k_len_of<'a>(g: &'a G, heads: i128) -> Result<Kl<'a>> {
         None => Num::Int(0),
         e => floordiv(n(e)?, Num::Int(heads))?,
     }))
+}
+
+/// gguf_plan.kv_lens: (key length, value length) as the KV readers take them (key_length, else embedding_length // heads; value_length, else the
+/// key length), or None when one the reader would use is not a number (hnum).
+fn kv_lens<'a>(g: &'a G, heads: i128) -> Result<Option<(Kl<'a>, Kl<'a>)>> {
+    let (kl, vl) = (g.g("attention.key_length"), g.g("attention.value_length"));
+    let emb_num = match g.g("embedding_length") { None => true, e => hnum(e) }; // a missing one is the default 0
+    if (truthy(kl) && !hnum(kl)) || (truthy(vl) && !hnum(vl)) || (!truthy(kl) && !emb_num) {
+        return Ok(None);
+    }
+    let k_len = k_len_of(g, heads)?;
+    Ok(Some((k_len, kl_or(vl, k_len))))
 }
 
 /// gguf_plan.kv_bytes(path, ctx, kv_q8, n_seq, ub, swa_full): the KV cache plus the recurrent state, in bytes (an int or a float); None for a layout it does not model.
@@ -418,14 +446,20 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
     if heads <= 0 {
         return Ok(None);
     }
+    if kv_list.is_none() && truthy(kvh) && !hnum(kvh) {
+        return Ok(None); // a head count, length or size stored as text, a list or a bool: not modelled
+    }
     let kvh_n: Kl = match &kv_list {
         Some(l) => Kl::N(Num::Int(l.iter().copied().max().unwrap_or(heads))),
         None => kl_or(kvh, Kl::N(Num::Int(heads))),
     };
     let Some(n_main) = main_blocks(int_of(blocks.unwrap()), g.g("nextn_predict_layers"))? else { return Ok(None) };
-    let k_len = k_len_of(&g, heads)?;
-    let v_len = kl_or(g.g("attention.value_length"), k_len);
-    let interval = int_or0(g.g("full_attention_interval"))?;
+    let (iv, ikl) = (g.g("full_attention_interval"), g.g("attention.indexer.key_length"));
+    let Some((k_len, v_len)) = kv_lens(&g, heads)? else { return Ok(None) };
+    if (truthy(iv) && !hnum(iv)) || (truthy(ikl) && !hnum(ikl)) {
+        return Ok(None);
+    }
+    let interval = int_or0(iv)?;
     let mut n_attn = if interval != 0 { int_floordiv(n_main, interval)? } else { n_main };
     let (ek, ev) = kv_elems(kv);
     let elem = (ek + ev) / 2.0;
@@ -444,13 +478,17 @@ pub fn kv_bytes(path: &str, ctx: i128, kv: &KvType, n_seq: i128, ub: Option<i128
             mul(a, per_value(k_len, v_len, ek, ev)?)?
         }
     };
-    let ikl = g.g("attention.indexer.key_length");
     if truthy(ikl) {
         per_tok = add(per_tok, mul(mul(mul(Num::Int(2), Num::Int(n_attn))?, n(ikl)?)?, Num::Float(elem))?)?;
     }
     let mut state = Num::Int(0);
     let inner = g.g("ssm.inner_size");
     if truthy(inner) {
+        let r0 = g.g("ssm.time_step_rank");
+        let used: [Option<&Meta>; 5] = [inner, g.g("ssm.state_size"), g.g("ssm.group_count"), if truthy(r0) { r0 } else { None }, g.g("ssm.conv_kernel")];
+        if used.into_iter().any(|v| v.is_some_and(|x| !hnum(Some(x)))) {
+            return Ok(None); // (a missing one takes its default, a number)
+        }
         let inner = n(inner)?;
         let n_state = match g.g("ssm.state_size") { None => Num::Int(0), v => n(v)? };
         let groups = match g.g("ssm.group_count") { None => Num::Int(1), v => n(v)? };

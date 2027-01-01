@@ -864,6 +864,33 @@ for _key, _n in [("block_count", 10 ** 21), ("block_count", 5000), ("nextn_predi
     except subprocess.TimeoutExpired:
         check(False, f"LAUNCHER-1968: {_key} = {str(_n)[:12]}... still runs past 30 s")
 
+# LAUNCHER-2043: a KV size stored as text, a number stored as text, a list or a flag: the user sees the planner's plain message naming the key (the launcher
+# prints it as "planner failed (...)" and goes on to gguf_plan.tune), and the KV sizes the launcher runs next answer 'not modelled' instead of a raw TypeError
+def _gg_arr(vals): return _struct.pack("<IQ", 4, len(vals)) + b"".join(_struct.pack("<I", x) for x in vals)
+for _key in _plan.SCALAR_KV_KEYS + ("attention.head_count_kv",):
+    _n = 1 if _key == "nextn_predict_layers" else 16     # a NextN count past the fixture's 4 blocks gets the range message first
+    _cases = [(8, _gg_str("x16"), "not a whole number"), (8, _gg_str(str(_n)), "a number stored as text"), (7, b"\x01", "is True, not a whole number")]
+    if _key in _plan.SCALAR_KV_KEYS:
+        _cases.append((9, _gg_arr([_n, _n]), "is a list"))
+    for _t, _v, _what in _cases:
+        _kvs = [x for x in _kv() if x[0] != _ARCH + "." + _key] + [(_ARCH + "." + _key, _t, _v)]
+        if _key.startswith("ssm.") and _key != "ssm.inner_size":
+            _kvs.append((_ARCH + ".ssm.inner_size", 4, _struct.pack("<I", 64)))
+        _mb = os.path.join(_TMP, f"kv2043-{_key}-{_t}-{len(_v)}.gguf"); _write_gguf(_mb, _kvs)
+        _tag = f"LAUNCHER-2043: {_key} = {_what.split()[-1]} ({_t})"
+        try:
+            _plan._compute(_plan_ns(_mb)); check(False, f"{_tag}: the planner refuses it by name")
+        except _plan.PlanError as e:
+            check(_key in str(e) and _what in str(e), f"{_tag}: the planner names the key ({e})")
+        except Exception as e:
+            check(False, f"{_tag}: the planner raises a raw {type(e).__name__}: {e}")
+        try:
+            gguf_plan.kv_bytes(_mb, 4096); gguf_plan.tune(_mb, 4096, free=8 * GIB, want_cache=False)
+            gguf_plan.mtp_draft_estimate_mib(_mb, 4096, 512)
+            check(True, f"{_tag}: the KV sizes after it answer without a raw error")
+        except Exception as e:
+            check(False, f"{_tag}: the KV sizes after it raise {type(e).__name__}: {e}")
+
 # Review N2: the built-in reader's own counts (key/value pairs, tensors) past what the file holds are named at once, not read until the file ends.
 for _nt, _nkv, _what in [(0, 2 ** 60, "key/value pairs"), (2 ** 60, 1, "tensors")]:
     _mh = os.path.join(_TMP, f"count-{_nt}-{_nkv}.gguf")
