@@ -2,7 +2,7 @@
 <p align="center"><b>Run Mixture-of-Experts models bigger than your RAM with llama.cpp.</b><br>The experts you use stay in RAM; the rest is read from your SSD.</p>
 <p align="center"><sub>njae was called moe-cache before v0.4.0: the <code>moe-cache</code> command and every <code>MOE_CACHE_*</code> setting still work.</sub></p>
 <p align="center">
-<img alt="status" src="https://img.shields.io/badge/status-v0.4.0-blue">
+<img alt="status" src="https://img.shields.io/badge/status-v0.4.1-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20checked-green">
@@ -84,7 +84,7 @@ This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never pub
 | Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2026-12-29_pc_4e2592 --> |
 | Peak RAM / GPU memory | 9.8 / 13.0 GiB | same runs: process RAM peaks of 10061 and 10071 MiB, GPU memory peaks of 13285 and 13286 MiB (record only, no claim cell) |
 
-These figures are with drafting off: our own speed tests run without it. Drafting is also off by default in v0.4.0: MTP drafting is off (see above), and prompt n-gram drafting is on by default only for dense, non-recurrent models, so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` (or `--mtp`); neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in v0.4.0, and no other speed figure. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
+These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. In v0.4.1 it is on by default only for dense, non-recurrent models (prompt n-gram drafting). MTP drafting stays off by default (a wrong-output guard), so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` or `--mtp`; neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in v0.4.0, and no other speed figure. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 
 ## Documentation
 
