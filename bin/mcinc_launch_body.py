@@ -214,6 +214,51 @@ def served_oom_line(line):
     return b"graph compute failed" in t and b"OutOfDeviceMemory" in t
 
 
+FAST_SERVER_REST_GIB = 3.0 + 3.5      # the margin and the rest of the server the cache plan takes off its RAM figure (memory_env_stage; guesses from our test PC)
+
+
+def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_layer=None, n_layers=None):
+    """ENGINE-1969 guard (rule 8, main 01-01): --fast gives up the lowest-ranked expert picks that are not in RAM; with a cache that holds under half of the
+    experts it serves it changed answers on our test PC (n0102fastdrop1969b: a 4 GiB cache for about 20 GB of experts, 35 % of the low-ranked picks given up).
+    One line at start, no refusal, no default change (--fast is opt-in). The share is the PLANNED cache (the plugin sizes its own at run time) against the
+    experts the final plan leaves on the CPU side (--n-cpu-moe layers; those on the GPU never go through the cache). Returns the line or None."""
+    if not getattr(a, "fast", None) or cache_gib is None:
+        return None
+    try:
+        if expert_bytes_per_layer is None or n_layers is None:
+            from gguf_plan import model_layout
+            lay = model_layout(model)
+            expert_bytes_per_layer, n_layers = float(lay["expert_bytes_per_layer"]), int(lay["n_layers"])
+        cpu_layers = n_layers if n_cpu_moe is None else max(0, min(int(n_cpu_moe), n_layers))
+        cpu_bytes = float(expert_bytes_per_layer) * cpu_layers
+    except Exception:
+        return None
+    if cpu_bytes <= 0:
+        return None
+    share = max(0.0, float(cache_gib)) * 2**30 / cpu_bytes
+    if share >= 0.5:
+        return None
+    return (f"njae: --fast: the planned expert cache holds about {100 * share:.0f} % of the experts on the CPU side; on our test PC a cache this small changed answers "
+            "(KLD 0.044, same top token 89 %, a deliberately small cache, drafting off); leave --fast off for same-meaning answers")
+
+
+def fast_cache_share_stage(a, model, env, n_cpu_moe, stock, environ=None):
+    """Prints the ENGINE-1969 --fast line on the final plan: the planned cache is the NJAE_RAM_GIB this plan passes, else the user's own one in the
+    environment, minus FAST_SERVER_REST_GIB (at least 0.5 GiB, as the plan line says); no figure, no line."""
+    if stock or not getattr(a, "fast", None):
+        return None
+    environ = os.environ if environ is None else environ
+    raw = dict(env).get("MOE_CACHE_RAM_GIB") or environ.get("MOE_CACHE_RAM_GIB")
+    try:
+        gib = float(raw)
+    except (TypeError, ValueError):
+        return None
+    line = fast_cache_share_line(a, model, max(gib - FAST_SERVER_REST_GIB, 0.5), n_cpu_moe=n_cpu_moe)
+    if line:
+        say(line, err=True)
+    return line
+
+
 def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, engine, n_layers):
     """LAUNCHER-1433: an MTP plan at or below a --n-cpu-moe that ran out of GPU memory here before (a failed load, or a server that failed while serving:
     load_record.save_served_oom) takes one layer more than that value. Only with MTP on, only when the user did not set --n-cpu-moe, and also when auto-tune
