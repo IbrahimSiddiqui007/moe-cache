@@ -1801,7 +1801,7 @@ try:
     check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "a changed modification time hashes it again")
     check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "... and then remembers it")
     with open(lk_dest, "r+b") as f:
-        f.write(b"\0")                                                         # same size, other bytes, new time
+        _b0 = f.read(1); f.seek(0); f.write(bytes([_b0[0] ^ 0xFF]))            # same size, other bytes, new time (flip the byte: a fixed b"\0" was no change 1 run in 256)
     os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 2 * 10**9))
     err = fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0)
     check(err and "wrong sha256" in err, "a changed file with the same size is hashed and refused")
