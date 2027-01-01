@@ -173,33 +173,52 @@ CO2 = tempfile.mkdtemp(prefix="loadrec-draft-old2-")
 lr.save(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, old2)
 check(lr.lookup(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: an old-parse 512 record (891.7) is skipped too")
 
-# LAUNCHER-2049 (rule 8): a broken stored entry made save() fail with nothing printed, and that load was never recorded again; now it is replaced, with one line naming the key
+# LAUNCHER-2049 (rule 8): a broken stored entry made save() fail with nothing printed, and that load was never recorded again. Now only what the merge reads is
+# repaired (critic-2 9d093b3a F1): the broken part is dropped with one line naming the key and the part, the rest is kept, and the load is recorded
 import contextlib as _cl, io as _io
 _bkey = lr._key("m", "b", "mod", 32768, 2048, "f16/f16")
 _okey = lr._key("m", "b", "plugin", True, "nvidia-smi")
 _ekey = lr._key("m", "b", "mod", 32768, 2048, "f16/f16", "plugin", True)
-for _kind, _key0, _bad, _new in (
-        ("buffers", _bkey, [1, 2], {"buffers": {"compute_mib": 900.0, "context_mib": 100.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, "x", {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, {"by_engine": [1]}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, {"by_engine": "stock"}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, {"by_engine": 5}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, {"by_engine": {"plugin": 5}}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("buffers", _bkey, {"compute_mib": 800, "compute_mib_recent": 7}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
-        ("overhead", _okey, {"gap_mib": 300, "recent": 5}, {"overhead": {"gap_mib": 250.0, "free_source": "nvidia-smi", "at": "2027-01-01 10:00"}}),
-        ("overhead", _okey, [3], {"overhead": {"gap_mib": 250.0, "free_source": "nvidia-smi", "at": "2027-01-01 10:00"}})):
+_good = {"compute_mib": 700.0, "at": "2026-12-31 10:00", "compute_mib_at": "2026-12-31 10:00", "compute_mib_recent": [[700.0, "2026-12-31 10:00"]], "loads": 1}
+_badw = {"compute_mib": 950.0, "at": "2026-12-31 11:00", "compute_mib_recent": 7}
+_newb = {"buffers": {"compute_mib": 900.0, "context_mib": 100.0, "at": "2027-01-01 10:00"}}
+_newo = {"overhead": {"gap_mib": 250.0, "free_source": "nvidia-smi", "at": "2027-01-01 10:00"}}
+_plug = lambda g: ((g or {}).get("by_engine") or {}).get("plugin") or {}
+_stock = lambda g: ((g or {}).get("by_engine") or {}).get("stock")
+for _kind, _key0, _bad, _new, _said, _then in (
+        # (kind, key, stored entry, new load, the part the line names or None for no line, what must hold of the stored entry after)
+        ("buffers", _bkey, [1, 2], _newb, "of type list, not a dict: dropped", lambda g: _plug(g).get("compute_mib") == 900.0 and _plug(g).get("context_mib") == 100.0),
+        ("buffers", _bkey, "x", _newb, "of type str, not a dict: dropped", lambda g: _plug(g).get("compute_mib") == 900.0),
+        ("buffers", _bkey, {"by_engine": [1], "compute_mib": 800.0, "engine": "plugin"}, _newb, "its by_engine (of type list) dropped",
+         lambda g: _plug(g).get("compute_mib") == 900.0 and _plug(g).get("loads") == 2),          # the top level counted as one plugin load (an older store's rule)
+        ("buffers", _bkey, {"by_engine": "stock"}, _newb, "its by_engine (of type str) dropped", lambda g: _plug(g).get("compute_mib") == 900.0),
+        ("buffers", _bkey, {"by_engine": 5}, _newb, "its by_engine (of type int) dropped", lambda g: _plug(g).get("compute_mib") == 900.0),
+        ("buffers", _bkey, {"by_engine": {"plugin": 5, "stock": dict(_good)}}, _newb, "its 'plugin' window (of type int) dropped, the other windows kept",
+         lambda g: _plug(g).get("compute_mib") == 900.0 and _stock(g) == _good),
+        ("buffers", _bkey, {"by_engine": {"plugin": {"compute_mib": 800.0, "compute_mib_recent": 7}, "stock": dict(_good)}}, _newb,
+         "its 'plugin' window's compute_mib_recent (of type int) dropped", lambda g: _plug(g).get("compute_mib") == 900.0 and _stock(g) == _good),
+        ("buffers", _bkey, {"compute_mib": 800.0, "compute_mib_recent": 7, "engine": "plugin"}, _newb, "its compute_mib_recent (of type int) dropped",
+         lambda g: _plug(g).get("compute_mib") == 900.0 and _plug(g).get("loads") == 2),
+        # what the merge never reads stays as it is, with no line (critic-2 F1): another engine's window, the top level beside windows, an empty stored window
+        ("buffers", _bkey, {"by_engine": {"plugin": dict(_good), "stock": dict(_badw)}}, _newb, None,
+         lambda g: _plug(g).get("compute_mib") == 900.0 and _plug(g).get("loads") == 2 and _stock(g) == _badw),
+        ("buffers", _bkey, {"compute_mib_recent": 7, "by_engine": {"plugin": dict(_good), "stock": dict(_good)}}, _newb, None,
+         lambda g: _plug(g).get("compute_mib") == 900.0 and _plug(g).get("compute_mib_recent") == [[700.0, "2026-12-31 10:00"], [900.0, "2027-01-01 10:00"]] and _stock(g) == _good),
+        ("overhead", _okey, {"gap_mib": 300, "recent": 5}, _newo, "its recent (of type int) dropped", lambda g: g.get("gap_mib") == 300 and len(g.get("recent")) == 2),
+        ("overhead", _okey, [3], _newo, "of type list, not a dict: dropped", lambda g: g.get("gap_mib") == 250.0),
+        ("overhead", _okey, {"gap_mib": 300, "at": "2026-12-31 10:00", "how": "exit", "recent": [[300, "2026-12-31 10:00", "exit"]]}, _newo, None,
+         lambda g: g.get("gap_mib") == 300 and len(g.get("recent")) == 2)):
     _cd = tempfile.mkdtemp(prefix="loadrec-broken-")
     with open(lr.store_path(_cd), "w", encoding="utf-8") as _f:
         json.dump({"schema": 1, _kind: {_key0: _bad}}, _f)
     _err = _io.StringIO()
     with _cl.redirect_stderr(_err):
-        _ok = lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True, _new, free_source="nvidia-smi")
+        _ok = lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True, json.loads(json.dumps(_new)), free_source="nvidia-smi")
     _got = lr._read(_cd)[_kind].get(_key0)
     _line = _err.getvalue()
-    check(_ok and isinstance(_got, dict) and _line.count("\n") == 1 and _key0 in _line and "cannot be merged" in _line,
-          f"save: a broken stored {_kind} entry {_bad!r} is replaced by the new load with one line naming the key [{_ok} {_got} {_line!r}]")
-    if _kind == "buffers":
-        check(lr.lookup(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True).get("compute_mib") == 900.0, f"lookup: the load saved over {_bad!r} is used")
+    _line_ok = (_line == "") if _said is None else (_line.count("\n") == 1 and _key0 in _line and _said in _line and "this load is recorded" in _line)
+    check(_ok and isinstance(_got, dict) and _then(_got) and _line_ok,
+          f"save: stored {_kind} entry {_bad!r}: the load is recorded, " + ("nothing printed" if _said is None else f"one line says {_said!r}") + f" [{_ok} {_got} {_line!r}]")
 _cd = tempfile.mkdtemp(prefix="loadrec-broken-edge-")
 with open(lr.store_path(_cd), "w", encoding="utf-8") as _f:
     json.dump({"schema": 1, "edges": {_ekey: [1]}}, _f)
