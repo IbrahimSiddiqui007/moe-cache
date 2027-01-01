@@ -668,6 +668,8 @@ with tempfile.TemporaryDirectory() as t:
     # critic-2 N1 on 528bf4c6: the under-1-GiB line on every margin route, RAM fine too
     t5f, n5f, a5f = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
     check("-np" in n5f and "applied although" not in t5f and "leave under 1 GiB of the GPU; this runs mostly on the CPU" in t5f, f"critic-2 N1: room 0.8, RAM fine: the line still prints ({t5f[-200:]})")
+    t5g, n5g, a5g = run(optin=False, room_gib=0.0, room_driver_mib=15419, room_used_gib=15.0, fit=dict(SPILL, over_gib=15.4, need_gib=15.4))
+    check("leave under 1 GiB of the GPU" in t5g and "-np" in n5g and a5g.dense_margin_mib == 15419, f"critic-2 N1 on 56498069: room 0.0 is not read as unknown: the under-1-GiB line prints when the margin applies ({t5g[-200:]})")
     # critic-2 N-b: under 1 GiB of room the line says it runs mostly on the CPU; N-c: the cause line only when the others explain most of the gap
     mc.mem_available_now = lambda: _mb + 2**30 + 1 * 2**30
     t5d, n5d, a5d = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
