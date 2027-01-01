@@ -1183,21 +1183,61 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // MOE_CACHE_GPU_DEVICE_LOCAL=1 (no check) or =0 (always the default), nor where no VRAM-only type is offered.
     if (gdev == s.gpu_dev && !s.gpu_dl_forced && s.gpu_dl_fit.load() < 0 && block_buft_for_dev(gdev, true)) {
         // PLUGIN-1928 F3a (Windows) + F3b (every OS, owner E-584 12-31): the check judges the FULL block (whole expert tensors, as a 2048-token batch uploads them:
-        // 502 MiB on the PC 12-31), not the first block's size (123 MiB that night), so a VRAM-only block never leaves the card under the margin later
-        const size_t need = need_for(0);
+        // 502 MiB on the PC 12-31), not the first block's size (123 MiB that night), so a VRAM-only block never leaves the card under the margin later.
+        // F3d (rule 8, n1231fit1928): the first block is often the launcher's 155-token start check, whose activations and token inputs are small (280 MiB
+        // counted there, 502 MiB at the 2048-token batches): the token part is scaled to the batch llama-server sends (-ub / -b, read from its own command
+        // line and environment; a printed fallback when they cannot be read), the weights count whole (mc_headroom.h need_at_batch)
+        int64_t blk_tok = 0;
+        for (ggml_tensor * n : seg) {
+            if (n->op == GGML_OP_MUL_MAT_ID && n->src[2]) {
+                blk_tok = n->src[2]->ne[1];
+                break;
+            }
+        }
+        size_t need_fixed = 0, need_tok = 0;
+        {
+            std::unordered_set<const ggml_tensor *> seen;
+            for (ggml_tensor * n : seg) {
+                const size_t own = ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
+                (blk_tok > 0 && mctok::tok_dim(n->ne, blk_tok) >= 0 ? need_tok : need_fixed) += own;
+                for (int k = 0; k < GGML_MAX_SRC; k++) {
+                    const ggml_tensor * src = n->src[k];
+                    if (!src || inside.count(src) || !seen.insert(src).second) {
+                        continue;
+                    }
+                    const size_t b = ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * src->ne[2] * src->ne[3]);
+                    const bool w = n->op == GGML_OP_MUL_MAT_ID && mctok::mmid_weight_side(k);      // the expert weights and their scales: whole, no token dim
+                    (!w && blk_tok > 0 && mctok::tok_dim(src->ne, blk_tok) >= 0 ? need_tok : need_fixed) += b;
+                }
+            }
+        }
+        static const mcargs::batch_args blk_ba = mcargs::parse_batch_args(plat::command_line(), njae_getenv("LLAMA_ARG_BATCH"), njae_getenv("LLAMA_ARG_UBATCH"));
+        const bool ub_read = blk_ba.read && blk_ba.ok;
+        const int ub = mcdl::judge_ubatch(blk_ba.read, blk_ba.ok, blk_ba.ubatch());
+        const size_t need = mcdl::need_at_batch(need_fixed, need_tok, blk_tok, ub);
+        char ub_note[320];
+        if (blk_tok <= 0) {      // no expert ids in the block: its tokens are not known, so nothing can be scaled; said, never silent
+            snprintf(ub_note, sizeof(ub_note), " (as counted: this block's tokens are not known, so it could not be sized at the %d-token batch)", ub);
+        } else {
+            snprintf(ub_note, sizeof(ub_note), " (the block at %d tokens, %s; this first block had %lld tokens: %.0f MiB)", ub,
+                     ub_read ? (blk_ba.ub_given ? "the batch llama-server sends (its -ub and -b as it reads them)"
+                                                : "the batch llama-server sends (no -ub given: llama.cpp's default 512, capped by -b)")
+                             : "a fallback rule of ours: llama-server's -ub / -b could not be read, so llama.cpp's default batch of 2048 tokens",
+                     (long long) blk_tok, (need_fixed + need_tok) / 1048576.0);
+        }
         const bool oth_known = dl_others_known();      // main 12-29: Windows with no measured figure fails safe
         const mcdl::fit_t f = mcdl::device_local_fit(gpu_free_raw, gpu_tot, s.gpu_others_mib << 20, need > held ? need - held : 0, oth_known);
         s.gpu_dl_fit = f.ok ? 1 : 0;
-        fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block (driver free %.0f MiB of %.0f MiB, "
-                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(2048 MiB, 15 %% of the card), from one PC run). %s NJAE_GPU_DEVICE_LOCAL=0 "
+        fprintf(stderr, "njae: GPU block buffer type: %s: the card would keep %.0f MiB free after the %.0f MiB block%s (driver free %.0f MiB of %.0f MiB, "
+                "other programs %zu MiB%s), %s the %.0f MiB margin (a rule of ours: max(1664 MiB, 10 %% of the card) on cards of 15 GiB or more, max(2048 MiB, 15 %%) on smaller ones; from PC runs on one 16 GB card). %s NJAE_GPU_DEVICE_LOCAL=0 "
                 "always uses the default buffer, =1 always VRAM-only\n",
                 f.ok ? "VRAM only (device_local)" : (!oth_known ? "the GPU's default buffer type (other programs' GPU use is not known, so the check fails safe whatever the room)"
                                                     : gpu_tot == 0 ? "the GPU's default buffer type (the card's size is not known)"
                                                                    : "the GPU's default buffer type (VRAM-only would not fit)"), f.left / 1048576.0, need / 1048576.0,
-                gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
+                ub_note, gpu_free_raw / 1048576.0, gpu_tot / 1048576.0, s.gpu_others_mib,
                 !oth_known ? ", others not known, so counted as 0 in the room above: NJAE_GPU_OTHERS_MIB unset on Windows, whose driver figure can leave them in" : (s.gpu_others_set ? "" : ", not known: counted as 0"),
                 f.left >= f.margin ? "at least" : "under", f.margin / 1048576.0,      // the room against the margin, true also when others are not known (conf_fn 12-29)
-                f.ok ? "The block buffer stays in VRAM (the driver cannot move it to system memory; on Windows that is shared memory)."
+                f.ok ? "The block buffer stays in VRAM (on our Windows test PC the driver did not move it to shared memory; not measured on Linux)."
                 : !oth_known ? "Without a measured figure for other programs the default buffer is kept; NJAE_GPU_OTHERS_MIB=<MiB> lets the check run."
                 : "On a nearly full card a VRAM-only buffer can make the driver move llama-server's other GPU memory to system memory instead (slower; seen on Windows, not measured on Linux).");
         if (!f.ok && c->galloc && held == 0) {      // nothing allocated from it yet: the allocator is made again with the default buffer type
