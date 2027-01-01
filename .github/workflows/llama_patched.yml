@@ -314,6 +314,26 @@ jobs:
           foreach ($r in $rows) { if (-not $r.layers -or $r.layers.Count -lt 24) { throw "case $($r.i): $($r.layers.Count) layer outputs (Granite has 24 layers): the eval callback captured nothing" } }
           if ($rows[0].gap_S -eq $null -or $rows[0].reproduced -eq $null) { throw "case 0: no gap at the deciding position" }
           Write-Host "llama-batch-compare: $($line.Line)"
+          # a per-layer name the graph does not have: every case must fail and say how many layers it captured (n0102batchcmp1881 captured none on Qwen4)
+          & $exe -m granite.gguf -ngl 0 -c 2048 -ub 512 -b 512 --cases bc_cases.jsonl --out bc_bad.jsonl --layer-names no_such_name 2> bc_bad.err | Tee-Object bc_bad.out
+          if ($LASTEXITCODE -eq 0) { throw "llama-batch-compare: a missing layer name did not fail the run" }
+          if (-not (Select-String bc_bad.err -Pattern 'layer outputs captured for 0 of 24 layers' -Quiet)) { Get-Content bc_bad.err -Tail 20; throw "no missing-layers line" }
+          $bad = (Select-String bc_bad.out -Pattern '^BATCHCMP ' | Select-Object -Last 1).Line.Substring(9) | ConvertFrom-Json
+          if ($bad.layers_short -ne 2 -or $bad.failed -ne 2) { throw "missing layers: $($bad | ConvertTo-Json -Compress)" }
+          # --replay: one earlier verify step (kept 2 of 3 positions, the third removed), then the deciding batch; plumbing only (made-up tokens, so the
+          # fidelity counts are not asserted), the replay control must agree bit for bit
+          Set-Content -Encoding ascii bc_replay.jsonl -Value @(
+            '{"i": 0, "prompt": "Name three colours.", "no_think": true, "n_prompt": -1, "prefix": [100, 200], "batch": [300, 400, 500], "j": 1, "tok_ref": 5, "tok_test": 6, "steps": [{"n_gen": 1, "batch": [100, 200, 999], "keep": 2, "accepted": [200, 300]}]}',
+            '{"i": 1, "prompt": "What is 2+2?", "no_think": false, "n_prompt": -1, "prefix": [], "batch": [300, 400], "j": 0, "tok_ref": 5, "tok_test": 6, "steps": []}')
+          & $exe -m granite.gguf -ngl 0 -c 2048 -ub 512 -b 512 --cases bc_replay.jsonl --out bc_replay_out.jsonl --replay 2> bc_replay.err | Tee-Object bc_replay.out
+          if ($LASTEXITCODE -ne 0) { Get-Content bc_replay.err -Tail 30; throw "llama-batch-compare --replay exit $LASTEXITCODE" }
+          $rl = Select-String bc_replay.out -Pattern '^BATCHREPLAY ' | Select-Object -Last 1
+          if (-not $rl) { throw "no BATCHREPLAY line" }
+          $rs = $rl.Line.Substring(12) | ConvertFrom-Json
+          if ($rs.cases -ne 2 -or $rs.failed -ne 0 -or $rs.layers_short -ne 0 -or $rs.ctrl_nonzero -ne 0) { throw "BATCHREPLAY: $($rl.Line)" }
+          $rrows = Get-Content bc_replay_out.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          if ($rrows[0].steps -ne 1 -or $rrows[0].gap_R -eq $null -or $rrows[0].gap_P -eq $null -or $rrows[0].gap_B0 -eq $null -or $rrows[0].fid_R[1] -ne 3) { throw "replay case 0: $($rrows[0] | ConvertTo-Json -Compress)" }
+          Write-Host "llama-batch-compare --replay: $($rl.Line)"
       - name: Identity at temperature 0 - official, patched (switches off), patched (switches on)
         shell: bash
         run: |

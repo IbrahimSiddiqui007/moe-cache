@@ -28,16 +28,17 @@ index 0000000..351b055
 +endif()
 diff --git a/tools/batch-compare/batch-compare.cpp b/tools/batch-compare/batch-compare.cpp
 new file mode 100644
-index 0000000..06a4b4e
+index 0000000..e486c5b
 --- /dev/null
 +++ b/tools/batch-compare/batch-compare.cpp
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,748 @@
 +// llama-batch-compare (moe-cache patch 0135): does a multi-token batch compute the same values as one-token steps on the same text?
 +//
 +// A speculative verify step decodes [last token, draft...] as one batch; plain decoding computes the same positions one token at a time.
 +// Both should give the same logits for the same text. For each case (a prompt, an answer prefix and the verify batch of a real run),
 +// this tool decodes the prefix, then the batch either (B) as one batch with every position output, or (S) as one-token steps, and
-+// compares the two: the logits at every position and, through the eval callback, the output of every layer (l_out-N). At the first
++// compares the two: the logits at every position and, through the eval callback, the output of every layer (layer_inp-N, ffn_out-N, l_out-N,
++// l_last, as the model's graph names them; a case fails when fewer layers than the model has are seen). At the first
 +// layer whose output differs by more than --big (relative), it runs both again recording every calculation of that layer, and names
 +// the first one that differs (its op and the buffer it ran in, e.g. Vulkan0 or CPU). Controls: S is run twice and must agree bit for bit
 +// (else the case says so: the backend is not deterministic); the prompt length must equal the trace's n_prompt.
@@ -50,6 +51,17 @@ index 0000000..06a4b4e
 +// CASES.jsonl, one object per line: {"i": item, "prompt": "user text", "no_think": true, "n_prompt": 155,
 +//   "prefix": [answer tokens before the batch], "batch": [last token, draft...], "j": deciding position, "tok_ref": t, "tok_test": t}
 +// --nextn: the context also outputs the MTP hidden states (llama_set_embeddings_nextn), as the target context does with draft-mtp.
++// --rs N: the context keeps N recurrent-state snapshots per sequence for rollback, as llama-server's target context does with draft-mtp and
++//   --spec-draft-n-max N (0: none, the default outside --replay). --layer-names a,b: the per-layer tensor names to capture (default
++//   layer_inp,ffn_out,l_out; CI uses a wrong name to check that missing layers fail the case).
++//
++// --replay (the real step sequence): the case also holds "steps", the verify steps of the same answer before the deciding one, in order, each
++//   {"n_gen": answer tokens before it, "batch": [last token, draft...], "keep": positions it kept, "accepted": [tokens it accepted]}. Arm R decodes the
++//   prompt as one batch, then each step as one batch with every position output, then removes the rejected positions (llama_memory_seq_rm, as the
++//   server does), then the deciding batch; arm P (plain decoding) decodes the prompt as one batch and every answer token after it one at a time.
++//   Both read the logits at the deciding position. R runs twice (control). B0 is the single-batch arm above (prefix as one prompt) in this context.
++//   Fidelity: in R, the top pick at every kept position must be the token the server accepted there; in P, the top pick at every answer position
++//   before the batch must be the next answer token (the plain run made the same tokens up to the divergence).
 +
 +#include "arg.h"
 +#include "chat.h"
@@ -83,14 +95,31 @@ index 0000000..06a4b4e
 +    std::vector<float> v;       // the elements in ggml index order (i0 fastest)
 +};
 +
++int layer_of(const std::string & key);
++
 +struct capture {
 +    bool on = false;
-+    int layer = -1;             // -1: layer outputs only (l_out-N, result_norm, result_output); else every tensor of that layer
++    int layer = -1;             // -1: layer outputs only (the names in `names`, l_last, result_norm, result_output); else every tensor of that layer
++    std::vector<std::string> names = {"layer_inp-", "ffn_out-", "l_out-"};
 +    std::vector<std::string> order;             // keys in the order the graph computed them
 +    std::map<std::string, node_rec> nodes;
 +    std::map<std::string, int> seen;            // a name can repeat within one graph: key = name#k
++    std::map<int, bool> recurrent;              // layers whose graph has a recurrent-state node (state_predelta-N): a linear-attention layer
 +
 +    void reset() { order.clear(); nodes.clear(); seen.clear(); }
++
++    // the number of model layers with at least one captured per-layer output
++    int n_layers() const {
++        std::map<int, bool> got;
++        for (const std::string & k : order) {
++            for (const std::string & nm : names) {
++                if (k.rfind(nm, 0) == 0 && layer_of(k) >= 0) {
++                    got[layer_of(k)] = true;
++                }
++            }
++        }
++        return (int) got.size();
++    }
 +
 +    bool wanted(const ggml_tensor * t) const {
 +        if (t->type != GGML_TYPE_F32) {
@@ -101,7 +130,12 @@ index 0000000..06a4b4e
 +            return false;
 +        }
 +        if (layer < 0) {
-+            return n.rfind("l_out-", 0) == 0 || n == "result_norm" || n == "result_output";
++            for (const std::string & nm : names) {
++                if (n.rfind(nm, 0) == 0) {
++                    return true;
++                }
++            }
++            return n == "l_last" || n == "result_norm" || n == "result_output";
 +        }
 +        const std::string suf = "-" + std::to_string(layer);
 +        return n.size() > suf.size() && n.compare(n.size() - suf.size(), suf.size(), suf) == 0;
@@ -110,6 +144,12 @@ index 0000000..06a4b4e
 +
 +bool cb_eval(ggml_tensor * t, bool ask, void * ud) {
 +    capture & c = *(capture *) ud;
++    if (ask && c.on) {
++        const char * nm = ggml_get_name(t);
++        if (strncmp(nm, "state_predelta-", 15) == 0) {
++            c.recurrent[atoi(nm + 15)] = true;
++        }
++    }
 +    if (!c.on || !c.wanted(t)) {
 +        return ask ? false : true;
 +    }
@@ -259,6 +299,142 @@ index 0000000..06a4b4e
 +    return r;
 +}
 +
++struct replay_out {
++    std::vector<std::vector<float>> logits;     // the deciding batch's positions
++    std::vector<capture> caps;                  // R: one (the deciding batch); P: one per deciding position
++    int fid_bad = 0, fid_n = 0;                 // kept (R) or answer (P) positions whose top pick is not the expected token
++    std::string error;
++};
++
++int argmax(const float * lg, int32_t n) {
++    return (int) (std::max_element(lg, lg + n) - lg);
++}
++
++// arm R: the prompt as one batch, then each verify step as one batch, the rejected positions removed, then the deciding batch
++replay_out run_real(llama_context * ctx, capture & cap, const std::vector<llama_token> & prompt, const json & steps, int dec_n_gen,
++                    const std::vector<llama_token> & bt) {
++    replay_out r;
++    const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    const int32_t n_batch = (int32_t) llama_n_batch(ctx);
++    llama_memory_t mem = llama_get_memory(ctx);
++    llama_memory_clear(mem, true);
++    common_batch batch(ctx);
++    cap.on = false;
++    cap.layer = -1;
++    for (size_t i = 0; i < prompt.size(); i++) {
++        batch.add(prompt[i], (llama_pos) i, 0, i + 1 == prompt.size());
++    }
++    if (!decode(ctx, batch, n_batch)) {
++        r.error = "the prompt did not decode";
++        return r;
++    }
++    const llama_pos np = (llama_pos) prompt.size();
++    // the first answer token is the top pick after the prompt (the first step's batch, or the deciding batch, starts with it)
++    const llama_token first = steps.empty() ? bt[0] : steps[0].at("batch")[0].get<llama_token>();
++    r.fid_n++;
++    r.fid_bad += argmax(llama_get_logits_ith(ctx, -1), n_vocab) != first ? 1 : 0;
++    int n_gen = 1;
++    for (const json & st : steps) {
++        const int g = st.at("n_gen").get<int>();
++        const int keep = st.at("keep").get<int>();
++        const std::vector<llama_token> sb = st.at("batch").get<std::vector<llama_token>>();
++        const std::vector<llama_token> acc = st.at("accepted").get<std::vector<llama_token>>();
++        if (g != n_gen || keep < 1 || keep > (int) sb.size() || (int) acc.size() != keep) {
++            r.error = "the steps do not join (n_gen " + std::to_string(g) + ", expected " + std::to_string(n_gen) + ")";
++            return r;
++        }
++        const llama_pos p0 = np + (llama_pos) g - 1;
++        batch.clear();
++        for (size_t k = 0; k < sb.size(); k++) {
++            batch.add(sb[k], p0 + (llama_pos) k, 0, true);
++        }
++        if (!decode(ctx, batch, n_batch)) {
++            r.error = "a verify step did not decode";
++            return r;
++        }
++        for (int k = 0; k < keep; k++) {
++            r.fid_n++;
++            r.fid_bad += argmax(llama_get_logits_ith(ctx, k), n_vocab) != acc[(size_t) k] ? 1 : 0;
++        }
++        if (keep < (int) sb.size() && !llama_memory_seq_rm(mem, 0, p0 + keep, -1)) {
++            r.error = "the context refused to remove the rejected positions (needs --rs)";
++            return r;
++        }
++        n_gen = g + keep;
++    }
++    if (n_gen != dec_n_gen) {
++        r.error = "the steps end at answer token " + std::to_string(n_gen) + ", the deciding step is at " + std::to_string(dec_n_gen);
++        return r;
++    }
++    const llama_pos p0 = np + (llama_pos) dec_n_gen - 1;
++    batch.clear();
++    for (size_t k = 0; k < bt.size(); k++) {
++        batch.add(bt[k], p0 + (llama_pos) k, 0, true);
++    }
++    cap.reset(); cap.on = true;
++    const bool ok = decode(ctx, batch, n_batch);
++    cap.on = false;
++    if (!ok) {
++        r.error = "the deciding batch did not decode";
++        return r;
++    }
++    r.caps.push_back(cap);
++    for (size_t k = 0; k < bt.size(); k++) {
++        const float * lg = llama_get_logits_ith(ctx, (int32_t) k);
++        r.logits.emplace_back(lg, lg + n_vocab);
++    }
++    return r;
++}
++
++// arm P: the prompt as one batch, then every answer token before the deciding batch and the batch's tokens one at a time
++replay_out run_plain(llama_context * ctx, capture & cap, const std::vector<llama_token> & prompt, const std::vector<llama_token> & answer,
++                     const std::vector<llama_token> & bt) {
++    replay_out r;
++    const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    const int32_t n_batch = (int32_t) llama_n_batch(ctx);
++    llama_memory_clear(llama_get_memory(ctx), true);
++    common_batch batch(ctx);
++    cap.on = false;
++    cap.layer = -1;
++    for (size_t i = 0; i < prompt.size(); i++) {
++        batch.add(prompt[i], (llama_pos) i, 0, i + 1 == prompt.size());
++    }
++    if (!decode(ctx, batch, n_batch)) {
++        r.error = "the prompt did not decode";
++        return r;
++    }
++    // the answer before the batch (answer = answer tokens 0 .. n_gen-2; the batch starts with answer token n_gen-1)
++    std::vector<llama_token> seq = answer;
++    seq.insert(seq.end(), bt.begin(), bt.end());
++    int last = argmax(llama_get_logits_ith(ctx, -1), n_vocab);
++    const llama_pos np = (llama_pos) prompt.size();
++    for (size_t i = 0; i < seq.size(); i++) {
++        if (i <= answer.size()) {       // the top pick before answer token i must be answer token i (i = answer.size(): the batch's first token)
++            r.fid_n++;
++            r.fid_bad += last != seq[i] ? 1 : 0;
++        }
++        const bool dec = i >= answer.size();
++        batch.clear();
++        batch.add(seq[i], np + (llama_pos) i, 0, true);
++        if (dec) {
++            cap.reset(); cap.on = true;
++        }
++        const bool ok = decode(ctx, batch, n_batch);
++        cap.on = false;
++        if (!ok) {
++            r.error = "a one-token step did not decode";
++            return r;
++        }
++        const float * lg = llama_get_logits_ith(ctx, 0);
++        last = argmax(lg, n_vocab);
++        if (dec) {
++            r.caps.push_back(cap);
++            r.logits.emplace_back(lg, lg + n_vocab);
++        }
++    }
++    return r;
++}
++
 +// first node (in the batch graph's order) whose row j differs from the one-token step's; big = relative threshold (0: any difference)
 +json first_diff(const capture & b, const capture & s, int64_t n, int64_t j, double big, std::vector<json> * layers) {
 +    json first = nullptr;
@@ -298,8 +474,9 @@ index 0000000..06a4b4e
 +
 +    // this tool's own flags are taken out before llama.cpp's parser sees the rest
 +    std::string cases_path, out_path;
-+    bool nextn = false;
-+    int max_cases = 0;
++    bool nextn = false, replay = false;
++    int max_cases = 0, rs = -1;
++    std::string layer_names;
 +    double big = 1e-3;
 +    std::vector<char *> rest = {argv[0]};
 +    for (int i = 1; i < argc; i++) {
@@ -309,10 +486,14 @@ index 0000000..06a4b4e
 +        else if (a == "--max-cases" && i + 1 < argc) { max_cases = atoi(argv[++i]); }
 +        else if (a == "--big" && i + 1 < argc) { big = atof(argv[++i]); }
 +        else if (a == "--nextn") { nextn = true; }
++        else if (a == "--replay") { replay = true; }
++        else if (a == "--rs" && i + 1 < argc) { rs = atoi(argv[++i]); }
++        else if (a == "--layer-names" && i + 1 < argc) { layer_names = argv[++i]; }
 +        else { rest.push_back(argv[i]); }
 +    }
 +    if (cases_path.empty() || out_path.empty()) {
-+        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--nextn] [--max-cases N] [--big 1e-3]\n", argv[0]);
++        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
++                        "[--layer-names a,b]\n", argv[0]);
 +        return 2;
 +    }
 +
@@ -323,8 +504,30 @@ index 0000000..06a4b4e
 +    }
 +    llama_backend_init();
 +    llama_numa_init(params.numa);
++    if (rs < 0) {
++        rs = replay ? 2 : 0;       // --replay: as llama-server's target context with draft-mtp --spec-draft-n-max 2
++    }
++    if (rs > 0) {                  // n_rs_seq = draft n_max with an MTP draft type (common_context_params_to_llama); no draft context is made here
++        params.speculative.types = {COMMON_SPECULATIVE_TYPE_DRAFT_MTP};
++        params.speculative.draft.n_max = rs;
++    }
 +
 +    capture cap;
++    if (!layer_names.empty()) {
++        cap.names.clear();
++        size_t a = 0;
++        while (a <= layer_names.size()) {
++            const size_t b = layer_names.find(',', a);
++            const std::string nm = layer_names.substr(a, b == std::string::npos ? std::string::npos : b - a);
++            if (!nm.empty()) {
++                cap.names.push_back(nm + "-");
++            }
++            if (b == std::string::npos) {
++                break;
++            }
++            a = b + 1;
++        }
++    }
 +    params.cb_eval = cb_eval;
 +    params.cb_eval_user_data = &cap;
 +    params.warmup = false;
@@ -340,6 +543,9 @@ index 0000000..06a4b4e
 +        llama_set_embeddings_nextn(ctx, true, /*masked*/ false);
 +    }
 +    auto tmpls = common_chat_templates_init(model, params.chat_template);
++    const int n_layer = llama_model_n_layer(model);
++    fprintf(stderr, "batch-compare: %s, %d layers, n_rs_seq %u%s\n", replay ? "replay of the real step sequence" : "batch against one-token steps",
++            n_layer, llama_n_rs_seq(ctx), nextn ? ", nextn on" : "");
 +
 +    std::ifstream in(cases_path);
 +    std::ofstream out(out_path, std::ios::binary);
@@ -348,7 +554,7 @@ index 0000000..06a4b4e
 +        return 1;
 +    }
 +
-+    int n_cases = 0, n_tmpl_ok = 0, n_repro = 0, n_ctrl_bad = 0, n_fail = 0, n_no_big = 0;
++    int n_cases = 0, n_tmpl_ok = 0, n_repro = 0, n_ctrl_bad = 0, n_fail = 0, n_no_big = 0, n_short = 0, n_b0 = 0, n_fid_bad = 0, n_rec = 0;
 +    std::map<std::string, int> big_op, big_buf;
 +    std::vector<int> big_layer;
 +    std::string line;
@@ -390,6 +596,91 @@ index 0000000..06a4b4e
 +        }
 +        const int64_t n = (int64_t) bt.size();
 +        const int64_t j = std::min<int64_t>(c.value("j", 0), n - 1);
++        const int tr = c.value("tok_ref", -1), tt = c.value("tok_test", -1);
++        // every model layer must have its output captured, else the layer columns say nothing (n0102batchcmp1881: l_out-N only, none on Qwen4)
++        auto layers_ok = [&](const capture & cp) {
++            const int got = cp.n_layers();
++            if (got >= n_layer) {
++                return true;
++            }
++            o["error"] = "layer outputs captured for " + std::to_string(got) + " of " + std::to_string(n_layer) + " layers";
++            if (n_short++ == 0) {
++                fprintf(stderr, "batch-compare: %s: the graph does not name its layer outputs as --layer-names expects\n", o["error"].get<std::string>().c_str());
++            }
++            n_fail++;
++            out << o.dump() << "\n";
++            out.flush();
++            return false;
++        };
++        if (replay) {
++            const std::vector<llama_token> answer(prefix.begin() + n_prompt, prefix.end());
++            std::vector<llama_token> prompt_only(prefix.begin(), prefix.begin() + n_prompt);
++            const json steps = c.value("steps", json::array());
++            const int dec_n_gen = (int) answer.size() + 1;
++            replay_out R  = run_real(ctx, cap, prompt_only, steps, dec_n_gen, bt);
++            replay_out R2 = run_real(ctx, cap, prompt_only, steps, dec_n_gen, bt);
++            replay_out P  = run_plain(ctx, cap, prompt_only, answer, bt);
++            run_out B0    = run(ctx, cap, prefix, bt, true, -1);
++            std::string err = !R.error.empty() ? R.error : !R2.error.empty() ? R2.error : P.error;
++            if (err.empty() && !B0.ok) {
++                err = "the single-batch arm did not decode";
++            }
++            if (!err.empty()) {
++                o["error"] = err;
++                n_fail++;
++                out << o.dump() << "\n";
++                continue;
++            }
++            if (!layers_ok(R.caps[0])) {
++                continue;
++            }
++            double ctrl = 0.0;
++            for (size_t k = 0; k < R.logits.size(); k++) {
++                for (size_t v = 0; v < R.logits[k].size(); v++) {
++                    ctrl = std::max(ctrl, (double) std::fabs(R.logits[k][v] - R2.logits[k][v]));
++                }
++            }
++            o["ctrl_logit_max_abs"] = ctrl;
++            n_ctrl_bad += ctrl > 0.0 ? 1 : 0;
++            o["steps"] = (int) steps.size();
++            o["fid_R"] = json::array({R.fid_bad, R.fid_n});
++            o["fid_P"] = json::array({P.fid_bad, P.fid_n});
++            n_fid_bad += (R.fid_bad > 0 || P.fid_bad > 0) ? 1 : 0;
++            if (tr >= 0 && tt >= 0) {
++                const double gr = R.logits[(size_t) j][(size_t) tr] - R.logits[(size_t) j][(size_t) tt];
++                const double gp = P.logits[(size_t) j][(size_t) tr] - P.logits[(size_t) j][(size_t) tt];
++                const double gb = B0.logits[(size_t) j][(size_t) tr] - B0.logits[(size_t) j][(size_t) tt];
++                o["gap_R"] = gr;
++                o["gap_P"] = gp;
++                o["gap_B0"] = gb;
++                o["reproduced"] = gp > 0.0 && gr < 0.0;
++                o["b0_flip"] = gp > 0.0 && gb < 0.0;
++                n_repro += (gp > 0.0 && gr < 0.0) ? 1 : 0;
++                n_b0 += (gp > 0.0 && gb < 0.0) ? 1 : 0;
++            }
++            std::vector<json> layers;
++            const json lbig = first_diff(R.caps[0], P.caps[(size_t) j], n, j, big, nullptr);
++            o["first_layer_any"] = first_diff(R.caps[0], P.caps[(size_t) j], n, j, 0.0, &layers);
++            o["first_layer_big"] = lbig;
++            o["layers"] = layers;
++            if (!lbig.is_null()) {
++                const int L = layer_of(lbig["node"].get<std::string>());
++                o["first_big_layer"] = L;
++                const bool rec = L >= 0 && cap.recurrent.count(L) > 0;
++                o["first_big_recurrent"] = L >= 0 ? json(rec) : json(nullptr);
++                if (o.value("reproduced", false)) {
++                    if (L >= 0) {
++                        big_layer.push_back(L);
++                    }
++                    n_rec += rec ? 1 : 0;
++                }
++            } else {
++                n_no_big++;
++            }
++            out << o.dump() << "\n";
++            out.flush();
++            continue;
++        }
 +
 +        run_out S  = run(ctx, cap, prefix, bt, false, -1);
 +        run_out S2 = run(ctx, cap, prefix, bt, false, -1);
@@ -398,6 +689,9 @@ index 0000000..06a4b4e
 +            o["error"] = "a decode failed";
 +            n_fail++;
 +            out << o.dump() << "\n";
++            continue;
++        }
++        if (!layers_ok(B.caps[0])) {
 +            continue;
 +        }
 +        // control: two one-token runs must agree bit for bit
@@ -410,7 +704,6 @@ index 0000000..06a4b4e
 +        o["ctrl_logit_max_abs"] = ctrl;
 +        n_ctrl_bad += ctrl > 0.0 ? 1 : 0;
 +        // the logits at the deciding position: does the batch rank the MTP run's token over the plain run's, as on the PC?
-+        const int tr = c.value("tok_ref", -1), tt = c.value("tok_test", -1);
 +        double lmax = 0.0;
 +        for (size_t v = 0; v < S.logits[(size_t) j].size(); v++) {
 +            lmax = std::max(lmax, (double) std::fabs(B.logits[(size_t) j][v] - S.logits[(size_t) j][v]));
@@ -443,7 +736,7 @@ index 0000000..06a4b4e
 +                    const json ob = first_diff(Bo.caps[0], So.caps[(size_t) j], n, j, big, nullptr);
 +                    o["first_op_big"] = ob;
 +                    // layer L's output in this pass: if it differs from the layer pass's figure, the recording inside the layer changed its numbers
-+                    const std::string lk = "l_out-" + std::to_string(L) + "#0";
++                    std::string lk = lbig["node"].get<std::string>();
 +                    auto bi = Bo.caps[0].nodes.find(lk);
 +                    auto si = So.caps[(size_t) j].nodes.find(lk);
 +                    if (bi != Bo.caps[0].nodes.end() && si != So.caps[(size_t) j].nodes.end()) {
@@ -468,11 +761,21 @@ index 0000000..06a4b4e
 +    }
 +
 +    std::sort(big_layer.begin(), big_layer.end());
-+    json s = {{"cases", n_cases}, {"template_ok", n_tmpl_ok}, {"failed", n_fail}, {"ctrl_nonzero", n_ctrl_bad}, {"reproduced", n_repro},
-+              {"no_big_layer", n_no_big}, {"big", big}, {"nextn", nextn}, {"first_op_big", big_op}, {"first_op_buf", big_buf},
++    json s = {{"cases", n_cases}, {"template_ok", n_tmpl_ok}, {"failed", n_fail}, {"layers_short", n_short}, {"ctrl_nonzero", n_ctrl_bad},
++              {"reproduced", n_repro}, {"no_big_layer", n_no_big}, {"big", big}, {"nextn", nextn}, {"rs", (int) llama_n_rs_seq(ctx)},
 +              {"first_big_layer_min", big_layer.empty() ? -1 : big_layer.front()},
 +              {"first_big_layer_median", big_layer.empty() ? -1 : big_layer[big_layer.size() / 2]}};
-+    printf("BATCHCMP %s\n", s.dump().c_str());
++    if (replay) {
++        s["b0_flip"] = n_b0;
++        s["fidelity_bad"] = n_fid_bad;
++        s["first_big_recurrent"] = n_rec;
++        s["recurrent_layers"] = (int) cap.recurrent.size();
++        printf("BATCHREPLAY %s\n", s.dump().c_str());
++    } else {
++        s["first_op_big"] = big_op;
++        s["first_op_buf"] = big_buf;
++        printf("BATCHCMP %s\n", s.dump().c_str());
++    }
 +    fflush(stdout);
 +    llama_backend_free();
 +    return n_fail > 0 ? 1 : 0;
