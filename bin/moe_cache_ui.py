@@ -688,10 +688,15 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
     R = out["reasons"]
     try:
         mc.planner_path()
-        from gguf_plan import missing_parts
-        gone = missing_parts(path)
+        from gguf_plan import missing_parts, split_refusal, refused_text
+        bad = split_refusal(path)
+        gone = [] if bad else missing_parts(path)
     except Exception:
-        gone = []
+        bad, gone = None, []
+    if bad:          # LAUNCHER-2023 N1: a split-model name that is not a real part set: its own advice (rename), not "put every part in the same folder"
+        R.append(refused_text(os.path.basename(path), bad))
+        out.update(kind="error", verdict="not a real split-model name", summary=f"{os.path.basename(path)}: {bad}; rename the file, so it cannot start.")
+        return out
     if gone:          # LAUNCHER-1984: a split model with a part missing is shown as incomplete, never as a smaller model
         R.append(f"incomplete: {', '.join(gone)} missing next to {os.path.basename(path)} (put every part in the same folder)")
         out.update(kind="error", verdict=f"incomplete model: {len(gone)} part(s) missing", summary=f"Incomplete split model: {', '.join(gone)} not found next to it, so it cannot start.")
