@@ -10,7 +10,7 @@
 </p>
 
 <p align="center"><a href="docs/results/results-current.md"><b>Benchmark card and current results</b></a><br>
-<sub>The one speed figure we claim for v0.4.1 is Inkling 2 Mini at 64k on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs of one setting, drafting off. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
+<sub>The speed figure shown here for v0.4.1 is Inkling 2 Mini at 64k on our test PC (the <a href="docs/releases/RELEASE_NOTES_v0.4.1.md">release notes</a> list three more models) (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs of one setting, drafting off. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
 
 ## How it works
 
@@ -65,6 +65,14 @@ njae launch    # new terminal: checks this PC, offers a model, starts it
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
 <sub>The control page (<code>njae</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
 
+## What's new in v0.4.1
+
+- 🧱 **The long-prompt GPU block stays on** where matching plain llama.cpp's placement left it under its minimum room: the planner gives back the fewest GPU expert layers it needs (on our test PC, Inkling 2 Mini UD-IQ4_XS, 64k, drafting off: prompt reading 593 tok/s <!-- claim:2027-01-01_pc_5f737d -->, against 368 on the release kit before this fix, record only).
+- 🪟 **Windows fixes**: a dense model's plan far over the GPU room is no longer only warned about, the GPU memory lookup no longer takes another card's figures, and the long-prompt GPU buffer can stay in VRAM where its check passes.
+- 🧩 **Split model files** are found and checked part by part; a missing part stops the launch with its name.
+- 🔎 **A clearer hand-over message** when the plugin's buffers are on another GPU than llama.cpp's.
+- 🛠️ New: `njae migrate` for the rename, `njae bench-pack` for testers, `--gpu-plan` and `--kv-pool`. The full list is in the [release notes](docs/releases/RELEASE_NOTES_v0.4.1.md).
+
 ## What's new in v0.4.0
 
 - 🧭 **The floor**: the launcher holds the plugin's plan to plain llama.cpp's placement (plus the room the plugin's long-prompt GPU block needs); `--no-floor` turns it off. Not measured against plain llama.cpp yet: no speed claim rests on it.
@@ -84,7 +92,7 @@ This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never pub
 | Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2027-01-01_pc_5f737d --> |
 | Peak RAM / GPU memory | 9.9 / 13.0 GiB | same runs: process RAM peaks of 10106 and 10099 MiB, GPU memory peaks of 13284 and 13292 MiB (record only, no claim cell) |
 
-These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. In v0.4.1 it is on by default only for dense, non-recurrent models (prompt n-gram drafting). MTP drafting stays off by default (a wrong-output guard), so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` or `--mtp`; neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in v0.4.0, and no other speed figure. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
+These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. In v0.4.1 it is on by default only for dense, non-recurrent models (prompt n-gram drafting). MTP drafting stays off by default (a wrong-output guard), so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` or `--mtp`; neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in this table; the [release notes](docs/releases/RELEASE_NOTES_v0.4.1.md) have three more models and two known issues against v0.4.0. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 
 ## Documentation
 

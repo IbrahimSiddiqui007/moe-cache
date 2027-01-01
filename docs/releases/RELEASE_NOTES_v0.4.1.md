@@ -6,7 +6,7 @@ Built on our build of llama.cpp commit 223a76a1f (build b13565) plus our patches
 
 ## Speed (on our test PC, drafting off)
 
-Machine for every row: Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB DDR5, Windows 11, Vulkan; kit a7654f69 for Qwen3.6, Qwen4 and Flash-Next (the v0.4.1 kit gives these three models the same plan: the same CPU expert layers and batch size, checked by a launcher plan check on our test PC; not re-measured on the v0.4.1 kit) and 4748678e, the v0.4.1 tag kit, for Inkling; llama.cpp b13565; 64k context; f16 KV cache; the long conversation script (46 turns; Qwen4-35B-A3B stops at context full); **drafting off** (no MTP, no n-gram); apps closed; two runs of one setting, no A against B.
+Machine for every row: Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB DDR5, Windows 11, Vulkan; kit a7654f69 for Qwen3.6, Qwen4 and Flash-Next (not re-measured on the v0.4.1 kit: a launcher dry run on our test PC on kit 66e13f10, which has the planner of v0.4.1, gave these three models the same plan, the same CPU expert layers and batch size, so the figures are a forecast for v0.4.1; the later changes are a fix to saving learned loads, an engine message line and text) and 4748678e, the v0.4.1 tag kit, for Inkling; llama.cpp b13565; 64k context; f16 KV cache; the long conversation script (46 turns; Qwen4-35B-A3B stops at context full); **drafting off** (no MTP, no n-gram); apps closed; two runs of one setting, no A against B.
 
 | Model (file, quant) | Prompt reading tok/s (two runs, mean) | Answering (decode) tok/s (two runs, mean) | Time to first token s | Peak RAM / GPU memory GiB | Claim id |
 |---|---|---|---|---|---|
@@ -15,11 +15,11 @@ Machine for every row: Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB DDR5, Windows 11, 
 | Qwen3.8-Flash-Next-GSQ-RCO IQ3_XXS | 296 (297, 294) | 22.7 (22.7, 22.8) | 1.20, 1.17 | 18.4 / 11.7 | 2027-01-01_pc_a2941e |
 | Inkling-2-Mini UD-IQ4_XS | 593 (605, 581) | 43.0 (43.4, 42.6) | 0.63, 0.64 | 9.9 / 13.0 | 2027-01-01_pc_5f737d |
 
-Peak RAM is the server's process RAM peak, peak GPU memory the server's dedicated GPU memory peak, each the higher of the two runs, in GiB (from the run records: RAM 11782, 15448, 18863, 10106 MiB; GPU 13729, 13995, 11988, 13292 MiB). Decode here leaves out each answer's first token (it is counted in the time to first token); the v0.4.0 table counted it. For Qwen3.6-35B-A3B a first set of two runs was void (decode differed by 9.9 % between the runs) and was run again; the figures are from the re-run.
+Peak RAM is the server's process RAM peak, peak GPU memory the server's dedicated GPU memory peak, each the higher of the two runs, in GiB (from the run records: RAM 11782, 15448, 18863, 10106 MiB; GPU 13729, 13995, 11988, 13292 MiB). Decode for Qwen3.6-35B-A3B comes from the 8 of 46 turns that answered at length (up to 22,058 tokens deep) and for Qwen3.8-Flash-Next from 11 of 46 (up to 41,636 tokens deep), not from the full 64k depth; Qwen4 and Inkling decode covers the whole script. Decode here leaves out each answer's first token (it is counted in the time to first token); the v0.4.0 table counted it. For Qwen3.6-35B-A3B a first set of two runs was void (decode differed by 9.9 % between the runs) and was run again; the figures are from the re-run.
 
 These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. On these four models it is not on by default (see "Drafting" below), so what you get at the defaults is the table.
 
-No figure against v0.4.0 or against plain llama.cpp is claimed here.
+The table claims no figure against plain llama.cpp. Two known issues below compare a model with v0.4.0.
 
 ## Drafting (what is on by default)
 
@@ -28,6 +28,12 @@ No figure against v0.4.0 or against plain llama.cpp is claimed here.
 - A start prints one n-gram line, and an MTP line when the model has an MTP head, saying whether each is on and why.
 
 ## What changed for you
+
+**The long-prompt GPU block stays on where the plan was switching it off (bug fix).**
+- When matching plain llama.cpp's placement left the plugin's long-prompt GPU block under its 128 MiB minimum, the block was switched off and long prompts read much slower. Now the planner gives back the fewest GPU expert layers that leave the block its room, and a start line says how many. On our test PC (Inkling-2-Mini UD-IQ4_XS, 64k, the long conversation script, drafting off, two runs each) prompt reading went from 368 to 593 tokens per second. `NJAE_FLOOR_KEEPS_BLOCK=0` keeps the old rule.
+
+**The hand-over says when it cannot engage because of the GPU (clearer message).**
+- When the plugin's pinned buffers are on another GPU than the one llama.cpp runs the model on, a start line says the hand-over cannot engage and how to fix it (`--device`, a single visible card, or the hand-over off); the line is repeated at exit.
 
 **Dense models on Windows: a plan far over the GPU room is no longer only warned about (bug fix).**
 - Before, a dense model's default plan could stay more than 2.0 GiB over the card's room with only a warning. 2.0 GiB is the most that ran without a crash on our test PC.
@@ -54,7 +60,7 @@ No figure against v0.4.0 or against plain llama.cpp is claimed here.
 - The launcher now passes the other programs' GPU use to the plugin. Its VRAM-only check can then run on Windows instead of always falling back, and it judges the block at the full batch size llama-server sends.
 - The margin it keeps free:
   - The margin is max(1664 MiB, 10 % of the card) on cards of 15 GiB or more. The 1664 MiB floor is an earlier floor from one 16 GB card, kept, not a new measurement. The 10 % part for bigger cards is not measured. Cards under 15 GiB keep max(2048 MiB, 15 %).
-  - On our test PC (RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, drafting off), forcing the VRAM-only buffer made a 6-turn conversation 7.3 % shorter with the same answers, in one valid set of two runs per arm. Two more sets were void by their own rules.
+  - On our test PC (RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, drafting off), forcing the VRAM-only buffer made a 6-turn conversation 7.3 % shorter with the same answers, in one valid set of two runs per arm. Two more sets were void by their own rules. That was with the VRAM-only buffer forced on (`NJAE_GPU_DEVICE_LOCAL=1`): at the defaults on that card and model about 1470 MiB is left after the block, under the 1664 MiB margin, so the default buffer is still used there.
 - `NJAE_GPU_DEVICE_LOCAL=0` / `=1` still force it off or on.
 
 **Engine fixes from a code review (built and tested, not measured on a real run).**
@@ -110,11 +116,11 @@ Internal (no change to what you run): the Rust launcher's planner and probe libr
   - Measured on our test PC (RX 9070 XT, 64k, 6-turn replay, drafting off, one A B B A run) for v0.4.0; not re-measured for v0.4.1. Decode is not affected.
 - **The launcher's GPU room for Qwen3.6-35B-A3B-type models may be about 0.3 GiB too small:** with `--vram 15.0` (a value you set) the whole conversation took about 13 % less time than with the launcher's plan (our test PC, UD-IQ3_XXS, 64k, drafting off, A B B A, n=2, same meaning, no extra spill; one card, one model). Measured for v0.4.0, not re-measured for v0.4.1.
 - **Prompt processing on Qwen4-35B-A3B-UD-Q4_K_M is about 8 % slower than in v0.4.0:** on our test PC (64k context, the long conversation script, drafting off, two runs each) 1382 tokens per second on v0.4.1 (claim 2027-01-01_pc_8e9fe1) against 1510 on v0.4.0 (claim 2026-12-29_pc_1c25d1). Decode speed (54.0 against 54.2, both counted with the first token, as v0.4.0's table did) and answers are unchanged. The cause is the long-prompt output check's copy path: partly fixed in this release; the rest is planned.
-- **Prompt processing on Inkling-2-Mini UD-IQ4_XS is about 13 % slower than in v0.4.0** (on our test PC, 64k, long conversation script, drafting off, two runs each: 593 against 685 tokens per second, claim 2027-01-01_pc_5f737d against 2026-12-29_pc_4e2592); decode is the same (43.3 against 43.0, both counted with the first token). A fix in this release keeps the long-prompt GPU block on where it was being switched off (without it this release read prompts at 368). The placement is now the same as in v0.4.0; measured as the total time spent reading prompts, the gap is about 4 % (103.7 and 107.6 s against 110.1 and 91.9 s), inside v0.4.0's own run-to-run spread. The rest is under investigation.
-- **`--fast` (approximate routing, off by default) can change answers when the expert cache holds only a small share of the model's experts:** on our test PC, with a deliberately small cache (4 GiB for about 20 GB of experts, Qwen4-35B-A3B-UD-Q4_K_M, drafting off), it gave up about a third of the lowest-ranked expert picks, and answers differed from the standard path (140 of 202 reference tasks right against 143; the same top token 89 % of the time, against 91 % for the test's own noise floor, the standard path against itself). In a separate run with every expert held in RAM (Qwen4-35B-A3B-UD-Q4_K_M, 4k context, `--n-cpu-moe 999`, a RAM-sized cache, drafting off), it gave up 0 of 91,662 low-ranked picks and the answers matched the standard path (same top token 100 %, 143 of 202 tasks right on both). Leave `--fast` off if you need the same answers.
+- **Prompt processing on Inkling-2-Mini UD-IQ4_XS is about 13 % slower than in v0.4.0** (on our test PC, 64k, long conversation script, drafting off, two runs each: 593 against 685 tokens per second, claim 2027-01-01_pc_5f737d against 2026-12-29_pc_4e2592); decode is the same (43.3 against 43.0, both counted with the first token). A fix in this release keeps the long-prompt GPU block on where it was being switched off (without it this release read prompts at 368). The placement is now the same as in v0.4.0; the rest of the gap is under investigation.
+- **`--fast` (approximate routing, off by default) can change answers when the expert cache holds only a small share of the model's experts:** on our test PC, with a deliberately small cache (4 GiB for about 20 GB of experts, Qwen4-35B-A3B-UD-Q4_K_M, drafting off), it gave up about a third of the lowest-ranked expert picks, and answers differed from the standard path (140 of 202 reference tasks right against 143; the same top token 89 % of the time, against 91 % for the test's own noise floor, the standard path against itself). In a separate run with every expert held in RAM (Qwen4-35B-A3B-UD-Q4_K_M, `--n-cpu-moe 999`, a RAM-sized cache, drafting off), it gave up 0 of 91,662 low-ranked picks and the answers matched the standard path (same top token 100 %, 143 of 202 tasks right on both). Leave `--fast` off if you need the same answers.
 - MTP drafting is still off by default (above): you give up decode speed where it would have run.
 - The hand-over is on by default only on an AMD RX 9000 series card (RDNA4) on Windows, unchanged.
-  - Checked for v0.4.1 on our test PC (Qwen3.6-35B-A3B UD-IQ3_XXS, level exact: the same plugin with the hand-over off against on): mean KL divergence -0.000001, the same top token 100 %, 23 of 101 reference tasks right on both, and the hand-over engaged on every decode graph.
+  - Checked for v0.4.1 on our test PC on kit a7654f69 (the hand-over code is the same in the tag kit; Qwen3.6-35B-A3B UD-IQ3_XXS, level exact: the same plugin with the hand-over off against on): mean KL divergence -0.000001, the same top token 100 %, 23 of 101 reference tasks right on both, and the hand-over engaged on every decode graph.
 - Everything else is in [known issues](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.1/docs/reference/known-issues.md).
 
 ## Upgrade

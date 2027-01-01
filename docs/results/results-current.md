@@ -1,6 +1,6 @@
 # Current results (v0.4.1)
 
-> **The only speed figures claimed for v0.4.1** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.1 kit 4748678e, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.1 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
+> **The speed figures on this page for v0.4.1** are for Inkling 2 Mini (the [release notes](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.4.1/docs/releases/RELEASE_NOTES_v0.4.1.md) list three more models) on our test PC (RX 9070 XT 16 GB, v0.4.1 kit 4748678e, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.1 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 
 The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it).
 
@@ -8,7 +8,7 @@ The block between the `card` markers is generated from [benchmark-card.html](ben
 
 **Benchmark card · v0.4.1 · on our test PC**
 
-njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.1 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
+njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The speed figures here are for Inkling 2 Mini at 64k with the v0.4.1 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
 
 | Machine | |
 |---|---|
