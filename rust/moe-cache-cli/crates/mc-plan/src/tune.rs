@@ -10,7 +10,8 @@
 //! (MOE_CACHE_PLAN_RULE: Unsupported), fit_params, a draft model (-md) and the shared draft compute buffer's estimate. The recorded-load variants with
 //! their own words (another build, another KV type, another engine's forecast and gap, the record-miss texts) are read as the record lookup writes them.
 //!
-//! Types. A recorded value of another type than the record lookup writes (a number, text, list or flag where the lookup writes another) is Unsupported,
+//! Types. A recorded time (gap_mib_at, compute_mib_at, the "at" of from_build and from_kv) is copied from the store as it is, so any value is taken, as
+//! str() of it when truthy (what tune prints). Any other recorded value of another type than the record lookup writes (a number, text, list or flag where the lookup writes another) is Unsupported,
 //! and the message names the key: the launcher never writes one, and Python's answer to it (a TypeError deep in tune, or a text of its repr) is not
 //! copied. A per -ub key converts as Python's int() does, and those errors are copied: NaN is ValueError, an infinity OverflowError, None TypeError; a
 //! digit text past 4300 digits or a list is Unsupported. A model header value keeps Python's arithmetic; a length or head count the header stores as
@@ -301,6 +302,12 @@ fn raw_str(what: &str, v: &Raw) -> Result<Option<String>> {
     }
 }
 
+/// A recorded time: lookup copies the stored "at" as it is (any JSON value), and tune only prints it, when it is truthy, as str() of it:
+/// None for a falsy one, else that text.
+fn raw_at(v: &Raw) -> Result<Option<String>> {
+    if crate::pyjson::py_truthy(v) { Ok(Some(crate::pyjson::py_str(v)?)) } else { Ok(None) }
+}
+
 fn raw_int(what: &str, v: &Raw) -> Result<i128> {
     strict(what, if let Raw::Num(Num::Int(i)) = v { Some(*i) } else { None })
 }
@@ -380,7 +387,7 @@ impl Measured {
                 "non_expert_mib" => out.non_expert_mib = raw_num(k, v)?,
                 "gap_mib" => out.gap_mib = raw_num(k, v)?,
                 "draft_mib" => out.draft_mib = raw_num(k, v)?,
-                "gap_mib_at" => out.gap_mib_at = raw_str(k, v)?,
+                "gap_mib_at" => out.gap_mib_at = raw_at(v)?,
                 "gap_mib_how" => {
                     out.gap_mib_how = match v {
                         Raw::None => None,
@@ -432,7 +439,7 @@ impl Buf {
             match bk {
                 "compute_mib" => buf.compute_mib = raw_num(bk, bv)?,
                 "context_mib" => buf.context_mib = raw_num(bk, bv)?,
-                "compute_mib_at" => buf.compute_mib_at = raw_str(bk, bv)?,
+                "compute_mib_at" => buf.compute_mib_at = raw_at(bv)?,
                 "buffer_loads" => buf.buffer_loads = if *bv == Raw::None { None } else { Some(raw_int(bk, bv)?) },
                 "buffer_engine" => buf.buffer_engine = raw_str(bk, bv)?,
                 "buffer_legacy" => buf.buffer_legacy = raw_bool(bk, bv)?,
@@ -455,7 +462,7 @@ impl Buf {
                         None => None,
                         Some(r) => Some(FromBuild {
                             build: strict(bk, raw_str(bk, field(&r, "build"))?)?,
-                            at: raw_str(bk, field(&r, "at"))?,
+                            at: raw_at(field(&r, "at"))?,
                             raw_mib: raw_fig(bk, field(&r, "raw_mib"))?,
                             margin_mib: raw_fig(bk, field(&r, "margin_mib"))?,
                             neutral_patches: match field(&r, "neutral_patches") {
@@ -470,7 +477,7 @@ impl Buf {
                 "from_kv" => {
                     buf.from_kv = match raw_record(bk, bv, &["kv", "at", "raw_mib", "margin_mib"], &[])? {
                         None => None,
-                        Some(r) => Some(FromKv { kv: strict(bk, raw_str(bk, field(&r, "kv"))?)?, at: raw_str(bk, field(&r, "at"))?,
+                        Some(r) => Some(FromKv { kv: strict(bk, raw_str(bk, field(&r, "kv"))?)?, at: raw_at(field(&r, "at"))?,
                                                  raw_mib: raw_fig(bk, field(&r, "raw_mib"))?, margin_mib: raw_fig(bk, field(&r, "margin_mib"))? }),
                     }
                 }
@@ -1401,13 +1408,13 @@ mod tests {
         for (k, v, why) in [("gap_mib_how", s("ready"), "gap_mib_how"), ("gap_mib_how", Raw::List(vec![s("ready"), fl(3.0)]), "gap_mib_how"),
                             ("drafts", map(vec![("0512", fl(1.0))]), "drafts"), ("drafts", Raw::Dict(vec![(fl(512.0), fl(1.0))]), "drafts"),
                             ("drafts", map(vec![("512", Raw::Bool(true))]), "drafts value"), ("twin", i(1), "twin"), ("miss", i(1), "miss"),
-                            ("miss_by_ub", map(vec![("512", i(1))]), "miss_by_ub value"), ("gap_mib_at", i(5), "gap_mib_at")] {
+                            ("miss_by_ub", map(vec![("512", i(1))]), "miss_by_ub value")] {
             let e = Measured::from_raw(&[(k.into(), v.clone())]).unwrap_err();
             assert!(e.class == "Unsupported" && e.msg.contains(why), "{k} {v:?}: {e:?}");
             assert!(Measured::from_raw(&[(k.into(), Raw::None)]).is_ok(), "{k} None is allowed");
         }
         for (k, v, why) in [("buffer_loads", Raw::Bool(true), "buffer_loads"), ("buffer_engine", i(1), "buffer_engine"), ("buffer_legacy", s("y"), "buffer_legacy"),
-                            ("compute_mib_at", i(1), "compute_mib_at"), ("buffer_forecast", map(vec![("engine", s("stock"))]), "without its \"raw_mib\""),
+                            ("buffer_forecast", map(vec![("engine", s("stock"))]), "without its \"raw_mib\""),
                             ("buffer_gap", map(vec![("ratio", fl(1.2)), ("mib", fl(1.0)), ("n", i(1)), ("ctx", i(1)), ("ub", s("512"))]), "buffer_gap"),
                             ("from_kv", map(vec![("kv", s("q8_0/q8_0")), ("at", Raw::None), ("raw_mib", fl(1.0)), ("margin_mib", fl(1.0)), ("extra", i(1))]), "\"extra\""),
                             ("from_build", map(vec![("build", s("b")), ("at", Raw::None), ("raw_mib", fl(1.0)), ("margin_mib", fl(1.0)), ("neutral_patches", s("0108"))]), "from_build")] {
@@ -1415,6 +1422,11 @@ mod tests {
             assert!(e.class == "Unsupported" && e.msg.contains(why), "{k} {v:?}: {e:?}");
             assert!(Measured::from_raw(&[("buffers".into(), one(k, Raw::None))]).is_ok(), "{k} None is allowed");
         }
+        // a stored time of any type is taken as Python prints it (lookup copies "at" as it is): str() when truthy, else none
+        let m = Measured::from_raw(&[("gap_mib_at".into(), i(20270101)), ("buffers".into(), one("compute_mib_at", Raw::List(vec![s("x")])))]).unwrap();
+        assert_eq!((m.gap_mib_at.as_deref(), m.buffers[0].1.compute_mib_at.as_deref()), (Some("20270101"), Some("['x']")));
+        let m = Measured::from_raw(&[("gap_mib_at".into(), i(0)), ("buffers".into(), one("compute_mib_at", Raw::Bool(false)))]).unwrap();
+        assert_eq!((m.gap_mib_at.as_deref(), m.buffers[0].1.compute_mib_at.as_deref()), (None, None));
         // error order: the -ub key's int() comes before the load's own types (Python's {int(k): v} runs first)
         let e = Measured::from_raw(&[("buffers".into(), Raw::Map(vec![("x".into(), map(vec![("buffer_loads", Raw::Bool(true))]))]))]).unwrap_err();
         assert_eq!(e.class, "ValueError");
