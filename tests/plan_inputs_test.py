@@ -220,8 +220,12 @@ try:
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "mc_backend.inl"), encoding="utf-8").read()
     i = src.index("PLUGIN-1928 F3a (Windows) + F3b (every OS")
     j = src.index("mcdl::device_local_fit(", i)
-    check("const size_t need = need_for(0);" in src[i:j] and "#ifdef" not in src[i:j] and "fit_need" not in src,
-          "the plugin's check judges the full block (need_for(0)) on every OS, with no OS branch (F3a + F3b; tests/headroom_test.cpp pins the numbers)")
+    check("const size_t need = mcdl::need_at_batch(need_fixed, need_tok, blk_tok, ub);" in src[i:j] and "#ifdef" not in src[i:j] and "fit_need" not in src,
+          "the plugin's check judges the full block at the server's batch (need_at_batch) on every OS, with no OS branch (F3a + F3b + F3d; tests/headroom_test.cpp pins the numbers)")
+    # F3d (n1231fit1928): the weights count whole (mmid_weight_side), the rest scales with the tokens; the batch comes from llama-server's own -ub / -b
+    check("mctok::mmid_weight_side(k)" in src[i:j] and "mcargs::parse_batch_args(plat::command_line(), njae_getenv(\"LLAMA_ARG_BATCH\"), njae_getenv(\"LLAMA_ARG_UBATCH\"))" in src[i:j]
+          and "mcdl::judge_ubatch(" in src[i:j], "the token part is scaled to the server's batch, read from its command line and environment")
+    check("a fallback rule of ours: llama-server's -ub / -b could not be read" in src[i:j], "the fallback is said in the decision line, never silent")
 finally:
     mc.REAL_ROOM.clear(); mc.REAL_ROOM.update(_rr)
 check(mc.block_cap_stage([("A", "1")], plan(TWIN, 65536, 14.0), False, None) == [("A", "1")], "64k: no cap (full room, as before)")
