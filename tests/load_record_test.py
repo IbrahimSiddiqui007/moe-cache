@@ -173,6 +173,44 @@ CO2 = tempfile.mkdtemp(prefix="loadrec-draft-old2-")
 lr.save(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, old2)
 check(lr.lookup(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: an old-parse 512 record (891.7) is skipped too")
 
+# LAUNCHER-2049 (rule 8): a broken stored entry made save() fail with nothing printed, and that load was never recorded again; now it is replaced, with one line naming the key
+import contextlib as _cl, io as _io
+_bkey = lr._key("m", "b", "mod", 32768, 2048, "f16/f16")
+_okey = lr._key("m", "b", "plugin", True, "nvidia-smi")
+_ekey = lr._key("m", "b", "mod", 32768, 2048, "f16/f16", "plugin", True)
+for _kind, _key0, _bad, _new in (
+        ("buffers", _bkey, [1, 2], {"buffers": {"compute_mib": 900.0, "context_mib": 100.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, "x", {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, {"by_engine": [1]}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, {"by_engine": "stock"}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, {"by_engine": 5}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, {"by_engine": {"plugin": 5}}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("buffers", _bkey, {"compute_mib": 800, "compute_mib_recent": 7}, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}}),
+        ("overhead", _okey, {"gap_mib": 300, "recent": 5}, {"overhead": {"gap_mib": 250.0, "free_source": "nvidia-smi", "at": "2027-01-01 10:00"}}),
+        ("overhead", _okey, [3], {"overhead": {"gap_mib": 250.0, "free_source": "nvidia-smi", "at": "2027-01-01 10:00"}})):
+    _cd = tempfile.mkdtemp(prefix="loadrec-broken-")
+    with open(lr.store_path(_cd), "w", encoding="utf-8") as _f:
+        json.dump({"schema": 1, _kind: {_key0: _bad}}, _f)
+    _err = _io.StringIO()
+    with _cl.redirect_stderr(_err):
+        _ok = lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True, _new, free_source="nvidia-smi")
+    _got = lr._read(_cd)[_kind].get(_key0)
+    _line = _err.getvalue()
+    check(_ok and isinstance(_got, dict) and _line.count("\n") == 1 and _key0 in _line and "cannot be merged" in _line,
+          f"save: a broken stored {_kind} entry {_bad!r} is replaced by the new load with one line naming the key [{_ok} {_got} {_line!r}]")
+    if _kind == "buffers":
+        check(lr.lookup(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True).get("compute_mib") == 900.0, f"lookup: the load saved over {_bad!r} is used")
+_cd = tempfile.mkdtemp(prefix="loadrec-broken-edge-")
+with open(lr.store_path(_cd), "w", encoding="utf-8") as _f:
+    json.dump({"schema": 1, "edges": {_ekey: [1]}}, _f)
+check(lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True, {"edge_ok": 3}), "save: an edges entry that is not a dict no longer raises out of save (it says it never raises)")
+_cd = tempfile.mkdtemp(prefix="loadrec-good-")
+_err = _io.StringIO()
+with _cl.redirect_stderr(_err):
+    lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "plugin", True, {"buffers": {"compute_mib": 900.0, "at": "2027-01-01 10:00"}})
+    lr.save(_cd, "m", "b", "mod", 32768, 2048, False, "stock", True, {"buffers": {"compute_mib": 950.0, "at": "2027-01-01 10:05"}})
+check(_err.getvalue() == "", f"save: entries the writers made merge with nothing printed [{_err.getvalue()!r}]")
+
 # 1e. LAUNCHER-1433: real llama-server lines (b12969 Vulkan, our laptop, Qwen4-35B-A3B Q4_K_M, 32k; drafting-1 files/prof p1 p_mtp and p2 n1): the draft
 # section ends at the slot set-up, the h_nextn rows count as draft memory, and the target's later compute reserve is not the draft's
 def real_log(draft_ub, draft_comp):

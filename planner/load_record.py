@@ -1128,6 +1128,36 @@ def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=N
         return None
 
 
+def _stored_broken(kind, e):
+    """LAUNCHER-2049 (rule 8): why a stored entry cannot be merged with a new load, or None when it can (none stored, or the shape the writers make).
+    A broken one (a hand edit, another version) made save() fail with nothing printed, and that load was never recorded again."""
+    if e is None:
+        return None
+    if not isinstance(e, dict):
+        return f"it is of type {type(e).__name__}, not a dict"
+    wins = [("the entry", e)]
+    if kind == "buffers":
+        by = e.get("by_engine")
+        if by and not isinstance(by, dict):
+            return f"its by_engine is of type {type(by).__name__}"
+        for eng, w in (by or {}).items():
+            if not isinstance(w, dict):
+                return f"its {eng!r} window is of type {type(w).__name__}"
+            wins.append((f"its {eng!r} window", w))
+        for name, w in wins:
+            for k in ("compute_mib_recent", "context_mib_recent"):
+                if w.get(k) and not isinstance(w[k], list):
+                    return f"{name}'s {k} is of type {type(w[k]).__name__}"
+    if kind == "overhead" and e.get("recent") and not isinstance(e["recent"], list):
+        return f"its recent is of type {type(e['recent']).__name__}"
+    return None
+
+
+def _warn(line):
+    import sys
+    print(line, file=sys.stderr, flush=True)
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -1145,6 +1175,10 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
+                    why = _stored_broken(kind, d[kind].get(key)) if kind in ("buffers", "overhead") else None
+                    if why:
+                        _warn(f"njae: load record: the stored {kind} entry {key} cannot be merged ({why}); it is replaced by this load")
+                        d[kind].pop(key, None)
                     if kind == "buffers" and isinstance(ent[kind], dict) and "fit_mib" not in ent[kind]:
                         prev = _own_window(d[kind].get(key), engine)      # LAUNCHER-2033 N1: this engine's own figure, never the other engine's on the top level
                         if isinstance(prev, dict) and prev.get("fit_mib") and prev.get("fit_recipe") and prev.get("base") == ent[kind].get("base") and prev.get("fa") == ent[kind].get("fa"):
@@ -1161,7 +1195,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                         del d[kind][old]
             if "edge_ok" in ent:                                   # a load at this value came up: a failure recorded at this value or a higher one is out of date
                 e = d["edges"].get(ekey)
-                if e and isinstance(e.get("fail_ncmoe"), int) and e["fail_ncmoe"] >= ent["edge_ok"]:
+                if isinstance(e, dict) and isinstance(e.get("fail_ncmoe"), int) and e["fail_ncmoe"] >= ent["edge_ok"]:
                     del d["edges"][ekey]
             _write(cache_dir, d)
         return True
