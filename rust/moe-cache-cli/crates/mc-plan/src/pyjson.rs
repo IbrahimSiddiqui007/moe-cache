@@ -1,7 +1,9 @@
 //! Python's json module and value rules, for the record store the launcher writes (planner/load_record.py): `loads` reads a text as `json.loads`
 //! does (into a [`Raw`] tree), `key_text` writes a key as `json.dumps(list(parts))` does (`_key`), and `py_eq`, `py_str`, `py_truthy` are Python's
-//! `==`, `str()` and `bool()` of a value. What Python answers and this port cannot hold (a lone surrogate, an int past i128, a nesting deeper than
-//! [`MAX_DEPTH`]) is Unsupported, never a different answer.
+//! `==`, `str()`, `repr()` and `bool()` of a value. What Python answers and this port cannot hold is Unsupported, never a different answer: a lone
+//! surrogate, an int past i128, a nesting deeper than [`MAX_DEPTH`], two NaNs compared inside containers (py_eq), and a character whose
+//! printability the port does not classify (py_repr). Unsupported means "hand the decision to Python or refuse", never "corrupt store".
+//! Checked against CPython's own answers in tests/pyjson_corpus.json (written by tests/load_record_test.py --write-pyjson-corpus).
 
 use crate::tune::Raw;
 use crate::{Num, PyErr, Result};
@@ -128,7 +130,10 @@ impl P<'_> {
         }
         let text: String = self.s[st..self.i].iter().collect();
         if is_float {
-            return Ok(Raw::Num(Num::Float(text.parse::<f64>().unwrap_or(f64::NAN))));
+            return match text.parse::<f64>() {
+                Ok(x) => Ok(Raw::Num(Num::Float(x))),
+                Err(_) => value_error("Expecting value"),
+            };
         }
         let t: String = self.s[st..int_end].iter().collect();
         if t.trim_start_matches('-').len() > INT_MAX_STR_DIGITS {
@@ -260,46 +265,70 @@ impl P<'_> {
     }
 }
 
-/// json.dumps of one value with its defaults (ensure_ascii, ", " and ": " separators): what `_key` writes for each part.
-pub fn dumps(v: &Raw) -> String {
-    match v {
+/// json.dumps of one value with its defaults (ensure_ascii, ", " and ": " separators): what `_key` writes for each part. A dict key that is not a str is
+/// coerced as CPython's encoder does (an int or a float as its text, true / false / null); a list or dict as a key is CPython's TypeError.
+pub fn dumps(v: &Raw) -> Result<String> {
+    Ok(match v {
         Raw::None => "null".into(),
         Raw::Bool(b) => (if *b { "true" } else { "false" }).into(),
         Raw::Num(Num::Int(i)) => i.to_string(),
-        Raw::Num(Num::Float(f)) if f.is_nan() => "NaN".into(),
-        Raw::Num(Num::Float(f)) if f.is_infinite() => (if *f > 0.0 { "Infinity" } else { "-Infinity" }).into(),
-        Raw::Num(Num::Float(f)) => mc_gguf::py_float_repr(*f),
-        Raw::Str(s) => {
-            let mut o = String::from("\"");
-            for c in s.chars() {
-                match c {
-                    '"' => o.push_str("\\\""),
-                    '\\' => o.push_str("\\\\"),
-                    '\n' => o.push_str("\\n"),
-                    '\r' => o.push_str("\\r"),
-                    '\t' => o.push_str("\\t"),
-                    '\u{8}' => o.push_str("\\b"),
-                    '\u{c}' => o.push_str("\\f"),
-                    ' '..='~' => o.push(c),
-                    _ => {
-                        let mut buf = [0u16; 2];
-                        for u in c.encode_utf16(&mut buf) {
-                            o.push_str(&format!("\\u{:04x}", u));
-                        }
-                    }
-                }
-            }
-            o.push('"');
-            o
+        Raw::Num(Num::Float(f)) => float_json(*f),
+        Raw::Str(s) => str_json(s),
+        Raw::List(l) => format!("[{}]", l.iter().map(dumps).collect::<Result<Vec<_>>>()?.join(", ")),
+        Raw::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| Ok(format!("{}: {}", str_json(k), dumps(v)?))).collect::<Result<Vec<_>>>()?.join(", ")),
+        Raw::Dict(m) => {
+            let key = |k: &Raw| -> Result<String> {
+                Ok(match k {
+                    Raw::Str(s) => s.clone(),
+                    Raw::Num(Num::Float(f)) => float_json(*f),
+                    Raw::Bool(b) => (if *b { "true" } else { "false" }).into(),
+                    Raw::None => "null".into(),
+                    Raw::Num(Num::Int(i)) => i.to_string(),
+                    Raw::List(_) => return Err(PyErr { class: "TypeError".into(), msg: "keys must be str, int, float, bool or None, not list".into() }),
+                    Raw::Map(_) | Raw::Dict(_) => return Err(PyErr { class: "TypeError".into(), msg: "keys must be str, int, float, bool or None, not dict".into() }),
+                })
+            };
+            format!("{{{}}}", m.iter().map(|(k, v)| Ok(format!("{}: {}", str_json(&key(k)?), dumps(v)?))).collect::<Result<Vec<_>>>()?.join(", "))
         }
-        Raw::List(l) => format!("[{}]", l.iter().map(dumps).collect::<Vec<_>>().join(", ")),
-        Raw::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}: {}", dumps(&Raw::Str(k.clone())), dumps(v))).collect::<Vec<_>>().join(", ")),
-        Raw::Dict(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}: {}", dumps(k), dumps(v))).collect::<Vec<_>>().join(", ")),
+    })
+}
+
+fn float_json(f: f64) -> String {
+    if f.is_nan() {
+        "NaN".into()
+    } else if f.is_infinite() {
+        (if f > 0.0 { "Infinity" } else { "-Infinity" }).into()
+    } else {
+        mc_gguf::py_float_repr(f)
     }
 }
 
+fn str_json(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            '\u{8}' => o.push_str("\\b"),
+            '\u{c}' => o.push_str("\\f"),
+            ' '..='~' => o.push(c),
+            _ => {
+                let mut buf = [0u16; 2];
+                for u in c.encode_utf16(&mut buf) {
+                    o.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+        }
+    }
+    o.push('"');
+    o
+}
+
 /// load_record._key(*parts): json.dumps(list(parts)).
-pub fn key_text(parts: &[Raw]) -> String {
+pub fn key_text(parts: &[Raw]) -> Result<String> {
     dumps(&Raw::List(parts.to_vec()))
 }
 
@@ -319,15 +348,34 @@ fn as_num(v: &Raw) -> Option<Num> {
     }
 }
 
-/// Python's `a == b` for two values: bools, ints and floats compare as numbers (True == 1 == 1.0, NaN never equal), dicts by their pairs in any order.
-pub fn py_eq(a: &Raw, b: &Raw) -> bool {
+/// Python's `a == b` for two values: bools, ints and floats compare as numbers (True == 1 == 1.0), dicts by their pairs in any order. A bare NaN is
+/// never equal to NaN; two NaNs met INSIDE containers are Unsupported: CPython's json reads every NaN literal as one shared object and containers
+/// compare identity first (so two loaded `[NaN]` are equal), while a NaN computed in the program is not that object. The port cannot tell them apart.
+pub fn py_eq(a: &Raw, b: &Raw) -> Result<bool> {
+    eq_in(a, b, false)
+}
+
+fn eq_in(a: &Raw, b: &Raw, inside: bool) -> Result<bool> {
     if let (Some(x), Some(y)) = (as_num(a), as_num(b)) {
-        return num_eq(x, y);
+        if inside && matches!((x, y), (Num::Float(p), Num::Float(q)) if p.is_nan() && q.is_nan()) {
+            return unsupported("two NaNs compared inside containers (CPython's answer depends on where each NaN came from)");
+        }
+        return Ok(num_eq(x, y));
     }
-    match (a, b) {
+    Ok(match (a, b) {
         (Raw::None, Raw::None) => true,
         (Raw::Str(x), Raw::Str(y)) => x == y,
-        (Raw::List(x), Raw::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
+        (Raw::List(x), Raw::List(y)) => {
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            for (p, q) in x.iter().zip(y) {
+                if !eq_in(p, q, true)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
         (Raw::Map(_) | Raw::Dict(_), Raw::Map(_) | Raw::Dict(_)) => {
             let pairs = |v: &Raw| -> Vec<(Raw, Raw)> {
                 match v {
@@ -337,35 +385,91 @@ pub fn py_eq(a: &Raw, b: &Raw) -> bool {
                 }
             };
             let (x, y) = (pairs(a), pairs(b));
-            x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| py_eq(k, k2) && py_eq(v, v2)))
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            for (k, v) in &x {
+                let mut found = false;
+                for (k2, v2) in &y {
+                    if eq_in(k, k2, true)? {
+                        found = eq_in(v, v2, true)?;
+                        break;
+                    }
+                }
+                if !found {
+                    return Ok(false);
+                }
+            }
+            true
         }
         _ => false,
-    }
+    })
 }
 
-/// Python's repr() of a value (strings quoted as Python quotes them).
-pub fn py_repr(v: &Raw) -> String {
-    match v {
-        Raw::Str(s) => mc_gguf::py_repr(s),
-        Raw::List(l) => format!("[{}]", l.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Raw::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}: {}", mc_gguf::py_repr(k), py_repr(v))).collect::<Vec<_>>().join(", ")),
-        Raw::Dict(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}: {}", py_repr(k), py_repr(v))).collect::<Vec<_>>().join(", ")),
-        other => py_str(other),
+/// Python's str.isprintable() for one character, where the port can decide it from the standard library and a few fixed ranges: Some(printable),
+/// or None when the general category is not known here (the caller refuses: Unsupported).
+fn printable(c: char) -> Option<bool> {
+    let u = c as u32;
+    Some(match u {
+        0x20..=0x7e => true,
+        0..=0x1f | 0x7f..=0xa0 | 0xad => false,
+        0xa1..=0xff => true,
+        _ if c.is_alphanumeric() => true,
+        0x2010..=0x2027 | 0x2030..=0x205e => true,
+        _ if c.is_whitespace() => false,
+        _ => return None,
+    })
+}
+
+/// Python's repr() of a str: single quotes unless the text holds ' and no ", and every character str.isprintable() rejects escaped (\xNN, \uNNNN,
+/// \UNNNNNNNN); a character whose category the port cannot classify is Unsupported.
+pub fn py_repr_str(s: &str) -> Result<String> {
+    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let mut o = String::from(q);
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if c == q => {
+                o.push('\\');
+                o.push(c);
+            }
+            c => match printable(c) {
+                Some(true) => o.push(c),
+                Some(false) if (c as u32) <= 0xff => o.push_str(&format!("\\x{:02x}", c as u32)),
+                Some(false) if (c as u32) <= 0xffff => o.push_str(&format!("\\u{:04x}", c as u32)),
+                Some(false) => o.push_str(&format!("\\U{:08x}", c as u32)),
+                None => return unsupported(&format!("repr() of U+{:04X}, a character whose printability the port does not classify", c as u32)),
+            },
+        }
     }
+    o.push(q);
+    Ok(o)
+}
+
+/// Python's repr() of a value.
+pub fn py_repr(v: &Raw) -> Result<String> {
+    Ok(match v {
+        Raw::Str(s) => py_repr_str(s)?,
+        Raw::List(l) => format!("[{}]", l.iter().map(py_repr).collect::<Result<Vec<_>>>()?.join(", ")),
+        Raw::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| Ok(format!("{}: {}", py_repr_str(k)?, py_repr(v)?))).collect::<Result<Vec<_>>>()?.join(", ")),
+        Raw::Dict(m) => format!("{{{}}}", m.iter().map(|(k, v)| Ok(format!("{}: {}", py_repr(k)?, py_repr(v)?))).collect::<Result<Vec<_>>>()?.join(", ")),
+        other => py_str(other)?,
+    })
 }
 
 /// Python's str() of a value.
-pub fn py_str(v: &Raw) -> String {
-    match v {
+pub fn py_str(v: &Raw) -> Result<String> {
+    Ok(match v {
         Raw::None => "None".into(),
         Raw::Bool(b) => (if *b { "True" } else { "False" }).into(),
         Raw::Num(Num::Int(i)) => i.to_string(),
-        Raw::Num(Num::Float(f)) if f.is_nan() => "nan".into(),
-        Raw::Num(Num::Float(f)) if f.is_infinite() => (if *f > 0.0 { "inf" } else { "-inf" }).into(),
         Raw::Num(Num::Float(f)) => mc_gguf::py_float_repr(*f),
         Raw::Str(s) => s.clone(),
-        other => py_repr(other),
-    }
+        other => py_repr(other)?,
+    })
 }
 
 /// Python's bool() of a value.
@@ -404,7 +508,7 @@ mod tests {
         // the allowed forms: -0 is the int 0, -0.0 a float, 1e400 infinity, NaN and the infinities, nested containers, escapes and pairs
         // compared as json.dumps text (NaN is never == NaN); the types are checked below
         let v = loads(" {\"a\": [1, -0, -0.0, 1.5e2, 1E400, NaN, -Infinity, true, null]}\r\n").unwrap();
-        assert_eq!(dumps(&v), "{\"a\": [1, 0, -0.0, 150.0, Infinity, NaN, -Infinity, true, null]}");
+        assert_eq!(dumps(&v).unwrap(), "{\"a\": [1, 0, -0.0, 150.0, Infinity, NaN, -Infinity, true, null]}");
         let Raw::Map(m) = &v else { panic!("a dict") };
         let Raw::List(l) = &m[0].1 else { panic!("a list") };
         assert!(matches!(l[1], Raw::Num(Num::Int(0))) && matches!(l[2], Raw::Num(Num::Float(z)) if z == 0.0 && z.is_sign_negative()));
@@ -428,19 +532,100 @@ mod tests {
 
     #[test]
     fn key_text_is_json_dumps() {
-        assert_eq!(key_text(&[s("GPU é"), s("b"), i(65536), Raw::Bool(false), Raw::None, s("q\"\\\u{7f}\u{1}😀")]),
+        assert_eq!(key_text(&[s("GPU é"), s("b"), i(65536), Raw::Bool(false), Raw::None, s("q\"\\\u{7f}\u{1}😀")]).unwrap(),
                    "[\"GPU \\u00e9\", \"b\", 65536, false, null, \"q\\\"\\\\\\u007f\\u0001\\ud83d\\ude00\"]");
-        assert_eq!(key_text(&[f(65536.0), f(0.1), f(f64::NAN), f(f64::INFINITY)]), "[65536.0, 0.1, NaN, Infinity]");
+        assert_eq!(key_text(&[f(65536.0), f(0.1), f(f64::NAN), f(f64::INFINITY)]).unwrap(), "[65536.0, 0.1, NaN, Infinity]");
+        // N1: dict keys coerced as CPython's encoder does: json.dumps({1: 3, True: 4, None: 5, 1.5: 6, "s": 7}) (a list key is TypeError)
+        let d = Raw::Dict(vec![(i(1), i(3)), (Raw::Bool(true), i(4)), (Raw::None, i(5)), (f(1.5), i(6)), (s("s"), i(7))]);
+        assert_eq!(dumps(&d).unwrap(), "{\"1\": 3, \"true\": 4, \"null\": 5, \"1.5\": 6, \"s\": 7}");
+        assert_eq!(dumps(&Raw::Dict(vec![(Raw::List(vec![]), i(1))])).unwrap_err().class, "TypeError");
     }
 
     #[test]
     fn python_value_rules() {
-        assert!(py_eq(&Raw::Bool(true), &i(1)) && py_eq(&i(1), &f(1.0)) && !py_eq(&f(f64::NAN), &f(f64::NAN)) && !py_eq(&s("1"), &i(1)));
-        assert!(py_eq(&Raw::Map(vec![("a".into(), i(1)), ("b".into(), i(2))]), &Raw::Map(vec![("b".into(), f(2.0)), ("a".into(), Raw::Bool(true))])));
-        assert!(!py_eq(&i(i128::from(1u64 << 53) + 1), &f((1u64 << 53) as f64)));
-        assert_eq!(py_str(&Raw::List(vec![s("a'"), Raw::None, Raw::Bool(true), f(1e16), f(f64::NAN)])), "[\"a'\", None, True, 1e+16, nan]");
-        assert_eq!(py_str(&Raw::Map(vec![("k".into(), s("v"))])), "{'k': 'v'}");
-        assert_eq!((py_str(&Raw::None), py_str(&f(2.5)), py_str(&s("x"))), ("None".to_string(), "2.5".to_string(), "x".to_string()));
+        let eq = |a: &Raw, b: &Raw| py_eq(a, b).unwrap();
+        assert!(eq(&Raw::Bool(true), &i(1)) && eq(&i(1), &f(1.0)) && !eq(&f(f64::NAN), &f(f64::NAN)) && !eq(&s("1"), &i(1)));
+        assert!(eq(&Raw::Map(vec![("a".into(), i(1)), ("b".into(), i(2))]), &Raw::Map(vec![("b".into(), f(2.0)), ("a".into(), Raw::Bool(true))])));
+        assert!(!eq(&i(i128::from(1u64 << 53) + 1), &f((1u64 << 53) as f64)));
+        // F2: CPython says json.loads('[NaN]') == json.loads('[NaN]') (one shared NaN object) but [nan] != [nan] for computed NaNs: Unsupported
+        let (a, b) = (loads("[NaN]").unwrap(), loads("[NaN]").unwrap());
+        assert_eq!(py_eq(&a, &b).unwrap_err().class, "Unsupported");
+        assert_eq!(py_eq(&loads("{\"a\": NaN}").unwrap(), &loads("{\"a\": NaN}").unwrap()).unwrap_err().class, "Unsupported");
+        assert!(!eq(&loads("[NaN]").unwrap(), &loads("[1.0]").unwrap()) && !eq(&loads("[1, NaN]").unwrap(), &loads("[2, NaN]").unwrap()));
+        assert_eq!(py_str(&Raw::List(vec![s("a'"), Raw::None, Raw::Bool(true), f(1e16), f(f64::NAN)])).unwrap(), "[\"a'\", None, True, 1e+16, nan]");
+        assert_eq!(py_str(&Raw::Map(vec![("k".into(), s("v"))])).unwrap(), "{'k': 'v'}");
+        assert_eq!((py_str(&Raw::None).unwrap(), py_str(&f(2.5)).unwrap(), py_str(&s("x")).unwrap()), ("None".to_string(), "2.5".to_string(), "x".to_string()));
         assert!(py_truthy(&f(f64::NAN)) && !py_truthy(&f(-0.0)) && !py_truthy(&Raw::Map(vec![])) && py_truthy(&s(" ")) && !py_truthy(&i(0)));
+        // F1: repr escapes what str.isprintable() rejects (answers from CPython 3.14)
+        for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{ad}', "'\\xad'"), ('\u{200b}', "'\\u200b'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
+                          ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('😀', "'😀'"), ('\u{10000}', "'\u{10000}'")] {
+            assert_eq!(py_repr_str(&c.to_string()).unwrap(), want, "{c:?}");
+        }
+        for c in ['\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}'] {   // Cf, Co, Cn: escaped by Python; the port cannot classify them
+            assert_eq!(py_repr_str(&c.to_string()).unwrap_err().class, "Unsupported", "{c:?}");
+        }
+    }
+
+    /// N2: every answer in the CPython corpus (tests/pyjson_corpus.json, written by tests/load_record_test.py --write-pyjson-corpus) is matched, or
+    /// the port says Unsupported; the floors stop a port that refuses everything from passing.
+    #[test]
+    fn matches_the_cpython_corpus() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!("../tests/pyjson_corpus.json")).unwrap();
+        let text_or_unsup = |got: Result<String>, want: &serde_json::Value, what: &str| -> bool {
+            match (got, want.as_str()) {
+                (Err(e), _) if e.class == "Unsupported" => false,
+                (Ok(g), Some(w)) => {
+                    assert_eq!(g, w, "{what}");
+                    true
+                }
+                (Ok(_), None) => true,          // CPython's text held a lone surrogate (not stored)
+                (Err(e), _) => panic!("{what}: {} {}", e.class, e.msg),
+            }
+        };
+        let mut full = 0;
+        for c in corpus["cases"].as_array().unwrap() {
+            let t = c["text"].as_str().unwrap();
+            let want = c["class"].as_str().unwrap();
+            let got = loads(t);
+            let v = match (&got, want) {
+                (Err(e), _) if e.class == "Unsupported" => continue,
+                (Err(e), w) => {
+                    assert_eq!(e.class, w, "{t:?}");
+                    full += 1;
+                    continue;
+                }
+                (Ok(v), "ok") => v.clone(),
+                (Ok(_), w) => panic!("{t:?}: read, CPython says {w}"),
+            };
+            let mut all = text_or_unsup(dumps(&v), &c["dumps"], &format!("dumps {t:?}"));
+            all &= text_or_unsup(py_repr(&v), &c["repr"], &format!("repr {t:?}"));
+            all &= text_or_unsup(py_str(&v), &c["str"], &format!("str {t:?}"));
+            match py_eq(&v, &loads(t).unwrap()) {
+                Ok(e) => assert_eq!(e, c["eq_self"].as_bool().unwrap(), "eq {t:?}"),
+                Err(e) if e.class == "Unsupported" => all = false,
+                Err(e) => panic!("eq {t:?}: {}", e.msg),
+            }
+            full += all as usize;
+        }
+        assert!(full >= 50, "only {full} corpus texts matched in full");
+        let mut chars = 0;
+        for c in corpus["chars"].as_array().unwrap() {
+            let ch = char::from_u32(c[0].as_u64().unwrap() as u32).unwrap();
+            chars += text_or_unsup(py_repr_str(&ch.to_string()), &c[1], &format!("repr U+{:04X}", ch as u32)) as usize;
+        }
+        assert!(chars >= 800, "only {chars} corpus characters matched");
+        // the classifier never contradicts CPython's printable table (it may only say "not known")
+        let np: Vec<(u32, u32)> = corpus["nonprintable"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap() as u32, r[1].as_u64().unwrap() as u32)).collect();
+        let mut known = 0;
+        for u in 0..=0x10ffffu32 {
+            let Some(ch) = char::from_u32(u) else { continue };
+            if let Some(p) = printable(ch) {
+                let k = np.partition_point(|&(a, _)| a <= u);             // the ranges are sorted and apart: only the one before can hold u
+                let want = !(k > 0 && u <= np[k - 1].1);
+                assert_eq!(p, want, "U+{u:04X}: isprintable() is {want} in CPython {}", corpus["unidata"]);
+                known += 1;
+            }
+        }
+        assert!(known >= 140_000, "only {known} characters classified");
     }
 }

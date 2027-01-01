@@ -245,6 +245,65 @@ try:
 except TypeError:
     check(True, "N3: store_fit without an engine is refused (the engine is a required argument)")
 
+# L2a1 (critic-2 N2 on 9614d94c): the Rust port of the store's json rules (mc-plan/src/pyjson.rs) is checked against CPython's answers kept in
+# PYJSON_CORPUS. This part checks that the committed corpus is what this Python answers (the printable table only when the Unicode version is the
+# file's); `--write-pyjson-corpus` writes it again. Outputs holding a lone surrogate are None (the Rust side refuses those texts: Unsupported).
+PYJSON_CORPUS = os.path.join(ROOT, "rust", "moe-cache-cli", "crates", "mc-plan", "tests", "pyjson_corpus.json")
+PYJSON_TEXTS = ["1" * 39, "170141183460469231731687303715884105727", "170141183460469231731687303715884105728", "-170141183460469231731687303715884105728",
+                "-170141183460469231731687303715884105729", "-" + "1" * 4300, "-" + "1" * 4301, "1" * 4300, "1" * 4301, "1e999999999999999999", "1" * 400 + ".5",
+                "0." + "0" * 400 + "1", "1.5e-400", "123456789012345678901234567890.0", "[1e16, 1e-5, 0.0001, 5e-324, 1.7976931348623157e308, -0.0, 1E5, 0.0e0]",
+                '"a b"', '"\x7f"', '"\\u0000"', '"\\ud83dA"', '"\\ude00\\ud83d"', '"\\ud83d\\ude00"', '"\\ud800"', '"\\ud800\\udc00"',
+                '"\\u00a0"', '"\\u00ad"', '"\\u200b"', '"\\u2028"', '"\\u2029"', '"\\ufeff"', '"\\ue000"', '"\\u0378"', '"\\u00e9"', '"e\\u0301"', '"\\u0085"',
+                '"\\u3000"', '"\\u00ff\\u0100"', '"it\'s"', '"a\'b\\"c"', '"\\\\"', '"\\t\\n\\r\\b\\f"', '"GPU \\u00e9 \\u00a0x"',
+                "[NaN]", '{"a": NaN}', "[[NaN], 1]", "NaN", "[Infinity, -Infinity]", "[1.0, 1, true]", '{"b": 1, "a": [true, null, -0.0]}', '{"k": 1, "k": 2}',
+                "[]", "{}", '{"1": 2, "true": 3}', "[1,]", '{"a":1,}', "01", "[" * 300 + "]" * 300, "[" * 200 + "]" * 200, "﻿[]", "  ", "[1] x",
+                "Infinityx", "-Infinit", "nul", "1e", "1e+", "-", '"\\x"', '"a\tb"', '[1, "\\ud800", 01]', '[01, "\\ud800"]']
+PYJSON_CHARS = list(range(0, 0x300)) + list(range(0x2000, 0x2070)) + [0x3000, 0xfeff, 0xe000, 0x378, 0xfff9, 0xfffd, 0xffff, 0x10000, 0x1f600,
+                                                                      0xe0001, 0xf0000, 0x10fffd]
+
+def _no_surrogate(t):
+    return t if isinstance(t, str) and not any(0xd800 <= ord(c) < 0xe000 for c in t) else None
+
+def pyjson_corpus():
+    import unicodedata
+    cases = []
+    for t in PYJSON_TEXTS:
+        try:
+            v = json.loads(t)
+        except ValueError:
+            cases.append({"text": t, "class": "ValueError"})
+            continue
+        except RecursionError:
+            cases.append({"text": t, "class": "RecursionError"})
+            continue
+        cases.append({"text": t, "class": "ok", "dumps": _no_surrogate(json.dumps(v)), "repr": _no_surrogate(repr(v)), "str": _no_surrogate(str(v)),
+                      "eq_self": json.loads(t) == json.loads(t)})
+    ranges, st = [], None
+    for c in range(0x110001):
+        np = c < 0x110000 and not chr(c).isprintable()
+        if np and st is None:
+            st = c
+        elif not np and st is not None:
+            ranges.append([st, c - 1])
+            st = None
+    return {"python": sys.version.split()[0], "unidata": unicodedata.unidata_version, "cases": cases,
+            "chars": [[c, repr(chr(c))] for c in PYJSON_CHARS], "nonprintable": ranges}
+
+if __name__ == "__main__" and "--write-pyjson-corpus" in sys.argv:
+    with open(PYJSON_CORPUS, "w") as f:
+        json.dump(pyjson_corpus(), f, indent=0)
+        f.write("\n")
+    print("wrote", PYJSON_CORPUS)
+    sys.exit(0)
+if __name__ == "__main__":                     # not in the worker processes (they import this file)
+    _pc_old, _pc_new = json.load(open(PYJSON_CORPUS)), pyjson_corpus()
+    check(_pc_old["cases"] == _pc_new["cases"] and _pc_old["chars"] == _pc_new["chars"],
+          "pyjson corpus: CPython's answers for every text and character are the committed ones (else --write-pyjson-corpus)")
+    if _pc_old["unidata"] == _pc_new["unidata"]:
+        check(_pc_old["nonprintable"] == _pc_new["nonprintable"], "pyjson corpus: the printable table is this Python's")
+    else:
+        print("  note pyjson corpus: printable table from Unicode", _pc_old["unidata"], "; this Python has", _pc_new["unidata"], "(not compared)")
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")
     check(run_workers(tmp), "6 processes x 15 saves all returned True")
