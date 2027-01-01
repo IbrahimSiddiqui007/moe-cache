@@ -110,6 +110,7 @@ def header_int(where, key, v, exc):
     if v is None: raise exc(f"{where}: the header has no {key}: cannot plan this model")
     try:
         if isinstance(v, float) and not v.is_integer(): raise ValueError
+        if isinstance(v, bool): raise ValueError            # LAUNCHER-2043: a flag is not a header number (True was read as 1)
         return int(v)
     except (TypeError, ValueError, OverflowError):
         r = repr(v)
@@ -150,6 +151,17 @@ def env_lines(env, shell):
     return [f"export {k}=" + ("'" + str(v).replace("'", "'\\''") + "'" if re.search(r"[^A-Za-z0-9_@%+=:,./-]", str(v)) else str(v)) for k, v in env.items()]
 
 
+# LAUNCHER-2043: header sizes that are one number in every layout the KV readers model (head_count and head_count_kv may be per-layer lists)
+SCALAR_KV_KEYS = ("embedding_length", "attention.key_length", "attention.value_length", "full_attention_interval", "nextn_predict_layers",
+                  "attention.indexer.key_length", "ssm.inner_size", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel")
+
+
+def _is_list(f):
+    try: v = f.contents()
+    except Exception: v = f.parts[-1][0]
+    return isinstance(v, (list, tuple)) or hasattr(v, "__len__") and not isinstance(v, (str, bytes))
+
+
 def _compute(a):
     """The placement plan for the namespace `a` (model, ctx, kv, mtp, vram_gib, ram_gib, profile, check). Returns (info dict, the figures the human report prints).
     Raises PlanError with a message for a model it cannot plan."""
@@ -183,6 +195,9 @@ def _compute(a):
     if heads <= 0: raise PlanError(f"{a.model}: the header says {arch}.attention.head_count = {heads}; cannot size the KV cache")
     key_len = whole(f"{arch}.attention.key_length", val(f"{arch}.attention.key_length", embd // heads)); val_len = whole(f"{arch}.attention.value_length", val(f"{arch}.attention.value_length", key_len))
     interval = whole(f"{arch}.full_attention_interval", val(f"{arch}.full_attention_interval", 0) or 0); ssm = val(f"{arch}.ssm.inner_size") is not None
+    for _k in ("attention.indexer.key_length", "ssm.inner_size", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel"):
+        if val(f"{arch}.{_k}") is not None:       # LAUNCHER-2043: every other size the KV readers use is refused by name too (they answer 'not modelled')
+            whole(f"{arch}.{_k}", val(f"{arch}.{_k}"))
     n_attn = n_main // interval if interval else n_main
 
     def model_parts():
@@ -212,6 +227,17 @@ def _compute(a):
         if n > cap:
             s = str(n)
             raise PlanError(f"{a.model}: the header's {key} is {s[:200] + '...' if len(s) > 200 else s}, more than {what}: cannot plan this model")
+    # LAUNCHER-2043: the KV sizes (gguf_plan.kv_bytes and the window, looped, MLA and draft sizes) take only numbers; checked after the size caps above, so a
+    # huge count stored as text still gets that message. whole() reads a number stored as text ("16") and val() a list as its largest value: say so by name here
+    for _k in SCALAR_KV_KEYS + ("attention.head_count", "attention.head_count_kv"):
+        _f = r.fields.get(f"{arch}.{_k}")
+        if _f is None: continue
+        if _is_list(_f) and _k in SCALAR_KV_KEYS:
+            raise PlanError(f"{a.model}: the header's {arch}.{_k} is a list, not a whole number: cannot size the KV cache")
+        _v = val(f"{arch}.{_k}")
+        if isinstance(_v, str):
+            _r = repr(_v)
+            raise PlanError(f"{a.model}: the header's {arch}.{_k} is {_r[:200] + '...' if len(_r) > 200 else _r}, a number stored as text: cannot size the KV cache")
 
     exp_layer = collections.defaultdict(int); core = 0; mtp_core = 0; table = 0
     for t in tensors:

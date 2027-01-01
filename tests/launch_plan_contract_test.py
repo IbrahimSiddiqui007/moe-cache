@@ -1412,11 +1412,10 @@ def fuzz_coverage(cases, models, n, seed=None):
     tbl = [v for c in cases for v in c["tbl_out"].values()]
     tok = [c["tune_out"]["ok"] for c in cases if "ok" in c["tune_out"]]
     floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 2),                 # CI: PlanError, ValueError
-              ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
+              ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 1),                           # CI: ValueError (the reader's alignment refusal)
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
               ("kv_bytes cases with a size", sum(1 for o in kv if o.get("ok") is not None), n * 50 // 100),          # CI: 6335
               ("kv_bytes cases with None", sum(1 for o in kv if "ok" in o and o["ok"] is None), n * 25 // 100),    # CI: 3241
-              ("kv_bytes cases that raise", sum(1 for o in kv if "err" in o), n * 33 // 1000),                       # CI: 424
               ("headers past 512 blocks with kv_bytes None", len({c["model"] for c, o in zip(cases, kv) if "ok" in o and o["ok"] is None and c["model"] in big}), 2),
               ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
               ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 19 // 100),  # CI: 2486
@@ -1435,7 +1434,11 @@ def fuzz_coverage(cases, models, n, seed=None):
               ("tune cases with a record_miss", sum(1 for t in tok if "record_miss" in t), 100),
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
-    print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
+    # LAUNCHER-2043: the KV sizes answer 'not modelled' for every header they cannot size, never an error (a size stored as text or a list raised TypeError)
+    raised = sum(1 for o in kv if "err" in o)
+    if raised:
+        short.append(f"kv_bytes cases that raise: {raised} (must be 0)")
+    print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + f"; kv_bytes cases that raise {raised}" + (f"; FAIL: {short}" if short else ""))
     # the exact answer and error counts of tune (a pin beside the floors: a change in how many cases answer or raise, and of which class, shows here)
     counts = {"answered": sum("ok" in c["tune_out"] for c in cases)}
     for c in cases:
@@ -1449,14 +1452,14 @@ def fuzz_coverage(cases, models, n, seed=None):
 
 
 # tune's exact answer and error counts on the CI fuzz (the same on both OS: tune is given its free figure, so no memory query differs)
-FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9281, "TypeError": 148, "ValueError": 571}}     # the TypeErrors: kv_bytes and the SWA sizes on a header length stored as text
+FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}     # the ValueErrors: the GGUF reader's alignment refusal (0 or not a power of two)
 
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a pin, so a planner answer that changes fails the emit (a generator or planner
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "24748c9addda909cc130de8c79f665397b131da594cce1478f5ce3f3d40a4fa8",   # posix 24748c9a: the quick-rust emit of quick run 53115407989 (tip b9b3214e)
+FUZZ_SHA = {(20261230, 10000, "posix"): "8bdd6416d3969da29c69863d82078c12c5dd1df6c5b3830e9fb516254e5f1f46",   # posix 8bdd6416: the local Python 3.14 emit (CI's quick-rust emit to confirm); moved with the KV sizes' 'not modelled' for a size stored as text, a list or a flag (was 24748c9a)
             (20261230, 10000, "nt"): "db0fc00ad44e69cf4ec3ac373a4df45f0c6a90da9a34bda32492fff8e7dec1b4"}      # nt db0fc00a: the rust-windows emit of windows run 53115409414 (tip b9b3214e); both moved with the MTP draft KV's "not modelled" for a header length stored as text (20 cases answer; were 74aa9ee5 / 5d59139b)
 
 
