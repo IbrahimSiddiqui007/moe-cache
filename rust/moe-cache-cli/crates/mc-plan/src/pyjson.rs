@@ -402,8 +402,12 @@ mod tests {
     #[test]
     fn loads_reads_as_python() {
         // the allowed forms: -0 is the int 0, -0.0 a float, 1e400 infinity, NaN and the infinities, nested containers, escapes and pairs
-        assert_eq!(loads(" {\"a\": [1, -0, -0.0, 1.5e2, 1E400, NaN, -Infinity, true, null]}\r\n").unwrap(),
-                   Raw::Map(vec![("a".into(), Raw::List(vec![i(1), i(0), f(-0.0), f(150.0), f(f64::INFINITY), f(f64::NAN), f(f64::NEG_INFINITY), Raw::Bool(true), Raw::None]))]));
+        // compared as json.dumps text (NaN is never == NaN); the types are checked below
+        let v = loads(" {\"a\": [1, -0, -0.0, 1.5e2, 1E400, NaN, -Infinity, true, null]}\r\n").unwrap();
+        assert_eq!(dumps(&v), "{\"a\": [1, 0, -0.0, 150.0, Infinity, NaN, -Infinity, true, null]}");
+        let Raw::Map(m) = &v else { panic!("a dict") };
+        let Raw::List(l) = &m[0].1 else { panic!("a list") };
+        assert!(matches!(l[1], Raw::Num(Num::Int(0))) && matches!(l[2], Raw::Num(Num::Float(z)) if z == 0.0 && z.is_sign_negative()));
         assert_eq!(loads("\"\\u00e9\\ud83d\\ude00\\n\\/\"").unwrap(), s("é😀\n/"));
         // duplicate keys: the first one's place, the last one's value
         assert_eq!(loads("{\"k\": 1, \"j\": 2, \"k\": 3}").unwrap(), Raw::Map(vec![("k".into(), i(3)), ("j".into(), i(2))]));
