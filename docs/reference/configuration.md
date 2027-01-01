@@ -118,18 +118,18 @@ Every row is said in a start line (`njae: ...`). Requests from a client never se
 
 ## Speed features: each has its own off flag, `--exact` turns all off
 
-Every built speed feature is on wherever its own check passes, prints one `moe-cache:` line at start, and has its own off flag (the old environment switch still works). `--exact` turns every one of them off, so an `--exact` start is slower, also on a hybrid CPU (no pinning, no efficiency cores). The list is `SPEED_FEATURES` in `bin/moe_cache.py`; `tests/launch_flow_test.py (case default_plan_features_test)` fails when a new default-on feature is missing from it.
+Every built speed feature is on wherever its own check passes, prints one `njae:` line at start, and has its own off flag (the old environment switch still works). `--exact` turns every one of them off, so an `--exact` start is slower, also on a hybrid CPU (no pinning, no efficiency cores). The list is `SPEED_FEATURES` in `bin/moe_cache.py`; `tests/launch_flow_test.py (case default_plan_features_test)` fails when a new default-on feature is missing from it.
 
 | Feature | Off flag | Same as |
 |---|---|---|
 | MTP drafting (a model with an MTP head) | `--no-mtp` | |
-| Prompt n-gram drafting | `--no-ngram` | `MOE_CACHE_NGRAM=0` |
-| Hand-over (decode graphs handed to the plugin) | `--no-handover` | `MOE_CACHE_HANDOVER=0` |
-| Looped-model compact-bias micro-batch | `--no-loop-compact` | `MOE_CACHE_LOOP_UB=dense` |
-| Dense spill margin (`-np 1` and a fit margin when a dense plan is a little over the GPU room) | `--no-dense-margin` | `MOE_CACHE_DENSE_SPILL_MARGIN=0` |
+| Prompt n-gram drafting | `--no-ngram` | `NJAE_NGRAM=0` |
+| Hand-over (decode graphs handed to the plugin) | `--no-handover` | `NJAE_HANDOVER=0` |
+| Looped-model compact-bias micro-batch | `--no-loop-compact` | `NJAE_LOOP_UB=dense` |
+| Dense spill margin (`-np 1` and a fit margin when a dense plan is a little over the GPU room) | `--no-dense-margin` | `NJAE_DENSE_SPILL_MARGIN=0` |
 | Never-slower floor (at least llama.cpp's own placement, `-ub` and KV) | `--no-floor` | |
 | Long-prompt mode (`-ub 4096` from 32k) | `--no-long-prompt` | |
-| Auto-tune | `--no-autotune` | `MOE_CACHE_NO_AUTOTUNE=1` |
+| Auto-tune | `--no-autotune` | `NJAE_NO_AUTOTUNE=1` |
 | Pinning llama-server to the performance cores (hybrid CPUs) | `--no-pin` | |
 | Expert executor on the efficiency cores (hybrid CPUs) | `--no-ecores` | |
 
