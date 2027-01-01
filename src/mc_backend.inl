@@ -195,6 +195,8 @@ struct moe_cache_backend_ctx {
     uint64_t held_serial = 0;
     ggml_backend_buffer_t up_buf = nullptr;  // P05: pinned staging area for the weights of one part
     bool               rb_failed = false;    // no pinned host buffer type, or it could not be allocated: plain blocking read-back
+    std::unique_ptr<uint8_t[]> out_stage_keep;   // PREFILL-2046: the staging copy of an aliased block output, kept between blocks (mcsplit::stage_take)
+    size_t             out_stage_cap = 0;
     // N3/MG5 (MOE_CACHE_GPU_DEV2, default off): the second card's copy of everything above that is tied to one GPU. gpu_segment() swaps the two sets (card_swap)
     // when a block does not fit on the first card but fits on the second, and swaps back when it ends, so the rest of the code never sees the second card.
     struct card_t {
@@ -1411,7 +1413,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // (a graph of 1 x R rows, built per part) instead of the whole n_ids x n_tok shape with the other rows thrown away. Each row is the same
     // expert matrix times the same input row, but the GPU kernel sees another shape, so the rounding may differ: it needs the logit check.
     // ENGINE-1923 (mcsplit::stage_out_needed): a split block whose `out` shares memory with anything its parts read writes the parts into a copy of `out`
-    std::unique_ptr<uint8_t[]> out_stage;       // not zero-filled: every row of out is written by exactly one part (critic-2 F3)
+    uint8_t * out_stage = nullptr;              // PREFILL-2046: points into c->out_stage_keep (kept between blocks); not zero-filled: every row of out is written by exactly one part (critic-2 F3)
     char * out_dst = (char *) out->data;        // only the split paths below write through it (out is not moved for a split block); ENGINE-1925 resets it for a whole block
     auto block_reads = [&] {        // the host memory the block reads (and its CPU recompute reads again): every outside source, and the ids
         std::vector<std::pair<uintptr_t, size_t>> reads;
@@ -1435,12 +1437,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ctx_free(c, ctx);
                 return seg_fail(c, "a split block's output shares memory with an input and is not in one piece");
             }
-            out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
+            out_stage = mcsplit::stage_take(c->out_stage_keep, c->out_stage_cap, ggml_nbytes(out));
             if (!out_stage) {        // critic-2 F3: no host memory for the copy: the block stays on the CPU (it is right there), never a crash
                 ctx_free(c, ctx);
                 return seg_fail(c, "a split block's output shares memory with an input and its copy could not be allocated (host memory)");
             }
-            out_dst = (char *) out_stage.get();
+            out_dst = (char *) out_stage;
             static std::atomic<int> said_stage{0};
             if (said_stage++ == 0) {
                 fprintf(stderr, "njae: a split long-prompt block's output shares memory with one of its inputs: its parts are written to a copy and "
@@ -1691,12 +1693,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ctx_free(c, ctx);
             return seg_fail(c, "a long-prompt block's output shares memory with an input and is not in one piece");
         }
-        out_stage.reset(new (std::nothrow) uint8_t[ggml_nbytes(out)]);
+        out_stage = mcsplit::stage_take(c->out_stage_keep, c->out_stage_cap, ggml_nbytes(out));
         if (!out_stage) {        // no host memory for the copy: the block stays on the CPU, never a crash
             ctx_free(c, ctx);
             return seg_fail(c, "a long-prompt block's output shares memory with an input and its copy could not be allocated (host memory)");
         }
-        out_dst = (char *) out_stage.get();        // out may have moved to the sum node above: never the pointer taken before it
+        out_dst = (char *) out_stage;        // out may have moved to the sum node above: never the pointer taken before it
         static std::atomic<int> said_whole_stage{0};
         if (said_whole_stage++ == 0) {
             fprintf(stderr, "njae: a long-prompt block's output shares memory with one of its inputs: its result is written to a copy, checked, and "
@@ -2354,7 +2356,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             res = (const char *) part.data();
         }
         if (n_chunk == 1) {
-            char * whole_dst = out_stage ? (char *) out_stage.get() : (char *) out->data;        // ENGINE-1925: the copy when out shares memory with an input
+            char * whole_dst = out_stage ? (char *) out_stage : (char *) out->data;        // ENGINE-1925: the copy when out shares memory with an input
             if (res) {
                 memcpy(whole_dst, res, out_bytes);
             } else {

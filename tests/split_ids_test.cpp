@@ -269,6 +269,25 @@ int main() {
         CHECK(wrong_old_hit == 2);          // the control: overlap + rejected, rows and sum
         CHECK(wrong_old_other == 0);
     }
+    {   // PREFILL-2046: the staging copy is one buffer kept between blocks, grown only when a block needs more (no fresh allocation per block)
+        std::unique_ptr<uint8_t[]> keep;
+        size_t cap = 0;
+        uint8_t * p1 = mcsplit::stage_take(keep, cap, 1000);
+        CHECK(p1 != nullptr && cap == 1000 && p1 == keep.get());
+        uint8_t * p2 = mcsplit::stage_take(keep, cap, 600);        // a smaller block: the same buffer, no new allocation
+        CHECK(p2 == p1 && cap == 1000);
+        uint8_t * p3 = mcsplit::stage_take(keep, cap, 1000);       // the same size again: the same buffer
+        CHECK(p3 == p1 && cap == 1000);
+        uint8_t * p4 = mcsplit::stage_take(keep, cap, 5000);       // a bigger block: grown once
+        CHECK(p4 != nullptr && cap == 5000 && p4 == keep.get());
+        uint8_t * p5 = mcsplit::stage_take(keep, cap, 4000);
+        CHECK(p5 == p4 && cap == 5000);
+        p5[0] = 7; p5[4999] = 9;                                  // every byte of the capacity is usable
+        CHECK(p5[0] == 7 && p5[4999] == 9);
+        std::unique_ptr<uint8_t[]> none;
+        size_t cap0 = 0;
+        CHECK(mcsplit::stage_take(none, cap0, 0) != nullptr);     // a zero-byte output never returns nullptr (nullptr means no host memory)
+    }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("split-ids checks passed\n");
     return 0;

@@ -8,6 +8,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -65,6 +67,25 @@ inline bool stage_out_needed(uintptr_t out_at, size_t out_bytes, const std::vect
         }
     }
     return false;
+}
+
+// PREFILL-2046 (PC 01-01 n0102gchk: with the output check and its copy off, prompt was 8.5 % faster at the same block size; answers the same): the
+// staging copy of `out` was a new heap array for every long-prompt block (hundreds of MiB each, dozens per turn), so every block paid a fresh
+// allocation and the first-touch page faults of all its pages, then a free. The copy now lives in one buffer per plugin context, kept between blocks
+// and grown only when a block needs more: the same bytes are written, checked and copied as before (the wrong-output guard is unchanged).
+// -> the buffer (at least n bytes), or nullptr when it could not be grown (no host memory: the caller keeps the block on the CPU). A failed growth
+// keeps nothing, so the next block tries again.
+inline uint8_t * stage_take(std::unique_ptr<uint8_t[]> & buf, size_t & cap, size_t n) {
+    if (!buf || cap < n) {
+        buf.reset();
+        cap = 0;
+        buf.reset(new (std::nothrow) uint8_t[n ? n : 1]);
+        if (!buf) {
+            return nullptr;
+        }
+        cap = n;
+    }
+    return buf.get();
 }
 
 }  // namespace mcsplit
