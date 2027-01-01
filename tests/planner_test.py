@@ -732,6 +732,7 @@ G = 2**30
 check(gguf_plan.plan_free_bytes(14.65 * G, 13.08) == (13.08 * G, True), "plan_free_bytes: the measured room wins when it is the smaller figure")
 check(gguf_plan.plan_free_bytes(13.0 * G, 13.08) == (13.0 * G, False), "plan_free_bytes: the fresh figure wins when the desktop gave memory back")
 check(gguf_plan.plan_free_bytes(10 * G, None) == (10 * G, False), "plan_free_bytes: no room figure -> the fresh figure as it is")
+check(gguf_plan.plan_free_bytes(10 * G, 0.0) == (0.0, True), "plan_free_bytes: a room of 0.0 is a figure (others hold the card), not unknown (critic-2 N1 on 8789da7a)")
 check(gguf_plan.plan_free_bytes(10 * G, None, 300 * 2**20) == (10 * G - 300 * 2**20, False) and gguf_plan.plan_free_bytes(14.65 * G, 13.08, G) == (12.08 * G, True),
       "plan_free_bytes: the projector's share comes off the figure used")
 check(gguf_plan.plan_free_bytes(None, None) == (None, False) and gguf_plan.plan_free_bytes(None, 13.0) == (None, False), "plan_free_bytes: no reading -> None (the caller keeps its own fallback)")

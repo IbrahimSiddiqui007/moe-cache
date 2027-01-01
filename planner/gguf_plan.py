@@ -3088,7 +3088,7 @@ def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
     re-plan): the measured room (Windows AMD / Intel, LAUNCHER-1133: the other programs and the room's growth reserve are already off it) when it is the smaller figure,
     else the fresh reading (the user's --vram, llama-server's or the machine's, taken at plan time or after a failed load). mm_bytes (projector weights + headroom)
     comes off whichever is used. Returns (bytes or None when there is no reading, True when the room was used)."""
-    use_room = bool(room_gib and fresh_free and room_gib * 2**30 < float(fresh_free))
+    use_room = bool(room_gib is not None and fresh_free and room_gib * 2**30 < float(fresh_free))      # critic-2 N1 on 8789da7a: a room of 0.0 is a figure
     free = room_gib * 2**30 if use_room else fresh_free
     if free is not None and mm_bytes:
         free = max(float(free) - mm_bytes, 0.0)
