@@ -75,6 +75,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif short_from is not None and total >= short_from:
             pred = 4
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        if getattr(s, "stream_error", False):              # CACHE-2039: llama-server's mid-request failure: HTTP 200, then an error event
+            self.wfile.write(b'data: {"error":{"code":500,"message":"Compute error.","type":"server_error"}}\n\n'); return
         pieces = [{"content": answer[:20]}, {"content": answer[20:]}]
         if getattr(s, "think_in_text", False):             # INKLING-THINK: a server that does not split the thinking off: it arrives inside content
             pieces = [{"content": "<think>hmm</think>"}] + pieces
@@ -181,6 +183,9 @@ D, ud = start("D", 4096, 100.0, 10.0)
 D.n_ctx = 100            # every request is refused with HTTP 400
 bad = cb.run_conversation(ud, "stock", 4096, 32, 42, "", "m", 30, None, None, None, False, False, quiet)
 check(bad["stop_reason"].startswith("error: HTTP 400") and len(bad["turns"]) == 1, "an HTTP error ends the run with its reason")
+E, _eu = start("err", 4096, 100.0, 10.0); E.stream_error = True
+_r = cb.chat(_eu, {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8}, None, 30)
+check(_r["error"] == "stream error: Compute error." and _r["text"] == "", f"CACHE-2039: an error event after HTTP 200 is an error, not an empty answer ({_r['error']})")
 
 # ---- full metrics (owner's rule): resource peaks, load time, disk reads, per-run settings; stock hit rate is n/a, not a dash
 E_srv, ue = start("E", 4096, 100.0, 10.0)

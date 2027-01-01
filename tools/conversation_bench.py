@@ -232,6 +232,10 @@ def chat(url, body, api_key, timeout):
                     j = json.loads(d)
                 except ValueError:
                     continue
+                if j.get("error"):          # CACHE-2039 (rule 8, PC 01-01 c1834c arm G): llama-server streams a mid-request failure ("Compute error.", a GPU device lost)
+                    e = j["error"]          # as an error event after HTTP 200; it was dropped, so 6 failed turns read as 6 empty answers
+                    res["error"] = "stream error: " + (str(e.get("message") or e) if isinstance(e, dict) else str(e))[:300]
+                    break
                 for ch in j.get("choices") or []:
                     dl = ch.get("delta") or {}
                     if ch.get("finish_reason"):
