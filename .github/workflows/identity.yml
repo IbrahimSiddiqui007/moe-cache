@@ -260,13 +260,14 @@ jobs:
           [ "$(stat -c %Y live.gguf)" -gt "$(stat -c %Y granite.gguf)" ] || { echo "FAIL: live.gguf was not replaced"; exit 1; }
           # the same, with ONE byte changed in the middle of the new file (inside the expert weights; same size, another time): the reads must still come
           # from the loaded file, so the tokens equal stock's on the unchanged model; a read of the new file would not be noticed by the same-bytes swap
-          cp granite.gguf live.gguf
+          cp granite.gguf live.gguf && python3 bin/moe_cache.py pack live.gguf --out live.moepack   # a new copy has a new time: the old pack would be refused as stale
           IDENT_KEEP=ident_pack_swap1 IDENT_EXTRA="--no-repack" \
             IDENT_AFTER_UP="cp live.gguf live.new && printf 'X' | dd of=live.new bs=1 seek=\$(( \$(stat -c %s live.new) / 2 )) conv=notrunc 2>/dev/null && touch -d '+2 min' live.new && mv live.new live.gguf" \
             IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_PACK=$PWD/live.moepack" tests/identity.sh live.gguf --tokens 12 --ctx 2048 --n-cpu-moe 999 | tee identity_pack_swap1.txt
           grep -q "^PASS" identity_pack_swap1.txt || { echo "FAIL: tokens differ after one byte of the model file changed under the server (a read came from the new file)"; exit 1; }
           cmp -s live.gguf granite.gguf && { echo "FAIL: live.gguf was not changed"; exit 1; }
-          if grep -qE "is no longer the file that was loaded|expert reads failed because|read failed at offset|not used:" ident_pack_swap1/plugin.log; then echo "FAIL: a read after the one-byte swap was refused or failed"; exit 1; fi
+          grep -q "expert pack .*live.moepack" ident_pack_swap1/plugin.log || { echo "FAIL: the pack was not in use in the one-byte swap"; grep "njae: .*pack" ident_pack_swap1/plugin.log; exit 1; }
+          if grep -qE "is no longer the file that was loaded|expert reads failed because|read failed at offset|not used:" ident_pack_swap1/plugin.log; then echo "FAIL: a read after the one-byte swap was refused or failed"; grep -E "is no longer the file that was loaded|expert reads failed because|read failed at offset|not used:" ident_pack_swap1/plugin.log; exit 1; fi
           rm -f live.gguf live.moepack
 
       - name: Expert pack - payload hash (CACHE-695) - pack --hash with MOE_CACHE_PACK_VERIFY=1 passes; one flipped payload byte makes the plugin refuse the pack and the output still matches
