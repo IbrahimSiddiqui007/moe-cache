@@ -232,7 +232,8 @@ with tempfile.TemporaryDirectory() as tmp:
     _r = lambda m, o: lp.run_case(m, ["--vram", "8"] + o, [], model, tmp, call=stock_env)["stdout"]
     VKN = "njae: note: --gpu-cache on Vulkan was 2.1x slower than our default on our test PC"
     _o = _r("linux_vk", ["--gpu-cache", "auto"])
-    check(VKN in _o and "2027-01-01" in _o and "--gpu-cache off turns it off" in _o, "--gpu-cache asked on Vulkan: the note with its label")
+    check(VKN in _o and "2027-01-01" in _o and "drafting off" in _o and "with --gpu-cache decode 3.5 tok/s" in _o and "without it (our default) decode 23.2 tok/s" in _o
+          and "--gpu-cache off turns it off" in _o, "--gpu-cache asked on Vulkan: the note with its label (drafting off, both arms named; rule 2)")
     check(VKN not in _r("linux", []) and VKN not in _r("linux_vk", []), "no note for the Linux CUDA default, nor on Vulkan without --gpu-cache")
     lp.MACHINES["linux_2cuda"] = dict(lp.MACHINES["linux"], listing=lp.LINUX_LIST + "  CUDA1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
     d = dplan([], machine="linux_2cuda")
