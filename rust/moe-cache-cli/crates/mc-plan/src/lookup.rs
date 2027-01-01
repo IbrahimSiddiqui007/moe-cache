@@ -355,7 +355,8 @@ fn at_text(e: &Raw) -> Result<String> {
     py_str(or(getv(e, "at")?, &s("")))
 }
 
-/// What the fit probe gave: it raised (Python's `except Exception`), or it returned (None, or its tuple's items).
+/// What the fit probe gave: it raised (Python's `except Exception`), or it returned (None, or its tuple's items: the launcher's probe returns a
+/// tuple, so a short one is Python's "tuple index out of range").
 pub enum FitProbe {
     Raised,
     Returned(Option<Vec<Raw>>),
@@ -395,6 +396,8 @@ fn raw_int(v: &Raw) -> Result<i128> {
         Raw::Bool(b) => Meta::Bool(*b),
         Raw::Num(Num::Int(i)) => Meta::Int(*i),
         Raw::Num(Num::Float(x)) => Meta::Float(*x),
+        // past 4300 digits Python's message depends on how CPython reads the text: not answered here
+        Raw::Str(t) if t.chars().filter(char::is_ascii_digit).count() > 4300 => return unsupported("int() of a string past Python's 4300-digit limit"),
         Raw::Str(t) => Meta::Str(t.clone()),
         Raw::None => return crate::py_int(None),
         other => return raise("TypeError", format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", tname(other))),
@@ -601,7 +604,7 @@ pub fn lookup(d: &Raw, a: &LookupArgs, fit_now: Option<&mut dyn FnMut() -> FitPr
                 Raw::Dict(x) => x.len(),
                 other => return raise("TypeError", format!("object of type '{}' has no len()", tname(other))),
             };
-            set(&mut out, "gap_mib_how", Raw::List(vec![s("ready"), Raw::Num(Num::Int(n as i128))]));
+            set(&mut out, "gap_mib_how", Raw::List(vec![s("ready"), Raw::Num(Num::Int(n as i128))]));     // a tuple in Python: Raw has one sequence kind, and tune reads only its items
         }
     }
     if a.mtp {
@@ -1069,6 +1072,7 @@ mod tests {
         let surrogate = "{\"schema\": 1, \"x\": \"\\ud800\"}";
         assert_eq!(measured_loads(StoreFile::Bytes(surrogate.as_bytes()), &a, None).unwrap_err().class, "Unsupported", "never a miss text");
         assert_eq!(asked_ub(&Some("0012".into())).unwrap(), Some(12));
+        assert_eq!(asked_ub(&Some("1".repeat(4301))).unwrap_err().class, "Unsupported", "Python's over-limit message is not copied");
         assert_eq!(asked_ub(&Some("5_12".into())).unwrap(), None, "str.isdigit() is False for an underscore");
         assert_eq!(asked_ub(&Some("\u{0665}\u{0661}\u{0662}".into())).unwrap_err().class, "Unsupported");
     }
