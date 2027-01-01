@@ -349,6 +349,55 @@ with tempfile.TemporaryDirectory() as tmp:
     check(wr.get("tag", "").endswith("q8_0-q8_0") and (wr.get("before") or "").endswith("q8_0-q8_0") and wr.get("retried") and (wr.get("after") or "").endswith("f16-f16"),
           f"warm state: the name follows the f16 KV retry (start {wr.get('tag')}, before the retry {wr.get('before')}, after {wr.get('after')})")
     check(callable(wr.get("on_tag")), "warm state: the old-save cleanup runs with the final name, inside the keeper (after the retry)")
+
+    # --- LAUNCHER-2025: the readiness name is pinned to the file of the launch; a replaced file, or one that cannot be identified after the KV retry, means no restore and no save ---
+    def warm_swap(mode):
+        got = {}
+        saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.model_identity)
+        with open(model, "rb") as f_:
+            orig = f_.read(1)          # the file is a huge sparse one: only its first byte is changed and put back
+        real_mi = mc.model_identity
+        def fake_keeper(*a_, **k_):
+            got["tag"], got["fn"] = a_[3], k_.get("tag_fn")
+        def fake_run_child(cmd, env, **kw):
+            for _ in range(100):
+                if "fn" in got:
+                    break
+                time.sleep(0.02)
+            r = kw.get("kv_retry")
+            if mode == "replace":          # another file of the same size under the same name: other content in the sampled header
+                with open(model, "r+b") as f_:
+                    f_.write(bytes([orig[0] ^ 0xFF]))
+            elif mode == "unreadable":
+                if r:
+                    r()
+                mc.model_identity = lambda m, c=None, k=None, v=None: ""
+            got["after"] = got["fn"]() if got.get("fn") else None
+            return 1
+        mc.run_child, mc.port_busy, mc.warm_keeper = fake_run_child, (lambda port: False), fake_keeper
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536", "--fast=kv"], [], model, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.model_identity = saved
+            with open(model, "r+b") as f_:
+                f_.write(orig)
+        return got
+    with env_kv():
+        w_same, w_rep, w_unr = warm_swap("none"), warm_swap("replace"), warm_swap("unreadable")
+    check(w_same.get("tag") and w_same.get("after") == w_same.get("tag"), f"warm state, nothing changed: the readiness name is the launch name ({w_same.get('tag')}, {w_same.get('after')})")
+    check(w_rep.get("tag") and w_rep.get("after") == "", f"warm state, the model file replaced between launch and readiness: no name ({w_rep.get('after')!r})")
+    check(w_unr.get("tag") and w_unr.get("after") == "", f"warm state, the file cannot be identified after the KV retry: no name, never the first one ({w_unr.get('after')!r})")
+    calls_k = []
+    saved_k = (mc.healthy, mc.http, mc.start_check_wait, mc.say)
+    mc.healthy, mc.http, mc.start_check_wait, mc.say = (lambda port, key=None: True), (lambda *a_, **k_: (calls_k.append(a_), (200, "{}"))[1]), (lambda *a_, **k_: None), (lambda *a_, **k_: None)
+    try:
+        mc.warm_keeper(1, None, tmp, "t-q8_0-q8_0", tag_fn=lambda: "")
+    finally:
+        mc.healthy, mc.http, mc.start_check_wait, mc.say = saved_k
+    check(calls_k == [], f"warm keeper: a tag_fn that gives no name restores and saves nothing ({calls_k})")
     src_w = lp.launcher_src.read_launcher_src() if hasattr(lp, "launcher_src") else open(os.path.join(HERE, "bin", "mcinc_warm.py"), encoding="utf-8").read()
     i_r = src_w.index("def restore():")
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
