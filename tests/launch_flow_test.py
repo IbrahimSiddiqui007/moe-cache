@@ -4861,6 +4861,7 @@ def on_lines(r):
 
 
 seen_on = set()
+seen_quiet = set()
 with tempfile.TemporaryDirectory() as tmp:
     for mname in ("linux", "win"):
         for mlabel, model in (("MoE", moe), ("looped", loop)):
@@ -4881,6 +4882,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 for _n, _w in (("pinning to the performance cores", "CPU pinning"), ("expert executor on efficiency cores", "efficiency cores")):
                     if d.get(_n):
                         check(len(_xl) == 1 and _w in _xl[0], f"{mname} {mlabel} {ctx}: --exact turns {_n} off and says so in one start line ({_xl})")
+                if not d.get("pinning to the performance cores") and not d.get("expert executor on efficiency cores"):          # critic cfdff849: nothing was on, so --exact has nothing to announce
+                    check(not _xl, f"{mname} {mlabel} {ctx}: the default plan has pinning and the efficiency cores off, so --exact prints no such line ({_xl})")
+                    seen_quiet.add(mname)
                 on_ex = [n for n, k in ex.items() if k]
                 check(not on_ex, f"{mname} {mlabel} {ctx}: --exact turns every speed feature off" + (f" (still on: {', '.join(on_ex)})" if on_ex else ""))
                 for f in FEATS:
@@ -4905,6 +4909,7 @@ for f in FEATS:
     n_off = len(re.findall(r"sfp\.off\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src.replace("_sfp.", "sfp.")))
     check(bool(fn) and n_on >= 1 and n_off >= 1 and re.search(r"(?<![\w])(?:\w+:)?" + re.escape(case) + r"(?![\w])", quick) is not None,
           f"{f['name']}: never on in these fixtures, so its own test ({fn}, case {case}) matches its start line on real output (on {n_on}, off {n_off}) and runs in the quick suite")
+check(bool(seen_quiet), "at least one fixture has pinning and the efficiency cores off by default (the no-line test ran)")
 for _n in ("never-slower floor", "pinning to the performance cores", "expert executor on efficiency cores"):          # critic 2799c66a: no own test exists for these, so the fixtures must show them ON; a silent-off regression fails here by name
     check(_n in seen_on, f"{_n}: ON in the fixtures (a plan that silently stops using it fails here)")
 check(bool(seen_on), "at least one feature is ON in the fixtures (the dynamic part checks something)")
