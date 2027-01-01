@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <vector>
 #include <cstring>
 #include <functional>
 
@@ -123,6 +124,15 @@ inline std::string source_mismatch(uint32_t version, uint64_t want_size, uint64_
         return "pack built from a different model file (" + file + " was changed, replaced or copied without its time since the pack was made); rebuild it with: njae pack --force " + file;
     }
     return "";
+}
+
+// critic-2 c8e904b2 N1: a model file handle opened again by path after the check, against the values the check read (src[si] = size, time):
+// "" when it is the same file (or no value was recorded for that shard), else the pack check's own reason
+inline std::string reopen_mismatch(const std::vector<std::pair<uint64_t, uint64_t>> & src, size_t si, bool have, uint64_t size, uint64_t mtime, const std::string & file) {
+    if (si >= src.size()) {
+        return "";
+    }
+    return source_mismatch(FORMAT, src[si].first, src[si].second, size, have, mtime, file);
 }
 
 // offset of sample k (1..SAMPLES) of a file of `size` bytes: round_down(size * k / (SAMPLES + 1), page), the last page clamped to the file (bin/moe_cache_pack.py sample_offsets)

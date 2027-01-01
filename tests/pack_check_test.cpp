@@ -90,7 +90,14 @@ int main() {
         CHECK(source_mismatch(2, 100, 7, 101, true, 7, f).find("another size") != std::string::npos);
         CHECK(!source_mismatch(2, 0, 7, 0, true, 7, f).empty());                     // a missing or empty model file never matches
         CHECK(source_mismatch(2, 100, 7, 100, false, 7, f).find("cannot read the size and time") != std::string::npos);
-        CHECK(source_mismatch(2, 100, 7, 0, false, 0, f).find("cannot read the size and time") != std::string::npos);   // a failed handle query is not "another size"
+        CHECK(source_mismatch(2, 100, 7, 0, false, 0, f).find("cannot read the size and time") != std::string::npos);
+        // critic-2 c8e904b2 N1: a handle opened again by path (Windows buffered reopen, the lazy buffered handle) against the checked values
+        const std::vector<std::pair<uint64_t, uint64_t>> src = {{100, 7}, {200, 9}};
+        CHECK(reopen_mismatch(src, 0, true, 100, 7, f).empty());                                          // the same file
+        CHECK(reopen_mismatch(src, 1, true, 200, 10, f).find("pack built from a different model file") != std::string::npos);   // replaced or touched since the check
+        CHECK(reopen_mismatch(src, 1, true, 201, 9, f).find("another size") != std::string::npos);
+        CHECK(reopen_mismatch(src, 0, false, 0, 0, f).find("cannot read the size and time") != std::string::npos);
+        CHECK(reopen_mismatch(src, 2, true, 1, 1, f).empty());                                            // no value recorded for that shard (no pack)   // a failed handle query is not "another size"
         CHECK(!source_mismatch(2, 100, 0, 100, true, 7, f).empty());                 // a time of 0 in the header (unused slot) never passes for a real file
         // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
         CHECK(SAMPLES == 64);
