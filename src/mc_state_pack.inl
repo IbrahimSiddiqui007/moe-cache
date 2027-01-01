@@ -74,7 +74,7 @@
                 refuse(why);
                 return;
             }
-            pack_src.push_back({sz, mt});
+            pack_guard.record(sz, mt);
         }
         std::vector<unsigned char> rec((size_t) n_rec * 512);
         if (fread(rec.data(), 1, rec.size(), f) != rec.size()) {
@@ -205,21 +205,29 @@
     }
 
     // critic-2 c8e904b2 N1: a model file opened again by path after the pack check must be the file the pack was checked against. Returns false (and says
-    // the pack is not used, with the pack check's own line) when the new handle has another size or time; true without a pack.
-    bool pack_reopen_ok(const plat::file_t & f, size_t si) {
-        if (!pack_on || si >= pack_src.size()) {
+    // the pack is not used, with the pack check's own line, once) when the new handle has another size or time; true without a pack.
+    bool pack_reopen_ok(const plat::file_t & f, size_t si, std::string * why_out = nullptr) {
+        if (!pack_on || si >= pack_guard.size()) {
             return true;
         }
         uint64_t sz = 0, mt = 0;
         const bool have = plat::file_size_mtime(f, sz, mt);
-        const std::string why = mcpack::reopen_mismatch(pack_src, si, have, sz, mt, shard_paths[si]);
+        bool say = false;
+        const std::string why = pack_guard.check(si, have, sz, mt, shard_paths[si], say);
         if (why.empty()) {
             return true;
         }
-        if (!pack_stale.exchange(true)) {
-            fprintf(stderr, "njae: pack %s not used: %s (reading experts from the model file; delete the pack or run njae pack again)\n", pack_path.c_str(), why.c_str());
+        pack_say_stale(why, say);
+        if (why_out) {
+            *why_out = why;
         }
         return false;
+    }
+
+    void pack_say_stale(const std::string & why, bool say) {
+        if (say) {
+            fprintf(stderr, "njae: pack %s not used: %s (reading experts from the model file; delete the pack or run njae pack again)\n", pack_path.c_str(), why.c_str());
+        }
     }
 
     // a tensor was registered: is it in the pack with the shape the pack was made for?
@@ -254,7 +262,9 @@
     // Take the jobs of experts that have at least two slices to read out of `jobs` and make pack jobs of them (a lone slice is cheaper from the model file:
     // the pack read would carry bytes nobody wants). The caller owns the returned pack jobs.
     void pack_extract(std::vector<io_job_t> & jobs, std::vector<pack_job_t *> & out) {
-        if (!pack_on || pack_stale.load(std::memory_order_relaxed) || jobs.size() < 2) {
+        // critic-2 9c737474 N3: a stale pack stops NEW pack jobs only; pack reads already taken out finish from the pack file, which holds the experts of
+        // the model that was loaded, so they stay consistent with the weights llama.cpp holds
+        if (!mcpack::reopen_guard_t::extract_on(pack_on, pack_guard.stale(), jobs.size())) {
             return;
         }
         struct grp_t { int rec, e, n; int idx[4]; };

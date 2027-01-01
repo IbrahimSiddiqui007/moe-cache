@@ -1,6 +1,7 @@
 // moe-cache plugin part: overflow-safe size checks for the layer table of a .moepack file (AUD-019). The numbers come from the file, so a damaged or
 // hostile one must not wrap a 64-bit sum around into a value that passes. Plain C++, tested by tests/pack_check_test.cpp.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -134,6 +135,60 @@ inline std::string reopen_mismatch(const std::vector<std::pair<uint64_t, uint64_
     }
     return source_mismatch(FORMAT, src[si].first, src[si].second, size, have, mtime, file);
 }
+
+// critic-2 9c737474 N1/N2: the model files opened again by path after the pack check (the Windows buffered reopen, the lazy buffered handle).
+// record() holds each shard's size and time as the check read them from its handle; check() compares a new handle with them. A mismatch stops the pack
+// (stale(): no new pack jobs) and says so once (say_pack); a lazy handle that names another file is refused and remembered per shard (refuse()), so the
+// file is not opened, compared and reported again for every later read. Thread use: record() before any reader; check()/refuse()/refused() of lazy
+// handles under the caller's lock of the buffered handles; stale() from any thread.
+class reopen_guard_t {
+public:
+    void record(uint64_t size, uint64_t mtime) {
+        src_.push_back({size, mtime});
+        refused_.push_back(0);
+    }
+    size_t size() const { return src_.size(); }
+    // "" = the same file (or nothing recorded for this shard: no pack); else the pack check's own reason. say_pack: true for the first mismatch only
+    std::string check(size_t si, bool have, uint64_t size, uint64_t mtime, const std::string & file, bool & say_pack) {
+        say_pack = false;
+        const std::string why = reopen_mismatch(src_, si, have, size, mtime, file);
+        if (!why.empty()) {
+            say_pack = !stale_.exchange(true);
+        }
+        return why;
+    }
+    // every shard of a set of new handles is the checked file: stat(si, size, mtime) reads shard si's new handle (false: cannot); stops at the first
+    // mismatch (why, say_pack as check()). The Windows buffered reopen swaps its handles only when this is true.
+    template <class Stat> bool all_same(size_t n, Stat stat, const std::vector<std::string> & files, std::string & why, bool & say_pack) {
+        say_pack = false;
+        for (size_t si = 0; si < n; si++) {
+            uint64_t sz = 0, mt = 0;
+            const bool have = stat(si, sz, mt);
+            why = check(si, have, sz, mt, si < files.size() ? files[si] : std::string(), say_pack);
+            if (!why.empty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // lazy handle of shard si refused: true the first time (say the shard's own line once); later calls false
+    bool refuse(size_t si) {
+        if (si >= refused_.size() || refused_[si]) {
+            return false;
+        }
+        refused_[si] = 1;
+        return true;
+    }
+    bool refused(size_t si) const { return si < refused_.size() && refused_[si]; }
+    bool stale() const { return stale_.load(std::memory_order_relaxed); }
+    // pack_extract's gate: a pack in use, not stale, and at least two slices to read
+    static bool extract_on(bool pack_on, bool stale, size_t n_jobs) { return pack_on && !stale && n_jobs >= 2; }
+
+private:
+    std::vector<std::pair<uint64_t, uint64_t>> src_;
+    std::vector<char> refused_;
+    std::atomic<bool> stale_{false};
+};
 
 // offset of sample k (1..SAMPLES) of a file of `size` bytes: round_down(size * k / (SAMPLES + 1), page), the last page clamped to the file (bin/moe_cache_pack.py sample_offsets)
 inline uint64_t sample_offset(uint64_t size, uint64_t k, uint64_t page) {
