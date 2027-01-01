@@ -1384,7 +1384,7 @@ lic = os.path.join(HERE, "LICENSE")
 env = dict(os.environ, LLAMA_LICENSE_FILE=lic)
 nums = ",".join(re.match(r"\d+", os.path.basename(p)).group(0) for p in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))))
 want = f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except 0108,0111,0117,0118,0119,0131 (on by default)"      # PREFILL-093 critic N3: the default-on patches are named
-check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134 (got {nums}); update the docs and this test when it changes")
+check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134,0135", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134,0135 (got {nums}); update the docs and this test when it changes")
 
 for patch in sorted(glob.glob(os.path.join(HERE, "patches", "*", "*.patch"))):
     subprocess.run(["git", "apply", "--numstat", patch], cwd=HERE, check=True, stdout=subprocess.DEVNULL)

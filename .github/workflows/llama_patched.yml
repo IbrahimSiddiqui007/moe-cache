@@ -8,9 +8,17 @@
 name: llama-patched
 on:
   workflow_dispatch:
+    inputs:
+      diag_tools:
+        description: "also build the diagnostic tools (patch 0135 llama-batch-compare) into the patched Windows package: test kits only, never a release"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       compile_only:   # patch_check.yml: only the two Windows compiles of the PATCHED build; no reference build, package, identity or Linux
+        type: boolean
+        default: false
+      diag_tools:     # kit_patched.yml with diag_tools: also llama-batch-compare.exe (patch 0135) in the patched package; release.yml never sets it
         type: boolean
         default: false
   push:
@@ -101,6 +109,7 @@ jobs:
           type cmake_configure.log
           set T=llama-server llama-fit-params llama-perplexity test-backend-ops
           if "${{ matrix.variant }}"=="patched" set T=%T% test-alloc test-moe-cache-ops
+          if "${{ matrix.variant }}"=="patched" if "${{ inputs.diag_tools }}"=="true" set T=%T% llama-batch-compare
           cmake --build build --config Release --target %T% > cmake_build.log 2>&1
           if errorlevel 1 (type cmake_build.log & exit /b 1)
           type cmake_build.log
@@ -284,6 +293,27 @@ jobs:
           $text = (($r.Content | ConvertFrom-Json).content)
           Write-Host "text: $text"
           if (-not $text -or $text.Length -lt 20) { throw "the smoke run produced no text" }
+      - name: "llama-batch-compare (patch 0135, diag_tools only): runs on Granite (CPU), the two one-token runs agree bit for bit, every case has its layer outputs"
+        if: matrix.variant == 'patched' && inputs.diag_tools
+        run: |
+          # plumbing only: on a CPU runner the batch and the one-token steps may agree exactly, so no threshold is asserted here; the PC item measures
+          $exe = "$PWD\pkg\llama-patched-win-x64\llama-batch-compare.exe"
+          if (-not (Test-Path $exe)) { throw "diag_tools: no llama-batch-compare.exe in the patched package" }
+          Set-Content -Encoding ascii bc_cases.jsonl -Value @(
+            '{"i": 0, "prompt": "Name three colours.", "no_think": true, "n_prompt": -1, "prefix": [], "batch": [1000, 2000, 3000], "j": 1, "tok_ref": 5, "tok_test": 6}',
+            '{"i": 1, "prompt": "What is 2+2?", "no_think": false, "n_prompt": -1, "prefix": [100, 200], "batch": [300, 400], "j": 0}')
+          & $exe -m granite.gguf -ngl 0 -c 2048 -ub 512 -b 512 --cases bc_cases.jsonl --out bc_out.jsonl 2> bc.err | Tee-Object bc.out
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { Get-Content bc.err -Tail 30; throw "llama-batch-compare exit $rc" }
+          $line = Select-String bc.out -Pattern '^BATCHCMP ' | Select-Object -Last 1
+          if (-not $line) { throw "no BATCHCMP line" }
+          $sum = $line.Line.Substring(9) | ConvertFrom-Json
+          if ($sum.cases -ne 2 -or $sum.failed -ne 0 -or $sum.ctrl_nonzero -ne 0) { throw "BATCHCMP: $($line.Line)" }
+          $rows = Get-Content bc_out.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          if ($rows.Count -ne 2) { throw "expected 2 case lines, got $($rows.Count)" }
+          foreach ($r in $rows) { if (-not $r.layers -or $r.layers.Count -lt 24) { throw "case $($r.i): $($r.layers.Count) layer outputs (Granite has 24 layers): the eval callback captured nothing" } }
+          if ($rows[0].gap_S -eq $null -or $rows[0].reproduced -eq $null) { throw "case 0: no gap at the deciding position" }
+          Write-Host "llama-batch-compare: $($line.Line)"
       - name: Identity at temperature 0 - official, patched (switches off), patched (switches on)
         shell: bash
         run: |
