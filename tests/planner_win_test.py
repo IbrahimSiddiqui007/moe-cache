@@ -818,7 +818,7 @@ check(not rr.validate({"environment": b}, {"type": "object", "properties": {"env
 
 # ---- 5. the one line (the owner's example, with the figures of this fake)
 line = rr.env_line(rr.EnvTrack().block() if False else b)
-check(line == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB (0.4 GB spilled), desktop 1.8 GB", f"the line: {line}")
+check(line == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB (0.4 GB shared, no idle figure), desktop 1.8 GB", f"the line (TOOLS-2041: no idle figure, so not called a spill): {line}")
 check(rr.env_line(NR) is None and rr.env_line({"ram_total_gb": NR}) is None, "no block / no total: no line (never a made-up one)")
 cut = {k: v for k, v in b.items() if k not in ("vram_per_process", "top_programs")}
 check(rr.env_line(cut) == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB", f"missing parts are left out, not guessed ({rr.env_line(cut)})")
@@ -831,6 +831,15 @@ def chain_line(t, used, tag="sample", g=None):
 lines = [chain_line("2026-11-13T01:00:00", 18.0, "start"), chain_line("2026-11-13T01:10:00", 25.0, g=gtm(25.0)), chain_line("2026-11-13T01:20:00", 20.0), chain_line("2026-11-13T02:30:00", 30.0, "end")]
 cb = rr.env_from_lines(lines, "2026-11-13T01:00:00", "2026-11-13T01:30:00")
 check(cb["samples"] == 3 and cb["ram_used_total_gb"] == 25.0 and cb["ram_moe_cache_gb"] == 9.0 and cb["vram_per_process"][0][0] == "moe-cache", f"chain lines: the run's time window only, peak = the 25 GB line ({cb['samples']}, {cb['ram_used_total_gb']})")
+# TOOLS-2041 (rule 8): the PC's n0102margin2020 shape: idle 0.462 GiB with no server of ours, 0.592 at the peak with it: spill 0.13, not 0.59
+def _gs(sh): return {**gtm(25.0), "shared_used": int(sh * G)}
+_il = [json.dumps({"t": "2027-01-01T08:32:49", "tag": "sample", "used_ram_gb": 6.0, "total_ram_gb": 31.2, "llama": [], "top_ram": [], "gputaskman": _gs(0.462)}),
+       chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592)), chain_line("2027-01-01T08:36:00", 11.5, g=_gs(0.592))]
+_ib = rr.env_from_lines(_il)
+check(_ib["gpu_shared_idle_gb"] == 0.46 and _ib["gpu_shared_peak_gb"] == 0.59 and _ib["gpu_spill_gb"] == 0.13, f"TOOLS-2041: spill = shared above the idle figure ({_ib['gpu_shared_idle_gb']}, {_ib['gpu_shared_peak_gb']}, {_ib['gpu_spill_gb']})")
+check("0.1 GB spilled above the idle share" in rr.env_line(_ib), f"TOOLS-2041: the line names the spill above idle ({rr.env_line(_ib)})")
+_nb = rr.env_from_lines(_il[1:])
+check(_nb["gpu_spill_gb"] == NR and "no idle" in _nb["gpu_spill_basis"], f"TOOLS-2041: no idle sample = no spill figure ({_nb['gpu_spill_gb']})")
 check(rr.env_from_lines(lines)["ram_used_total_gb"] == 30.0 and rr.env_from_lines(["not json", ""]) == NR, "chain lines: all lines when no window; nothing readable = 'not recorded'")
 tf = os.path.join(tempfile.mkdtemp(), "x.gtm.jsonl"); open(tf, "w").write("\n".join(lines))
 with contextlib.redirect_stdout(io.StringIO()) as out:

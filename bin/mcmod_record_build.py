@@ -36,7 +36,10 @@ def env_line(env, label="working desktop", server="njae"):
         rest = sum(x[1] for x in v if x[0] != "moe-cache" and isinstance(x[1], (int, float)))
         g = []
         if mc and isinstance(mc[1], (int, float)):
-            g.append(f"{server} {f(mc[1])}" + (f" ({mc[2]:.1f} GB spilled)" if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else ""))
+            sp = env.get("gpu_spill_gb")        # TOOLS-2041: "spilled" only above the idle figure; a shared figure with no idle figure is named as shared
+            shr = mc[2] if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else None
+            g.append(f"{server} {f(mc[1])}" + (f" ({sp:.1f} GB spilled above the idle share)" if isinstance(sp, (int, float)) and sp >= 0.05 else
+                                               f" ({shr:.1f} GB shared, no idle figure)" if shr is not None and not isinstance(sp, (int, float)) else ""))
         if len(v) > (1 if mc else 0):
             g.append(f"desktop {f(rest)}")
         if g:

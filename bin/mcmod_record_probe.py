@@ -724,7 +724,7 @@ def env_snapshot(pr, pids, g=None, t_s=None):
             per = [["moe-cache", round(procv / 1024, 2), NR]] + ([["other programs", round(max(sysv - procv, 0) / 1024, 2), NR]] if sysv is not None else [])
     cf = getattr(pr, "commit_free", None)
     cfree = cf() if cf else None
-    snap.update({"vram_total_gb": vt, "vram_per_process": per, "commit_free_gb": gb(cfree)})
+    snap.update({"vram_total_gb": vt, "vram_per_process": per, "commit_free_gb": gb(cfree), "gpu_shared_gb": gb((g or {}).get("shared_used")), "server_running": bool(pids)})
     snap["source"] = "gputaskman --json" if g else "own counters (no gputaskman)" + (" + /proc for the programs" if top_src == "/proc" else "")
     return snap
 
@@ -735,9 +735,18 @@ class EnvTrack:
     def __init__(self):
         self.start = self.peak = self.end = None
         self.n = 0
+        self.shared_idle = self.shared_peak = None
+        self.server_seen = False
 
     def add(self, snap):
         self.n += 1
+        sh = snap.get("gpu_shared_gb")
+        if isinstance(sh, (int, float)):          # TOOLS-2041 (rule 8): the idle share is the last figure with no server of ours, before it starts; the peak is with it up
+            if snap.get("server_running"):
+                self.server_seen = True
+                self.shared_peak = sh if self.shared_peak is None else max(self.shared_peak, sh)
+            elif not self.server_seen:
+                self.shared_idle = sh
         self.start = self.start or snap
         self.end = snap
         key = lambda x: x["ram_used_total_gb"] if isinstance(x.get("ram_used_total_gb"), (int, float)) else -1
@@ -752,6 +761,12 @@ class EnvTrack:
         out["basis"] = "the snapshot with the highest RAM in use during the run"
         out["sampled_at"] = {"start": self.start, "peak": self.peak, "end": self.end}
         out["samples"] = self.n
+        # TOOLS-2041 (rule 8, PC 01-01 n0102margin2020: 0.59 GiB shared was read as a spill, 0.46 of it the desktop's idle share): a spill is only the share ABOVE the idle figure
+        out["gpu_shared_idle_gb"] = NR if self.shared_idle is None else self.shared_idle
+        out["gpu_shared_peak_gb"] = NR if self.shared_peak is None else self.shared_peak
+        out["gpu_spill_gb"] = round(max(self.shared_peak - self.shared_idle, 0.0), 2) if self.shared_peak is not None and self.shared_idle is not None else NR
+        out["gpu_spill_basis"] = ("shared GPU memory at the peak minus the idle figure before our server started" if out["gpu_spill_gb"] != NR else
+                                  "not recorded: no idle shared figure before our server started (a shared figure alone is not a spill)")
         return out
 
 
@@ -776,6 +791,7 @@ def snapshot_from_gtm_line(d):
             "ram_rest_of_system_gb": round(max(used - mine, 0), 2) if isinstance(used, (int, float)) and llama else NR,
             "top_programs": [[n, gb(b)] for n, b in top] if top else NR, "vram_total_gb": NR, "vram_per_process": NR, "commit_free_gb": NR,
             "source": "gputaskman --json via our PC test runner's gtm_sampler.ps1" if g else "our PC test runner's gtm_sampler.ps1 (no gputaskman data in this line)"}
+    snap.update({"gpu_shared_gb": gb((g or {}).get("shared_used")), "server_running": bool(llama)})      # TOOLS-2041: the card's shared GPU memory and whether our server was up
     if g and g.get("processes") is not None:
         s = env_snapshot(_NoProbe(), pids, g)
         snap.update({"vram_total_gb": s["vram_total_gb"], "vram_per_process": s["vram_per_process"]})
