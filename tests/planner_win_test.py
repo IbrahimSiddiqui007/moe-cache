@@ -71,6 +71,30 @@ try:
     os.environ["MOE_CACHE_RAM_GIB"] = "9"
     v, say = env_of(16.4 * GIB)
     check(v is None and "kept free" not in say, "an NJAE_RAM_GIB of your own in the environment: untouched")
+    # ENGINE-1969 guard (main 01-01): --fast with a planned cache under half of the experts prints one line with the measured cost; no refusal, no default change
+    af, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--fast"])
+    an, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
+    ln = mc.fast_cache_share_line(af, "m.gguf", 4.0, expert_bytes=20 * GIB)
+    check(ln is not None and "about 20 % of the experts" in ln and "planned" in ln and "KLD 0.044" in ln and "same top token 89 %" in ln
+          and "drafting off" in ln and "deliberately small cache" in ln and "--fast off" in ln, f"--fast, 4 GiB planned for 20 GiB of experts: the line ({ln})")
+    check(mc.fast_cache_share_line(af, "m.gguf", 12.0, expert_bytes=20 * GIB) is None, "--fast, 60 % of the experts: no line")
+    check(mc.fast_cache_share_line(an, "m.gguf", 4.0, expert_bytes=20 * GIB) is None, "no --fast: no line")
+    check(mc.fast_cache_share_line(af, "no-such-model.gguf", 4.0) is None, "a model whose layout cannot be read: no line, no crash")
+    os.environ.pop("MOE_CACHE_RAM_GIB", None)
+    import gguf_plan
+    real_layout = gguf_plan.model_layout
+    gguf_plan.model_layout = lambda path: {"n_layers": 40, "expert_bytes_per_layer": 0.5 * GIB}
+    try:
+        v, say = env_of(16.4 * GIB, args=["--fast"])
+        check("njae: --fast: the planned expert cache holds about" in say, f"memory_env_stage with --fast and 20 GiB of experts on a 16.4 GiB PC: the line is printed ({say.strip()[-200:]})")
+        v, say = env_of(16.4 * GIB)
+        check("njae: --fast:" not in say, "the same plan without --fast: no line")
+        v, say = env_of(16.4 * GIB, args=["--fast", "--ram", "10"])
+        check("njae: --fast: the planned expert cache holds about" in say, "--fast with --ram 10: the line is printed too")
+        v, say = env_of(16.4 * GIB, args=["--fast"], stock=True)
+        check("njae: --fast:" not in say, "stock: no line")
+    finally:
+        gguf_plan.model_layout = real_layout
 finally:
     os.environ.pop("MOE_CACHE_RAM_GIB", None)
     if saved is not None:
