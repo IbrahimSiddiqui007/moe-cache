@@ -228,6 +228,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not d["why"] and d["cache"] is None, "default off on Linux with a Vulkan llama-server")
     d = dplan(["--gpu-cache", "auto"], machine="linux_vk")
     check(d["cache"] is not None and d["ub"] == "1024" and d["lm"] == "mmap", f"--gpu-cache auto asked on Vulkan: the old -ub 1024 rule and mmap stay (cache {d['cache']})")
+    # CACHE-1834 (main 01-01): asking for the cache on Vulkan prints the one measurement there, with its label; the CUDA default never does
+    _r = lambda m, o: lp.run_case(m, ["--vram", "8"] + o, [], model, tmp, call=stock_env)["stdout"]
+    VKN = "njae: note: --gpu-cache on Vulkan was 2.1x slower than our default on our test PC"
+    _o = _r("linux_vk", ["--gpu-cache", "auto"])
+    check(VKN in _o and "2027-01-01" in _o and "--gpu-cache off turns it off" in _o, "--gpu-cache asked on Vulkan: the note with its label")
+    check(VKN not in _r("linux", []) and VKN not in _r("linux_vk", []), "no note for the Linux CUDA default, nor on Vulkan without --gpu-cache")
     lp.MACHINES["linux_2cuda"] = dict(lp.MACHINES["linux"], listing=lp.LINUX_LIST + "  CUDA1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
     d = dplan([], machine="linux_2cuda")
     check(not d["why"] and d["cache"] is None, "default off with two CUDA devices (not measured)")

@@ -584,6 +584,10 @@ def _launch_plan(a, extra, argv, machine):
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
     a.fa_off = flash_attn_off(extra)                         # DEFAULTS-1613: the compact-bias default (loop_compact_ub) needs flash attention: the compact bias exists only inside it
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
+    if gcache not in ("", "off") and a.vulkan_listing:        # CACHE-1834 (main 01-01): the one Vulkan measurement, with its label (rule 7); never on by default there
+        say("njae: note: --gpu-cache on Vulkan was 2.1x slower than our default on our test PC (Windows, RX 9070 XT, Qwen3.8-Flash-Next IQ3_XXS, 64k context, "
+            "--stock, 1705 MiB cache, 6-turn conversation, 2 runs each, 2027-01-01): decode 3.5 vs 23.2 tok/s, prompt 264 vs 347 tok/s. Measured with one model "
+            "whose experts were larger than RAM; other models and cards are not measured. --gpu-cache off turns it off")
     # --fast also stores the KV cache as q8_0 (idea I6: KL 0.0045 on its own, RESULTS 53): half the KV memory, which at agent-sized contexts is the
     # VRAM a bigger micro-batch needs. Your own -ctk / -ctv after the -- win.
     # LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 at every context; the 128k+ q8_0 default of 2026-10-30 is gone (quality gate at 4k only; users report lower quality on Flash-Next). q8_0 comes
