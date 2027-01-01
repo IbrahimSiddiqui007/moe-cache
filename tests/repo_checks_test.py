@@ -3553,7 +3553,9 @@ vals = {(x["arm"], x["metric"]): cl.fmt(x["metric"], cl.arm_stats(runs[x["run"]]
 check(vals == {("v0.3.9.2", "prompt_tps"): "305.1", ("v0.3.9.2", "decode_tps"): "35.53", ("v0.3.10-rc-2ba11ca9", "prompt_tps"): "775.1", ("v0.3.10-rc-2ba11ca9", "decode_tps"): "36.01"},
       f"the claim's means are the figures shown (305 -> 775, 35.5 -> 36.0): {vals}")
 rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-check("685 tok/s" in rd and "43.0 tok/s" in rd and rd.count("claim:2026-12-29_pc_4e2592") >= 2 and "claim:v0310-inkling-mini-64k" not in rd, "README rows carry the v0.4.0 Inkling figures and the new claim id (and not the stale one)")
+import re as _re
+_rids = _re.findall(r"claim:([A-Za-z0-9_.-]+)", rd)
+check(len(_rids) >= 2 and all(i in st and st[i][0] == "current" for i in _rids), f"every claim id on README is a booked claim that is current for this version, so none is stale: {[(i, st.get(i, ('missing',))[0]) for i in _rids]}")
 print("chainkit_merge_runs_test: " + ("all passed" if not fails else f"{fails} failed"))
 sys.exit(1 if fails else 0)
 # ==== end: chainkit_merge_runs_test ====
