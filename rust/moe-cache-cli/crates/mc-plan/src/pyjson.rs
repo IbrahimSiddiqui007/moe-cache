@@ -565,10 +565,10 @@ mod tests {
         assert!(py_truthy(&f(f64::NAN)) && !py_truthy(&f(-0.0)) && !py_truthy(&Raw::Map(vec![])) && py_truthy(&s(" ")) && !py_truthy(&i(0)));
         // F1: repr escapes what str.isprintable() rejects (answers from CPython 3.14)
         for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{ad}', "'\\xad'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
-                          ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('😀', "'😀'"), ('\u{10000}', "'\u{10000}'")] {
+                          ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('\u{10000}', "'\u{10000}'")] {
             assert_eq!(py_repr_str(&c.to_string()).unwrap(), want, "{c:?}");
         }
-        for c in ['\u{200b}', '\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}'] {   // Cf, Co, Cn: escaped by Python; the port cannot classify them
+        for c in ['\u{200b}', '\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}', '😀'] {   // Cf, Co, Cn (escaped by Python) and a symbol (So, kept): the port cannot classify them
             assert_eq!(py_repr_str(&c.to_string()).unwrap_err().class, "Unsupported", "{c:?}");
         }
     }
