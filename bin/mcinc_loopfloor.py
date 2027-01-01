@@ -220,6 +220,12 @@ def _floor_block_layers(plan):
     not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your NJAE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
     if getattr(plan, "engine", None) != "plugin" or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
         return 0
+    try:
+        back = max(int((getattr(plan, "tuned", None) or {}).get("floor_give_back") or 0), 0)
+    except (TypeError, ValueError):
+        back = 0
+    if back and _floor_keeps_block_on():
+        return back                       # LAUNCHER-2050: tune gave back these GPU expert layers so the block keeps its headroom (any placement, -ot included)
     if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):
         return 0                          # an -ot placement (looped models by use count, inkling_loop_stage): its own rule, not the block's layers (floor_test R1)
     if not _floor_keeps_block_on():
