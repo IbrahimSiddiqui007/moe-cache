@@ -1038,6 +1038,16 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         mc.measured_need = _mn; mc.dense_fit_free = _ff
     check(pr and seen_ns and set(seen_ns) == {2}, f"N2: dense_gpu_fit_pair asks for the record of the plan's own slots ({seen_ns})")
+    # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), None is no reading
+    try:
+        mc.measured_need = lambda *a_, **k_: None
+        mc.dense_fit_free = lambda a_, m_: (0.0, 0.0)
+        p0 = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+        mc.dense_fit_free = lambda a_, m_: (None, 0.0)
+        pn = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+    finally:
+        mc.measured_need = _mn; mc.dense_fit_free = _ff
+    check(p0 is not None and pn is None, f"critic-2 N1 on 43b774d3: dense_gpu_fit_pair plans with 0.0 free and returns None only with no reading ({p0}, {pn})")
     _kb = gp.kv_bytes
     try:
         gp.kv_bytes = lambda *a_, **k_: None          # a layout whose KV size is unknown
