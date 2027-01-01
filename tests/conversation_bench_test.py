@@ -200,8 +200,8 @@ for _k, _want in ((True, "stream error: Compute error."), ("after_content", "str
 E.stream_error = "ctx"
 _r = cb.chat(_eu, {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8}, None, 30)
 check(cb.is_context_error(_r["error"]) and not cb.is_context_error("stream error: Compute error."), f"CACHE-2039 (critic 4): a streamed context refusal is 'context full', like the HTTP 400 ({_r['error']!r})")
-_st = cb.answer_stats([{"turn": 1, "error": "stream error: Compute error."}, {"turn": 2, "error": "HTTP 500: x"}, {"turn": 3, "error": None, "predicted_n": 40, "answer_chars": 90}])
-check(_st["stream_error_turns"] == 1 and _st["http_error_turns"] == 1 and _st["error_turns"] == 2, f"CACHE-2039 (critic 5): stream and HTTP error turns counted apart ({_st})")
+_st = cb.answer_stats([{"turn": 1, "error": "stream error: Compute error."}, {"turn": 2, "error": "HTTP 500: x"}, {"turn": 4, "error": "TimeoutError: timed out"}, {"turn": 3, "error": None, "predicted_n": 40, "answer_chars": 90}])
+check(_st["stream_error_turns"] == 1 and _st["http_error_turns"] == 1 and _st["other_error_turns"] == 1 and _st["error_turns"] == 3, f"CACHE-2039 (critic 5): stream and HTTP error turns counted apart ({_st})")
 
 
 # ---- full metrics (owner's rule): resource peaks, load time, disk reads, per-run settings; stock hit rate is n/a, not a dash
