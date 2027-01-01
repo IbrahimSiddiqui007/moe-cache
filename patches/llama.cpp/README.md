@@ -434,5 +434,5 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Tests:** `llama_patched.yml` with `diag_tools` runs it on Granite on the CPU runner: two cases, the two one-token runs agree bit for bit, every case carries its layer outputs and the gap at the deciding position (plumbing only: a CPU runner may show no difference, so no threshold is asserted there).
 
-**Measured:** not a speed feature; a PC diagnosis reads it (DECODE-1881).
+**Measured:** not a speed feature; a PC diagnosis of why greedy answers with MTP drafting can differ from those without it reads it.
 
