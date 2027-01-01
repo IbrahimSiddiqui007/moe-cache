@@ -29,20 +29,89 @@ pub const PROMPT_GAIN: [(i128, f64); 3] = [(512, 1.0), (1024, 1.26), (2048, 1.58
 pub const COMPUTE_TABLE_LABEL: &str =
     "a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start";
 
-/// One recorded load at a -ub (measured["buffers"][ub]): only the two figures this port reads.
+/// The other engine's figure plus a margin (lookup's "buffer_forecast"): this engine has no load of its own at this -ub.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forecast {
+    pub engine: String,
+    pub raw_mib: Num,
+    pub margin_mib: Num,
+    pub twin: bool,
+}
+
+/// The ratio measured between the two engines here (lookup's "buffer_gap", from engine_gap).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineGap {
+    pub ratio: Num,
+    pub n: i128,
+    pub ctx: i128,
+    pub ub: i128,
+}
+
+/// Another build of the same base tag (measured_loads' "from_build", lookup's "compute_from").
+#[derive(Debug, Clone, PartialEq)]
+pub struct FromBuild {
+    pub build: String,
+    pub at: Option<String>,
+    pub raw_mib: Num,
+    pub margin_mib: Num,
+    pub neutral_patches: Option<Vec<String>>,
+    pub fit_text: Option<String>,
+}
+
+/// Another KV type's load (measured_loads' "from_kv", lookup's "compute_from_kv").
+#[derive(Debug, Clone, PartialEq)]
+pub struct FromKv {
+    pub kv: String,
+    pub at: Option<String>,
+    pub raw_mib: Num,
+    pub margin_mib: Num,
+}
+
+/// One recorded load at a -ub (measured["buffers"][ub]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Buf {
     pub compute_mib: Option<Num>,
     pub context_mib: Option<Num>,
+    pub compute_mib_at: Option<String>,
+    pub buffer_loads: Option<i128>,
+    pub buffer_engine: Option<String>,
+    pub buffer_forecast: Option<Forecast>,
+    pub buffer_gap: Option<EngineGap>,
+    pub from_build: Option<FromBuild>,
+    pub from_kv: Option<FromKv>,
+    pub buffer_legacy: bool,
 }
 
-/// What the last real loads measured (planner/load_record.py lookup), the keys this port reads. buffers keep the dict's order (the first one with a
-/// context figure gives the KV).
+/// A key of a per -ub dict (measured["drafts"], ["drafts_shared_compute"], ["miss_by_ub"]): an int as the launcher holds it, or its text as JSON gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UbKey {
+    Int(i128),
+    Text(String),
+}
+
+/// d.get(u) when an int key is u, else None; then d.get(str(u)) (Python's `d.get(u, d.get(str(u)))` and `d.get(u) or d.get(str(u))` read these two).
+fn ub_get<T>(d: &[(UbKey, T)], u: i128) -> (Option<&T>, Option<&T>) {
+    let i = d.iter().find(|e| e.0 == UbKey::Int(u)).map(|e| &e.1);
+    let t = d.iter().find(|e| e.0 == UbKey::Text(u.to_string())).map(|e| &e.1);
+    (i, t)
+}
+
+/// What the last real loads measured (planner/load_record.py lookup through bin/mcinc_loads.py measured_loads), the keys tune reads. buffers keep the
+/// dict's order (the first one with a context figure gives the KV).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Measured {
     pub non_expert_mib: Option<Num>,
     pub gap_mib: Option<Num>,
+    pub gap_mib_at: Option<String>,
+    /// ("ready", the loads the figure was taken over) for a ready-time figure.
+    pub gap_mib_how: Option<(String, i128)>,
     pub draft_mib: Option<Num>,
+    pub drafts: Option<Vec<(UbKey, Num)>>,
+    pub drafts_shared_compute: Option<Vec<(UbKey, Num)>>,
+    pub twin: bool,
+    pub miss: Option<String>,
+    pub miss_by_ub: Option<Vec<(UbKey, String)>>,
+    pub miss_weights: Option<String>,
     pub buffers: Vec<(i128, Buf)>,
 }
 
@@ -146,6 +215,8 @@ pub struct TuneRest {
     pub cache_room_mib: i128,
     pub hard_room_mib: i128,
     pub compute_note: Option<String>,
+    /// Why no recorded load sized this plan's compute buffer (Python's "record_miss", only when no compute row is measured).
+    pub record_miss: Option<String>,
     /// ub_fit / ub_nofit / ub_over's "block_mib" (int(block // MiB)), set when one of them is.
     pub block_mib: Option<i128>,
     pub ub_fit: Option<i128>,
@@ -198,11 +269,6 @@ fn raw_key_int(k: &Raw) -> Result<i128> {
     }
 }
 
-/// Keys of `measured` that tune reads and this port does not carry: a caller holding one gets Unsupported, never a plan made without it.
-pub const MEASURED_NOT_PORTED: [&str; 8] = ["miss_weights", "gap_mib_how", "gap_mib_at", "drafts", "drafts_shared_compute", "twin", "miss_by_ub", "miss"];
-/// The same for one recorded load in measured["buffers"].
-pub const BUFFER_NOT_PORTED: [&str; 8] = ["buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv", "buffer_legacy", "buffer_loads", "compute_mib_at"];
-
 fn raw_num(what: &str, v: &Raw) -> Result<Option<Num>> {
     match v {
         Raw::None => Ok(None),
@@ -212,20 +278,119 @@ fn raw_num(what: &str, v: &Raw) -> Result<Option<Num>> {
     }
 }
 
+// Strict readers for the keys measured_loads and lookup build themselves: a value of another type than the one they write is Unsupported (Python's
+// answer to it, a TypeError deep in tune or a text of its repr, is not ported).
+fn strict<T>(what: &str, v: Option<T>) -> Result<T> {
+    match v {
+        Some(x) => Ok(x),
+        None => unsupported(&format!("a recorded load's {what} of a type the record lookup never writes")),
+    }
+}
+
+fn raw_str(what: &str, v: &Raw) -> Result<Option<String>> {
+    match v {
+        Raw::None => Ok(None),
+        Raw::Str(s) => Ok(Some(s.clone())),
+        _ => strict(what, None),
+    }
+}
+
+fn raw_int(what: &str, v: &Raw) -> Result<i128> {
+    strict(what, if let Raw::Num(Num::Int(i)) = v { Some(*i) } else { None })
+}
+
+fn raw_fig(what: &str, v: &Raw) -> Result<Num> {
+    strict(what, if let Raw::Num(n) = v { Some(*n) } else { None })
+}
+
+fn raw_bool(what: &str, v: &Raw) -> Result<bool> {
+    match v {
+        Raw::None => Ok(false),
+        Raw::Bool(b) => Ok(*b),
+        _ => strict(what, None),
+    }
+}
+
+/// A dict as (key, value) pairs: a JSON object (Map) or a dict with non-string keys (Dict); None for None.
+fn raw_pairs<'a>(what: &str, v: &'a Raw) -> Result<Option<Vec<(Raw, &'a Raw)>>> {
+    match v {
+        Raw::None => Ok(None),
+        Raw::Map(b) => Ok(Some(b.iter().map(|(k, e)| (Raw::Str(k.clone()), e)).collect())),
+        Raw::Dict(b) => Ok(Some(b.iter().map(|(k, e)| (k.clone(), e)).collect())),
+        _ => strict(what, None),
+    }
+}
+
+/// A dict with the given text keys, every one of `need` present: (key -> value).
+fn raw_record<'a>(what: &str, v: &'a Raw, need: &[&str], may: &[&str]) -> Result<Option<Vec<(String, &'a Raw)>>> {
+    let Some(p) = raw_pairs(what, v)? else { return Ok(None) };
+    let mut out = Vec::new();
+    for (k, e) in p {
+        let Raw::Str(k) = k else { return strict(what, None) };
+        if !need.contains(&k.as_str()) && !may.contains(&k.as_str()) {
+            return unsupported(&format!("a recorded load's {what} with a key the record lookup never writes ({k:?})"));
+        }
+        out.push((k, e));
+    }
+    for n in need {
+        if !out.iter().any(|e| e.0 == *n) {
+            return unsupported(&format!("a recorded load's {what} without its {n:?}"));
+        }
+    }
+    Ok(Some(out))
+}
+
+fn field<'a>(r: &[(String, &'a Raw)], k: &str) -> &'a Raw {
+    r.iter().rev().find(|e| e.0 == k).map_or(&Raw::None, |e| e.1)
+}
+
+/// A per -ub dict: int keys (the launcher's) or their canonical text (JSON's): any other key is Unsupported.
+fn raw_ub_dict<T>(what: &str, v: &Raw, val: impl Fn(&Raw) -> Result<T>) -> Result<Option<Vec<(UbKey, T)>>> {
+    let Some(p) = raw_pairs(what, v)? else { return Ok(None) };
+    let mut out: Vec<(UbKey, T)> = Vec::new();
+    for (k, e) in p {
+        let key = match k {
+            Raw::Num(Num::Int(i)) => UbKey::Int(i),
+            Raw::Str(s) if s.parse::<i128>().is_ok_and(|i| i.to_string() == s) => UbKey::Text(s),
+            _ => return strict(what, None),
+        };
+        let x = val(e)?;
+        match out.iter_mut().find(|o| o.0 == key) {
+            Some(o) => o.1 = x,
+            None => out.push((key, x)),
+        }
+    }
+    Ok(Some(out))
+}
+
 impl Measured {
     /// measured_loads' answer as tune reads it: -ub keys through Python's `{int(k): v}` (a key int() refuses raises its ValueError; keys equal as ints
-    /// keep the first one's place and the last one's value), and Unsupported for every key tune reads that this port does not carry (with a value
-    /// other than None). Keys tune does not read are left out, as Python leaves them unread.
+    /// keep the first one's place and the last one's value). Every key tune reads is carried; a value of a type the record lookup never writes is
+    /// Unsupported. Keys tune does not read are left out, as Python leaves them unread.
     pub fn from_raw(m: &[(String, Raw)]) -> Result<Measured> {
         let mut out = Measured::default();
         for (k, v) in m {
-            if MEASURED_NOT_PORTED.contains(&k.as_str()) && *v != Raw::None {
-                return unsupported(&format!("the recorded load's {k:?} (not ported)"));
-            }
             match k.as_str() {
                 "non_expert_mib" => out.non_expert_mib = raw_num(k, v)?,
                 "gap_mib" => out.gap_mib = raw_num(k, v)?,
                 "draft_mib" => out.draft_mib = raw_num(k, v)?,
+                "gap_mib_at" => out.gap_mib_at = raw_str(k, v)?,
+                "gap_mib_how" => {
+                    out.gap_mib_how = match v {
+                        Raw::None => None,
+                        Raw::List(l) if l.len() == 2 => match (&l[0], &l[1]) {
+                            (Raw::Str(s), Raw::Num(Num::Int(n))) => Some((s.clone(), *n)),
+                            _ => return strict(k, None),
+                        },
+                        _ => return strict(k, None),
+                    }
+                }
+                "drafts" => out.drafts = raw_ub_dict(k, v, |e| raw_fig("drafts value", e))?,
+                "drafts_shared_compute" => out.drafts_shared_compute = raw_ub_dict(k, v, |e| raw_fig("drafts_shared_compute value", e))?,
+                "twin" => out.twin = raw_bool(k, v)?,
+                "miss" => out.miss = raw_str(k, v)?,
+                "miss_weights" => out.miss_weights = raw_str(k, v)?,
+                "miss_by_ub" => out.miss_by_ub = raw_ub_dict(k, v, |e| strict("miss_by_ub value", if let Raw::Str(s) = e { Some(s.clone()) } else { None }))?,
                 "buffers" => {
                     let b: Vec<(Raw, &Raw)> = match v {
                         Raw::None => continue,
@@ -237,17 +402,7 @@ impl Measured {
                     for (u, e) in b {
                         let u = raw_key_int(&u)?;
                         let Raw::Map(e) = e else { return unsupported("a recorded load that is not a dict") };
-                        let mut buf = Buf::default();
-                        for (bk, bv) in e {
-                            if BUFFER_NOT_PORTED.contains(&bk.as_str()) && *bv != Raw::None {
-                                return unsupported(&format!("the recorded load's {bk:?} at -ub {u} (not ported)"));
-                            }
-                            match bk.as_str() {
-                                "compute_mib" => buf.compute_mib = raw_num(bk, bv)?,
-                                "context_mib" => buf.context_mib = raw_num(bk, bv)?,
-                                _ => {}
-                            }
-                        }
+                        let buf = Buf::from_raw(e)?;
                         match bufs.iter_mut().find(|x| x.0 == u) {
                             Some(x) => x.1 = buf,
                             None => bufs.push((u, buf)),
@@ -259,6 +414,71 @@ impl Measured {
             }
         }
         Ok(out)
+    }
+}
+
+impl Buf {
+    /// One recorded load as measured_loads builds it (the keys of lookup it copies, from_build / from_kv, the floor's twin forecast).
+    pub fn from_raw(e: &[(String, Raw)]) -> Result<Buf> {
+        let mut buf = Buf::default();
+        for (bk, bv) in e {
+            let bk = bk.as_str();
+            match bk {
+                "compute_mib" => buf.compute_mib = raw_num(bk, bv)?,
+                "context_mib" => buf.context_mib = raw_num(bk, bv)?,
+                "compute_mib_at" => buf.compute_mib_at = raw_str(bk, bv)?,
+                "buffer_loads" => buf.buffer_loads = if *bv == Raw::None { None } else { Some(raw_int(bk, bv)?) },
+                "buffer_engine" => buf.buffer_engine = raw_str(bk, bv)?,
+                "buffer_legacy" => buf.buffer_legacy = raw_bool(bk, bv)?,
+                "buffer_forecast" => {
+                    buf.buffer_forecast = match raw_record(bk, bv, &["engine", "raw_mib", "margin_mib"], &["twin"])? {
+                        None => None,
+                        Some(r) => Some(Forecast { engine: strict(bk, raw_str(bk, field(&r, "engine"))?)?, raw_mib: raw_fig(bk, field(&r, "raw_mib"))?,
+                                                   margin_mib: raw_fig(bk, field(&r, "margin_mib"))?, twin: raw_bool(bk, field(&r, "twin"))? }),
+                    }
+                }
+                "buffer_gap" => {
+                    buf.buffer_gap = match raw_record(bk, bv, &["ratio", "mib", "n", "ctx", "ub"], &[])? {
+                        None => None,
+                        Some(r) => Some(EngineGap { ratio: raw_fig(bk, field(&r, "ratio"))?, n: raw_int(bk, field(&r, "n"))?, ctx: raw_int(bk, field(&r, "ctx"))?,
+                                                    ub: raw_int(bk, field(&r, "ub"))? }),
+                    }
+                }
+                "from_build" => {
+                    buf.from_build = match raw_record(bk, bv, &["build", "at", "raw_mib", "margin_mib", "neutral_patches"], &["fit_text"])? {
+                        None => None,
+                        Some(r) => Some(FromBuild {
+                            build: strict(bk, raw_str(bk, field(&r, "build"))?)?,
+                            at: raw_str(bk, field(&r, "at"))?,
+                            raw_mib: raw_fig(bk, field(&r, "raw_mib"))?,
+                            margin_mib: raw_fig(bk, field(&r, "margin_mib"))?,
+                            neutral_patches: match field(&r, "neutral_patches") {
+                                Raw::None => None,
+                                Raw::List(l) => Some(l.iter().map(|x| strict(bk, if let Raw::Str(s) = x { Some(s.clone()) } else { None })).collect::<Result<Vec<_>>>()?),
+                                _ => return strict(bk, None),
+                            },
+                            fit_text: raw_str(bk, field(&r, "fit_text"))?,
+                        }),
+                    }
+                }
+                "from_kv" => {
+                    buf.from_kv = match raw_record(bk, bv, &["kv", "at", "raw_mib", "margin_mib"], &[])? {
+                        None => None,
+                        Some(r) => Some(FromKv { kv: strict(bk, raw_str(bk, field(&r, "kv"))?)?, at: raw_str(bk, field(&r, "at"))?,
+                                                 raw_mib: raw_fig(bk, field(&r, "raw_mib"))?, margin_mib: raw_fig(bk, field(&r, "margin_mib"))? }),
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(buf)
+    }
+
+    /// Python's `any(v.get(k) for k in (buffer_engine, buffer_forecast, buffer_gap, from_build, from_kv, buffer_legacy))`: a figure that is not this
+    /// engine's own load at this -ub.
+    fn borrowed(&self) -> bool {
+        self.buffer_engine.as_deref().is_some_and(|e| !e.is_empty()) || self.buffer_forecast.is_some() || self.buffer_gap.is_some() || self.from_build.is_some()
+            || self.from_kv.is_some() || self.buffer_legacy
     }
 }
 
@@ -522,9 +742,9 @@ impl T<'_> {
         self.buf(u).and_then(|b| b.compute_mib).filter(|v| truthy(*v))
     }
 
-    /// own_at(u): a load of this engine at u (no borrowed figure in this port).
+    /// own_at(u): a load of this engine at u (not borrowed from the other engine).
     fn own_at(&self, u: i128) -> bool {
-        self.compute_at(u).is_some()
+        self.compute_at(u).is_some() && !self.buf(u).is_some_and(|b| b.buffer_engine.as_deref().is_some_and(|e| !e.is_empty()))
     }
 
     fn has_bias(&self, u: i128) -> bool {
@@ -537,7 +757,9 @@ impl T<'_> {
         }
         let mut r = None;
         if u != 0 && self.new_build {
-            let own: Vec<(i128, Num)> = self.mbuf.iter().filter(|(u0, _)| *u0 != 0 && *u0 != u).filter_map(|(u0, b)| b.compute_mib.filter(|v| truthy(*v)).map(|v| (*u0, v))).collect();
+            let own: Vec<(i128, Num)> = self.mbuf.iter().filter(|(u0, b)| *u0 != 0 && *u0 != u && !b.borrowed())
+                .filter_map(|(u0, b)| b.compute_mib.filter(|v| truthy(*v)).map(|v| (*u0, v))).collect();
+            let twin = self.a.measured.as_ref().is_some_and(|m| m.twin);
             let fl = |v: Num| match v {
                 Num::Int(i) => i as f64,
                 Num::Float(f) => f,
@@ -547,16 +769,16 @@ impl T<'_> {
             if let Some(&u0) = below.iter().max() {
                 let raw = at(u0);
                 let plain = raw * u as f64 / u0 as f64;
-                r = Some((plain * tables::SCALE_MARGIN, u0, raw, plain * (tables::SCALE_MARGIN - 1.0), true));
+                r = Some(if twin { (plain, u0, raw, 0.0, true) } else { (plain * tables::SCALE_MARGIN, u0, raw, plain * (tables::SCALE_MARGIN - 1.0), true) });
             } else if !own.is_empty() && self.shape.is_some() {
                 let u0 = own.iter().map(|e| e.0).min().unwrap();
                 let raw = at(u0);
                 let plain = raw * u as f64 / u0 as f64;
-                r = Some((plain * tables::SCALE_DOWN_MARGIN, u0, raw, plain * (tables::SCALE_DOWN_MARGIN - 1.0), true));
+                r = Some(if twin { (plain, u0, raw, 0.0, true) } else { (plain * tables::SCALE_DOWN_MARGIN, u0, raw, plain * (tables::SCALE_DOWN_MARGIN - 1.0), true) });
             } else if !own.is_empty() {
                 let u0 = own.iter().map(|e| e.0).min().unwrap();
                 let raw = at(u0);
-                r = Some((raw, u0, raw, 0.0, false));
+                r = Some(if twin { (raw * u as f64 / u0 as f64, u0, raw, 0.0, true) } else { (raw, u0, raw, 0.0, false) });
             }
         }
         self.scaled_memo.insert(u, r);
@@ -635,11 +857,36 @@ impl T<'_> {
         tables::long_prompt_block_bytes(self.lay, u, Some(self.a.ctx), unc)
     }
 
-    fn draft_measured(&self) -> Option<f64> {
-        match self.a.measured.as_ref().and_then(|m| m.draft_mib) {
+    /// draft_measured(u): the draft context's MiB recorded at a load with MTP on at the target -ub u: measured["drafts"][u] when the launcher gave the
+    /// per -ub dict (`by_ub.get(u, by_ub.get(str(u)))`), else a bare draft_mib.
+    fn draft_measured(&self, u: i128) -> Option<f64> {
+        let pos = |v: Option<Num>| match v {
             Some(Num::Int(i)) if i > 0 => Some(i as f64),
             Some(Num::Float(f)) if f > 0.0 => Some(f),
             _ => None,
+        };
+        let m = self.a.measured.as_ref()?;
+        match &m.drafts {
+            Some(d) => {
+                let (i, t) = ub_get(d, u);
+                pos(i.or(t).copied())
+            }
+            None => pos(m.draft_mib),
+        }
+    }
+
+    /// draft_own_compute(u): bytes the MTP draft needs on top of draft_for(u) when a GPU expert cache turns the compute sharing off: the recorded
+    /// figure at u (measured["drafts_shared_compute"]) when the draft is measured; else 0 (the estimate's share needs mtp_draft_shared, not ported).
+    fn draft_own_compute(&self, u: i128) -> f64 {
+        if !self.a.mtp || self.draft_measured(u).is_none() {
+            return 0.0;
+        }
+        let Some(sc) = self.a.measured.as_ref().and_then(|m| m.drafts_shared_compute.as_ref()) else { return 0.0 };
+        let (i, t) = ub_get(sc, u);
+        match i.or(t).copied() {
+            Some(Num::Int(v)) if v > 0 => v as f64 * MIB as f64,
+            Some(Num::Float(v)) if v > 0.0 => v * MIB as f64,
+            _ => 0.0,
         }
     }
 
@@ -648,7 +895,7 @@ impl T<'_> {
         if !self.a.mtp {
             return Ok(0.0);
         }
-        if let Some(m) = self.draft_measured() {
+        if let Some(m) = self.draft_measured(u) {
             return Ok(m * MIB as f64);
         }
         let d = self.a.mtp_draft_ub.filter(|x| *x != 0).unwrap_or(u);
@@ -719,8 +966,9 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
         }
         None => {
             let w = Num::Int(tables::gpu_fixed_weights_bytes(&lay, tables::skip_mtp_head(&lay, a.mtp, a.mtp_head_loaded)));
+            let miss = meas.miss_weights.as_deref().filter(|s| !s.is_empty()).unwrap_or("no load of this model was recorded here");
             note(&mut inputs, "gpu_weights_mib", Num::Float(div_mib(w)?), "probe",
-                 "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); no load of this model was recorded here".into())?;
+                 format!("the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); {miss}"))?;
             w
         }
     };
@@ -745,8 +993,16 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     let fs = a.free_source.as_deref();
     let gap: Num = if let Some(g) = meas.gap_mib {
         let g = mul(g, Num::Int(MIB))?;
-        note(&mut inputs, "gpu_overhead_mib", Num::Float(div_mib(g)?), "measured",
-             "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load), from the memory tables of the last load".into())?;
+        let ready = meas.gap_mib_how.as_ref().filter(|h| h.0 == "ready");
+        let text = match ready {
+            Some(h) => format!("what a load holds on the GPU beyond the buffers llama-server prints (driver, context), learned at ready time from plain llama-server's loads \
+                                (llama-server's own GPU memory, or the free memory before a load minus after, minus its buffers); the largest of the last {} loads, a lone \
+                                figure far above the rest left out; not in it: what the plugin allocates after the server is ready (its long-prompt block, the cache banks), \
+                                which this plan counts itself{}", h.1,
+                               meas.gap_mib_at.as_deref().filter(|s| !s.is_empty()).map(|s| format!(", measured {s}")).unwrap_or_default()),
+            None => "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load), from the memory tables of the last load".into(),
+        };
+        note(&mut inputs, "gpu_overhead_mib", Num::Float(div_mib(g)?), "measured", text)?;
         g
     } else if fs.is_some_and(|s| GAP_SOURCES.contains(&s)) {
         let g = Num::Float(tables::smi_gap_gib(fs) * 1073741824.0);
@@ -847,6 +1103,12 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
         why.push("GPU cache requested: micro-batch limited to 1024 (the cache gains more than a bigger batch)".into());
     }
     let mut cache_mib = if gt0(room) { floor_mib(room)? } else { 0 };
+    // a GPU expert cache turns the MTP draft's compute sharing off: the cache gets the room less the draft's own buffer
+    let own_c = t.draft_own_compute(ub);
+    if own_c != 0.0 && a.want_cache {
+        let c = sub(room, Num::Float(own_c))?;
+        cache_mib = if gt0(c) { floor_mib(c)? } else { 0 };
+    }
     let per = lay.expert_bytes_per_layer;
     let expert_total: Num = match per {
         Some(p) => Num::Float(p * lay.n_layers as f64),
@@ -887,6 +1149,12 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     let comp = if fixed_ub.is_some() || best.is_none() || ub == 4096 { t.cbm(ub, true)? } else { t.cbm(ub, false)? };
     let comp_or0 = comp.filter(|v| truthy(*v)).unwrap_or(Num::Int(0));
     let mut compute_note: Option<String> = None;
+    // why no record sized the compute buffer at THIS -ub (another -ub may have one), or why none is used at all
+    let comp_miss: Option<String> = {
+        let nonempty = |s: Option<&String>| s.filter(|s| !s.is_empty()).cloned();
+        let (i, tx) = meas.miss_by_ub.as_deref().map_or((None, None), |d| ub_get(d, ub));
+        nonempty(i).or_else(|| nonempty(tx)).or_else(|| nonempty(meas.miss.as_ref()))
+    };
     let scaled = if t.own_at(ub) { None } else { t.own_scaled(ub) };
     if let Some(sc) = scaled {
         let mut n = if sc.4 {
@@ -904,11 +1172,64 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
         note(&mut inputs, "gpu_compute_mib", comp_or0, "forecast", n.clone())?;
         compute_note = Some(n);
     } else if t.compute_at(ub).is_some() {
-        note(&mut inputs, "gpu_compute_mib", comp_or0, "measured",
-             format!("llama-server's compute buffer at -ub {ub} and this context: a recorded load (or the size a failed load asked for)"))?;
+        let mb = t.buf(ub).cloned().unwrap_or_default();
+        let at10 = |at: &Option<String>| at.as_deref().filter(|s| !s.is_empty()).unwrap_or("time not recorded").chars().take(10).collect::<String>();
+        let f0 = |x: Num| py_fixed(x.f(), 0);
+        if let Some(fk) = &mb.from_kv {
+            note(&mut inputs, "gpu_compute_mib", comp_or0, "measured",
+                 format!("measured with KV type {} ({}), +{} MiB margin (max of 10 % and 128 MiB; the load itself was {} MiB at -ub {ub}): the compute buffer did not change \
+                          with the KV type on our PC (f16 and q4_0 632 MiB, Qwen3.6-35B-A3B 64k, Vulkan only, n=1 each, forecast; not checked on CUDA or other backends); a load \
+                          with this KV type replaces it", fk.kv, at10(&fk.at), f0(fk.margin_mib), f0(fk.raw_mib)))?;
+        } else if let Some(fb) = &mb.from_build {
+            let raw = f0(fb.raw_mib);
+            let fit = fb.fit_text.as_deref().filter(|s| !s.is_empty());
+            let why = match (&fb.neutral_patches, fit) {
+                (Some(p), _) if !p.is_empty() => format!("(none: the two builds differ only by patch {}, a CPU-only patch by reading its source, with one equal GPU compute figure on our PC \
+                                                          (n=1, forecast); the patch list is read from PATCHES-moe-cache.txt next to the server, which the kit builder checks against the \
+                                                          build's own applied-patches manifest; the load itself was {raw} MiB at -ub {ub})", p.join(", ")),
+                (_, Some(f)) if !f.starts_with("fit-figure rule not used") => format!("({f}; compute buffer only, the load itself was {raw} MiB at -ub {ub}; n=1 model on our PC, forecast)"),
+                (_, f) => format!("(max of 10 % and 256 MiB; the load itself was {raw} MiB at -ub {ub}{})", f.map(|f| format!("; {f}")).unwrap_or_default()),
+            };
+            note(&mut inputs, "gpu_compute_mib", comp_or0, "measured",
+                 format!("measured on build {} ({}), +{} MiB margin {why}: the same llama.cpp base tag, another build of it; this build's own load replaces it",
+                         fb.build.chars().take(8).collect::<String>(), at10(&fb.at), f0(fb.margin_mib)))?;
+        } else if let Some(bf) = &mb.buffer_forecast {
+            note(&mut inputs, "gpu_compute_mib", comp_or0, "forecast",
+                 format!("forecast: {} {} MiB + {} MiB margin {}; this engine's first load replaces it", if bf.engine == "plugin" { "the plugin" } else { "plain llama-server" },
+                         f0(bf.raw_mib), f0(bf.margin_mib),
+                         if bf.twin { "(the floor's comparison plan: no margin, so the floor errs strict) " } else {
+                             "(this engine has no load of its own here yet, and another engine's compute buffer is not this one's: the margin is a rule of ours over the largest gap \
+                              between the two engines in our PC's records, plain llama-server +404 MiB / +73 % over the plugin, Qwen3.6-35B-A3B 64k -ub 2048; two models measured, \
+                              one load per engine each, so a third model can differ) " }))?;
+        } else {
+            let over = match mb.buffer_loads {
+                Some(n) if n > 1 => format!("the largest of the last {} loads", n.min(8)),
+                _ => "a recorded load".to_string(),
+            };
+            let at = mb.compute_mib_at.as_deref().filter(|s| !s.is_empty()).map(|s| format!(", measured {s}")).unwrap_or_default();
+            let eng = match mb.buffer_engine.as_deref().filter(|e| !e.is_empty()) {
+                Some(e) => {
+                    let who = match e {
+                        "stock" => ", from plain llama-server's loads",
+                        "plugin" => ", from the plugin's loads",
+                        _ => "",
+                    };
+                    let gap = mb.buffer_gap.as_ref().map(|g| format!(" times the ratio measured between the two engines here (x{}, the largest of {} pair(s), at context {} -ub {})",
+                                                                       py_fixed(g.ratio.f(), 2), g.n, g.ctx, g.ub)).unwrap_or_default();
+                    format!("{who}{gap} (this engine has none yet)")
+                }
+                None => String::new(),
+            };
+            note(&mut inputs, "gpu_compute_mib", comp_or0, "measured",
+                 format!("llama-server's compute buffer at -ub {ub} and this context: {over}{at}{eng} (or the size a failed load asked for)"))?;
+        }
     } else if let Some(own) = t.shape_buffer(ub)? {
         compute_note = Some(own.2.clone());
-        note(&mut inputs, "gpu_compute_mib", comp_or0, own.1, own.2)?;
+        let text = match &comp_miss {
+            Some(m) => format!("{}; {m}", own.2),
+            None => own.2,
+        };
+        note(&mut inputs, "gpu_compute_mib", comp_or0, own.1, text)?;
     } else {
         let af = tables::arch_table_factor(path)?;
         let ra = tables::table_raise_mib(ctx, ub, path)?;
@@ -920,7 +1241,8 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
             n += &format!(" x{} for this architecture (forecast: one load of GLM-5.3-Flash measured 1164 MiB at 16k where the table gives 990)", py_fixed(af, 2));
         }
         n += if t.is_scalable() { "" } else { " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)" };
-        n += "; no recorded load was looked up for this plan";
+        n += "; ";
+        n += comp_miss.as_deref().unwrap_or("no recorded load was looked up for this plan");
         note(&mut inputs, "gpu_compute_mib", comp_or0, "constant", n)?;
     }
     let share = if a.want_cache { 1.0 } else { tables::block_weight_share(Some(ctx))? };
@@ -940,12 +1262,22 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     let buf_min = if mins.is_empty() { Num::Int(0) } else { py_min_list(&mins) };
     let hard_room = t.room(free, buf_min, Num::Int(0), fixed, ub.min(512))?;
     if a.mtp {
-        let row = match t.draft_measured() {
+        let own_mib = py_round(Num::Float(t.draft_own_compute(ub) / MIB as f64))?;
+        let plus = if own_mib != 0 && cache_mib != 0 {
+            format!("; plus its own compute buffer of {own_mib} MiB kept out of the GPU expert cache, whose borrow turns the sharing off")
+        } else {
+            String::new()
+        };
+        let row = match t.draft_measured(ub) {
             Some(d) => Input { setting: "mtp_draft_mib", value: py_round(Num::Float(d))?, source: "measured",
-                               why: "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on".into() },
+                               why: if own_mib != 0 {
+                                   format!("MTP's draft context on the GPU (KV and h_nextn; its compute buffer is the target's, shared by this llama.cpp build), from llama-server's buffer lines at the last load with MTP on{plus}")
+                               } else {
+                                   "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on".into()
+                               } },
             None => {
                 let (d_mib, parts) = crate::mtp_draft_estimate(path, ctx, a.mtp_draft_ub.filter(|x| *x != 0).unwrap_or(ub))?;
-                Input { setting: "mtp_draft_mib", value: py_round(Num::Float(d_mib))?, source: "constant", why: format!("MTP's draft context on the GPU, no load with MTP on recorded here: {parts}") }
+                Input { setting: "mtp_draft_mib", value: py_round(Num::Float(d_mib))?, source: "constant", why: format!("MTP's draft context on the GPU, no load with MTP on recorded here: {parts}{plus}") }
             }
         };
         inputs.insert(draft_at, row);
@@ -1017,8 +1349,8 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     let floor = a.floor_ncmoe.filter(|_| n_cpu_moe != 999).map(|f| Floor { floor_block_mib: floor_slack, floor_ncmoe: f, floor_block_off, floor_block_forecast });
     let rest = TuneRest {
         pin_room, floor, block_cost_layers, kv_mib: floor_mib(kv)?, block_cap_mib: block_cap, compute_mib: comp, loop_bias_mib: 0,
-        gap_mib: py_round(Num::Float(div_mib(gap)?))?, plugin: a.plugin, static_n_cpu_moe: static_n, room_mib: floor_mib(room)?, cache_room_mib: floor_mib(room)?,
-        hard_room_mib: floor_mib(hard_room)?, compute_note, block_mib: (ub_fit.is_some() || ub_nofit).then_some(block_mib), ub_fit, ub_nofit, ub_over,
+        gap_mib: py_round(Num::Float(div_mib(gap)?))?, plugin: a.plugin, static_n_cpu_moe: static_n, room_mib: floor_mib(room)?, cache_room_mib: if own_c != 0.0 { floor_mib(sub(room, Num::Float(own_c))?)? } else { floor_mib(room)? },
+        hard_room_mib: floor_mib(hard_room)?, compute_note, record_miss: comp_miss.filter(|_| !comp_measured), block_mib: (ub_fit.is_some() || ub_nofit).then_some(block_mib), ub_fit, ub_nofit, ub_over,
     };
     Ok(Tune { n_cpu_moe, ub, gpu_cache_mib: cache_mib, why, inputs, rest: Some(rest) })
 }
@@ -1036,14 +1368,41 @@ mod tests {
         assert_eq!(m.buffers.iter().map(|b| (b.0, b.1.compute_mib)).collect::<Vec<_>>(), vec![(512, Some(Num::Float(3.0))), (1024, Some(Num::Float(2.0)))]);
         let e = Measured::from_raw(&[("buffers".into(), Raw::Map(vec![("x".into(), load(1.0))]))]).unwrap_err();
         assert_eq!((e.class.as_str(), e.msg.as_str()), ("ValueError", "invalid literal for int() with base 10: 'x'"));
-        for k in MEASURED_NOT_PORTED {
-            assert_eq!(Measured::from_raw(&[(k.into(), Raw::Str("y".into()))]).unwrap_err().class, "Unsupported", "{k}");
-            assert!(Measured::from_raw(&[(k.into(), Raw::None)]).is_ok(), "{k} None");
+        // every key tune reads is carried, in the types measured_loads writes; any other type is Unsupported, and its message names the key
+        let s = |x: &str| Raw::Str(x.into());
+        let i = |x: i128| Raw::Num(Num::Int(x));
+        let fl = |x: f64| Raw::Num(Num::Float(x));
+        let map = |v: Vec<(&str, Raw)>| Raw::Map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let good = Measured::from_raw(&[("gap_mib_at".into(), s("2027-01-01 10:00")), ("gap_mib_how".into(), Raw::List(vec![s("ready"), i(3)])),
+            ("drafts".into(), Raw::Dict(vec![(i(512), fl(300.0))])), ("drafts_shared_compute".into(), map(vec![("512", fl(80.0))])), ("twin".into(), Raw::Bool(true)),
+            ("miss".into(), s("m")), ("miss_by_ub".into(), map(vec![("1024", s("n"))])), ("miss_weights".into(), s("w"))]).unwrap();
+        assert_eq!((good.gap_mib_how.clone(), good.twin, good.drafts.clone()), (Some(("ready".into(), 3)), true, Some(vec![(UbKey::Int(512), Num::Float(300.0))])));
+        assert_eq!(good.drafts_shared_compute, Some(vec![(UbKey::Text("512".into()), Num::Float(80.0))]));
+        let fb = map(vec![("build", s("abcdef0123")), ("at", Raw::None), ("raw_mib", fl(600.0)), ("margin_mib", fl(256.0)), ("neutral_patches", Raw::List(vec![s("0108")]))]);
+        let one = |k: &str, v: Raw| Raw::Map(vec![("512".into(), map(vec![("compute_mib", fl(1.0)), (k, v)]))]);
+        let b = Measured::from_raw(&[("buffers".into(), one("from_build", fb.clone()))]).unwrap();
+        assert_eq!(b.buffers[0].1.from_build.as_ref().map(|f| (f.build.as_str(), f.neutral_patches.clone())), Some(("abcdef0123", Some(vec!["0108".to_string()]))));
+        assert!(b.buffers[0].1.borrowed());
+        for (k, v, why) in [("gap_mib_how", s("ready"), "gap_mib_how"), ("gap_mib_how", Raw::List(vec![s("ready"), fl(3.0)]), "gap_mib_how"),
+                            ("drafts", map(vec![("0512", fl(1.0))]), "drafts"), ("drafts", Raw::Dict(vec![(fl(512.0), fl(1.0))]), "drafts"),
+                            ("drafts", map(vec![("512", Raw::Bool(true))]), "drafts value"), ("twin", i(1), "twin"), ("miss", i(1), "miss"),
+                            ("miss_by_ub", map(vec![("512", i(1))]), "miss_by_ub value"), ("gap_mib_at", i(5), "gap_mib_at")] {
+            let e = Measured::from_raw(&[(k.into(), v.clone())]).unwrap_err();
+            assert!(e.class == "Unsupported" && e.msg.contains(why), "{k} {v:?}: {e:?}");
+            assert!(Measured::from_raw(&[(k.into(), Raw::None)]).is_ok(), "{k} None is allowed");
         }
-        for k in BUFFER_NOT_PORTED {
-            let b = Raw::Map(vec![("512".into(), Raw::Map(vec![(k.into(), Raw::Bool(true))]))]);
-            assert_eq!(Measured::from_raw(&[("buffers".into(), b)]).unwrap_err().class, "Unsupported", "{k}");
+        for (k, v, why) in [("buffer_loads", Raw::Bool(true), "buffer_loads"), ("buffer_engine", i(1), "buffer_engine"), ("buffer_legacy", s("y"), "buffer_legacy"),
+                            ("compute_mib_at", i(1), "compute_mib_at"), ("buffer_forecast", map(vec![("engine", s("stock"))]), "without its \"raw_mib\""),
+                            ("buffer_gap", map(vec![("ratio", fl(1.2)), ("mib", fl(1.0)), ("n", i(1)), ("ctx", i(1)), ("ub", s("512"))]), "buffer_gap"),
+                            ("from_kv", map(vec![("kv", s("q8_0/q8_0")), ("at", Raw::None), ("raw_mib", fl(1.0)), ("margin_mib", fl(1.0)), ("extra", i(1))]), "\"extra\""),
+                            ("from_build", map(vec![("build", s("b")), ("at", Raw::None), ("raw_mib", fl(1.0)), ("margin_mib", fl(1.0)), ("neutral_patches", s("0108"))]), "from_build")] {
+            let e = Measured::from_raw(&[("buffers".into(), one(k, v.clone()))]).unwrap_err();
+            assert!(e.class == "Unsupported" && e.msg.contains(why), "{k} {v:?}: {e:?}");
+            assert!(Measured::from_raw(&[("buffers".into(), one(k, Raw::None))]).is_ok(), "{k} None is allowed");
         }
+        // error order: the -ub key's int() comes before the load's own types (Python's {int(k): v} runs first)
+        let e = Measured::from_raw(&[("buffers".into(), Raw::Map(vec![("x".into(), map(vec![("buffer_loads", Raw::Bool(true))]))]))]).unwrap_err();
+        assert_eq!(e.class, "ValueError");
         assert!(Measured::from_raw(&[("non_expert_mib_at".into(), Raw::Str("2027-01-01".into()))]).is_ok()); // not read by tune
         // keys a Python caller may hold as numbers: True is 1, 512.0 and 512.7 are 512 (int() truncates), all in first-place / last-value order
         let d = Raw::Dict(vec![(Raw::Num(Num::Float(512.7)), load(1.0)), (Raw::Bool(true), load(2.0)), (Raw::Num(Num::Int(512)), load(3.0))]);
