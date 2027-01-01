@@ -99,6 +99,46 @@ int main() {
         CHECK(reopen_mismatch(src, 0, false, 0, 0, f).find("cannot read the size and time") != std::string::npos);
         CHECK(reopen_mismatch(src, 2, true, 1, 1, f).empty());                                            // no value recorded for that shard (no pack)   // a failed handle query is not "another size"
         CHECK(!source_mismatch(2, 100, 0, 100, true, 7, f).empty());                 // a time of 0 in the header (unused slot) never passes for a real file
+        // critic-2 9c737474 N2: the reopen guard the plugin uses (src/mc_state.inl Windows buffered reopen, src/mc_state_io.inl lazy buffered handle,
+        // src/mc_state_pack.inl pack_extract)
+        {
+            reopen_guard_t g;
+            g.record(100, 7);
+            g.record(200, 9);
+            const std::vector<std::string> files = {"a.gguf", "b.gguf"};
+            std::string why;
+            bool say = true;
+            // Windows reopen, every shard the same file: the handles may be swapped, nothing said, the pack stays on
+            CHECK(g.all_same(2, [](size_t si, uint64_t & sz, uint64_t & mt) { sz = si ? 200 : 100; mt = si ? 9 : 7; return true; }, files, why, say));
+            CHECK(why.empty() && !say && !g.stale());
+            CHECK(reopen_guard_t::extract_on(true, g.stale(), 2));
+            // Windows reopen, shard 1 touched since the check: not swapped, the pack line is said (first mismatch), the pack stops new pack jobs
+            int asked = 0;
+            CHECK(!g.all_same(2, [&](size_t si, uint64_t & sz, uint64_t & mt) { asked++; sz = si ? 200 : 100; mt = si ? 10 : 7; return true; }, files, why, say));
+            CHECK(asked == 2 && say && why.find("pack built from a different model file") != std::string::npos && why.find("b.gguf") != std::string::npos);
+            CHECK(g.stale());
+            CHECK(!reopen_guard_t::extract_on(true, g.stale(), 5));       // pack_stale stops pack_extract
+            // a second mismatch (the lazy handle of shard 0 later): refused, but the pack line is not said again
+            bool have_reason = !g.check(0, true, 101, 7, "a.gguf", say).empty();
+            CHECK(have_reason && !say);
+            // the lazy refusal is remembered per shard and its own line is said once
+            CHECK(!g.refused(0));
+            CHECK(g.refuse(0));
+            CHECK(g.refused(0) && !g.refused(1));
+            CHECK(!g.refuse(0));                                          // second refusal of the same shard: not said again
+            CHECK(g.refuse(1) && g.refused(1));                           // another shard has its own line
+            CHECK(!g.refuse(7) && !g.refused(7));                         // no such shard
+            // a failed handle query counts as a mismatch (fail closed)
+            reopen_guard_t h;
+            h.record(100, 7);
+            CHECK(!h.all_same(1, [](size_t, uint64_t &, uint64_t &) { return false; }, {"a.gguf"}, why, say));
+            CHECK(say && why.find("cannot read the size and time") != std::string::npos);
+            // no pack: nothing recorded, every handle passes and pack_extract stays off
+            reopen_guard_t none;
+            CHECK(none.all_same(2, [](size_t, uint64_t & sz, uint64_t & mt) { sz = 1; mt = 1; return true; }, files, why, say) && !say && !none.stale());
+            CHECK(!reopen_guard_t::extract_on(false, none.stale(), 5));
+            CHECK(!reopen_guard_t::extract_on(true, false, 1));             // a lone slice is cheaper from the model file
+        }
         // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
         CHECK(SAMPLES == 64);
         CHECK(sample_offset(10000000, 1, P) == 151552 && sample_offset(10000000, 32, P) == 4919296 && sample_offset(10000000, 64, P) == 9842688);
