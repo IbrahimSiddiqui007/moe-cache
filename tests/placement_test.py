@@ -258,6 +258,21 @@ try:
           "an MLA header without the rope size: not modelled, and the plan text says so (never 'KV cache 0 MiB')")
     gguf_plan.read_meta = lambda p: {"general.architecture": "x", "x.block_count": 4, "x.attention.head_count": 4}
     check(gguf_plan.mtp_draft_kv_bytes("x.gguf", 32768) == 0, "no NextN layers in the header: no draft KV (the floor holds)")
+    # a length, head count or indexer size the header stores as text or a list: not modelled (0, "not modelled" in the plan text), never a TypeError
+    for _k, _v in [("attention.key_length", "256"), ("attention.value_length", [256]), ("attention.head_count_kv", "2"),
+                   ("attention.indexer.key_length", "128"), ("embedding_length", "4096")]:
+        _m = dict(QW4)
+        if _k == "embedding_length":
+            _m.pop("qwen4exp.attention.key_length"); _m.pop("qwen4exp.attention.value_length")
+        _m["qwen4exp." + _k] = _v
+        gguf_plan.read_meta = lambda p, _m=_m: _m
+        try:
+            _kvb, _txt = gguf_plan.mtp_draft_kv_bytes("q4.gguf", 32768), gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 2048)[1]
+            check(_kvb == 0 and "not modelled" in _txt, f"a header {_k} of {_v!r}: draft KV not modelled, the plan says so ({_kvb})")
+        except TypeError as e:
+            check(False, f"a header {_k} of {_v!r} raised TypeError: {e}")
+    gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.attention.indexer.key_length": "128"})
+    check(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) == 0, "MLA with an indexer size stored as text: not modelled, never a TypeError")
 finally:
     gguf_plan.read_meta, gguf_plan.shards = _rm, _sh
 _kv = gguf_plan.mtp_draft_kv_bytes

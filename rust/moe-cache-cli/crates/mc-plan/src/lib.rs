@@ -582,7 +582,12 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
         return Ok(Num::Int(0));
     }
     let blocks = int_of(blocks.unwrap());
+    // a length or head count the header stores as text or a list is a layout this does not model: 0 (the caller prints "not modelled")
+    let num = |v: Option<&Meta>| matches!(v, Some(Meta::Int(_) | Meta::Float(_) | Meta::Bool(_)));
     let ikl = g("attention.indexer.key_length");
+    if truthy(ikl) && !num(ikl) {
+        return Ok(Num::Int(0));
+    }
     let two_next = mul(Num::Int(2), Num::Int(n_next))?;
     let rank = g("attention.kv_lora_rank");
     if rank.is_some() || g("attention.key_length_mla").is_some() {
@@ -623,9 +628,17 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
             }
             Pv::num(s)
         }
-        _ => Pv::num(Num::Int(n_next)).mul(if truthy(kvh) { Pv::of(kvh.unwrap()) } else { Pv::num(Num::Int(heads_i)) })?,
+        _ => {
+            if truthy(kvh) && !num(kvh) {
+                return Ok(Num::Int(0));
+            }
+            Pv::num(Num::Int(n_next)).mul(if truthy(kvh) { Pv::of(kvh.unwrap()) } else { Pv::num(Num::Int(heads_i)) })?
+        }
     };
-    let kl = g("attention.key_length");
+    let (kl, vl, emb) = (g("attention.key_length"), g("attention.value_length"), g("embedding_length"));
+    if (truthy(kl) && !num(kl)) || (truthy(vl) && !num(vl)) || (!truthy(kl) && emb.is_some() && !num(emb)) {
+        return Ok(Num::Int(0));
+    }
     let k_len = if truthy(kl) {
         Pv::of(kl.unwrap())
     } else {
@@ -638,7 +651,6 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
             },
         }
     };
-    let vl = g("attention.value_length");
     let v_len = if truthy(vl) { Pv::of(vl.unwrap()) } else { k_len };
     let mut per_tok = n_kv.mul(k_len.add(v_len)?)?.mul(Pv::num(Num::Float(2.0)))?.into_num();
     if truthy(ikl) {

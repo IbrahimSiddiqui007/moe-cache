@@ -1397,10 +1397,10 @@ def fuzz_check(out_dir, seed, n):
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
         return 1
-    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n) else 1
+    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n, seed) else 1
 
 
-def fuzz_coverage(cases, models, n):
+def fuzz_coverage(cases, models, n, seed=None):
     """The fuzz's own floor, so a generator change cannot make the comparison trivial: -> the shortfalls (printed). Each count floor is about 80 % of what the CI
     run gives (seed 20261230, 10000 cases, 100 headers): it holds there and fails when a branch stops being reached. A smaller run is not held to it."""
     if n < 10000:
@@ -1436,15 +1436,28 @@ def fuzz_coverage(cases, models, n):
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
+    # the exact answer and error counts of tune (a pin beside the floors: a change in how many cases answer or raise, and of which class, shows here)
+    counts = {"answered": sum("ok" in c["tune_out"] for c in cases)}
+    for c in cases:
+        if "err" in c["tune_out"]:
+            counts[c["tune_out"]["err"]] = counts.get(c["tune_out"]["err"], 0) + 1
+    want = FUZZ_TUNE_COUNTS.get((seed, n))
+    print(f"  fuzz: tune counts {dict(sorted(counts.items()))}" + (f"; FAIL: the pinned counts are {want}" if want is not None and counts != want else ""))
+    if want is not None and counts != want:
+        short.append(f"tune counts {counts} (pinned {want})")
     return short
+
+
+# tune's exact answer and error counts on the CI fuzz (the same on both OS: tune is given its free figure, so no memory query differs)
+FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9281, "TypeError": 148, "ValueError": 571}}     # the TypeErrors: kv_bytes and the SWA sizes on a header length stored as text
 
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a pin, so a planner answer that changes fails the emit (a generator or planner
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "74aa9ee5ba24f107663250f815150267fd04a77bd21d2a72b2ec7d82b6bdbb71",   # posix 74aa9ee5: the quick-rust emit of quick run 53102685651 (tip 32bb696a)
-            (20261230, 10000, "nt"): "5d59139bd173c430e2cff4a978894818429cd654f988ed5704610ed72270dbe0"}      # nt 5d59139b: the rust-windows emit of windows run 53102683681 (tip 32bb696a); both moved with the record lookup's keys the fuzz now draws (tune reads every key, were 96b7a238 / 9d049d2c)
+FUZZ_SHA = {(20261230, 10000, "posix"): "24748c9addda909cc130de8c79f665397b131da594cce1478f5ce3f3d40a4fa8",   # posix 24748c9a: the quick-rust emit of quick run 53115407989 (tip b9b3214e)
+            (20261230, 10000, "nt"): "db0fc00ad44e69cf4ec3ac373a4df45f0c6a90da9a34bda32492fff8e7dec1b4"}      # nt db0fc00a: the rust-windows emit of windows run 53115409414 (tip b9b3214e); both moved with the MTP draft KV's "not modelled" for a header length stored as text (20 cases answer; were 74aa9ee5 / 5d59139b)
 
 
 def fuzz_sha(d):
