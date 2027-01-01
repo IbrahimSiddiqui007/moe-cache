@@ -486,6 +486,34 @@ with tempfile.TemporaryDirectory() as t:
     sv = src_qg[src_qg.index("def serve_and_run_tasks"):src_qg.index("def ", src_qg.index("def serve_and_run_tasks") + 10)]
     check('out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json"))' in sv and "os.replace(ctmp, canon)" in sv and "atexit.register(lambda: os.path.exists(out) and os.remove(out))" in sv,
           "serve_and_run_tasks: the yardstick writes a private name; the usual name is swapped in by rename")
+    # TOOLS-2042: the task servers get --cache-ram 0 (the default 8 GiB prompt cache filled the PC beside a mapped model), unless the caller passes its own
+    check(qg.task_cache_ram(["-c", "4096"]) == ["--cache-ram", "0"] and qg.task_cache_ram(["-cram", "512"]) == [] and qg.task_cache_ram(["--cache-ram=256"]) == [],
+          "task servers: --cache-ram 0 unless the caller's own cache size is passed")
+    check(qg.task_cache_ram(["--cache_ram", "512"]) == [] and qg.task_cache_ram(["--cache_ram=512"]) == [] and qg.task_cache_ram(["-c", "4"], {"LLAMA_ARG_CACHE_RAM": "1024"}) == []
+          and qg.task_cache_ram(["-c", "4"], {"LLAMA_ARG_CACHE_RAM": ""}) == ["--cache-ram", "0"], "task servers: --cache_ram and LLAMA_ARG_CACHE_RAM count as the caller's own (critic-2 N1/N2)")
+    # critic-2 N3: the command serve_and_run_tasks really builds, with Popen mocked (the fake server exits at once, so the function stops with exit 2 before any request)
+    seen = []
+    class _P:
+        def __init__(self, cmd, env=None, **kw): seen.append((cmd, env))
+        def poll(self): return 1
+        def terminate(self): pass
+        def wait(self, t=None): return 1
+    _sp, _env = qg.subprocess.Popen, dict(os.environ)
+    qg.subprocess.Popen = _P
+    try:
+        for ca, ev, want in (("", {}, True), ("--cache-ram 256", {}, False), ("", {"LLAMA_ARG_CACHE_RAM": "512"}, False)):
+            na = types.SimpleNamespace(out=t, llama_server="llama-server", model="m.gguf", ngl=99, n_cpu_moe=0, ctx=4096, common_args=ca)
+            import contextlib, io
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):        # its "server exited early" line is the mock's doing, not a test failure
+                    qg.serve_and_run_tasks(na, ev, [], "mock", 8199)
+            except SystemExit:
+                pass
+            c = seen[-1][0]
+            got = any(c[k:k + 2] == ["--cache-ram", "0"] for k in range(len(c)))
+            check(got == want, f"serve_and_run_tasks with common_args {ca!r} env {sorted(ev)}: --cache-ram 0 {'added' if want else 'not added'} ({' '.join(c[-4:])})")
+    finally:
+        qg.subprocess.Popen = _sp; os.environ.clear(); os.environ.update(_env)
     # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
     bind = os.path.join(t, "bin"); os.makedirs(bind)
     exe = os.path.join(bind, "pplx"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
