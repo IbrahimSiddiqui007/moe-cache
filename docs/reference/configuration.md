@@ -118,7 +118,7 @@ Every row is said in a start line (`njae: ...`). Requests from a client never se
 
 ## Speed features: each has its own off flag, `--exact` turns all off
 
-Every built speed feature is on wherever its own check passes, prints one `moe-cache:` line at start, and has its own off flag (the old environment switch still works). `--exact` turns every one of them off, so an `--exact` start is slower, also on a hybrid CPU (no pinning, no efficiency cores). The list is `SPEED_FEATURES` in `bin/moe_cache.py`; `tests/default_plan_features_test.py` fails when a new default-on feature is missing from it.
+Every built speed feature is on wherever its own check passes, prints one `moe-cache:` line at start, and has its own off flag (the old environment switch still works). `--exact` turns every one of them off, so an `--exact` start is slower, also on a hybrid CPU (no pinning, no efficiency cores). The list is `SPEED_FEATURES` in `bin/moe_cache.py`; `tests/launch_flow_test.py (case default_plan_features_test)` fails when a new default-on feature is missing from it.
 
 | Feature | Off flag | Same as |
 |---|---|---|

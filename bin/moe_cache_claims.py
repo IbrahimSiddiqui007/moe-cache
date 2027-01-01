@@ -511,8 +511,7 @@ def cmd_claim(a, bdir):
         vl = [int(x) if x.isdigit() else NR for x in a.valid_llama.split("-", 1)] if a.valid_llama else [first["software"]["llama_build"]] * 2
         c = {"id": a.id, "title": a.title or a.id, "statement": a.statement, "runs": sorted({x["run"] for x in cells}), "cells": cells,
              "valid_moe_cache": vm if len(vm) == 2 else [vm[0], vm[0]], "valid_llama_builds": vl if len(vl) == 2 else [vl[0], vl[0]], "withdrawn": ""}
-        if getattr(a, "drafting", None):
-            c["drafting"] = a.drafting
+        c.update({"drafting": a.drafting} if getattr(a, "drafting", None) else {})
         os.makedirs(os.path.join(bdir, "claims"), exist_ok=True)
         with open(os.path.join(bdir, "claims", a.id + ".md"), "w", encoding="utf-8") as f:
             f.write(render_claim(c))
@@ -521,17 +520,13 @@ def cmd_claim(a, bdir):
     if a.action == "set-drafting":
         if a.id not in claims:
             raise ValueError(f"no claim {a.id}")
-        if not getattr(a, "drafting", None):
-            raise ValueError("set-drafting needs --drafting off or --drafting 'mtp on'")
         path = os.path.join(bdir, "claims", claims[a.id]["file"])
-        text = open(path, encoding="utf-8").read()
-        m = re.match(r"(---\n)(.*?)(\n---\n.*)\Z", text, re.S)
-        if not m:
-            raise ValueError(f"{path}: no front matter block")
+        m = re.match(r"(---\n)(.*?)(\n---\n.*)\Z", open(path, encoding="utf-8").read(), re.S)
+        if not getattr(a, "drafting", None) or not m:
+            raise ValueError("set-drafting needs --drafting off or --drafting 'mtp on' and a claim with a front matter block")
         fm = [l for l in m.group(2).split("\n") if not l.startswith("drafting: ")] + [f"drafting: {json.dumps(a.drafting)}"]
         open(path, "w", encoding="utf-8").write(m.group(1) + "\n".join(fm) + m.group(3))
-        c = dict(claims[a.id], drafting=a.drafting)
-        why = claim_drafting_problem(c, runs)
+        why = claim_drafting_problem(dict(claims[a.id], drafting=a.drafting), runs)
         print(f"claim {a.id}: drafting {a.drafting!r} -> {path}" + (f"\nstill a problem for the lint: {why}" if why else ""))
         return 0
     status, conflicts = compute_status(claims, runs)
@@ -730,19 +725,15 @@ def wide_files(root=ROOT):
     return sorted(out)
 
 
-# Rule 2 (owner 12-21/12-22): every public speed number says "drafting off"; the only exception is GLM-5.3-Flash, published with MTP on and labelled
-# "MTP on". The label may stand on the line itself, in its table's header row or in the nearest heading above it. The claim behind the line records
-# its setting in the front matter (`drafting: "off"` or `"mtp on"`), and its runs must not say otherwise. README also says that drafting (on for
-# users) adds more on top of the published numbers.
+# Rule 2 (owner 12-21/12-22): every public speed number says "drafting off" (GLM-5.3-Flash only: "MTP on") on its line, table header or nearest heading; its claim records
+# `drafting:` in the front matter and its runs must agree; README says drafting (on for users) adds more on top.
 SPEC_TYPE_RE = r"--spec-type[= ]\S*"       # outside the f-string: Python 3.8 has no backslash inside an f-string expression
 DRAFTING_VALUES = ("off", "mtp on")
 LABEL_OFF = re.compile(r"\bdrafting\s+off\b", re.I)
 LABEL_MTP = re.compile(r"\bMTP\s+on\b", re.I)
 GLM_FLASH = re.compile(r"\bGLM[-\s]?5\.3[-\s]?Flash\b", re.I)
 DRAFT_ON_TOP = re.compile(r"\bdrafting\b[^.\n]*\bon\s+(?:for\s+(?:users|you)|by\s+default)\b[^.\n]*\b(?:adds\b[^.\n]*\bon\s+top|on\s+top)\b", re.I)
-# critic 0d3ff60e F8b: a percent is a speed number only next to a speed word (on the line, its table header or its heading): "+20 % less memory" is not
 SPEED_WORD = re.compile(r"\b(?:decod\w*|prefill\w*|prompt\w*|speed\w*|fast\w*|slow\w*|tok(?:ens)?/s|throughput|TTFT|first[- ]token|conversation|wall|generat\w*)\b", re.I)
-# critic 0d3ff60e F8c: a line that names another model is not GLM-5.3-Flash because its heading or table names GLM-5.3-Flash too
 OTHER_MODEL = re.compile(r"\b(?:Qwen|Inkling|gpt-oss|Granite|DeepSeek|Gemma|Kimi|MiniMax|Nemotron|Mistral|Llama[-\s]?\d|GLM(?![-\s]?5\.3[-\s]?Flash))", re.I)
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s|<(?:h[1-6]|caption)\b", re.I)
 
@@ -793,10 +784,8 @@ def lint_file(path, claims, status, root=ROOT, wide=False, runs=None):
     fence = skip = False
     heads = 0
     heading = table_head = ""
-    in_table = False
-    speed_lines = 0
-    text_all = open(path, encoding="utf-8").read()
-    claim_seen = set()
+    in_table, speed_lines = False, 0
+    text_all, claim_seen = open(path, encoding="utf-8").read(), set()
     for n, line in enumerate(text_all.splitlines(), 1):
         if HEADING.search(line):
             heading, table_head = line, ""
