@@ -1,0 +1,1 @@
+tools/release_smoke.sh: the release smoke script role_release.md step 10 names (TOOLS-2021 A07); a tool, not a one-off
