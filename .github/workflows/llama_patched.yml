@@ -294,7 +294,7 @@ jobs:
           Write-Host "text: $text"
           if (-not $text -or $text.Length -lt 20) { throw "the smoke run produced no text" }
       - name: "llama-batch-compare (patch 0135, diag_tools only): runs on Granite (CPU), the two one-token runs agree bit for bit, every case has its layer outputs"
-        if: matrix.variant == 'patched' && inputs.diag_tools
+        if: inputs.diag_tools  # windows-package has no variant matrix (the patched package only)
         run: |
           # plumbing only: on a CPU runner the batch and the one-token steps may agree exactly, so no threshold is asserted here; the PC item measures
           $exe = "$PWD\pkg\llama-patched-win-x64\llama-batch-compare.exe"
