@@ -348,8 +348,11 @@ jobs:
             Write-Host "llama-batch-compare --selfref --rs ${arm}: $($sl.Line)"
           }
           if ((Get-Content bc_self0.jsonl -Raw) -ne (Get-Content bc_self2.jsonl -Raw)) { throw "selfref: the --rs arms differ on a model without recurrent layers" }
-          & $exe -m granite.gguf -ngl 0 -c 2048 --cases bc_replay.jsonl --out bc_two.jsonl --selfref --replay 2> bc_two.err
-          if ($LASTEXITCODE -ne 2) { throw "llama-batch-compare: --selfref with --replay was not refused (exit $LASTEXITCODE)" }
+          # an expected non-zero exit: Start-Process, so the step's own exit code is not the tool's
+          $two = Start-Process -FilePath $exe -ArgumentList @("-m", "granite.gguf", "-ngl", "0", "-c", "2048", "--cases", "bc_replay.jsonl", "--out", "bc_two.jsonl", "--selfref", "--replay") -NoNewWindow -Wait -PassThru -RedirectStandardError bc_two.err -RedirectStandardOutput bc_two.out
+          if ($two.ExitCode -ne 2) { Get-Content bc_two.err -Tail 20; throw "llama-batch-compare: --selfref with --replay was not refused (exit $($two.ExitCode))" }
+          Write-Host "llama-batch-compare: --selfref with --replay refused (exit 2)"
+          $global:LASTEXITCODE = 0
       - name: Identity at temperature 0 - official, patched (switches off), patched (switches on)
         shell: bash
         run: |
