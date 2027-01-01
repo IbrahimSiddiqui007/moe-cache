@@ -118,6 +118,18 @@ def head_cpu_on(a):
     return True
 
 
+def gpu_cache_vulkan_guard(gcmib, stock, listing):
+    """CACHE-2039 (rule 8, emergency wrong-output guard, main 01-01): on the PC (Windows, RX 9070 XT, Vulkan, kit 3d30cf61 = llama.cpp b13565) llama.cpp's own GPU expert
+    cache (--moe-cache-mib 1705, --n-cpu-moe 999, -ub 4096, 64k, Qwen3.8-Flash-Next GSQ-RCO IQ3_XXS) gave 6 of 6 empty answers in both runs (n1227c1834c arm G), where the
+    same model without it answered. Until the cause is found, the launcher does not ask for that cache on a stock llama-server whose device list names a device that is not CUDA; the plugin engine's own cache is a different path and stays. Returns the size to use ('' = none)."""
+    kinds = re.findall(r"^\s+([A-Za-z]+)\d+: ", listing or "", re.M)
+    if not gcmib or not stock or not kinds or all(k == "CUDA" for k in kinds):      # an unread device list is left as asked (only a named non-CUDA device is the case seen)
+        return gcmib
+    say("njae: --gpu-cache not applied: llama.cpp's GPU expert cache gave empty answers on a Vulkan GPU on our test PC (cause under study); this start runs without it, "
+        "with the planner's static GPU layers", err=True)
+    return ""
+
+
 def dense_room_cause_line(a, over=None):
     """LAUNCHER-2022 (main 01-01, PC plan-only: other programs held 11.2 GiB of the card): when the plan stays past the crash mark, name the cause a user can act on; only when
     the other programs' share explains most of the gap (critic-2 N-c on 05add229: a desktop holds 2-3 GiB), once per start."""

@@ -766,6 +766,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
                 gcmib = gpu_cache_room_check(gcmib, tuned)
         if gcmib and int(gcmib) < 512:
             say(f"njae: --gpu-cache: {gcmib} MiB is under the smallest useful cache (512 MiB), using the planner's static GPU layers"); gcmib = ""
+        gcmib = gpu_cache_vulkan_guard(gcmib, stock, listing)        # CACHE-2039 (rule 8, emergency guard, PC 01-01): llama.cpp's cache on a non-CUDA GPU gave empty answers
         if not gcmib:
             ncmoe = static                # "using the planner's static GPU layers": the placement's own answer
         if gcmib:

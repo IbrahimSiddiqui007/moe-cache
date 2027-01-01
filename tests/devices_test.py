@@ -354,6 +354,22 @@ for n, ex0 in (("12", []), ("0", OT), ("0", [])):
     a, out, env, ex = stage(False, n, ex0)
     check(not lines("hybrid") and out == n and not env and a.hybrid_applied is None, f"no --hybrid (ncmoe {n}, extra {bool(ex0)}): no hybrid line, nothing asked for")
 
+# ---- CACHE-2039 (rule 8, emergency guard, PC 01-01 n1227c1834c arm G: 6 of 6 empty answers): llama.cpp's GPU cache only on a CUDA-only stock server ----
+_VK = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15419 MiB free)\n"
+_CU = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7800 MiB free)\n"
+_mach = types.SimpleNamespace(vk_cache_cap=lambda *x: (None, None))
+_real_rc = mc.gpu_cache_room_check; mc.gpu_cache_room_check = lambda g, t: g
+try:
+    for _lst, _stk, _want in ((_VK, True, False), (_CU, True, True), (_VK, False, True)):
+        said.clear()
+        _a = types.SimpleNamespace(hybrid=False); _env, _ex = [], []
+        _o = mc.gpu_cache_stage(_a, _ex, _env, "ls", "m.gguf", _lst, "1705", "999", None, _stk, __file__, _mach)
+        _got = "--moe-cache-mib" in _ex
+        check(_got == _want and (_want or (lines("--gpu-cache not applied") and _o == "999")),
+              f"CACHE-2039: {'Vulkan' if _lst is _VK else 'CUDA'} stock={_stk}: llama.cpp's cache {'kept' if _want else 'not applied, said'} ({_ex}, {_o}, {said[-1:]})")
+finally:
+    mc.gpu_cache_room_check = _real_rc
+
 # ---- the wiring: the default order runs the looped-model stage (which can set the -ot placement) before gpu_cache_stage ----
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import launcher_src  # noqa: E402  (the launcher as one text, include files spliced in)
