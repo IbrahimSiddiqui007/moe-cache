@@ -1283,7 +1283,7 @@ def _lk_text(r, text, d):
     return text
 
 
-def lookup_fuzz(d, seed, n):
+def lookup_fuzz(d, seed, n, gp=None, models=(), run=None):
     """n random lookups over stores from _lk_store (written under d/lookup): -> {"stores": [...], "queries": [...]} for cases.json. Each query's answer (or its
     error class and text), its key order, and how many times the fit probe was called and in what order: the Rust port must call it at Python's point."""
     import importlib.util, random
@@ -1345,8 +1345,99 @@ def lookup_fuzz(d, seed, n):
         finally:
             os.environ.pop("MOE_CACHE_OTHER_BUILD_FIT", None)
         queries.append({"store": i, "args": gguf_build.enc(a), "fit": gguf_build.enc(fit), "env": env, "out": gguf_build.enc(json.loads(json.dumps(out))), "fit_calls": len(calls)})
-    return {"stores": stores, "queries": queries}
+    return {"stores": stores, "queries": queries, "loads": loads_fuzz(r, lr, d, stores, hints, n // 5, gp, models, run)}
 
+
+def lk_enc(v):
+    """gguf_build.enc, with a dict keyed by ints (measured_loads' per -ub dicts) kept apart: {"int_keys": [[k, v], ...]} in its order."""
+    if isinstance(v, dict) and v and not all(isinstance(k, str) for k in v):
+        return {"int_keys": [[k, lk_enc(x)] for k, x in v.items()]}
+    if isinstance(v, dict):
+        return {k: lk_enc(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [lk_enc(x) for x in v]
+    return gguf_build.enc(v)
+
+
+def _measured_loads_fn():
+    """bin/mcinc_loads.py measured_loads on its own (the launcher runs the file into its globals): its source, compiled into a namespace the caller fills."""
+    import ast
+    src = open(os.path.join(HERE, "bin", "mcinc_loads.py"), encoding="utf-8").read()
+    fn = next(x for x in ast.parse(src).body if isinstance(x, ast.FunctionDef) and x.name == "measured_loads")
+    stages = ast.parse(open(os.path.join(HERE, "bin", "mcinc_stages2.py"), encoding="utf-8").read())
+    loop_ubs = next(ast.literal_eval(x.value) for x in stages.body if isinstance(x, ast.Assign) and getattr(x.targets[0], "id", "") == "LOOP_UBS")
+    ns = {"os": os, "LOOP_UBS": loop_ubs, "planner_path": lambda: None, "fit_device_for": lambda a: None, "fit_budget_for": lambda a: None}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "mcinc_loads.py", "exec"), ns)
+    return ns
+
+
+def loads_fuzz(r, lr, d, stores, hints, n, gp, models, run):
+    """n random measured_loads calls over the lookup fuzz's stores (the caller's reads stubbed: the GPU identity, build and model ids, base tag, patch
+    codes, the fit probe), and every fifth answer planned by tune (store -> measured_loads -> tune, the path a start takes). -> the cases."""
+    import types
+    ns = _measured_loads_fn()
+    out = []
+    for q in range(n):
+        i = r.randrange(len(stores))
+        a = {"gid": r.choice(LK_MACHINES), "build": r.choice(LK_BUILDS), "model_id": r.choice(LK_MODELS), "ctx": r.choice(LK_CTX), "kv": r.choice(LK_KVS),
+             "plugin": r.random() < 0.5, "mtp": r.random() < 0.4, "ub_asked": r.choice([None, None, "2048", "300", "4096", "", "abc", "0012", "5_12"]),
+             "free_source": r.choice([None, "nvidia-smi", "amd-sysfs"]), "draft_ub": r.choice([None, None, 512, 4096]), "fa": r.choice(LK_FA + ["on", "on"]),
+             "base": r.choice(["b13565", "b13565", "b13000", ""]), "patches": r.choice(LK_PATCHES), "record_on": r.random() < 0.97, "vram_user": r.random() < 0.03,
+             "floor_twin": r.random() < 0.4, "exact": r.random() < 0.05, "fit_probe": r.random() < 0.9}
+        if hints[i] and r.random() < 0.8:
+            h = r.choice(hints[i])
+            kvs = {lr.kv_name(k): k for k in LK_KVS}
+            a.update(gid=h["key"][0], build=h["key"][1] if r.random() < 0.5 else r.choice([b for b in LK_BUILDS if b != h["key"][1]]), model_id=h["key"][2], ctx=int(h["key"][3]),
+                     kv=kvs[h["key"][5]] if r.random() < 0.8 else r.choice(LK_KVS), plugin=h["engine"] == "plugin", mtp=h["mtp"] if r.random() < 0.7 else True,
+                     fa=h["fa"] if r.random() < 0.9 else a["fa"], base=h["base"] or "" if r.random() < 0.9 else a["base"])
+        for k in ("gid", "build", "model_id"):
+            if r.random() < 0.02:
+                a[k] = ""
+        fit = r.choice([None, {"raise": True}, {"ret": None}, {"ret": [r.choice([1000.0, 1004.0, 1100.0, 1500.0]), r.choice(["r1", "r2"])]}, {"ret": [1000.0, "r1"]},
+                        {"ret": [None, None, "this start's probe budget (10 s) was spent"]}])
+        env = r.choice([None, None, "0"])
+        calls = []
+        def probe_for(ls, model, ctx, kv, fa, device=None, pin=None, budget=None, fit=fit):
+            if fit is None:
+                return None                            # no llama-fit-params next to this build
+            def probe(ub):
+                calls.append(ub)
+                if "raise" in fit:
+                    raise RuntimeError("probe failed")
+                return tuple(fit["ret"]) if fit["ret"] is not None else None
+            return probe
+        sd = os.path.join(d, "lookup", f"s{i}")
+        mod = types.ModuleType("load_record")
+        mod.__dict__.update(lr.__dict__)
+        mod.build_id, mod.model_id = (lambda ls, b=a["build"]: b), (lambda m, x=a["model_id"]: x)
+        ns.update(CACHE_DIR=sd, load_record_on=lambda on=a["record_on"]: on, fit_probe_for=probe_for, llama_base_tag=lambda ls, b=a["base"]: b,
+                  llama_patch_codes=lambda ls, p=a["patches"]: p)
+        machine = types.SimpleNamespace(gpu_identity=lambda g=a["gid"]: g)
+        args = types.SimpleNamespace(vram=None, vram_user=a["vram_user"], exact=a["exact"], floor_twin=a["floor_twin"], plan_gpu_ident="")
+        old = sys.modules.get("load_record")
+        sys.modules["load_record"] = mod
+        if env is not None:
+            os.environ["MOE_CACHE_OTHER_BUILD_FIT"] = env
+        try:
+            kv = tuple(a["kv"]) if isinstance(a["kv"], list) else a["kv"]
+            m = ns["measured_loads"](args, "llama-server", "model.gguf", a["ctx"], kv, machine, a["plugin"], a["mtp"], ub_asked=a["ub_asked"],
+                                     free_source=a["free_source"], draft_ub=a["draft_ub"], fa=a["fa"], fit_probe=a["fit_probe"])
+            res = {"ok": lk_enc(m), "keys": list(m)}
+        except Exception as e:  # noqa: BLE001  (measured_loads catches everything: a raise here is a harness fault the Rust side must not copy)
+            res = {"err": type(e).__name__, "msg": str(e)}
+        finally:
+            os.environ.pop("MOE_CACHE_OTHER_BUILD_FIT", None)
+            if old is None:
+                sys.modules.pop("load_record", None)
+            else:
+                sys.modules["load_record"] = old
+        c = {"store": i, "args": gguf_build.enc(a), "fit": gguf_build.enc(fit), "env": env, "out": res, "fit_calls": calls}
+        if q % 5 == 0 and "ok" in res and models:
+            c["model"] = models[q % len(models)]
+            c["tune"] = {"ctx": a["ctx"], "free": 8 << 30, "plugin": a["plugin"], "mtp": a["mtp"]}
+            c["tune_out"] = run(lambda: gp.tune(os.path.join(d, c["model"]), reread=False, measured=m, kv_q8=kv, **c["tune"]))
+        out.append(c)
+    return out
 
 def lookup_coverage(lk, n):
     """The lookup fuzz's floors (about 80 % of the counts the generator gives at seed 20261230 and 10000 cases; local 3.14 emit: 9506 answers, 6701 empty,
@@ -1367,6 +1458,24 @@ def lookup_coverage(lk, n):
               ("compute_from_kv", has("compute_from_kv"), 310), ("gap_mib", has("gap_mib"), 340), ("gap_mib_how", has("gap_mib_how"), 170),
               ("draft_mib", has("draft_mib"), 250), ("draft_shared_compute_mib", has("draft_shared_compute_mib"), 94),
               ("fit probe calls", sum(q["fit_calls"] for q in qs), 110)]
+    # measured_loads and the end-to-end tune
+    ls = lk["loads"]
+    lok = [c["out"]["ok"] for c in ls if "ok" in c["out"]]
+    miss = lambda t: sum(1 for o in lok if t in str(o.get("miss", "")) + str(o.get("miss_by_ub", "")) + str(o.get("miss_weights", "")))
+    inbuf = lambda t: sum(1 for o in lok if t in json.dumps(o.get("buffers", "")))
+    floors += [("measured_loads calls", len(ls), 2000), ("measured_loads raising (must be 0)", -sum(1 for c in ls if "err" in c["out"]), 0),
+               ("measured_loads with buffers", sum(1 for o in lok if "buffers" in o), 300), ("measured_loads with drafts", sum(1 for o in lok if "drafts" in o), 35),
+               ("measured_loads with a draft's own compute", sum(1 for o in lok if "drafts_shared_compute" in o), 6),
+               ("measured_loads with the floor's twin rewrite", inbuf('"twin": true'), 3), ("measured_loads with from_build", inbuf("from_build"), 62),
+               ("measured_loads with from_kv", inbuf("from_kv"), 23),
+               ("misses: no load yet", miss("no load of this model was recorded on this machine yet"), 420), ("misses: skipped load", miss("was skipped:"), 860),
+               ("misses: another build's reason", miss("of the same llama.cpp base tag"), 80), ("misses: another GPU", miss("another GPU or driver"), 200),
+               ("misses: micro-batch", miss("micro-batch -ub"), 830), ("misses: MTP of the weights", miss("also loads the MTP layer"), 85),
+               ("misses: flash attention", miss("flash attention"), 92), ("misses: could not be read", miss("could not be read"), 58),
+               ("misses: record off", miss("the load record is off"), 55), ("misses: --vram", miss("your --vram"), 50),
+               ("misses: not identified", miss("could not be identified"), 87),
+               ("measured_loads probe calls", sum(len(c["fit_calls"]) for c in ls), 30),
+               ("end-to-end tune answers", sum(1 for c in ls if "ok" in (c.get("tune_out") or {})), 270)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     errs = {}
     for q in qs:
@@ -1582,7 +1691,7 @@ def fuzz_check(out_dir, seed, n):
                           "tbl": gguf_build.enc(bi), "tbl_out": _fuzz_tables(gp, p, bi, run),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
                                                                "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
-        lk = lookup_fuzz(d, seed, n)          # inside the cleaned environment: MOE_CACHE_OTHER_BUILD_FIT is set per query only
+        lk = lookup_fuzz(d, seed, n, gp, models, run)          # inside the cleaned environment: MOE_CACHE_OTHER_BUILD_FIT is set per query only
     finally:
         for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
             os.environ.pop(k, None)
@@ -1664,7 +1773,7 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "55062fe3c674dc00e9fa3ad55071032a5cb5975c226b44d87e9b19da03ba3b9d",   # posix 55062fe3: local 3.14 emit (CI's posix oracle), to be confirmed by the quick-rust emit
+FUZZ_SHA = {(20261230, 10000, "posix"): "65ba870ef01a4cd7e8b268339808af47852561cc5f425309087226d355c5a458",   # posix 65ba870e: local 3.14 emit (CI's posix oracle), to be confirmed by the quick-rust emit
             (20261230, 10000, "nt"): "0026bf3348f4ce64e61defb81c1cca2afe510a1c941d58ec5bfaf8cd29bf3b51"}      # nt 0026bf33: the rust-windows emit of windows run 53131074995 (tip ac63497b); both move with the record lookup's block in cases.json (were 8bdd6416 / 0026bf33)
 
 

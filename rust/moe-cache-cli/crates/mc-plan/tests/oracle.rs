@@ -546,7 +546,7 @@ fn raw_of(v: &Value) -> Raw {
     }
 }
 
-/// A Raw answer written as gguf_build.enc writes Python's.
+/// A Raw answer written as the contract test's lk_enc writes Python's (gguf_build.enc; a dict keyed by ints as {"int_keys": [[k, v], ...]}).
 fn enc_raw(v: &Raw) -> Value {
     match v {
         Raw::None => Value::Null,
@@ -555,7 +555,8 @@ fn enc_raw(v: &Raw) -> Value {
         Raw::Str(s) => json!(s),
         Raw::List(l) => Value::Array(l.iter().map(enc_raw).collect()),
         Raw::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), enc_raw(v))).collect()),
-        Raw::Dict(_) => panic!("lookup answers only str-keyed dicts"),
+        Raw::Dict(m) if m.is_empty() => json!({}),
+        Raw::Dict(m) => json!({"int_keys": m.iter().map(|(k, v)| json!([enc_raw(k), enc_raw(v)])).collect::<Vec<_>>()}),
     }
 }
 
@@ -625,4 +626,88 @@ fn lookup_matches_python() {
     }
     assert!(bad.is_empty(), "{} of {} lookups differ from Python", bad.len(), queries.len());
     eprintln!("lookup: {} fuzz lookups equal to Python", queries.len());
+}
+
+#[test]
+fn measured_loads_match_python() {
+    use mc_plan::lookup::{FitProbe, LoadsArgs, StoreFile, measured_loads};
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let mask = |t: &str| mask_dir(t, &dir);
+    let o = fuzz_full(&dir);
+    let lk = &o["lookup"];
+    let files: Vec<Option<Vec<u8>>> = lk["stores"].as_array().expect("no stores").iter().map(|s| {
+        if let Some(h) = s.get("hex").and_then(Value::as_str) {
+            Some((0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex")).collect())
+        } else {
+            s["text"].as_str().map(|t| t.as_bytes().to_vec())
+        }
+    }).collect();
+    let cases = lk["loads"].as_array().expect("no measured_loads cases");
+    assert!(cases.len() as u64 >= o["n"].as_u64().expect("n") / 5, "fewer measured_loads cases than a fifth of the planner cases");
+    let (mut bad, mut tuned) = (Vec::new(), 0);
+    for (i, c) in cases.iter().enumerate() {
+        let a = &c["args"];
+        let flag = |k: &str| a[k].as_bool().unwrap_or_else(|| panic!("no {k}"));
+        let text = |k: &str| a[k].as_str().unwrap_or_else(|| panic!("no {k}")).to_string();
+        let args = LoadsArgs {
+            record_on: flag("record_on"), vram_user: flag("vram_user"), gid: text("gid"), build: text("build"), model_id: text("model_id"),
+            ctx: a["ctx"].as_i64().expect("ctx") as i128, kv: kv_arg(&a["kv"]), plugin: flag("plugin"), mtp: flag("mtp"), ub_asked: opt_str(&a["ub_asked"]),
+            free_source: opt_str(&a["free_source"]), draft_ub: a["draft_ub"].as_i64().map(i128::from), fa: opt_str(&a["fa"]), base: text("base"),
+            patches: raw_of(&a["patches"]), floor_twin: flag("floor_twin"), other_build_fit: c["env"].as_str() != Some("0"),
+        };
+        let fit = &c["fit"];
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut probe = |ub: i128| {
+            calls.borrow_mut().push(json!(ub as i64));
+            if fit.get("raise").is_some() {
+                FitProbe::Raised
+            } else {
+                FitProbe::Returned(fit["ret"].as_array().map(|t| t.iter().map(raw_of).collect()))
+            }
+        };
+        let use_probe = !flag("exact") && flag("fit_probe") && !fit.is_null();
+        let store = match &files[c["store"].as_u64().expect("store") as usize] {
+            Some(b) => StoreFile::Bytes(b),
+            None => StoreFile::Missing,
+        };
+        let r = measured_loads(store, &args, if use_probe { Some(&mut probe) } else { None });
+        let got = match &r {
+            Ok(m) => {
+                let keys: Vec<Value> = match m { Raw::Map(m) => m.iter().map(|(k, _)| json!(k)).collect(), _ => vec![] };
+                json!({"ok": enc_raw(m), "keys": keys})
+            }
+            Err(e) => json!({"err": e.class, "msg": e.msg}),
+        };
+        let calls = Value::Array(calls.into_inner());
+        if got != c["out"] || calls != c["fit_calls"] {
+            bad.push(format!("case {i} (store {}): rust {got} (probe {calls}) python {} (probe {})", c["store"], c["out"], c["fit_calls"]));
+            continue;
+        }
+        if let (Some(t), Ok(Raw::Map(m))) = (c.get("tune"), &r) {
+            let mut ta = TuneArgs::new();
+            ta.ctx = t["ctx"].as_i64().expect("ctx") as i128;
+            ta.free = Some(Num::Int(t["free"].as_i64().expect("free") as i128));
+            ta.plugin = t["plugin"].as_bool().expect("plugin");
+            ta.mtp = t["mtp"].as_bool().expect("mtp");
+            ta.kv_q8 = args.kv.clone();
+            let model = format!("{dir}{SEP}{}", c["model"].as_str().expect("model"));
+            let out = match Measured::from_raw(m) {
+                Ok(me) => {
+                    ta.measured = Some(me);
+                    res(mc_plan::tune(&model, &ta), |t| tune_json(&t), &mask)
+                }
+                Err(e) => err(&e, &mask),
+            };
+            tuned += 1;
+            if out != c["tune_out"] {
+                bad.push(format!("case {i} end to end ({}): rust {out} python {}", c["model"], c["tune_out"]));
+            }
+        }
+    }
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(bad.is_empty(), "{} of {} measured_loads cases differ from Python", bad.len(), cases.len());
+    assert!(tuned >= cases.len() / 10, "only {tuned} end-to-end tune cases");
+    eprintln!("measured_loads: {} fuzz cases equal to Python, {tuned} of them planned by tune end to end", cases.len());
 }

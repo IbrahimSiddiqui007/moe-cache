@@ -24,6 +24,7 @@ const FIT_EQUAL: f64 = 0.01;
 const FIT_FLOOR: f64 = 0.99;
 static NONE: Raw = Raw::None;
 static ONE: Raw = Raw::Num(Num::Int(1));
+static ZERO: Raw = Raw::Num(Num::Int(0));
 
 fn raise<T>(class: &str, msg: String) -> Result<T> {
     Err(PyErr { class: class.into(), msg })
@@ -631,6 +632,337 @@ pub fn lookup(d: &Raw, a: &LookupArgs, fit_now: Option<&mut dyn FnMut() -> FitPr
     Ok(Raw::Map(out))
 }
 
+/// load_record.NO_LOAD_YET.
+pub const NO_LOAD_YET: &str = "no load of this model was recorded on this machine yet (the first real start records it)";
+/// The launcher's LOOP_UBS (bin/mcinc_stages2.py): the looped-model rule's micro-batches, looked up with the usual four.
+pub const LOOP_UBS: [i128; 3] = [512, 256, 128];
+
+/// load_record._short: str(x), cut to n characters with "...".
+fn short(x: &Raw, n: usize) -> Result<String> {
+    let t = py_str(x)?;
+    Ok(if t.chars().count() <= n { t } else { t.chars().take(n - 3).collect::<String>() + "..." })
+}
+
+/// load_record._build_reason: why a stored load of another build was not used ("" when nothing keeps it out).
+fn build_reason(kind: &str, e: &Raw, base: Option<&str>, engine: Option<&str>, fa: Option<&str>, mtp: bool) -> Result<String> {
+    let generic = "another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)";
+    if kind != "buffers" || !matches!(e, Raw::Map(_)) {
+        return Ok(generic.into());
+    }
+    let eb = getv(e, "base")?;
+    let Some(base) = base.filter(|b| !b.is_empty()) else {
+        return Ok(format!("{generic}; this build has no llama.cpp base tag (no PATCHES-moe-cache.txt next to it), so no other build's load is used"));
+    };
+    if !py_truthy(eb) {
+        return Ok(format!("{generic}; that load has no llama.cpp base tag, so another build of the same tag cannot use it"));
+    }
+    if !py_eq(eb, &s(base))? {
+        return Ok(format!("{generic}; that load is of llama.cpp {}, this build is {base}: only the same base tag is used", py_str(eb)?));
+    }
+    let mut why = Vec::new();
+    let (ee, ef, em) = (getv(e, "engine")?, getv(e, "fa")?, getv(e, "mtp")?);
+    if matches!(ee, Raw::None) || matches!(ef, Raw::None) || matches!(em, Raw::None) {
+        why.push("it does not say its engine, MTP setting and flash attention (older store)".to_string());
+    } else {
+        if let Some(en) = engine {
+            if !py_eq(ee, &s(en))? {
+                why.push(format!("engine {} (this plan: {en})", py_str(ee)?));
+            }
+        }
+        if py_truthy(em) != mtp {
+            why.push(format!("MTP {} (this plan: MTP {})", if py_truthy(em) { "on" } else { "off" }, if mtp { "on" } else { "off" }));
+        }
+        if let Some(fa) = fa {
+            if !py_eq(ef, &s(fa))? {
+                why.push(format!("flash attention {} (this plan: {fa})", py_str(ef)?));
+            }
+        } else {
+            why.push("this plan has no flash-attention figure".into());
+        }
+    }
+    Ok(if why.is_empty() { String::new() } else { format!("a load of another build of the same llama.cpp base tag ({base}) was not used: {}", why.join("; ")) })
+}
+
+/// explain_miss's has(e, k): a dict with a figure above 0 at k.
+fn has_fig(e: &Raw, k: &str) -> Result<bool> {
+    Ok(matches!(e, Raw::Map(_)) && pos(getv(e, k)?).is_some())
+}
+
+/// The arguments of load_record.explain_miss.
+pub struct MissArgs<'a> {
+    pub machine: &'a str,
+    pub build: &'a str,
+    pub model: &'a str,
+    pub ctx: i128,
+    pub kv: &'a KvType,
+    pub mtp: bool,
+    pub base: Option<&'a str>,
+    pub engine: Option<&'a str>,
+    pub fa: Option<&'a str>,
+}
+
+/// explain_miss's describe: the stored load of this model that came closest, and what kept it out; None when none did.
+fn describe(d: &Raw, a: &MissArgs, kind: &str, names: &[&str], want: &[Raw], ok_field: &dyn Fn(&Raw) -> Result<bool>, ubs: &[i128]) -> Result<Option<String>> {
+    let mut best: Option<(usize, Vec<String>, Raw)> = None;
+    for (k, e) in map(getv(d, kind)?) {
+        let Some(v) = key_parts(k)? else { continue };
+        if v.is_empty() || v.len() != want.len() || !py_eq(&v[2], &s(a.model))? || !ok_field(e)? {
+            continue;
+        }
+        let mut diffs = Vec::new();
+        for (j, name) in names.iter().enumerate() {
+            match *name {
+                "model" => {}
+                "ub" => {
+                    if !ubs.contains(&raw_int(or(&v[j], &ZERO))?) {
+                        let list = ubs.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(", ");
+                        diffs.push(format!("micro-batch -ub {} (this plan: -ub {list}; the compute buffer grows with it)", py_str(&v[j])?));
+                    }
+                }
+                _ if !py_eq(&v[j], &want[j])? => match *name {
+                    "machine" => diffs.push(format!("another GPU or driver ({}; now {}): a new driver is measured again", short(&v[j], 40)?, short(&want[j], 40)?)),
+                    "build" => {
+                        let r = build_reason(kind, e, a.base, a.engine, a.fa, a.mtp)?;
+                        if !r.is_empty() {
+                            diffs.push(r);
+                        }
+                    }
+                    "ctx" => diffs.push(format!("context {} (this plan: {})", py_str(&v[j])?, py_str(&want[j])?)),
+                    "kv" => diffs.push(format!("KV type {} (this plan: {})", py_str(&v[j])?, py_str(&want[j])?)),
+                    "mtp" => diffs.push(format!("{} (this plan: MTP {}; with MTP on llama.cpp also loads the MTP layer, so the weights differ)",
+                                                if py_truthy(&v[j]) { "MTP on" } else { "MTP off" }, if py_truthy(&want[j]) { "on" } else { "off" })),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if let Some(fa) = a.fa.filter(|x| !x.is_empty()) {
+            if diffs.is_empty() && kind == "buffers" && matches!(e, Raw::Map(_)) && py_truthy(getv(e, "fa")?) && !py_eq(getv(e, "fa")?, &s(fa))? {
+                diffs.push(format!("flash attention {} (this plan: {fa})", py_str(getv(e, "fa")?)?));
+            }
+        }
+        // Python's score (len(diffs), -index) with `score < best`: fewer reasons win, and of equal counts the LATER entry
+        if !diffs.is_empty() && best.as_ref().map_or(true, |b| diffs.len() <= b.0) {
+            best = Some((diffs.len(), diffs, getv(e, "at")?.clone()));
+        }
+    }
+    let Some((_, diffs, at)) = best else { return Ok(None) };
+    let at = if py_truthy(&at) { py_str(&at)? } else { "time not recorded".into() };
+    Ok(Some(format!("a stored load of this model ({at}) was skipped: {}", diffs.join("; "))))
+}
+
+fn int_dict(items: Vec<(i128, Raw)>) -> Raw {
+    Raw::Dict(items.into_iter().map(|(k, v)| (Raw::Num(Num::Int(k)), v)).collect())
+}
+
+/// load_record.explain_miss: why the plan found no recorded load: {"buffers", "buffers_by_ub" (keyed by -ub), "weights"}, or {} with no machine,
+/// build or model.
+pub fn explain_miss(d: &Raw, a: &MissArgs, ubs: &[i128]) -> Result<Raw> {
+    if a.machine.is_empty() || a.build.is_empty() || a.model.is_empty() {
+        return Ok(Raw::Map(vec![]));
+    }
+    let mut ubs = ubs.to_vec();
+    ubs.sort();
+    ubs.dedup();
+    let mut any = false;
+    'scan: for kind in ["buffers", "weights"] {
+        for (k, _) in map(getv(d, kind)?) {
+            let p = key_parts(k)?;
+            let third = match &p {
+                None => Raw::None,
+                Some(v) if v.is_empty() => Raw::None,
+                Some(v) if v.len() < 3 => return raise("IndexError", "list index out of range".into()),
+                Some(v) => v[2].clone(),
+            };
+            if py_eq(&third, &s(a.model))? {
+                any = true;
+                break 'scan;
+            }
+        }
+    }
+    if !any {
+        return Ok(Raw::Map(vec![("buffers".into(), s(NO_LOAD_YET)), ("weights".into(), s(NO_LOAD_YET)),
+                                ("buffers_by_ub".into(), int_dict(ubs.iter().map(|u| (*u, s(NO_LOAD_YET))).collect()))]));
+    }
+    let want_b = [s(a.machine), s(a.build), s(a.model), Raw::Num(Num::Int(a.ctx)), Raw::None, s(&kv_name(a.kv))];
+    let bnames = ["machine", "build", "model", "ctx", "ub", "kv"];
+    let bok = |e: &Raw| -> Result<bool> { Ok(has_fig(e, "compute_mib")? || has_fig(e, "context_mib")?) };
+    let b = describe(d, a, "buffers", &bnames, &want_b, &bok, &ubs)?;
+    let mut out = vec![("buffers".to_string(), s(&b.unwrap_or_else(|| "no load of this model at this context, micro-batch and KV type was recorded on this GPU and llama.cpp build".into())))];
+    let mut by = Vec::new();
+    for u in &ubs {
+        let t = describe(d, a, "buffers", &bnames, &want_b, &bok, &[*u])?
+            .unwrap_or_else(|| format!("no load of this model at -ub {u}, this context and KV type was recorded on this GPU and llama.cpp build"));
+        by.push((*u, s(&t)));
+    }
+    out.push(("buffers_by_ub".into(), int_dict(by)));
+    let want_w = [s(a.machine), s(a.build), s(a.model), Raw::Bool(a.mtp)];
+    let w = describe(d, a, "weights", &["machine", "build", "model", "mtp"], &want_w, &|e: &Raw| has_fig(e, "non_expert_mib"), &ubs)?;
+    out.push(("weights".into(), s(&w.unwrap_or_else(|| "no load of this model was recorded on this GPU and llama.cpp build".into()))));
+    Ok(Raw::Map(out))
+}
+
+/// The store file as the launcher finds it: none there (os.path.isfile is False), there but not readable (Python's _read takes the OSError for an
+/// empty store), or its bytes.
+pub enum StoreFile<'a> {
+    Missing,
+    Unreadable,
+    Bytes(&'a [u8]),
+}
+
+/// The inputs of bin/mcinc_loads.py measured_loads the caller has already read: the record switch (MOE_CACHE_LOAD_RECORD != "0"), whether the user
+/// gave --vram, the GPU identity, build id and model id ("" when unknown), the llama.cpp base tag and patch codes of the build, and the plan's own figures.
+#[derive(Debug, Clone)]
+pub struct LoadsArgs {
+    pub record_on: bool,
+    pub vram_user: bool,
+    pub gid: String,
+    pub build: String,
+    pub model_id: String,
+    pub ctx: i128,
+    pub kv: KvType,
+    pub plugin: bool,
+    pub mtp: bool,
+    pub ub_asked: Option<String>,
+    pub free_source: Option<String>,
+    pub draft_ub: Option<i128>,
+    pub fa: Option<String>,
+    pub base: String,
+    pub patches: Raw,
+    pub floor_twin: bool,
+    pub other_build_fit: bool,
+}
+
+/// `(ub_asked or "").isdigit()`, then int() of it.
+fn asked_ub(t: &Option<String>) -> Result<Option<i128>> {
+    let Some(t) = t.as_deref().filter(|x| !x.is_empty()) else { return Ok(None) };
+    for c in t.chars() {
+        if !py_isdigit(c)? {
+            return Ok(None);
+        }
+    }
+    raw_int(&s(t)).map(Some)
+}
+
+/// measured_loads' work inside its try: every error comes back to it.
+fn loads_in(d: &Raw, a: &LoadsArgs, mut fit_probe: Option<&mut dyn FnMut(i128) -> FitProbe>) -> Result<Raw> {
+    let engine = if a.plugin { "plugin" } else { "stock" };
+    let mut ubs: Vec<i128> = [512, 1024, 2048, 4096].into_iter().chain(LOOP_UBS).chain(asked_ub(&a.ub_asked)?).collect();
+    ubs.sort();
+    ubs.dedup();
+    let mut out: Vec<(String, Raw)> = Vec::new();
+    let (mut drafts, mut shared): (Option<Vec<(i128, Raw)>>, Option<Vec<(i128, Raw)>>) = (None, None);
+    let mut bufs: Vec<(i128, Raw)> = Vec::new();
+    for &u in &ubs {
+        let la = LookupArgs { machine: a.gid.clone(), build: a.build.clone(), model: a.model_id.clone(), ctx: a.ctx, ub: Some(u), kv: a.kv.clone(),
+                              engine: engine.into(), mtp: a.mtp, free_source: a.free_source.clone(), draft_ub: if a.mtp { a.draft_ub } else { None },
+                              base: Some(a.base.clone()), fa: a.fa.clone(), patches: a.patches.clone(), other_build_fit: a.other_build_fit };
+        let mut at_u = fit_probe.as_deref_mut().map(|p| move || p(u));
+        let m = lookup(d, &la, at_u.as_mut().map(|p| p as &mut dyn FnMut() -> FitProbe))?;
+        let m = map(&m).to_vec();
+        let mget = |k: &str| m.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+        for k in ["non_expert_mib", "gap_mib", "gap_mib_at", "gap_mib_how", "draft_mib"] {
+            if let Some(v) = mget(k) {
+                set(&mut out, k, v);
+            }
+        }
+        if let Some(dm) = mget("draft_mib") {
+            if drafts.is_none() {
+                out.push(("drafts".into(), Raw::None));      // its place in the dict: the first -ub with a draft
+            }
+            drafts.get_or_insert_with(Vec::new).push((u, dm));
+            if let Some(sc) = mget("draft_shared_compute_mib") {
+                if shared.is_none() {
+                    out.push(("drafts_shared_compute".into(), Raw::None));
+                }
+                shared.get_or_insert_with(Vec::new).push((u, sc));
+            }
+        }
+        let mut b: Vec<(String, Raw)> = ["compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine", "buffer_gap", "buffer_forecast", "buffer_legacy"]
+            .iter().filter_map(|k| mget(k).map(|v| (k.to_string(), v))).collect();
+        let bf = b.iter().find(|(k, _)| k == "buffer_forecast").map(|(_, v)| v.clone());
+        if let Some(bf) = bf.filter(py_truthy) {
+            if a.floor_twin {
+                set(&mut b, "compute_mib", getv(&bf, "raw_mib")?.clone());
+                let mut t = map(&bf).to_vec();
+                set(&mut t, "margin_mib", f(0.0));
+                set(&mut t, "twin", Raw::Bool(true));
+                set(&mut b, "buffer_forecast", Raw::Map(t));
+            }
+        }
+        if !b.is_empty() {
+            if let Some(cf) = mget("compute_from").filter(py_truthy) {
+                set(&mut b, "from_build", cf);
+            }
+            if let Some(ck) = mget("compute_from_kv").filter(py_truthy) {
+                set(&mut b, "from_kv", ck);
+            }
+            bufs.push((u, Raw::Map(b)));
+        }
+    }
+    for (k, v) in [("drafts", drafts), ("drafts_shared_compute", shared)] {
+        if let Some(v) = v {
+            set(&mut out, k, int_dict(v));
+        }
+    }
+    if !bufs.is_empty() {
+        set(&mut out, "buffers", int_dict(bufs.clone()));
+    }
+    if a.floor_twin {
+        set(&mut out, "twin", Raw::Bool(true));
+    }
+    let missing: Vec<i128> = ubs.iter().copied().filter(|u| !bufs.iter().any(|(x, b)| x == u && py_truthy(getv(b, "compute_mib").unwrap_or(&NONE)))).collect();
+    let has_ne = out.iter().any(|(k, _)| k == "non_expert_mib");
+    if !missing.is_empty() || !has_ne {
+        let ma = MissArgs { machine: &a.gid, build: &a.build, model: &a.model_id, ctx: a.ctx, kv: &a.kv, mtp: a.mtp, base: Some(&a.base), engine: Some(engine), fa: a.fa.as_deref() };
+        let why = explain_miss(d, &ma, &ubs)?;
+        let wb = getv(&why, "buffers")?;
+        if bufs.is_empty() && py_truthy(wb) {
+            set(&mut out, "miss", wb.clone());
+        }
+        if !missing.is_empty() {
+            let by = match getv(&why, "buffers_by_ub")? {
+                Raw::Dict(m) => m.iter().filter(|(u, _)| matches!(u, Raw::Num(Num::Int(i)) if missing.contains(i))).cloned().collect(),
+                _ => vec![],
+            };
+            set(&mut out, "miss_by_ub", Raw::Dict(by));
+        }
+        let ww = getv(&why, "weights")?;
+        if !has_ne && py_truthy(ww) {
+            set(&mut out, "miss_weights", ww.clone());
+        }
+    }
+    Ok(Raw::Map(out))
+}
+
+/// bin/mcinc_loads.py measured_loads: what the recorded loads of this model on this machine and build measured, in the form tune takes
+/// ([`crate::Measured::from_raw`]), or a "miss" saying why there is none. The fit probe is the caller's (None under --exact, with the probe off, or
+/// when the tool is not there), called with the -ub of the lookup that needs it. Python's catch-all is kept: an error of the lookup becomes the
+/// "could not be read" miss with its class and text; Unsupported is returned as it is (the decision goes to Python).
+pub fn measured_loads(store: StoreFile, a: &LoadsArgs, fit_probe: Option<&mut dyn FnMut(i128) -> FitProbe>) -> Result<Raw> {
+    let miss = |t: &str| Ok(Raw::Map(vec![("miss".into(), s(t))]));
+    if !a.record_on {
+        return miss("the load record is off (NJAE_LOAD_RECORD=0): recorded loads are neither stored nor used");
+    }
+    if a.vram_user {
+        return miss("your --vram: the plan does not use recorded loads (they were measured against the card's own free memory, not a figure you set)");
+    }
+    let bytes = match store {
+        StoreFile::Missing => return Ok(Raw::Map(vec![("miss".into(), s(NO_LOAD_YET)), ("miss_weights".into(), s(NO_LOAD_YET))])),
+        StoreFile::Unreadable => None,
+        StoreFile::Bytes(b) => Some(b),
+    };
+    if a.gid.is_empty() || a.build.is_empty() || a.model_id.is_empty() {
+        let why = if a.gid.is_empty() { "the GPU (no name and driver could be read)" } else if a.build.is_empty() { "the llama.cpp build (its server program was not found)" } else { "the model file" };
+        return miss(&format!("{why} could not be identified, so no recorded load can be matched"));
+    }
+    let got = read_store(bytes).and_then(|d| loads_in(&d, a, fit_probe));
+    match got {
+        Err(e) if e.class != "Unsupported" => miss(&format!("the load records could not be read ({}: {})", e.class, e.msg)),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,4 +1040,52 @@ mod tests {
         let a2 = LookupArgs { machine: "".into(), ..a };
         assert_eq!(lookup(&d, &a2, None).unwrap(), Raw::Map(vec![]), "no machine: nothing looked up");
     }
+
+    fn loads_args() -> LoadsArgs {
+        LoadsArgs { record_on: true, vram_user: false, gid: "g".into(), build: "b".into(), model_id: "m".into(), ctx: 8192, kv: KvType::One(KvOne::Flag(false)),
+                    plugin: false, mtp: false, ub_asked: None, free_source: None, draft_ub: None, fa: Some("on".into()), base: "b13565".into(), patches: Raw::None,
+                    floor_twin: false, other_build_fit: true }
+    }
+
+    fn miss_of(r: Raw) -> String {
+        match getv(&r, "miss").unwrap() {
+            Raw::Str(t) => t.clone(),
+            other => panic!("no miss: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loads_early_outs() {
+        let a = loads_args();
+        assert!(miss_of(measured_loads(StoreFile::Bytes(b"{}"), &LoadsArgs { record_on: false, ..a.clone() }, None).unwrap()).starts_with("the load record is off"));
+        assert!(miss_of(measured_loads(StoreFile::Bytes(b"{}"), &LoadsArgs { vram_user: true, ..a.clone() }, None).unwrap()).starts_with("your --vram"));
+        assert_eq!(miss_of(measured_loads(StoreFile::Missing, &a, None).unwrap()), NO_LOAD_YET);
+        assert_eq!(miss_of(measured_loads(StoreFile::Bytes(b"{}"), &LoadsArgs { build: "".into(), ..a.clone() }, None).unwrap()),
+                   "the llama.cpp build (its server program was not found) could not be identified, so no recorded load can be matched");
+        assert_eq!(miss_of(measured_loads(StoreFile::Unreadable, &a, None).unwrap()), NO_LOAD_YET, "an unreadable store reads as an empty one");
+        let broken = br#"{"schema": 1, "weights": {"[\"g\", \"b\", \"m\", false]": "x"}}"#;
+        assert_eq!(miss_of(measured_loads(StoreFile::Bytes(broken), &a, None).unwrap()),
+                   "the load records could not be read (AttributeError: 'str' object has no attribute 'get')");
+        let surrogate = "{\"schema\": 1, \"x\": \"\\ud800\"}";
+        assert_eq!(measured_loads(StoreFile::Bytes(surrogate.as_bytes()), &a, None).unwrap_err().class, "Unsupported", "never a miss text");
+        assert_eq!(asked_ub(&Some("0012".into())).unwrap(), Some(12));
+        assert_eq!(asked_ub(&Some("5_12".into())).unwrap(), None, "str.isdigit() is False for an underscore");
+        assert_eq!(asked_ub(&Some("\u{0665}\u{0661}\u{0662}".into())).unwrap_err().class, "Unsupported");
+    }
+
+    #[test]
+    fn miss_texts() {
+        assert_eq!(short(&s("abcdefghij"), 8).unwrap(), "abcde...");
+        assert_eq!(short(&Raw::Num(Num::Int(12)), 8).unwrap(), "12");
+        let e = Raw::Map(vec![("base".into(), s("b13565")), ("engine".into(), s("plugin")), ("mtp".into(), Raw::Bool(true)), ("fa".into(), s("off"))]);
+        assert_eq!(build_reason("buffers", &e, Some("b13565"), Some("stock"), Some("on"), false).unwrap(),
+                   "a load of another build of the same llama.cpp base tag (b13565) was not used: engine plugin (this plan: stock); MTP on (this plan: MTP off); flash attention off (this plan: on)");
+        assert!(build_reason("weights", &e, None, None, None, false).unwrap().starts_with("another llama.cpp build"));
+        assert!(build_reason("buffers", &e, Some("b1"), None, None, false).unwrap().ends_with("that load is of llama.cpp b13565, this build is b1: only the same base tag is used"));
+        let d = read_store(Some(br#"{"schema": 1, "buffers": {"[1]": {}}}"#)).unwrap();
+        let kv = KvType::One(KvOne::Flag(false));
+        let ma = MissArgs { machine: "g", build: "b", model: "m", ctx: 8192, kv: &kv, mtp: false, base: None, engine: None, fa: None };
+        assert_eq!(explain_miss(&d, &ma, &[512]).unwrap_err(), PyErr { class: "IndexError".into(), msg: "list index out of range".into() }, "a short key, as Python");
+    }
+
 }
