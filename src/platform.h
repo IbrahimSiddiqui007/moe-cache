@@ -197,6 +197,37 @@ inline FILE * fopen_utf8(const char * path, const char * mode) {
 #endif
 }
 
+// ENGINE-2024: modification time of a file in ns since 1970, the same number Python's os.stat(path).st_mtime_ns gives (bin/moe_cache_pack.py records it in the
+// pack header). Windows: the last-write FILETIME (100 ns steps since 1601), as CPython converts it. false: the file cannot be asked.
+// size and last-write time (ns since 1970, the value Python's os.stat gives as st_mtime_ns) of an OPEN file: the handle the plugin reads from, so a
+// symlinked model (a download cache snapshot) is measured at its target, as os.stat does, and the file cannot be swapped between the check and the reads
+inline bool file_size_mtime(const file_t & f, uint64_t & size, uint64_t & mtime_ns) {
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION d;
+    if (!f.ok() || !GetFileInformationByHandle(f.h, &d)) {
+        return false;
+    }
+    size = ((uint64_t) d.nFileSizeHigh << 32) | d.nFileSizeLow;
+    const uint64_t ft = ((uint64_t) d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+    const uint64_t epoch = 116444736000000000ull;       // 1601-01-01 to 1970-01-01 in 100 ns steps
+    mtime_ns = ft > epoch ? (ft - epoch) * 100 : 0;
+    return true;
+#else
+    struct stat st;
+    if (!f.ok() || fstat(f.fd, &st) != 0) {
+        return false;
+    }
+    size = st.st_size > 0 ? (uint64_t) st.st_size : 0;
+#  if defined(__APPLE__)
+    const int64_t ns = (int64_t) st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec;
+#  else
+    const int64_t ns = (int64_t) st.st_mtim.tv_sec * 1000000000ll + st.st_mtim.tv_nsec;
+#  endif
+    mtime_ns = ns > 0 ? (uint64_t) ns : 0;
+    return true;
+#endif
+}
+
 // 64-bit seek / tell of a FILE (the pack file and the model shards are far over 2 GiB)
 inline int fseek64(FILE * f, long long off, int whence) {
 #ifdef _WIN32

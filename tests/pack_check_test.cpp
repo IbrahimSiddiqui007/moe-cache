@@ -79,6 +79,72 @@ int main() {
         CHECK(why.find("cannot read") != std::string::npos);
         CHECK(!payload_crc_ok(fn, P, 3 * P, 0u, buf.data(), buf.size(), why));            // a missing hash (0 in an old pack) never matches by accident
     }
+    {   // ENGINE-2024: the model file check of format 2 (size + file time), and format 1 refused with the rebuild line
+        const std::string f = "m.gguf";
+        CHECK(source_mismatch(2, 100, 7, 100, true, 7, f).empty());
+        const std::string old = source_mismatch(1, 100, 0, 100, true, 7, f);
+        CHECK(old.find("older njae pack") != std::string::npos && old.find("njae pack --force m.gguf") != std::string::npos);
+        CHECK(source_mismatch(3, 100, 7, 100, true, 7, f).find("another format version (3)") != std::string::npos);
+        const std::string t = source_mismatch(2, 100, 7, 100, true, 8, f);           // same size, another time: changed between the samples, or replaced
+        CHECK(t.find("pack built from a different model file") == 0 && t.find("rebuild it with: njae pack --force m.gguf") != std::string::npos);
+        CHECK(source_mismatch(2, 100, 7, 101, true, 7, f).find("another size") != std::string::npos);
+        CHECK(!source_mismatch(2, 0, 7, 0, true, 7, f).empty());                     // a missing or empty model file never matches
+        CHECK(source_mismatch(2, 100, 7, 100, false, 7, f).find("cannot read the size and time") != std::string::npos);
+        CHECK(source_mismatch(2, 100, 7, 0, false, 0, f).find("cannot read the size and time") != std::string::npos);
+        // critic-2 c8e904b2 N1: a handle opened again by path (Windows buffered reopen, the lazy buffered handle) against the checked values
+        const std::vector<std::pair<uint64_t, uint64_t>> src = {{100, 7}, {200, 9}};
+        CHECK(reopen_mismatch(src, 0, true, 100, 7, f).empty());                                          // the same file
+        CHECK(reopen_mismatch(src, 1, true, 200, 10, f).find("pack built from a different model file") != std::string::npos);   // replaced or touched since the check
+        CHECK(reopen_mismatch(src, 1, true, 201, 9, f).find("another size") != std::string::npos);
+        CHECK(reopen_mismatch(src, 0, false, 0, 0, f).find("cannot read the size and time") != std::string::npos);
+        CHECK(reopen_mismatch(src, 2, true, 1, 1, f).empty());                                            // no value recorded for that shard (no pack)   // a failed handle query is not "another size"
+        CHECK(!source_mismatch(2, 100, 0, 100, true, 7, f).empty());                 // a time of 0 in the header (unused slot) never passes for a real file
+        // critic-2 9c737474 N2: the reopen guard the plugin uses (src/mc_state.inl Windows buffered reopen, src/mc_state_io.inl lazy buffered handle,
+        // src/mc_state_pack.inl pack_extract)
+        {
+            reopen_guard_t g;
+            g.record(100, 7);
+            g.record(200, 9);
+            const std::vector<std::string> files = {"a.gguf", "b.gguf"};
+            std::string why;
+            bool say = true;
+            // Windows reopen, every shard the same file: the handles may be swapped, nothing said, the pack stays on
+            CHECK(g.all_same(2, [](size_t si, uint64_t & sz, uint64_t & mt) { sz = si ? 200 : 100; mt = si ? 9 : 7; return true; }, files, why, say));
+            CHECK(why.empty() && !say && !g.stale());
+            CHECK(reopen_guard_t::extract_on(true, g.stale(), 2));
+            // Windows reopen, shard 1 touched since the check: not swapped, the pack line is said (first mismatch), the pack stops new pack jobs
+            int asked = 0;
+            CHECK(!g.all_same(2, [&](size_t si, uint64_t & sz, uint64_t & mt) { asked++; sz = si ? 200 : 100; mt = si ? 10 : 7; return true; }, files, why, say));
+            CHECK(asked == 2 && say && why.find("pack built from a different model file") != std::string::npos && why.find("b.gguf") != std::string::npos);
+            CHECK(g.stale());
+            CHECK(!reopen_guard_t::extract_on(true, g.stale(), 5));       // pack_stale stops pack_extract
+            // a second mismatch (the lazy handle of shard 0 later): refused, but the pack line is not said again
+            bool have_reason = !g.check(0, true, 101, 7, "a.gguf", say).empty();
+            CHECK(have_reason && !say);
+            // the lazy refusal is remembered per shard and its own line is said once
+            CHECK(!g.refused(0));
+            CHECK(g.refuse(0));
+            CHECK(g.refused(0) && !g.refused(1));
+            CHECK(!g.refuse(0));                                          // second refusal of the same shard: not said again
+            CHECK(g.refuse(1) && g.refused(1));                           // another shard has its own line
+            CHECK(!g.refuse(7) && !g.refused(7));                         // no such shard
+            // a failed handle query counts as a mismatch (fail closed)
+            reopen_guard_t h;
+            h.record(100, 7);
+            CHECK(!h.all_same(1, [](size_t, uint64_t &, uint64_t &) { return false; }, {"a.gguf"}, why, say));
+            CHECK(say && why.find("cannot read the size and time") != std::string::npos);
+            // no pack: nothing recorded, every handle passes and pack_extract stays off
+            reopen_guard_t none;
+            CHECK(none.all_same(2, [](size_t, uint64_t & sz, uint64_t & mt) { sz = 1; mt = 1; return true; }, files, why, say) && !say && !none.stale());
+            CHECK(!reopen_guard_t::extract_on(false, none.stale(), 5));
+            CHECK(!reopen_guard_t::extract_on(true, false, 1));             // a lone slice is cheaper from the model file
+        }
+        // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
+        CHECK(SAMPLES == 64);
+        CHECK(sample_offset(10000000, 1, P) == 151552 && sample_offset(10000000, 32, P) == 4919296 && sample_offset(10000000, 64, P) == 9842688);
+        CHECK(sample_offset(5000, 1, P) == 0 && sample_offset(5000, 64, P) == 0 && sample_offset(4096, 64, P) == 0);
+        CHECK(sample_offset(1ull << 40, 1, P) == 16915562496ull && sample_offset(1ull << 40, 32, P) == 541298028544ull && sample_offset(1ull << 40, 64, P) == 1082596061184ull);
+    }
     if (fails) return 1;
     printf("pack_check_test: ok\n");
     return 0;

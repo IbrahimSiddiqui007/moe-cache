@@ -665,6 +665,8 @@ with tempfile.TemporaryDirectory() as t:
     # critic-2 N1 on 528bf4c6: the under-1-GiB line on every margin route, RAM fine too
     t5f, n5f, a5f = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
     check("-np" in n5f and "applied although" not in t5f and "leave under 1 GiB of the GPU; this runs mostly on the CPU" in t5f, f"critic-2 N1: room 0.8, RAM fine: the line still prints ({t5f[-200:]})")
+    t5g, n5g, a5g = run(optin=False, room_gib=0.0, room_driver_mib=15419, room_used_gib=15.0, fit=dict(SPILL, over_gib=15.4, need_gib=15.4))
+    check("leave under 1 GiB of the GPU" in t5g and "-np" in n5g and a5g.dense_margin_mib == 15419, f"critic-2 N1 on 56498069: room 0.0 is not read as unknown: the under-1-GiB line prints when the margin applies ({t5g[-200:]})")
     # critic-2 N-b: under 1 GiB of room the line says it runs mostly on the CPU; N-c: the cause line only when the others explain most of the gap
     mc.mem_available_now = lambda: _mb + 2**30 + 1 * 2**30
     t5d, n5d, a5d = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
@@ -1036,6 +1038,16 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         mc.measured_need = _mn; mc.dense_fit_free = _ff
     check(pr and seen_ns and set(seen_ns) == {2}, f"N2: dense_gpu_fit_pair asks for the record of the plan's own slots ({seen_ns})")
+    # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), None is no reading
+    try:
+        mc.measured_need = lambda *a_, **k_: None
+        mc.dense_fit_free = lambda a_, m_: (0.0, 0.0)
+        p0 = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+        mc.dense_fit_free = lambda a_, m_: (None, 0.0)
+        pn = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+    finally:
+        mc.measured_need = _mn; mc.dense_fit_free = _ff
+    check(p0 is not None and pn is None, f"critic-2 N1 on 43b774d3: dense_gpu_fit_pair plans with 0.0 free and returns None only with no reading ({p0}, {pn})")
     _kb = gp.kv_bytes
     try:
         gp.kv_bytes = lambda *a_, **k_: None          # a layout whose KV size is unknown

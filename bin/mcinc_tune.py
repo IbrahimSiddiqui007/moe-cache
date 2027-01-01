@@ -478,7 +478,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         # DEFAULTS-1613: any GPU on Windows (was: the AMD Vulkan 15.5-16.5 GiB class it was measured on; other cards are not measured, which the line says). Windows stays a gate: the
         # margin exists to stop Windows paging the plan into shared GPU memory; elsewhere the driver does not page, so the margin would only move layers to the CPU
         driver, total, room = getattr(a, "room_driver_mib", None), getattr(a, "room_total_mib", None), getattr(a, "room_gib", None)
-        if not driver or not total or not room:
+        if not driver or not total or room is None:          # critic-2 N1 on 56498069: a room of 0.0 (others hold the card) is a figure, not unknown
             return skip("the room figures of this start are not known")
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
@@ -520,7 +520,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
             say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
         return None
-    if (getattr(a, "room_gib", None) or 99) < 1.0:          # LAUNCHER-2022 (critic-2 N-b, N1 on 528bf4c6): on every route where the margin applies
+    if getattr(a, "room_gib", None) is not None and a.room_gib < 1.0:          # LAUNCHER-2022 (critic-2 N-b, N1 on 528bf4c6): on every route where the margin applies
         say("njae: other programs leave under 1 GiB of the GPU; this runs mostly on the CPU", err=True)
     new = list(cmd) if keep_slots else set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))

@@ -12,4 +12,8 @@ struct state_pack_t {
     std::vector<pack_layer_t> pack_layers;
     std::unordered_map<std::string, std::pair<int, int>> pack_by_name;   // tensor name -> (layer record, slot)
     std::atomic<uint64_t> pack_reads{0}, pack_bytes{0}, pack_slices{0}, pack_fallbacks{0};
+    // critic-2 c8e904b2 N1, 9c737474 N1/N2: each model file's size and time as the pack check read them from the handles in fds; a handle opened again
+    // by path later (the Windows buffered reopen, the lazy buffered handle) is compared with them (mcpack::reopen_guard_t, src/mc_pack_check.h)
+    mcpack::reopen_guard_t pack_guard;
+    std::atomic<uint64_t> reads_refused{0};     // reads that failed because their shard's lazy handle named another file
 };

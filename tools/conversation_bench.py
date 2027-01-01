@@ -188,10 +188,26 @@ def count_tokens(url, api_key, text, timeout=30):
         return None
 
 
+def _error_text(e):
+    """The message of a server error object ({"message": ...}) or the value itself, at most 300 characters."""
+    return (str(e.get("message") or e) if isinstance(e, dict) else str(e))[:300]
+
+
+def _event_error(raw):
+    """CACHE-2039 (critic 97332965 1): the error of a JSON object line or body with an "error" key, else None."""
+    if b"error" not in raw.lower():
+        return None
+    try:
+        j = json.loads(raw)
+    except ValueError:
+        return None
+    return _error_text(j["error"]) if isinstance(j, dict) and j.get("error") else None
+
+
 def is_context_error(err):
-    """True for the server's refusal of a request that does not fit the context (llama.cpp: HTTP 400 'the request (N tokens) exceeds the available context size (M tokens)')."""
+    """True for the server's refusal (HTTP 400, or the same message streamed after HTTP 200: CACHE-2039) of a request that does not fit the context (llama.cpp: HTTP 400 'the request (N tokens) exceeds the available context size (M tokens)')."""
     e = str(err or "").lower()
-    return "400" in e and ("exceeds the available context" in e or "exceed_context_size" in e or "exceeds the context" in e or "context size" in e)
+    return ("400" in e or e.startswith("stream error")) and ("exceeds the available context" in e or "exceed_context_size" in e or "exceeds the context" in e or "context size" in e)
 
 
 # INKLING-THINK (critic d061ace4): a server whose parser does not split the thinking off returns it inside content; these marks in the visible answer show it
@@ -218,20 +234,39 @@ def chat(url, body, api_key, timeout):
         if r.status != 200:
             res["error"] = f"HTTP {r.status}: {r.read(400).decode('utf-8', 'replace')}"
         else:
+            saw_data, other = False, []
             while True:
                 line = r.readline()
                 if not line:
                     break
                 line = line.strip()
-                if not line.startswith(b"data:"):
+                if not line:
                     continue
+                if not line.startswith(b"data:"):
+                    # CACHE-2039 (critic 97332965 1): a bare error line (no "data:"), or a 200 body that is not a stream at all, is an error, never an empty answer
+                    if sum(len(x) for x in other) < 65536:
+                        other.append(line)
+                    e = _event_error(line)
+                    if e:
+                        res["error"] = "stream error: " + e
+                        break
+                    continue
+                saw_data = True
                 d = line[5:].strip()
                 if d == b"[DONE]":
                     continue
                 try:
                     j = json.loads(d)
                 except ValueError:
+                    if b"error" in d.lower():        # critic 97332965 2: a truncated or malformed error event
+                        res["error"] = "stream error: unparsed event: " + d[:200].decode("utf-8", "replace")
+                        break
                     continue
+                if not isinstance(j, dict):
+                    continue
+                if j.get("error"):          # CACHE-2039 (rule 8, PC 01-01 c1834c arm G): llama-server streams a mid-request failure ("Compute error.", a GPU device lost)
+                    res["error"] = "stream error: " + _error_text(j["error"])      # as an error event after HTTP 200; it was dropped, so failed turns read as empty answers
+                    break
                 for ch in j.get("choices") or []:
                     dl = ch.get("delta") or {}
                     if ch.get("finish_reason"):
@@ -246,6 +281,11 @@ def chat(url, body, api_key, timeout):
                     res["timings"] = j["timings"]
                 if j.get("usage"):
                     res["usage"] = j["usage"]
+            if not saw_data and not res["error"] and other:
+                body = b"\n".join(other)
+                e = _event_error(body)
+                if e or b"error" in body.lower():
+                    res["error"] = "stream error: " + (e or "not a stream: " + body[:200].decode("utf-8", "replace"))
     except Exception as ex:
         res["error"] = f"{type(ex).__name__}: {ex}"
     res["wall_s"] = time.perf_counter() - t0
@@ -738,6 +778,8 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER, no_think=False):
     min_median or any turn has no visible answer (INKLING-THINK; it was more than a quarter), and, with thinking off asked (no_think), the turns that still
     returned reasoning text (thinking_not_off_turns). Decode speed measured on one-word answers says little about decode."""
     errs = sum(1 for t in turns if t.get("error"))
+    stream_errs = sum(1 for t in turns if str(t.get("error") or "").startswith("stream error"))      # CACHE-2039 (critic 97332965 5): streamed after HTTP 200, apart from HTTP errors
+    http_errs = sum(1 for t in turns if str(t.get("error") or "").startswith("HTTP "))      # critic-2 N1 on 6f074289: the rest (a timeout, a dropped connection) is "other"
     turns = [t for t in turns if not t.get("error")]       # INKLING-THINK (critic d061ace4): a failed request is the stop reason, not an empty answer
     n = [t["predicted_n"] for t in turns if t.get("predicted_n") is not None]
     empty = sum(1 for t in turns if t.get("answer_chars") == 0)
@@ -770,7 +812,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER, no_think=False):
     reasons = {}
     for t in turns:
         reasons[str(t.get("finish_reason"))] = reasons.get(str(t.get("finish_reason")), 0) + 1
-    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "cap_in_thinking_turns": cap_in_think, "thinking_not_off_turns": not_off, "error_turns": errs, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
+    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "cap_in_thinking_turns": cap_in_think, "thinking_not_off_turns": not_off, "error_turns": errs, "stream_error_turns": stream_errs, "http_error_turns": http_errs, "other_error_turns": errs - stream_errs - http_errs, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
             "p_short_after_short": round(sum(after_short) / len(after_short), 3) if after_short else None,
             "p_short_after_long": round(sum(after_long) / len(after_long), 3) if after_long else None,
             "median_by_kind": {k: statistics.median(v) for k, v in by_kind.items()}, "finish_reasons": reasons}
@@ -982,7 +1024,8 @@ def band_table(runs):
     tonly = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_only_turns', 0)} of {len(r['turns'])}" for r in runs)
     empt = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('empty_turns', 0)} of {len(r['turns'])}" for r in runs)
     noff = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_not_off_turns', 0)} of {len(r['turns'])}" for r in runs if r.get("thinking") is False)
-    note = ("Empty-answer turns: " + empt + ". Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
+    serr = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('stream_error_turns', 0)} stream, {(r.get('answer_stats') or {}).get('http_error_turns', 0)} HTTP, {(r.get('answer_stats') or {}).get('other_error_turns', 0)} other" for r in runs)
+    note = ("Empty-answer turns: " + empt + ". Error turns (the server failed the request; not answers): " + serr + ". Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
             + (("Turns with reasoning text although thinking off was asked: " + noff + ". ") if noff else "") +
             "Runs in this order: " + ", ".join(f"{r['arm']} ({r['final_depth']} tokens, {len(r['turns'])} turns, stopped: {r['stop_reason']})" for r in runs) +
             ". Prompt tok/s = new tokens read / prompt time over turns with at least 64 new tokens; decode tok/s = over turns with at least 16 generated tokens; "

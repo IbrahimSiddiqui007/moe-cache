@@ -788,7 +788,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
     nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     fixed += float(spec_gib_per_slot or 0.0) * nseq           # DECODE-1612 (review F1): the n-gram flag grows the output rows and so the compute buffer, per slot; planned before the fit, not after
-    if not free_bytes:
+    if free_bytes is None:          # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), not "no reading"
         return None
     try:
         total, emb, pairs = 0, 0, []
@@ -3061,7 +3061,7 @@ def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
     re-plan): the measured room (Windows AMD / Intel, LAUNCHER-1133: the other programs and the room's growth reserve are already off it) when it is the smaller figure,
     else the fresh reading (the user's --vram, llama-server's or the machine's, taken at plan time or after a failed load). mm_bytes (projector weights + headroom)
     comes off whichever is used. Returns (bytes or None when there is no reading, True when the room was used)."""
-    use_room = bool(room_gib and fresh_free and room_gib * 2**30 < float(fresh_free))
+    use_room = bool(room_gib is not None and fresh_free and room_gib * 2**30 < float(fresh_free))      # critic-2 N1 on 8789da7a: a room of 0.0 is a figure
     free = room_gib * 2**30 if use_room else fresh_free
     if free is not None and mm_bytes:
         free = max(float(free) - mm_bytes, 0.0)
