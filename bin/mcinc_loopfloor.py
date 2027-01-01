@@ -216,18 +216,18 @@ def _floor_keeps_block_on():
 
 
 def _floor_block_layers(plan):
-    """LAUNCHER-1728 fix 1: the expert layers the plugin plan's long-prompt block reserve costs (tune's block_cost_layers), or 0 where the block does not run as planned:
-    not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your NJAE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
+    """LAUNCHER-1728 fix 1 / LAUNCHER-2050: the expert layers the plugin plan's long-prompt block costs (tune's floor_give_back, else block_cost_layers), or 0 where the block does not run as planned: not the plugin engine, NJAE_FLOOR_KEEPS_BLOCK=0 (the old floor), your NJAE_GPU_MIN_TOKENS=0 (critic plan review F7), or an -ot placement."""
     if getattr(plan, "engine", None) != "plugin" or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
         return 0
-    if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):
-        return 0                          # an -ot placement (looped models by use count, inkling_loop_stage): its own rule, not the block's layers (floor_test R1)
-    if not _floor_keeps_block_on():
-        return 0
-    try:
-        return max(int((getattr(plan, "tuned", None) or {}).get("block_cost_layers") or 0), 0)
-    except (TypeError, ValueError):
-        return 0
+    keep, tuned = _floor_keeps_block_on(), getattr(plan, "tuned", None) or {}
+    def layers(key):
+        try:
+            return max(int(tuned.get(key) or 0), 0)
+        except (TypeError, ValueError):
+            return 0
+    if keep and layers("floor_give_back"):
+        return layers("floor_give_back")      # LAUNCHER-2050: tune gave back these GPU expert layers so the block keeps its headroom (any placement, -ot included)
+    return 0 if not keep or any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])) else layers("block_cost_layers")   # an -ot placement (looped models by use count, inkling_loop_stage): its own rule (floor_test R1)
 
 
 def _floor_compare(a, extra, ours, twin):

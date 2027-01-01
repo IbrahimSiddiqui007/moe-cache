@@ -413,10 +413,10 @@ fn tune_args(t: &Value, env: &Value, order: &[String]) -> TuneArgs {
     a.mtp_draft_ub = oi("mtp_draft_ub");
     let e = |k: &str| env.get(k).and_then(|v| v.as_str()).map(String::from);
     for k in env.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
-        assert!(["MOE_CACHE_PREFILL_NO_LAYER_LOSS", "MOE_CACHE_ROOM_GAP_MIB", "MOE_CACHE_FLOOR_BLOCK_SHARE", "MOE_CACHE_PLAN_RULE"].contains(&k.as_str()), "an environment value tune does not read: {k}");
+        assert!(["MOE_CACHE_PREFILL_NO_LAYER_LOSS", "MOE_CACHE_ROOM_GAP_MIB", "MOE_CACHE_FLOOR_BLOCK_SHARE", "MOE_CACHE_PLAN_RULE", "MOE_CACHE_FLOOR_KEEPS_BLOCK"].contains(&k.as_str()), "an environment value tune does not read: {k}");
     }
     a.env = mc_plan::TuneEnv { plan_rule: e("MOE_CACHE_PLAN_RULE"), prefill_no_layer_loss: e("MOE_CACHE_PREFILL_NO_LAYER_LOSS"), room_gap_mib: e("MOE_CACHE_ROOM_GAP_MIB"),
-                               floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE") };
+                               floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE"), floor_keeps_block: e("MOE_CACHE_FLOOR_KEEPS_BLOCK") };
     if let Some(m) = t.get("measured").filter(|m| !m.is_null()) {
         const MKEYS: [&str; 12] = ["non_expert_mib", "gap_mib", "gap_mib_at", "gap_mib_how", "draft_mib", "drafts", "drafts_shared_compute", "twin", "miss",
                                    "miss_by_ub", "miss_weights", "buffers"];
@@ -470,6 +470,7 @@ fn tune_json(t: &Tune) -> Value {
             put(&mut o, "floor_ncmoe", int(f.floor_ncmoe));
             put(&mut o, "floor_block_off", json!(f.floor_block_off));
             put(&mut o, "floor_block_forecast", json!(f.floor_block_forecast));
+            put(&mut o, "floor_give_back", int(f.floor_give_back));
         }
         for (k, v) in [("block_cost_layers", r.block_cost_layers), ("kv_mib", r.kv_mib), ("block_cap_mib", r.block_cap_mib), ("loop_bias_mib", r.loop_bias_mib),
                        ("gap_mib", r.gap_mib), ("static_n_cpu_moe", r.static_n_cpu_moe), ("room_mib", r.room_mib), ("cache_room_mib", r.cache_room_mib),

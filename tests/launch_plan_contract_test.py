@@ -1089,7 +1089,8 @@ def _fuzz_inputs(rnd, n_main):
     t["env"] = {k: w.choice(vals) for k, vals in (("MOE_CACHE_PREFILL_NO_LAYER_LOSS", [None, None, "1", " On ", "no", "true"]),
                                                     ("MOE_CACHE_ROOM_GAP_MIB", [None, None, "600", " 250 ", "0", "x"]),
                                                     ("MOE_CACHE_FLOOR_BLOCK_SHARE", [None, None, "0.9", "0.1", "abc"]),
-                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""])) if w.random() < 0.3}
+                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""]),
+                                                    ("MOE_CACHE_FLOOR_KEEPS_BLOCK", [None, None, "0", " Off ", "1"])) if w.random() < 0.3}    # LAUNCHER-2050
     # the record lookup's other keys, as measured_loads builds them (drawn after the draws above, so those keep their values): the ready-time overhead's
     # history, per -ub drafts and the draft's own compute, the floor's twin, the miss texts, and per buffer: its time, load count, the other engine's
     # figure (plus a margin, or times the engines' ratio), another build's or another KV type's load, a store from before the engines were kept apart
@@ -1739,6 +1740,11 @@ def fuzz_coverage(cases, models, n, seed=None):
               ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
               ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
               ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
+              ("tune cases where the floor gives GPU expert layers back to the block", sum(1 for t in tok if any("fewer than plain llama.cpp's own plan" in x for x in t["why"])), 25),
+              ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
+              # LAUNCHER-2050: the floor gives GPU expert layers back to the block (local 3.14 emit: 31 of 1331 floor answers), and the block still goes off (23)
+              ("tune cases where the floor gives layers back to the block", sum(1 for t in tok if (t.get("floor_give_back") or 0) > 0), 25),
+              ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
               # the record lookup's own words (local 3.14 emit: 33 / 39 / 22 / 4 / 8 / 19 / 39 / 196 / 164 / 9 / 19 / 22 / 164)
               *((f"tune cases whose rows say {txt!r}", sum(1 for t in tok if any(txt in r["why"] for r in t["inputs"])), need) for txt, need in (
                   ("measured with KV type", 20), ("measured on build", 25), ("(none: the two builds differ only by patch", 14), ("; compute buffer only, the load itself", 2),
@@ -1773,8 +1779,8 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "65ba870ef01a4cd7e8b268339808af47852561cc5f425309087226d355c5a458",   # posix 65ba870e: the quick-rust emit of quick run 53166709941 (tip 6ae9722e)
-            (20261230, 10000, "nt"): "fc92c970a746e9a0634a4e823a2e21f144f4805308c0496cec75a031ee1c5488"}      # nt fc92c970: the rust-windows emit of windows run 53166709000 (tip 6ae9722e); both moved with the record lookup and measured_loads blocks in cases.json (were 8bdd6416 / 0026bf33)
+FUZZ_SHA = {(20261230, 10000, "posix"): "1c3aa3316d0177db33a53a5b415fe5fa58b01707d33ba2946250cd6f08ed8788",   # posix 1c3aa331: the quick-rust emit of quick run 53177525000 (tip eed6e13d)
+            (20261230, 10000, "nt"): "ee8dea650a24c37bf4543284fa840111f71a0b17589e5f8dfadb299524e54091"}      # nt ee8dea65: the rust-windows emit of windows run 53177524200 (tip eed6e13d); both moved with the floor giving GPU expert layers back to the block (were 65ba870e / fc92c970)
 
 
 def fuzz_sha(d):

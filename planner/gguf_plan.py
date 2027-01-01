@@ -2299,6 +2299,10 @@ def floor_block_pays_share():
     except ValueError:
         return FLOOR_BLOCK_PAYS_SHARE
     return min(1.0, max(0.0, f)) if math.isfinite(f) else FLOOR_BLOCK_PAYS_SHARE
+def floor_keeps_block():
+    """LAUNCHER-2050: NJAE_FLOOR_KEEPS_BLOCK=0 (or false / no / off) keeps the floor's old rule in tune too (never a GPU expert layer given back for the block), the same
+    reading as the launcher's _floor_keeps_block_on (bin/mcinc_loopfloor.py)."""
+    return os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() not in ("0", "false", "no", "off")
 BLOCK_FULL_CTX = 32768
 BLOCK_MIN_WEIGHT_SHARE = 0.25
 
@@ -3051,7 +3055,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999:
         block_cost_layers = max(gpu_layers_that_fit(fit_lay, room + block) - (fit_lay["n_layers"] - int(n_cpu_moe)), 0)
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)     # LAUNCHER-1920 B: computed up here (was at the return): the floor's trim below reads it
-    floor_slack, floor_block_off, floor_block_forecast = 0, False, False
+    floor_slack, floor_block_off, floor_block_forecast, give_back = 0, False, False, 0
     floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
     if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
         no_blk_room = room + block
@@ -3067,7 +3071,24 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
             pays_mib = int(floor_block_pays_share() * block // MiB)           # LAUNCHER-1728: a block split into many parts costs more than it gives
-            if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
+            if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS and (comp_measured or model_shape(path) not in SCALABLE_SHAPES) and floor_keeps_block():
+                # LAUNCHER-2050 (rule 8, PC 01-01 n0101rel041: Inkling-2-Mini UD-IQ4_XS 64k, prompt 368 vs 685 tok/s in v0.4.0, n=2; a measured compute record of 369 MiB
+                # let the twin keep one more GPU expert layer): before the block is switched off, give back the fewest GPU expert layers (at most the block's own
+                # reserve, gpu_no_blk - cur_gpu - 1, so the floor still trims at least one) that leave the block its headroom, and keep the block capped at that slack
+                for k in range(1, max(gpu_no_blk - cur_gpu, 0)):
+                    g = gpu_no_blk - k
+                    used_k = sum(lay_bytes.get(i, fit_lay["expert_bytes_per_layer"]) for i in range(fit_lay["n_layers"] - g, fit_lay["n_layers"]))
+                    slack_k = max(0, int((no_blk_room - used_k) // MiB))
+                    if slack_k >= max(BLOCK_HEADROOM_MIN_MIB, pays_mib):
+                        give_back, gpu_no_blk, slack_mib = k, g, slack_k
+                        n_cpu_moe = fit_lay["n_layers"] - g
+                        block_cap = max(64, slack_mib)
+                        break
+            if give_back:
+                why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps "
+                           f"{slack_mib} MiB (over its {max(BLOCK_HEADROOM_MIN_MIB, pays_mib)} MiB minimum) "
+                           f"instead of being switched off, so long prompts still use the GPU for the CPU expert layers (NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)")
+            elif floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
                 if comp_measured or model_shape(path) not in SCALABLE_SHAPES:
                     # critic eda63ce8 F1: the table errs high only where our records show it (the Qwen3.6 / Qwen4 35B shapes); elsewhere (glm5-next sat ABOVE it) the
                     # slack may be real, and on Windows AMD / Intel a block into memory that is not there spills rather than fails: the old block-off stays
@@ -3104,7 +3125,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     "block_mib": int(block // MiB),
                     "block_off_under_mib": BLOCK_HEADROOM_MIN_MIB}     # critic bcfaa275 F2: a pin's block goes off only where it cannot run (the headroom); the floor's split share
                                                                           # (FLOOR_BLOCK_PAYS_SHARE, a forecast) stays the floor's own rule: above the headroom a pin's block is capped, not switched off
-    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off, "floor_block_forecast": floor_block_forecast} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**pin_room,**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off, "floor_block_forecast": floor_block_forecast, "floor_give_back": give_back} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
