@@ -501,7 +501,12 @@ with tempfile.TemporaryDirectory() as t:
     _sp, _env = qg.subprocess.Popen, dict(os.environ)
     qg.subprocess.Popen = _P
     try:
-        for ca, ev, want in (("", {}, True), ("--cache-ram 256", {}, False), ("", {"LLAMA_ARG_CACHE_RAM": "512"}, False)):
+        for ca, ev, want, osenv in (("", {}, True, None), ("--cache-ram 256", {}, False, None), ("", {"LLAMA_ARG_CACHE_RAM": "512"}, False, None),
+                                    ("", {}, False, "768")):          # critic-2 low note on a31562cd: LLAMA_ARG_CACHE_RAM set in os.environ before the call
+            if osenv is not None:
+                os.environ["LLAMA_ARG_CACHE_RAM"] = osenv
+            else:
+                os.environ.pop("LLAMA_ARG_CACHE_RAM", None)
             na = types.SimpleNamespace(out=t, llama_server="llama-server", model="m.gguf", ngl=99, n_cpu_moe=0, ctx=4096, common_args=ca)
             import contextlib, io
             try:
@@ -511,7 +516,8 @@ with tempfile.TemporaryDirectory() as t:
                 pass
             c = seen[-1][0]
             got = any(c[k:k + 2] == ["--cache-ram", "0"] for k in range(len(c)))
-            check(got == want, f"serve_and_run_tasks with common_args {ca!r} env {sorted(ev)}: --cache-ram 0 {'added' if want else 'not added'} ({' '.join(c[-4:])})")
+            check(got == want and (osenv is None or seen[-1][1].get("LLAMA_ARG_CACHE_RAM") == osenv),
+                  f"serve_and_run_tasks with common_args {ca!r} env {sorted(ev)} os.environ {osenv}: --cache-ram 0 {'added' if want else 'not added'} ({' '.join(c[-4:])})")
     finally:
         qg.subprocess.Popen = _sp; os.environ.clear(); os.environ.update(_env)
     # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
