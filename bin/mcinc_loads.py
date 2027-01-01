@@ -570,7 +570,7 @@ def dense_fit_free(a, machine):
         from gguf_plan import smi_gap_gib
         if a.vram:
             room = getattr(a, "room_gib", None)           # LAUNCHER-1133: the room the card really gives (gpu_stage; never set for the user's own --vram)
-            return (min(float(a.vram), room) if room else float(a.vram)) * 2**30, 0.0
+            return (min(float(a.vram), room) if room is not None else float(a.vram)) * 2**30, 0.0
         f = machine.free_vram_bytes()
         return (f, smi_gap_gib(machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)) if f else (None, 0.0)
     except Exception:
