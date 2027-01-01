@@ -779,6 +779,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER, no_think=False):
     returned reasoning text (thinking_not_off_turns). Decode speed measured on one-word answers says little about decode."""
     errs = sum(1 for t in turns if t.get("error"))
     stream_errs = sum(1 for t in turns if str(t.get("error") or "").startswith("stream error"))      # CACHE-2039 (critic 97332965 5): streamed after HTTP 200, apart from HTTP errors
+    http_errs = sum(1 for t in turns if str(t.get("error") or "").startswith("HTTP "))      # critic-2 N1 on 6f074289: the rest (a timeout, a dropped connection) is "other"
     turns = [t for t in turns if not t.get("error")]       # INKLING-THINK (critic d061ace4): a failed request is the stop reason, not an empty answer
     n = [t["predicted_n"] for t in turns if t.get("predicted_n") is not None]
     empty = sum(1 for t in turns if t.get("answer_chars") == 0)
@@ -811,7 +812,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER, no_think=False):
     reasons = {}
     for t in turns:
         reasons[str(t.get("finish_reason"))] = reasons.get(str(t.get("finish_reason")), 0) + 1
-    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "cap_in_thinking_turns": cap_in_think, "thinking_not_off_turns": not_off, "error_turns": errs, "stream_error_turns": stream_errs, "http_error_turns": errs - stream_errs, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
+    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "cap_in_thinking_turns": cap_in_think, "thinking_not_off_turns": not_off, "error_turns": errs, "stream_error_turns": stream_errs, "http_error_turns": http_errs, "other_error_turns": errs - stream_errs - http_errs, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
             "p_short_after_short": round(sum(after_short) / len(after_short), 3) if after_short else None,
             "p_short_after_long": round(sum(after_long) / len(after_long), 3) if after_long else None,
             "median_by_kind": {k: statistics.median(v) for k, v in by_kind.items()}, "finish_reasons": reasons}
@@ -1023,7 +1024,7 @@ def band_table(runs):
     tonly = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_only_turns', 0)} of {len(r['turns'])}" for r in runs)
     empt = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('empty_turns', 0)} of {len(r['turns'])}" for r in runs)
     noff = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_not_off_turns', 0)} of {len(r['turns'])}" for r in runs if r.get("thinking") is False)
-    serr = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('stream_error_turns', 0)} stream, {(r.get('answer_stats') or {}).get('http_error_turns', 0)} HTTP" for r in runs)
+    serr = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('stream_error_turns', 0)} stream, {(r.get('answer_stats') or {}).get('http_error_turns', 0)} HTTP, {(r.get('answer_stats') or {}).get('other_error_turns', 0)} other" for r in runs)
     note = ("Empty-answer turns: " + empt + ". Error turns (the server failed the request; not answers): " + serr + ". Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
             + (("Turns with reasoning text although thinking off was asked: " + noff + ". ") if noff else "") +
             "Runs in this order: " + ", ".join(f"{r['arm']} ({r['final_depth']} tokens, {len(r['turns'])} turns, stopped: {r['stop_reason']})" for r in runs) +
