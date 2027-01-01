@@ -1459,8 +1459,8 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "8bdd6416d3969da29c69863d82078c12c5dd1df6c5b3830e9fb516254e5f1f46",   # posix 8bdd6416: the local Python 3.14 emit (CI's quick-rust emit to confirm); moved with the KV sizes' 'not modelled' for a size stored as text, a list or a flag (was 24748c9a)
-            (20261230, 10000, "nt"): "db0fc00ad44e69cf4ec3ac373a4df45f0c6a90da9a34bda32492fff8e7dec1b4"}      # nt db0fc00a: the rust-windows emit of windows run 53115409414 (tip b9b3214e); both moved with the MTP draft KV's "not modelled" for a header length stored as text (20 cases answer; were 74aa9ee5 / 5d59139b)
+FUZZ_SHA = {(20261230, 10000, "posix"): "8bdd6416d3969da29c69863d82078c12c5dd1df6c5b3830e9fb516254e5f1f46",   # posix 8bdd6416: the quick-rust emit of quick run 53131075878 (tip ac63497b)
+            (20261230, 10000, "nt"): "0026bf3348f4ce64e61defb81c1cca2afe510a1c941d58ec5bfaf8cd29bf3b51"}      # nt 0026bf33: the rust-windows emit of windows run 53131074995 (tip ac63497b); both moved with the KV sizes' 'not modelled' for a size stored as text, a list or a flag (were 24748c9a / db0fc00a)
 
 
 def fuzz_sha(d):
