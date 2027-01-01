@@ -217,7 +217,23 @@ def served_oom_line(line):
 FAST_SERVER_REST_GIB = 3.0 + 3.5      # the margin and the rest of the server the cache plan takes off its RAM figure (memory_env_stage; guesses from our test PC)
 
 
-def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_layer=None, n_layers=None):
+# ENGINE-1969 (critic-2 092186cc F1/F2/N4): the one wording of the --fast line; {share} is the planned share in %. The figures are n0102fastdrop1969b
+# (our test PC, Qwen4-35B-A3B-UD-Q4_K_M, a cache of about 20 %, drafting off, one short run; same top token 91 % is the test's own noise floor).
+FAST_SHARE_LINE = ("njae: --fast: the planned expert cache holds about {share:.0f} % of the CPU-side experts (a plan figure). On our test PC with a cache of "
+                   "about 20 % (Qwen4-35B-A3B-UD-Q4_K_M, drafting off, one short run), --fast got 140 of 202 tasks right against 143 without it, and the "
+                   "same top token 89 % of the time against 91 % for the test's own noise floor. Leave --fast off for same-meaning answers.")
+
+
+def experts_moved_by_ot(cmd):
+    """True when the plan's -ot / --override-tensor moves expert tensors (a pattern naming exps): the layers it moves are not known here."""
+    c = [str(t) for t in (cmd or [])]
+    for i, t in enumerate(c[:-1]):
+        if t in ("-ot", "--override-tensor") and "exps" in c[i + 1]:
+            return True
+    return any(t.startswith(("-ot=", "--override-tensor=")) and "exps" in t for t in c)
+
+
+def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_layer=None, n_layers=None, all_layers=False):
     """ENGINE-1969 guard (rule 8, main 01-01): --fast gives up the lowest-ranked expert picks that are not in RAM; with a cache that holds under half of the
     experts it serves it changed answers on our test PC (n0102fastdrop1969b: a 4 GiB cache for about 20 GB of experts, 35 % of the low-ranked picks given up).
     One line at start, no refusal, no default change (--fast is opt-in). The share is the PLANNED cache (the plugin sizes its own at run time) against the
@@ -229,6 +245,8 @@ def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_
             from gguf_plan import model_layout
             lay = model_layout(model)
             expert_bytes_per_layer, n_layers = float(lay["expert_bytes_per_layer"]), int(lay["n_layers"])
+        if n_cpu_moe is None and not all_layers:
+            return None         # critic-2 N2: no --n-cpu-moe and no expert -ot: the experts are on the GPU (or the plan cannot say): no line
         cpu_layers = n_layers if n_cpu_moe is None else max(0, min(int(n_cpu_moe), n_layers))
         cpu_bytes = float(expert_bytes_per_layer) * cpu_layers
     except Exception:
@@ -238,22 +256,25 @@ def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_
     share = max(0.0, float(cache_gib)) * 2**30 / cpu_bytes
     if share >= 0.5:
         return None
-    return (f"njae: --fast: the planned expert cache holds about {100 * share:.0f} % of the experts on the CPU side; on our test PC a cache this small changed answers "
-            "(KLD 0.044, same top token 89 %, a deliberately small cache, drafting off); leave --fast off for same-meaning answers")
+    return FAST_SHARE_LINE.format(share=100 * share)
 
 
-def fast_cache_share_stage(a, model, env, n_cpu_moe, stock, environ=None):
+def fast_cache_share_stage(a, model, env, n_cpu_moe, stock, environ=None, cmd=()):
     """Prints the ENGINE-1969 --fast line on the final plan: the planned cache is the NJAE_RAM_GIB this plan passes, else the user's own one in the
     environment, minus FAST_SERVER_REST_GIB (at least 0.5 GiB, as the plan line says); no figure, no line."""
     if stock or not getattr(a, "fast", None):
         return None
     environ = os.environ if environ is None else environ
-    raw = dict(env).get("MOE_CACHE_RAM_GIB") or environ.get("MOE_CACHE_RAM_GIB")
+    # critic-2 N3: read the way the plugin reads it (env_ram_gib, mcinc_sysinfo): a typo or nan is no figure, and 0 is "no figure" as in the plugin
+    plan_env = dict(env)
+    raw = env_ram_gib(plan_env) if plan_env.get("MOE_CACHE_RAM_GIB") else env_ram_gib(environ)
     try:
-        gib = float(raw)
-    except (TypeError, ValueError):
+        gib = float(leading_number(raw, 1048576)) if raw is not None else None       # leading_number returns the checked text
+    except ValueError:
+        gib = None
+    if gib is None or not gib > 0:
         return None
-    line = fast_cache_share_line(a, model, max(gib - FAST_SERVER_REST_GIB, 0.5), n_cpu_moe=n_cpu_moe)
+    line = fast_cache_share_line(a, model, max(gib - FAST_SERVER_REST_GIB, 0.5), n_cpu_moe=n_cpu_moe, all_layers=experts_moved_by_ot(cmd))
     if line:
         say(line, err=True)
     return line
@@ -736,7 +757,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, ncmoe, ub, kv_q8, commit_refusal = commit_stage(a, cmd, env, list(argv) + user_extra, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes)
     if apply_cache_record(a, cmd, machine, ls, model, ctx, tuned) == 0:
         ncmoe, ub = arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, arg_after(cmd, "-ub", "--ubatch-size") or ub
-    fast_cache_share_stage(a, model, env, arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, method == "none (stock)")      # ENGINE-1969: on the final placement
+    fast_cache_share_stage(a, model, env, arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, method == "none (stock)", cmd=cmd)      # ENGINE-1969: on the final placement
     cmd = ngram_verify(a, cmd)          # DECODE-1612: an undo only (the decision was made before placement)
     cmd = handover_verify(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)        # the finished command still inside the hand-over's scope, else it is undone with the pin
     tune_fallback = None

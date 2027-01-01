@@ -75,9 +75,15 @@ try:
     af, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--fast"])
     an, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
     L = dict(expert_bytes_per_layer=0.5 * GIB, n_layers=40)          # 20 GiB of experts
-    ln = mc.fast_cache_share_line(af, "m.gguf", 4.0, **L)
-    check(ln is not None and "about 20 % of the experts on the CPU side" in ln and "planned" in ln and "KLD 0.044" in ln and "same top token 89 %" in ln
-          and "drafting off" in ln and "deliberately small cache" in ln and "--fast off" in ln, f"--fast, 4 GiB planned for 20 GiB of CPU-side experts: the line ({ln})")
+    ln = mc.fast_cache_share_line(af, "m.gguf", 4.0, n_cpu_moe=40, **L)
+    check(ln == mc.FAST_SHARE_LINE.format(share=20.0), f"--fast, 4 GiB planned for 20 GiB of CPU-side experts: the one wording ({ln})")
+    check(all(p in mc.FAST_SHARE_LINE for p in ("a plan figure", "Qwen4-35B-A3B-UD-Q4_K_M", "drafting off", "one short run", "140 of 202", "against 143",
+                                                "89 %", "91 %", "noise floor", "Leave --fast off for same-meaning answers")),
+          "the wording names the model, the run, both task counts and the noise floor (critic-2 F1/F2)")
+    check(mc.fast_cache_share_line(af, "m.gguf", 4.0, **L) is None, "critic-2 N2: no --n-cpu-moe and no expert -ot (the experts on the GPU): no line")
+    check(mc.fast_cache_share_line(af, "m.gguf", 4.0, all_layers=True, **L) == ln, "an expert -ot and no --n-cpu-moe: every layer counts, the line")
+    check(mc.experts_moved_by_ot(["-ot", "blk.*ffn_.*_exps.*=CPU"]) and mc.experts_moved_by_ot(["--override-tensor=exps=CPU"])
+          and not mc.experts_moved_by_ot(["-ot", "token_embd=CPU"]) and not mc.experts_moved_by_ot([]), "an expert -ot is seen, another -ot is not")
     check(mc.fast_cache_share_line(af, "m.gguf", 4.0, n_cpu_moe=40, **L) is not None, "--n-cpu-moe 40 of 40: the same 20 %: the line")
     check(mc.fast_cache_share_line(af, "m.gguf", 4.0, n_cpu_moe=10, **L) is None,
           "the same 4 GiB with only 10 of 40 expert layers on the CPU side (5 GiB): 80 %, no line (GPU layers turn an under-50 % case into an over-50 % one)")
@@ -90,8 +96,13 @@ try:
     try:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            r1 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, False, environ={})
-            r2 = mc.fast_cache_share_stage(af, "m.gguf", [], None, False, environ={"MOE_CACHE_RAM_GIB": "10.5"})
+            r1 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], 40, False, environ={})
+            r2 = mc.fast_cache_share_stage(af, "m.gguf", [], 40, False, environ={"MOE_CACHE_RAM_GIB": "10.5"})
+            r7 = mc.fast_cache_share_stage(af, "m.gguf", [], 40, False, environ={"MOE_CACHE_RAM_GIB": "0"})
+            r8 = mc.fast_cache_share_stage(af, "m.gguf", [], 40, False, environ={"MOE_CACHE_RAM_GIB": "nan"})
+            r9 = mc.fast_cache_share_stage(af, "m.gguf", [], 40, False, environ={"MOE_CACHE_RAM_GIB": "ten"})
+            r10 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, False, environ={})
+            r11 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, False, environ={}, cmd=["-ot", "exps=CPU"])
             r3 = mc.fast_cache_share_stage(af, "m.gguf", [], None, False, environ={})
             r4 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, True, environ={})
             r5 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], 10, False, environ={})
@@ -100,6 +111,8 @@ try:
         check(r2 and "about 20 %" in r2, "the user's own NJAE_RAM_GIB 10.5 in the environment (the plan sets none): the same line (main 01-01 gap)")
         check(r3 is None and r4 is None and r6 is None, "no RAM figure / stock / no --fast: no line")
         check(r5 is None, "the final plan keeps 10 of 40 expert layers on the CPU side: 80 %, no line")
+        check(r7 is None and r8 is None and r9 is None, f"critic-2 N3: NJAE_RAM_GIB 0 / nan / a typo is no figure, as in the plugin: no line ({r7!r} {r8!r} {r9!r})")
+        check(r10 is None and r11 and "about 20 %" in r11, "critic-2 N2: no --n-cpu-moe: no line; with an expert -ot every layer counts: the line")
         v, say = env_of(16.4 * GIB, args=["--fast"])
         check("njae: --fast:" not in say, "memory_env_stage no longer prints it (the final placement decides it)")
     finally:
