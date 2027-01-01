@@ -71,8 +71,23 @@
 
     plat::file_t buffered_file(int shard) {
         std::lock_guard<std::mutex> lk(fds_buf_mu);
+        return buffered_file_locked(shard);
+    }
+
+    // the buffered handle of a shard, opened by path the first time (fds_buf_mu held). critic-2 c8e904b2 N1: with a pack in use it must be the file the
+    // pack was checked against; another file is not used (its reads fail, as for a file changed after loading) and the pack stops (pack_reopen_ok)
+    plat::file_t buffered_file_locked(int shard) {
         if (!fds_buf[shard].ok()) {
-            fds_buf[shard] = plat::file_open(shard_paths[shard].c_str(), false);
+            plat::file_t f = plat::file_open(shard_paths[shard].c_str(), false);
+            if (f.ok() && !pack_reopen_ok(f, (size_t) shard)) {
+#ifdef _WIN32
+                CloseHandle(f.h);
+#else
+                close(f.fd);
+#endif
+                return plat::file_t();
+            }
+            fds_buf[shard] = f;
         }
         return fds_buf[shard];
     }
@@ -761,10 +776,7 @@
             plat::file_t bfd;
             {
                 std::lock_guard<std::mutex> lk(fds_buf_mu);
-                if (!fds_buf[j.fdi].ok()) {
-                    fds_buf[j.fdi] = plat::file_open(shard_paths[j.fdi].c_str(), false);
-                }
-                bfd = fds_buf[j.fdi];
+                bfd = buffered_file_locked(j.fdi);
             }
             bool unsupported_unused = false;
             // CACHE-271 option c: the graph that needs this expert fails (be_compute returns GGML_STATUS_FAILED, llama.cpp fails the request); never wrong data

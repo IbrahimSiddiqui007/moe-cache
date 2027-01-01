@@ -5,22 +5,25 @@ Writes MODEL.moepack next to the model: for every (layer, expert) ONE contiguous
 0.9 MB ones (PC SSD, RESULTS 73: 896 KiB reads 1.90 GB/s, 2688 KiB reads 3.47 GB/s). The GGUF is never touched, so plain llama.cpp keeps working, and the
 bytes in the pack are copies of the GGUF's bytes, so the tokens are the same.
 
-File layout (little endian; format version 1; src/mc_state_pack.inl reads it):
+File layout (little endian; format version 2; src/mc_state_pack.inl reads it):
   0     char[8]  "MOEPACK1"
-  8     u32      version (1)
+  8     u32      version (2; ENGINE-2024: version 1 had no model file times and 16 samples, the plugin refuses it: rebuild with --force)
   12    u32      number of layer records
   16    u32      number of model files (shards)
   20    u32      header_bytes (header + layer records, rounded up to 4096; the first block starts at or after it)
   24    u32      CRC-32 of the sampled source bytes (see below)
   28    u32      hash flag: 1 = each layer record holds the CRC-32 of that layer's payload bytes (--hash, opt-in; the plugin checks it only when NJAE_PACK_VERIFY=1), 0 = no payload hash
   32    u64[8]   size of each model file (0 for unused)
-  96    char[160] base name of the first model file (informational)
+  96    u64[8]   modification time of each model file in ns since 1970 (os.stat st_mtime_ns; 0 for unused): the plugin refuses the pack when a model file
+                   has another time (changed, replaced, or copied without keeping its time): the sampled check below misses a change between the samples
+                   (a tool that rewrites a model in place and sets its old time back is not caught: low risk, and the samples still apply)
+  160   char[96] base name of the first model file (informational)
   256   layer records, 512 bytes each, sorted by layer:
           u32 layer, u32 n_expert, u32 n_tensors (1..4), u32 layer CRC-32 of the payload bytes [base, base + stride*n_expert) (0 without --hash), u64 base (4096-aligned), u64 stride (4096-aligned, one block),
           4 x { char name[96]; u64 nb2 (bytes of one expert slice); u64 in_off (offset of the slice inside the block); u64 src_off (offset in its model file) }
   block e of a layer starts at base + e * stride; the slice of tensor k is at block + in_off[k], nb2[k] bytes, the same bytes as the GGUF's expert e of that tensor.
-Source check: the plugin compares every tensor's name, file offset and size with the model it loaded, the file sizes, and a CRC-32 over 16 samples of 4096
-bytes per file (offsets round_down(size * k / 17, 4096), k = 1..16, the last page clamped to the file) - a pack of another quantisation of the same model is refused.
+Source check: the plugin compares every tensor's name, file offset and size with the model it loaded, the file sizes, and the file times, and a CRC-32 over 64 samples of 4096
+bytes per file (offsets round_down(size * k / 65, 4096), k = 1..64, the last page clamped to the file) - a pack of another quantisation of the same model is refused.
 """
 import argparse, json, os, shutil, struct, sys, time, zlib
 
@@ -31,12 +34,12 @@ for _p in (os.path.join(HERE, "planner"), os.path.join(HERE, "..", "planner")):
 from gguf_plan import _FMT, _read_str, _skip_value, shards          # noqa: E402
 
 MAGIC = b"MOEPACK1"
-VERSION = 1
+VERSION = 2
 PAGE = 4096
 REC = 512
 MAX_T = 4
 NAME_LEN = 96
-SAMPLES = 16
+SAMPLES = 64
 HASH_FLAG = 1
 CRC_CHUNK = 64 << 20
 
@@ -202,8 +205,9 @@ def build_header(files, layers, lay, total, crc, model, layer_crcs=None):
     hb = round_up(256 + REC * len(layers))
     h = bytearray(hb)
     sizes = [os.path.getsize(p) for p in files] + [0] * (8 - len(files))
-    struct.pack_into("<8sIIIIII8Q", h, 0, MAGIC, VERSION, len(layers), len(files), hb, crc, HASH_FLAG if layer_crcs is not None else 0, *sizes)
-    h[96:96 + 160] = os.path.basename(model).encode()[:159].ljust(160, b"\0")
+    times = [max(0, os.stat(p).st_mtime_ns) for p in files] + [0] * (8 - len(files))
+    struct.pack_into("<8sIIIIII8Q8Q", h, 0, MAGIC, VERSION, len(layers), len(files), hb, crc, HASH_FLAG if layer_crcs is not None else 0, *sizes, *times)
+    h[160:160 + 96] = os.path.basename(model).encode()[:95].ljust(96, b"\0")
     for i, l in enumerate(sorted(layers)):
         L = layers[l]
         base, stride, offs = lay[l]
@@ -218,7 +222,89 @@ def default_out(model):
     return (model[:-5] if model.endswith(".gguf") else model) + ".moepack"
 
 
-JOURNAL = "j2"          # LAUNCHER-1980: a progress line is "<layer> <crc32 of that layer's bytes as written>"; an older progress file (no crc) is not trusted
+JOURNAL = "j3"          # LAUNCHER-1980: a progress line is "<layer> <crc32 of that layer's bytes as written>"; an older progress file (no crc) is not trusted
+                        # ENGINE-2024 (Codex b501df42 #1): j3 adds the layout (CRC of the whole header) and each model file's generation (source_stamps): a j2 journal is not trusted
+JOURNAL_MAX = 8 << 20   # a journal larger than this is not read (it holds one short line per layer): written again from the start
+
+
+def source_stamps(paths, fds=None):
+    """Generation of each model file: size, modification time, change time and file id (os.stat, or os.fstat of the open handle FDS). The packer refuses to
+    resume when any of it differs from the journal, and refuses to publish when it changed while packing: a model file replaced, or rewritten in place, after
+    the bytes of some layers were copied (ENGINE-2024: the 16 sampled pages miss a change elsewhere, so the old layers were kept beside the new ones). The
+    change time is set by the file system on every write and cannot be set back by a copy tool on POSIX; on Windows it is the creation time, and a replaced
+    file also has another file id. Known gap (critic-2 bf4df568 N4, low risk): on Windows a tool that rewrites a model file IN PLACE and then sets its old
+    modification time back is not caught (size, time and file id all match); the 64 sampled pages remain the only check of the bytes there."""
+    out = []
+    for i, p in enumerate(paths):
+        st = os.fstat(fds[i]) if fds is not None else os.stat(p)
+        out.append(f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_dev}:{st.st_ino}")
+    return ",".join(out)
+
+
+def journal_sig(crc, total, header, stamps):
+    """First line of the journal: format, sampled-bytes CRC, pack size, layer count, journal version, layout CRC (hash fields zeroed), model file generations."""
+    n = struct.unpack_from("<I", header, 12)[0]
+    return f"{VERSION} {crc} {total} {n} {JOURNAL} {zlib.crc32(strip_hash(header)) & 0xffffffff} {stamps}"
+
+
+def read_journal(prog, sig, layers):
+    """-> {layer: crc} from a journal whose first line is SIG; a layer listed twice with different CRCs is left out (written again), a repeat with the same
+    CRC counts once (ENGINE-2024, Codex b501df42 #14: each repeat cost a full read of the layer before). None: no journal to trust."""
+    try:
+        if os.path.getsize(prog) > JOURNAL_MAX:
+            return None
+        with open(prog, "rb") as f:
+            txt = f.read(JOURNAL_MAX + 1).decode("utf-8", "replace")
+    except OSError:
+        return None
+    lines = txt.replace("\r\n", "\n").split("\n")        # a journal written in text mode on Windows ends its lines with CR LF
+    if not lines or lines[0] != sig:
+        return None
+    got, clash = {}, set()
+    for ln in lines[1:]:
+        w = ln.split()
+        # critic-2 bf4df568 N3: ASCII decimal digits only ('²'.isdigit() is True and int('²') raised ValueError on a damaged line)
+        if len(w) != 2 or not all(x.isascii() and x.isdecimal() for x in w) or len(w[0]) > 10 or len(w[1]) > 10 or int(w[0]) not in layers:
+            continue
+        l, want = int(w[0]), int(w[1])
+        if l in got and got[l] != want:
+            clash.add(l)
+        got[l] = want
+    for l in clash:
+        del got[l]
+    return got
+
+
+def _scratch_check(out, part, prog, lockp):
+    """ENGINE-2024 (Codex b501df42 #4): the partial file and the journal are truncated and rewritten. Each must be a plain file of its own: not a link, and
+    not another name of the published pack, of the lock file or of each other (a hard link truncated here truncates the good pack before publication)."""
+    names = {"partial file": part, "journal": prog}
+    for what, p in names.items():
+        if os.path.islink(p):
+            raise SystemExit(f"njae pack: the {what} {p} is a link; remove it and run again (the pack {out} is untouched)")
+        if not os.path.exists(p):
+            continue
+        st = os.stat(p)
+        if st.st_nlink > 1:
+            raise SystemExit(f"njae pack: the {what} {p} has {st.st_nlink} names (a hard link); remove it and run again (the pack {out} is untouched)")
+        for other in (out, lockp) + tuple(q for q in names.values() if q != p):
+            try:
+                same = os.path.exists(other) and os.path.samefile(p, other)
+            except OSError:
+                same = False
+            if same:
+                raise SystemExit(f"njae pack: the {what} {p} is the same file as {other}; remove it and run again (the pack {out} is untouched)")
+
+
+def _fresh(path, binary=False):
+    """A new empty scratch file: the old name is removed first (that removes only the name, never the bytes of another name), then created exclusively."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    if binary:
+        return open(path, "xb")
+    return open(path, "x", encoding="utf-8", newline="\n")
 
 
 def _lock_file(path, out):
@@ -264,6 +350,11 @@ def pack_main(argv):
     a = ap.parse_args(argv)
     model = a.model
     out = a.out or default_out(model)
+    # ENGINE-2024 (critic-2 bf4df568 N1): the model files' generation is taken BEFORE the layout is read, and compared after the header is built and again
+    # after the lock (which can wait minutes behind another packer): a file replaced in between would otherwise be recorded with its new generation against
+    # the old layout and sampled CRC, and every later check would pass
+    files0 = shards(model)
+    stamps = source_stamps(files0) if files0 and all(os.path.isfile(p) for p in files0) else None
     files, layers = plan(model)
     if not layers:
         raise SystemExit("njae pack: this model has no layer with two or more 3-D expert tensors: nothing to pack")
@@ -271,6 +362,7 @@ def pack_main(argv):
     lay, total = layout(layers, header_bytes)
     crc = source_crc(files)
     header = build_header(files, layers, lay, total, crc, model)
+    _same_generation(files0, files, stamps, "while its layout was read")
     n_exp = sum(L["n_expert"] for L in layers.values())
     gib = total / 2 ** 30
     if a.verify:
@@ -292,9 +384,15 @@ def pack_main(argv):
             raise SystemExit(f"njae pack: refusing to overwrite source model file {cand}")
     lock = _lock_file(out + ".lock", out)
     try:
-        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib)
+        _same_generation(files0, files, stamps, "while this packer waited for the lock")
+        return _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, stamps)
     finally:
         _release_lock(lock)
+
+
+def _same_generation(files0, files, stamps, when):
+    if stamps is None or files != files0 or source_stamps(files) != stamps:
+        raise SystemExit(f"njae pack: a model file changed {when}; run again")
 
 
 def _release_lock(lock):
@@ -305,7 +403,7 @@ def _release_lock(lock):
     lock.close()
 
 
-def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib):
+def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, stamps):
     if os.path.exists(out) and not a.force:
         with open(out, "rb") as f:
             got = f.read(len(header))
@@ -321,19 +419,29 @@ def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, head
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if free + have < total + (1 << 30):
         raise SystemExit(f"njae pack: needs {gib:.1f} GiB (+1 GiB spare) in {out_dir}, only {free / 2 ** 30:.1f} GiB free")
+    _scratch_check(out, part, prog, out + ".lock")
+    srcs = [open(p, "rb", buffering=0) for p in files]
+    try:
+        fd_stamps = source_stamps(files, [x.fileno() for x in srcs])
+        if os.name != "nt" and fd_stamps != stamps:     # POSIX: the open handles are the files the names point at (Windows stat and fstat may fill the file id differently)
+            raise SystemExit("njae pack: a model file changed while it was being opened; run again")
+        return _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, srcs, stamps, fd_stamps)
+    finally:
+        for s in srcs:
+            s.close()
+
+
+def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header, n_exp, gib, srcs, stamps, fd_stamps):
     done = set()
-    sig = f"{VERSION} {crc} {total} {len(layers)} {JOURNAL}"
+    sig = journal_sig(crc, total, header, stamps)
     crcs = {}
     if os.path.exists(prog) and os.path.exists(part) and not a.force:
-        lines = open(prog, encoding="utf-8").read().split("\n")
-        if lines and lines[0] == sig:
+        got = read_journal(prog, sig, layers)
+        if got:
             have = os.path.getsize(part)
             bad = []
-            for ln in lines[1:]:
-                w = ln.split()
-                if len(w) != 2 or not (w[0].isdigit() and w[1].isdigit()) or int(w[0]) not in layers:
-                    continue
-                l, want = int(w[0]), int(w[1])
+            for l in sorted(got):
+                want = got[l]
                 base, stride, _ = lay[l]
                 size = layers[l]["n_expert"] * stride
                 if have >= base + size and range_crc(part, base, size) == want:      # the journal says done: the bytes must still be there, as written
@@ -346,64 +454,70 @@ def _pack_locked(a, model, out, part, prog, files, layers, lay, total, crc, head
             if done:
                 print(f"njae pack: resuming {part}: {len(done)} of {len(layers)} layers already written and checked")
     if not done:
-        with open(prog, "w", encoding="utf-8") as f:
+        with _fresh(prog) as f:
             f.write(sig + "\n")
             f.flush()
             os.fsync(f.fileno())
-        open(part, "wb").close()
+        _fresh(part, binary=True).close()
     else:                                             # rewrite the journal with the layers that passed the check (a failed one is written again below)
-        with open(prog, "w", encoding="utf-8") as f:
+        with _fresh(prog) as f:
             f.write(sig + "\n" + "".join(f"{l} {crcs[l]}\n" for l in sorted(done)))
             f.flush()
             os.fsync(f.fileno())
-    srcs = [open(p, "rb", buffering=0) for p in files]
     chunk = max(1, a.chunk_mib)
     t0, written = time.time(), 0
-    try:
-        with open(part, "r+b") as dst:
-            for n_done, l in enumerate(sorted(layers)):
-                L = layers[l]
-                base, stride, offs = lay[l]
-                if l in done:
-                    continue
-                per = max(1, (chunk << 20) // max(stride, 1))
-                lcrc = 0
-                for e0 in range(0, L["n_expert"], per):
-                    ne = min(per, L["n_expert"] - e0)
-                    buf = bytearray(stride * ne)
-                    mv = memoryview(buf)
-                    for k, (name, fi, src_off, nb2, _) in enumerate(L["tensors"]):
-                        srcs[fi].seek(src_off + e0 * nb2)
-                        slab = bytearray(nb2 * ne)
-                        got = srcs[fi].readinto(slab)
-                        if got != len(slab):
-                            raise SystemExit(f"njae pack: short read of {name} in {files[fi]}")
-                        for j in range(ne):
-                            mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = slab[j * nb2:(j + 1) * nb2]
-                    dst.seek(base + e0 * stride)
-                    dst.write(buf)
-                    lcrc = zlib.crc32(buf, lcrc)
-                    written += len(buf)
-                dst.flush()
-                os.fsync(dst.fileno())
-                with open(prog, "a", encoding="utf-8") as f:
-                    f.write(f"{l} {lcrc}\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                el = time.time() - t0
-                frac = (n_done + 1) / len(layers)
-                print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
-                      f"about {el * (1 - frac) / max(frac, 1e-9):.0f} s left", flush=True)
-            if a.hash:                        # over all layers, resume or not: the partial file now holds every layer's payload
-                header = build_header(files, layers, lay, total, crc, model, layer_crcs=layer_payload_crcs(part, layers, lay))
-            dst.seek(0)
-            dst.write(header)
-            dst.truncate(total)
+    with open(part, "r+b") as dst:
+        st = os.fstat(dst.fileno())
+        if st.st_nlink > 1 or (os.path.exists(out) and os.path.samestat(st, os.stat(out))):
+            raise SystemExit(f"njae pack: the partial file {part} is another name of an existing file; remove it and run again (the pack {out} is untouched)")
+        for n_done, l in enumerate(sorted(layers)):
+            L = layers[l]
+            base, stride, offs = lay[l]
+            if l in done:
+                continue
+            per = max(1, (chunk << 20) // max(stride, 1))
+            lcrc = 0
+            for e0 in range(0, L["n_expert"], per):
+                ne = min(per, L["n_expert"] - e0)
+                buf = bytearray(stride * ne)
+                mv = memoryview(buf)
+                for k, (name, fi, src_off, nb2, _) in enumerate(L["tensors"]):
+                    srcs[fi].seek(src_off + e0 * nb2)
+                    slab = bytearray(nb2 * ne)
+                    got = srcs[fi].readinto(slab)
+                    if got != len(slab):
+                        raise SystemExit(f"njae pack: short read of {name} in {files[fi]}")
+                    for j in range(ne):
+                        mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = slab[j * nb2:(j + 1) * nb2]
+                dst.seek(base + e0 * stride)
+                dst.write(buf)
+                lcrc = zlib.crc32(buf, lcrc)
+                written += len(buf)
             dst.flush()
             os.fsync(dst.fileno())
-    finally:
-        for s in srcs:
-            s.close()
+            with open(prog, "a", encoding="utf-8") as f:
+                f.write(f"{l} {lcrc}\n")
+                f.flush()
+                os.fsync(f.fileno())
+            el = time.time() - t0
+            frac = (n_done + 1) / len(layers)
+            print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
+                  f"about {el * (1 - frac) / max(frac, 1e-9):.0f} s left", flush=True)
+        if a.hash:                        # over all layers, resume or not: the partial file now holds every layer's payload
+            header = build_header(files, layers, lay, total, crc, model, layer_crcs=layer_payload_crcs(part, layers, lay))
+        dst.seek(0)
+        dst.write(header)
+        dst.truncate(total)
+        dst.flush()
+        os.fsync(dst.fileno())
+    # ENGINE-2024: right before publishing (critic-2 N2: after the header write too), every layer must come from the model files as they were before
+    # their layout was read: a file replaced or rewritten meanwhile (the open handle or the name now has another generation) is refused, nothing is published
+    if source_stamps(files) != stamps or source_stamps(files, [x.fileno() for x in srcs]) != fd_stamps:
+        try:
+            os.remove(prog)           # its layers may be old: the next run starts again from the start
+        except OSError:
+            pass
+        raise SystemExit(f"njae pack: a model file changed while the pack was written; nothing was published (run again to write {out} from the start)")
     os.replace(part, out)
     try:
         os.remove(prog)
