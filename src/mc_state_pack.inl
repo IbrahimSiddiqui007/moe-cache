@@ -52,21 +52,29 @@
         auto rd64 = [&](const unsigned char * b, size_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; };
         const uint32_t version = rd32(8), n_rec = rd32(12), n_files = rd32(16), header_bytes = rd32(20), crc_want = rd32(24);
         const uint64_t pack_size = file_size_of(f);
-        if (version != 1 || n_files != shard_paths.size() || n_files > 8 || n_rec == 0 || n_rec > 100000 || header_bytes < 256 + 512ull * n_rec ||
+        if (version != mcpack::FORMAT) {                 // ENGINE-2024: format 1 recorded no model file times; it is refused with the rebuild line
+            fclose(f);
+            refuse(mcpack::source_mismatch(version, 0, 0, 0, false, 0, shard_paths[0]));
+            return;
+        }
+        if (n_files != shard_paths.size() || n_files > 8 || n_rec == 0 || n_rec > 100000 || header_bytes < 256 + 512ull * n_rec ||
             header_bytes > ((uint32_t) 64 << 20) || pack_size < header_bytes) {
             fclose(f);
-            refuse("another format version, another number of model files, or a damaged header");
+            refuse("another number of model files, or a damaged header");
             return;
         }
         for (uint32_t i = 0; i < n_files; i++) {
-            FILE * g = plat::fopen_utf8(shard_paths[i].c_str(), "rb");
-            const uint64_t sz = g ? file_size_of(g) : 0;
-            if (g) { fclose(g); }
-            if (sz == 0 || sz != rd64(h, 32 + 8 * i)) {
+            uint64_t sz = 0, mt = 0;
+            const bool have_mt = plat::file_size_mtime(fds[i], sz, mt);       // the handle the experts are read from (follows a symlink like os.stat; critic-2 c103ba7 N1)
+            // ENGINE-2024 (Codex b501df42 #1): the size and the file time the packer recorded; a model changed between the sampled pages keeps its size but not its time
+            // (known gap, critic-2 N4, low risk: a tool that rewrites the model in place and then sets its old time back passes; no ctime here: on NTFS it is the creation time)
+            const std::string why = mcpack::source_mismatch(version, rd64(h, 32 + 8 * i), rd64(h, 96 + 8 * i), sz, have_mt, mt, shard_paths[i]);
+            if (!why.empty()) {
                 fclose(f);
-                refuse("the model file " + shard_paths[i] + " has another size than the one the pack was made from");
+                refuse(why);
                 return;
             }
+            pack_src.push_back({sz, mt});
         }
         std::vector<unsigned char> rec((size_t) n_rec * 512);
         if (fread(rec.data(), 1, rec.size(), f) != rec.size()) {
@@ -112,7 +120,7 @@
             }
             layers.push_back(std::move(L));
         }
-        // sample check: 16 pages per model file, the same offsets the packer used (a re-quantised model with the same tensor layout differs here)
+        // sample check: 64 pages per model file, the same offsets the packer used (a re-quantised model with the same tensor layout differs here)
         uint32_t crc = 0;
         char * pg = (char *) plat::aligned_alloc_page(PAGE);
         if (!pg) {
@@ -121,9 +129,8 @@
         }
         for (size_t si = 0; si < fds.size(); si++) {
             const uint64_t size = rd64(h, 32 + 8 * si);
-            const uint64_t last = size > PAGE ? (size - PAGE) / PAGE * PAGE : 0;
-            for (uint64_t k = 1; k <= 16; k++) {
-                const uint64_t off = std::min<uint64_t>(size * k / 17 / PAGE * PAGE, last);
+            for (uint64_t k = 1; k <= mcpack::SAMPLES; k++) {
+                const uint64_t off = mcpack::sample_offset(size, k, PAGE);
                 const size_t want = (size_t) std::min<uint64_t>(PAGE, size - off);
                 size_t got = 0;
                 int tries = 0;
@@ -197,6 +204,24 @@
                         "(file-view cache off while the pack is in use; NJAE_PACK=0 turns the pack off)\n", path.c_str(), pack_layers.size(), pack_size / 1073741824.0);
     }
 
+    // critic-2 c8e904b2 N1: a model file opened again by path after the pack check must be the file the pack was checked against. Returns false (and says
+    // the pack is not used, with the pack check's own line) when the new handle has another size or time; true without a pack.
+    bool pack_reopen_ok(const plat::file_t & f, size_t si) {
+        if (!pack_on || si >= pack_src.size()) {
+            return true;
+        }
+        uint64_t sz = 0, mt = 0;
+        const bool have = plat::file_size_mtime(f, sz, mt);
+        const std::string why = mcpack::reopen_mismatch(pack_src, si, have, sz, mt, shard_paths[si]);
+        if (why.empty()) {
+            return true;
+        }
+        if (!pack_stale.exchange(true)) {
+            fprintf(stderr, "njae: pack %s not used: %s (reading experts from the model file; delete the pack or run njae pack again)\n", pack_path.c_str(), why.c_str());
+        }
+        return false;
+    }
+
     // a tensor was registered: is it in the pack with the shape the pack was made for?
     void pack_tag(tinfo_t & ti) {
         if (!pack_on) {
@@ -229,7 +254,7 @@
     // Take the jobs of experts that have at least two slices to read out of `jobs` and make pack jobs of them (a lone slice is cheaper from the model file:
     // the pack read would carry bytes nobody wants). The caller owns the returned pack jobs.
     void pack_extract(std::vector<io_job_t> & jobs, std::vector<pack_job_t *> & out) {
-        if (!pack_on || jobs.size() < 2) {
+        if (!pack_on || pack_stale.load(std::memory_order_relaxed) || jobs.size() < 2) {
             return;
         }
         struct grp_t { int rec, e, n; int idx[4]; };
