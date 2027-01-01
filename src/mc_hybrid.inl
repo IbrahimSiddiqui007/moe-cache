@@ -725,34 +725,33 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     static const bool hasync = mcenv::env_on("MOE_CACHE_HYBRID_ASYNC");
     const bool aio = (pg != nullptr || hasync) && !compact;
     std::vector<uint8_t> pack;
-    std::vector<std::vector<uint8_t>> packs;      // persistent path: async copies still read these when the loop moves on
-    std::vector<float> res((size_t) ggml_nelements(seg.back()));
     // ENGINE-1972 (Codex ded466e7 #4): with async copies the GPU reads rid / packs and writes res after the call that queued them; a throw (an allocation in
-    // the CPU part, a backend error) unwound these vectors before the outer guard synchronized. This guard, declared after them, is destroyed first: it waits
-    // for the GPU, and if that wait cannot be confirmed the buffers stay with the backend context until teardown instead of being freed under the GPU.
-    struct async_guard_t {
-        moe_cache_backend_ctx * c; std::vector<int32_t> & rid; std::vector<std::vector<uint8_t>> & packs; std::vector<float> & res; bool armed;
-        ~async_guard_t() {
-            if (!armed) {
-                return;
-            }
-            bool done = false;
-            try { ggml_backend_synchronize(c->gpu); done = true; } catch (...) {}
-            if (!done) {
-                try {
-                    c->hb_keep.push_back(std::make_shared<std::vector<int32_t>>(std::move(rid)));
-                    c->hb_keep.push_back(std::make_shared<std::vector<std::vector<uint8_t>>>(std::move(packs)));
-                    c->hb_keep.push_back(std::make_shared<std::vector<float>>(std::move(res)));
-                } catch (...) {}
-            }
-        }
-    } aguard{ c, rid, packs, res, aio };
+    // the CPU part, a backend error) unwound these vectors before the outer guard synchronized. ENGINE-2026 (Codex b501df42 #3): the old guard then moved
+    // each vector into a new shared pointer after a failed wait, and a bad_alloc there freed the buffer under the GPU. Now ONE owner of all three is put in
+    // the backend's keep list before the first submission (mcguard::xfer_hold_t); only a confirmed wait takes it out, a failed one allocates nothing.
+    struct hyb_xfer_t {
+        std::vector<int32_t> rid;
+        std::vector<std::vector<uint8_t>> packs;      // persistent path: async copies still read these when the loop moves on
+        std::vector<float> res;
+    };
+    mcguard::xfer_hold_t<hyb_xfer_t> xhold;
+    hyb_xfer_t xlocal;
+    hyb_xfer_t & xf = aio ? xhold.arm(c->hb_keep) : xlocal;
+    auto aguard = mcguard::make_wait_guard(xhold, [c] { ggml_backend_synchronize(c->gpu); },
+                                           [c]() noexcept { c->hybrid_failed = true; },      // quarantine: no later hybrid group submits to a GPU whose wait failed
+                                           aio);     // right after arm(): a throw below (nothing submitted yet) waits once and takes the owner out again
+    xf.rid.swap(rid);
+    xf.packs.reserve(uploads.size());               // no regrowth while earlier copies read the inner buffers (a move keeps them, but no allocation is simpler)
+    xf.res.resize((size_t) ggml_nelements(seg.back()));
+    auto & rid_x = xf.rid;
+    auto & packs = xf.packs;
+    auto & res = xf.res;
     if (compact) {
         ggml_backend_tensor_set(gids, crid.data(), 0, crid.size() * sizeof(int32_t));
     } else if (aio) {
-        ggml_backend_tensor_set_async(c->gpu, gids, rid.data(), 0, rid.size() * sizeof(int32_t));
+        ggml_backend_tensor_set_async(c->gpu, gids, rid_x.data(), 0, rid_x.size() * sizeof(int32_t));
     } else {
-        ggml_backend_tensor_set(gids, rid.data(), 0, rid.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(gids, rid_x.data(), 0, rid_x.size() * sizeof(int32_t));
     }
     for (auto & up : uploads) {
         const ggml_tensor * t = up.first;
@@ -800,6 +799,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     if (ggml_backend_graph_compute_async(c->gpu, g) != GGML_STATUS_SUCCESS) {
         ggml_backend_synchronize(c->gpu);    // part of it may have been submitted: let it finish before the buffers are used again
         aguard.armed = false;
+        xhold.release();
         release();
         return false;
     }
@@ -825,6 +825,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (cst != GGML_STATUS_SUCCESS) {
             ggml_backend_synchronize(c->gpu);       // the GPU part was submitted: it finishes before its buffers go
             aguard.armed = false;
+            xhold.release();
             s.hyb_cpu_failed++;
             fprintf(stderr, "njae: the CPU part of a hybrid group failed (status %d): this graph is failed, not reported complete\n", (int) cst);
             if (!pg) {
@@ -840,6 +841,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         ggml_backend_tensor_get_async(c->gpu, gout, res.data(), 0, ggml_nbytes(gout));
         ggml_backend_synchronize(c->gpu);
         aguard.armed = false;
+        xhold.release();
         lap(5);
     } else {
         ggml_backend_synchronize(c->gpu);

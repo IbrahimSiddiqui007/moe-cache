@@ -75,6 +75,25 @@ int main(int argc, char ** argv) {
     got = plat::file_pread(fd, buf, 4096, MB);             // at the end: 0
     CHECK(got == 0);
     plat::aligned_free_page(buf);
+    {   // size and time of the open handle (the pack check): the file's own size, a real time; on POSIX equal to stat's (Windows: windows.yml's pack step compares with Python)
+        uint64_t sz = 0, mt = 0;
+        CHECK(plat::file_size_mtime(fd, sz, mt) && sz == MB && mt > 0);
+#ifndef _WIN32
+        struct stat st; CHECK(stat(path.c_str(), &st) == 0 && mt == (uint64_t) st.st_mtim.tv_sec * 1000000000ull + (uint64_t) st.st_mtim.tv_nsec);
+        // through a symlink: the target's size and time, as os.stat gives them (a download cache snapshot links its model files)
+        const std::string ln = path + ".link";
+        unlink(ln.c_str());
+        if (symlink(path.c_str(), ln.c_str()) == 0) {
+            plat::file_t lf = plat::file_open(ln.c_str(), false);
+            uint64_t lsz = 0, lmt = 0;
+            CHECK(lf.ok() && plat::file_size_mtime(lf, lsz, lmt) && lsz == sz && lmt == mt);
+            if (lf.ok()) { close(lf.fd); }
+            unlink(ln.c_str());
+        }
+#endif
+        plat::file_t none;
+        CHECK(!plat::file_size_mtime(none, sz, mt));           // a handle that is not open is a failure, never size 0
+    }
 
 #ifdef _WIN32
     // I37: views of a model file are taken out of the working set, private memory is not (the plugin's cache must stay)
