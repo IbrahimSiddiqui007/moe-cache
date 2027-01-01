@@ -101,5 +101,36 @@ chk "a text-only commit may reuse a run of its text-only parent too (T1 is a par
 # the workflows really write what the gate reads
 chk "quick, windows and identity each end with a record job that uploads tested-sha" "[ \$(grep -c 'name: tested-sha' .github/workflows/quick.yml .github/workflows/windows.yml .github/workflows/identity.yml | grep -c ':1\$') = 3 ]"
 chk "release.yml calls the gate script and no longer matches runs by head sha" "grep -q 'tools/release_gate.sh' .github/workflows/release.yml && ! grep -q -- '-c \"\$GITHUB_SHA\"' .github/workflows/release.yml"
+
+# tools/release_smoke.sh + publish_release.sh (TOOLS-2021 A07): a draft is published only after its files passed the smoke, with a stamp that matches this draft
+SM="$T/smoke"; mkdir -p "$SM/bin" "$SM/assets/pkg/bin" "$SM/repo"; ( cd "$SM/repo" && git init -q ) >/dev/null 2>&1
+printf 'import sys\nsys.exit(0)\n' > "$SM/assets/pkg/bin/moe_cache.py"
+( cd "$SM/assets" && tar -czf moe-cache-v9.9.9-linux-x86_64.tar.gz pkg && echo x > install.sh && sha256sum moe-cache-v9.9.9-linux-x86_64.tar.gz install.sh > SHA256SUMS && echo w > win.zip && sha256sum win.zip > SHA256SUMS-windows && rm -rf pkg )
+cat > "$SM/bin/gh" <<'GH'
+#!/bin/bash
+A="${FAKE_ASSETS:?}"
+case "$1 $2" in
+  "release download") dest=""; pat=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && dest="$2"; [ "$1" = -p ] && pat="$2"; shift; done
+                      mkdir -p "$dest"; if [ -n "$pat" ]; then cp "$A/$pat" "$dest/"; else cp "$A"/* "$dest/"; fi; [ -n "${FAKE_NODL:-}" ] && exit 1; exit 0;;
+  "attestation verify") [ -z "${FAKE_BAD_ATTEST:-}" ] && exit 0 || exit 1;;
+  "release view") echo true; exit 0;;
+esac
+exit 0
+GH
+chmod +x "$SM/bin/gh"
+smoke() { ( cd "$SM/repo" && FAKE_ASSETS="$SM/assets" PATH="$SM/bin:$PATH" "$OLDPWD/tools/release_smoke.sh" "$@" 2>&1 ); }
+publish() { ( cd "$SM/repo" && FAKE_ASSETS="$SM/assets" PATH="$SM/bin:$PATH" "$OLDPWD/tools/publish_release.sh" "$@" 2>&1 ); }
+out="$(smoke v9.9.9)"; rc=$?
+chk "smoke: good assets pass and stamp the draft" "[ $rc = 0 ] && echo '$out' | grep -q 'smoke: PASS' && [ -f '$SM/repo/.git/release_smoke_v9.9.9' ]"
+out="$(publish v9.9.9)"; chk "publish: with the matching stamp the smoke gate lets it on to the asset check" "! echo '$out' | grep -q 'no passing smoke'"
+rm -f "$SM/repo/.git/release_smoke_v9.9.9"; out="$(publish v9.9.9)"; rc=$?
+chk "publish: no stamp = refused before publishing" "[ $rc != 0 ] && echo '$out' | grep -q 'no passing smoke'"
+smoke v9.9.9 >/dev/null; echo y >> "$SM/assets/SHA256SUMS"; out="$(publish v9.9.9)"; rc=$?
+chk "publish: a stamp for other SHA256SUMS content is refused" "[ $rc != 0 ] && echo '$out' | grep -q 'no passing smoke'"
+echo y > /dev/null; ( cd "$SM/assets" && sha256sum moe-cache-v9.9.9-linux-x86_64.tar.gz install.sh > SHA256SUMS )
+out="$(FAKE_BAD_ATTEST=1 smoke v9.9.9)"; rc=$?
+chk "smoke: a failing attestation fails and leaves no stamp" "[ $rc = 1 ] && echo '$out' | grep -q 'FAIL attestation' && [ ! -f '$SM/repo/.git/release_smoke_v9.9.9' ]"
+echo broken >> "$SM/assets/install.sh"; out="$(smoke v9.9.9)"; rc=$?
+chk "smoke: a file that does not match SHA256SUMS fails" "[ $rc = 1 ] && echo '$out' | grep -q 'FAIL SHA256SUMS does not match'"
 bash -n tools/release_gate.sh || bad "release_gate.sh parses"
 [ $fails = 0 ] && echo "release_gate_test: all passed" || { echo "release_gate_test: $fails failed"; exit 1; }
