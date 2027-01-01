@@ -563,27 +563,49 @@ def l3_engine_env(a, env, environ=None, stock=False):
     return out
 
 
-def fast_cache_share_line(a, model, cache_gib, expert_bytes=None):
-    """ENGINE-1969 guard (rule 8, main 01-01): --fast gives up the lowest-ranked expert picks that are not in RAM; with a cache that holds under half of the model's
-    experts it changed answers on our test PC (n0102fastdrop1969b: a 4 GiB cache for about 20 GB of experts, 35 % of the low-ranked picks given up). One line at start,
-    no refusal, no default change (--fast is opt-in). The share is the PLANNED cache against all the model's experts (the plugin sizes its cache itself at run time, and
-    experts on the GPU do not need it), so it reads low: the safe side. Returns the line or None."""
+FAST_SERVER_REST_GIB = 3.0 + 3.5      # the margin and the rest of the server the cache plan takes off its RAM figure (memory_env_stage; guesses from our test PC)
+
+
+def fast_cache_share_line(a, model, cache_gib, n_cpu_moe=None, expert_bytes_per_layer=None, n_layers=None):
+    """ENGINE-1969 guard (rule 8, main 01-01): --fast gives up the lowest-ranked expert picks that are not in RAM; with a cache that holds under half of the
+    experts it serves it changed answers on our test PC (n0102fastdrop1969b: a 4 GiB cache for about 20 GB of experts, 35 % of the low-ranked picks given up).
+    One line at start, no refusal, no default change (--fast is opt-in). The share is the PLANNED cache (the plugin sizes its own at run time) against the
+    experts the final plan leaves on the CPU side (--n-cpu-moe layers; those on the GPU never go through the cache). Returns the line or None."""
     if not getattr(a, "fast", None) or cache_gib is None:
         return None
     try:
-        if expert_bytes is None:
+        if expert_bytes_per_layer is None or n_layers is None:
             from gguf_plan import model_layout
             lay = model_layout(model)
-            expert_bytes = float(lay["n_layers"] * lay["expert_bytes_per_layer"])
+            expert_bytes_per_layer, n_layers = float(lay["expert_bytes_per_layer"]), int(lay["n_layers"])
+        cpu_layers = n_layers if n_cpu_moe is None else max(0, min(int(n_cpu_moe), n_layers))
+        cpu_bytes = float(expert_bytes_per_layer) * cpu_layers
     except Exception:
         return None
-    if not expert_bytes or expert_bytes <= 0:
+    if cpu_bytes <= 0:
         return None
-    share = max(0.0, float(cache_gib)) * 2**30 / expert_bytes
+    share = max(0.0, float(cache_gib)) * 2**30 / cpu_bytes
     if share >= 0.5:
         return None
-    return (f"njae: --fast: the planned expert cache holds about {100 * share:.0f} % of the experts; on our test PC a cache this small changed answers "
+    return (f"njae: --fast: the planned expert cache holds about {100 * share:.0f} % of the experts on the CPU side; on our test PC a cache this small changed answers "
             "(KLD 0.044, same top token 89 %, a deliberately small cache, drafting off); leave --fast off for same-meaning answers")
+
+
+def fast_cache_share_stage(a, model, env, n_cpu_moe, stock, environ=None):
+    """Prints the ENGINE-1969 --fast line on the final plan: the planned cache is the MOE_CACHE_RAM_GIB this plan passes, else the user's own one in the
+    environment, minus FAST_SERVER_REST_GIB (at least 0.5 GiB, as the plan line says); no figure, no line."""
+    if stock or not getattr(a, "fast", None):
+        return None
+    environ = os.environ if environ is None else environ
+    raw = dict(env).get("MOE_CACHE_RAM_GIB") or environ.get("MOE_CACHE_RAM_GIB")
+    try:
+        gib = float(raw)
+    except (TypeError, ValueError):
+        return None
+    line = fast_cache_share_line(a, model, max(gib - FAST_SERVER_REST_GIB, 0.5), n_cpu_moe=n_cpu_moe)
+    if line:
+        say(line, err=True)
+    return line
 
 
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
@@ -600,8 +622,6 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     limit_env = [None]            # LAUNCHER-1249: the limit passed as MOE_CACHE_MAX_RAM_GB by this plan (decimal GB), shown by the cap line below
     if a.ram:
         env.append(("MOE_CACHE_RAM_GIB", ram_gib(a.ram)))
-        if not stock and (fl := fast_cache_share_line(a, model, max(float(ram_gib(a.ram)) - 3.0 - 3.5, 0.5))):
-            say(fl, err=True)
     elif (ar := avail_reserve_gib(a, machine, stock, model)):
         gib, avail, keep, dec = ar
         env.append(("MOE_CACHE_RAM_GIB", f"{gib:.3f}"))
@@ -613,8 +633,6 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             "Source: the 3.0 GiB margin and the 3.5 GiB for the rest of the server are guesses from our test PC, not measured on this machine")
         if expect < 2.0:
             say("njae: warning: very little RAM is available for the expert cache (under 2 GiB): the server will be slow; close programs, or pass --ram GB to give it more", err=True)
-        if not stock and (fl := fast_cache_share_line(a, model, max(expect, 0.5))):
-            say(fl, err=True)
         # LAUNCHER-1249: the whole-server limit this plan computed (available RAM at the start minus the reserve) goes to the plugin too, so its own cap (physical RAM minus
         # 12.5 %, above this limit on a busy machine) can never exceed the launcher's. The user's own --max-ram / MOE_CACHE_MAX_RAM_GB wins (the lines below).
         lim_gb = avail_limit_gb(dec, machine.mem_cap())

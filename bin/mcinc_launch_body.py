@@ -691,6 +691,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, ncmoe, ub, kv_q8, commit_refusal = commit_stage(a, cmd, env, list(argv) + user_extra, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes)
     if apply_cache_record(a, cmd, machine, ls, model, ctx, tuned) == 0:
         ncmoe, ub = arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, arg_after(cmd, "-ub", "--ubatch-size") or ub
+    fast_cache_share_stage(a, model, env, arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, method == "none (stock)")      # ENGINE-1969: on the final placement
     cmd = ngram_verify(a, cmd)          # DECODE-1612: an undo only (the decision was made before placement)
     cmd = handover_verify(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)        # the finished command still inside the hand-over's scope, else it is undone with the pin
     tune_fallback = None

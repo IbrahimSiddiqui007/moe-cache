@@ -71,28 +71,37 @@ try:
     os.environ["MOE_CACHE_RAM_GIB"] = "9"
     v, say = env_of(16.4 * GIB)
     check(v is None and "kept free" not in say, "an NJAE_RAM_GIB of your own in the environment: untouched")
-    # ENGINE-1969 guard (main 01-01): --fast with a planned cache under half of the experts prints one line with the measured cost; no refusal, no default change
+    # ENGINE-1969 guard (main 01-01): --fast with a planned cache under half of the CPU-side experts prints one line with the measured cost; no refusal, no default change
     af, _, _ = mc.parse_server(["m.gguf", "--no-pin", "--fast"])
     an, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
-    ln = mc.fast_cache_share_line(af, "m.gguf", 4.0, expert_bytes=20 * GIB)
-    check(ln is not None and "about 20 % of the experts" in ln and "planned" in ln and "KLD 0.044" in ln and "same top token 89 %" in ln
-          and "drafting off" in ln and "deliberately small cache" in ln and "--fast off" in ln, f"--fast, 4 GiB planned for 20 GiB of experts: the line ({ln})")
-    check(mc.fast_cache_share_line(af, "m.gguf", 12.0, expert_bytes=20 * GIB) is None, "--fast, 60 % of the experts: no line")
-    check(mc.fast_cache_share_line(an, "m.gguf", 4.0, expert_bytes=20 * GIB) is None, "no --fast: no line")
+    L = dict(expert_bytes_per_layer=0.5 * GIB, n_layers=40)          # 20 GiB of experts
+    ln = mc.fast_cache_share_line(af, "m.gguf", 4.0, **L)
+    check(ln is not None and "about 20 % of the experts on the CPU side" in ln and "planned" in ln and "KLD 0.044" in ln and "same top token 89 %" in ln
+          and "drafting off" in ln and "deliberately small cache" in ln and "--fast off" in ln, f"--fast, 4 GiB planned for 20 GiB of CPU-side experts: the line ({ln})")
+    check(mc.fast_cache_share_line(af, "m.gguf", 4.0, n_cpu_moe=40, **L) is not None, "--n-cpu-moe 40 of 40: the same 20 %: the line")
+    check(mc.fast_cache_share_line(af, "m.gguf", 4.0, n_cpu_moe=10, **L) is None,
+          "the same 4 GiB with only 10 of 40 expert layers on the CPU side (5 GiB): 80 %, no line (GPU layers turn an under-50 % case into an over-50 % one)")
+    check(mc.fast_cache_share_line(af, "m.gguf", 12.0, **L) is None, "--fast, 60 % of the CPU-side experts: no line")
+    check(mc.fast_cache_share_line(an, "m.gguf", 4.0, **L) is None, "no --fast: no line")
     check(mc.fast_cache_share_line(af, "no-such-model.gguf", 4.0) is None, "a model whose layout cannot be read: no line, no crash")
-    os.environ.pop("MOE_CACHE_RAM_GIB", None)
     import gguf_plan
     real_layout = gguf_plan.model_layout
     gguf_plan.model_layout = lambda path: {"n_layers": 40, "expert_bytes_per_layer": 0.5 * GIB}
     try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            r1 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, False, environ={})
+            r2 = mc.fast_cache_share_stage(af, "m.gguf", [], None, False, environ={"MOE_CACHE_RAM_GIB": "10.5"})
+            r3 = mc.fast_cache_share_stage(af, "m.gguf", [], None, False, environ={})
+            r4 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, True, environ={})
+            r5 = mc.fast_cache_share_stage(af, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], 10, False, environ={})
+            r6 = mc.fast_cache_share_stage(an, "m.gguf", [("MOE_CACHE_RAM_GIB", "10.5")], None, False, environ={})
+        check(r1 and "about 20 %" in r1 and "about 20 %" in out.getvalue(), f"the plan's MOE_CACHE_RAM_GIB 10.5 (10.5 - 6.5 = 4 GiB of cache): the line is printed ({r1})")
+        check(r2 and "about 20 %" in r2, "the user's own MOE_CACHE_RAM_GIB 10.5 in the environment (the plan sets none): the same line (main 01-01 gap)")
+        check(r3 is None and r4 is None and r6 is None, "no RAM figure / stock / no --fast: no line")
+        check(r5 is None, "the final plan keeps 10 of 40 expert layers on the CPU side: 80 %, no line")
         v, say = env_of(16.4 * GIB, args=["--fast"])
-        check("njae: --fast: the planned expert cache holds about" in say, f"memory_env_stage with --fast and 20 GiB of experts on a 16.4 GiB PC: the line is printed ({say.strip()[-200:]})")
-        v, say = env_of(16.4 * GIB)
-        check("njae: --fast:" not in say, "the same plan without --fast: no line")
-        v, say = env_of(16.4 * GIB, args=["--fast", "--ram", "10"])
-        check("njae: --fast: the planned expert cache holds about" in say, "--fast with --ram 10: the line is printed too")
-        v, say = env_of(16.4 * GIB, args=["--fast"], stock=True)
-        check("njae: --fast:" not in say, "stock: no line")
+        check("njae: --fast:" not in say, "memory_env_stage no longer prints it (the final placement decides it)")
     finally:
         gguf_plan.model_layout = real_layout
 finally:
