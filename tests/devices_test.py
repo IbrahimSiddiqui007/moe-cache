@@ -228,6 +228,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not d["why"] and d["cache"] is None, "default off on Linux with a Vulkan llama-server")
     d = dplan(["--gpu-cache", "auto"], machine="linux_vk")
     check(d["cache"] is not None and d["ub"] == "1024" and d["lm"] == "mmap", f"--gpu-cache auto asked on Vulkan: the old -ub 1024 rule and mmap stay (cache {d['cache']})")
+    # CACHE-1834 (main 01-01): asking for the cache on Vulkan prints the one measurement there, with its label; the CUDA default never does
+    _r = lambda m, o: lp.run_case(m, ["--vram", "8"] + o, [], model, tmp, call=stock_env)["stdout"]
+    VKN = "njae: note: if the GPU expert cache is used on Vulkan, expect it to be slower: on our test PC"
+    _o = _r("linux_vk", ["--gpu-cache", "auto"])
+    check(VKN in _o and "2027-01-01" in _o and "drafting off" in _o and "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS" in _o and "took 2.1 times as long with --gpu-cache" in _o
+          and "(llama.cpp's own cache, --stock, asked 1705 MiB): 3.5 tok/s decode, 264 prompt" in _o and "without it (our default launch): 23.2 and 347" in _o
+          and "--gpu-cache off turns it off" in _o, "--gpu-cache asked on Vulkan: the note with its label (drafting off, both arms named; rule 2)")
+    check(VKN not in _r("linux", []) and VKN not in _r("linux_vk", []), "no note for the Linux CUDA default, nor on Vulkan without --gpu-cache")
     lp.MACHINES["linux_2cuda"] = dict(lp.MACHINES["linux"], listing=lp.LINUX_LIST + "  CUDA1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
     d = dplan([], machine="linux_2cuda")
     check(not d["why"] and d["cache"] is None, "default off with two CUDA devices (not measured)")
