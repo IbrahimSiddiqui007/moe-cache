@@ -228,6 +228,22 @@ check("fit_mib" not in lr._engine_view(_ent, "stock") and lr._engine_view(_ent, 
 _old = {"compute_mib": 600.0, "engine": "plugin", "fa": "on", "fit_mib": 700.0, "fit_recipe": "r1", "by_engine": {"plugin": {"compute_mib": 600.0, "engine": "plugin", "fa": "on"},
         "stock": {"compute_mib": 650.0, "engine": "stock", "fa": "off"}}}
 check(lr._engine_view(_old, "plugin").get("fit_mib") == 700.0 and "fit_mib" not in lr._engine_view(_old, "stock"), "fit: a top-level figure counts for its own engine only")
+# LAUNCHER-2033 N1 / N2: save()'s carry of the fit figure (an auto-tune save keeps this build's figure) takes this engine's own, never the other's. The
+# plugin's load is saved with its probe's figure, then plain llama-server's with the same base and flash-attention setting and no figure of its own.
+SD = tempfile.mkdtemp(prefix="loadrec-carry-")
+_sv = lambda eng, fit=None: lr.save(SD, "m", "b", "mod", 65536, 512, False, eng, False, {"buffers": {"compute_mib": 600.0, "at": "2027-01-01 10:00"}},
+                                    base="b100", fa="on", fit=fit)
+check(_sv("plugin", (812.0, "r1")) and _sv("stock"), "carry: the plugin's load with a figure, then stock's without one, are saved")
+_by = lr._read(SD)["buffers"][lr._key("m", "b", "mod", 65536, 512, "f16/f16")]["by_engine"]
+check(_by["plugin"].get("fit_mib") == 812.0 and "fit_mib" not in _by["stock"], f"carry: stock's window never takes the plugin's figure ({_by['stock'].get('fit_mib')})")
+check(_sv("plugin") and lr._read(SD)["buffers"][lr._key("m", "b", "mod", 65536, 512, "f16/f16")]["by_engine"]["plugin"].get("fit_mib") == 812.0,
+      "carry: the plugin's next load without a probe keeps its own figure")
+check(lr.stored_fit(SD, "m", "b", "mod", 65536, 512, "f16/f16", "on", "r1", engine="stock") is None, "carry: stock's stored_fit finds no figure")
+try:
+    lr.store_fit(SD, "m", "b", "mod", 65536, 512, "f16/f16", (1.0, "r1"))
+    check(False, "N3: store_fit without an engine is refused")
+except TypeError:
+    check(True, "N3: store_fit without an engine is refused (the engine is a required argument)")
 
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")
