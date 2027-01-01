@@ -28,10 +28,10 @@ index 0000000..351b055
 +endif()
 diff --git a/tools/batch-compare/batch-compare.cpp b/tools/batch-compare/batch-compare.cpp
 new file mode 100644
-index 0000000..47e7951
+index 0000000..30985ee
 --- /dev/null
 +++ b/tools/batch-compare/batch-compare.cpp
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,992 @@
 +// llama-batch-compare (moe-cache patch 0135): does a multi-token batch compute the same values as one-token steps on the same text?
 +//
 +// A speculative verify step decodes [last token, draft...] as one batch; plain decoding computes the same positions one token at a time.
@@ -71,6 +71,12 @@ index 0000000..47e7951
 +//   deciding step the layer outputs of the batch and of one-token steps are compared per layer (the largest relative gap of the layer's outputs
 +//   at the first flipped position, or the deciding position), with each layer's kind (recurrent: its graph has state_predelta-N). Two runs that
 +//   differ only in --rs are then compared case by case (quality_yardstick.py rsab).
++//
++// --opdiff (with --selfref): at the deciding step, also every named F32 tensor of two layers (the first recurrent layer and the first attention
++//   layer), batch against one-token steps at the same position, in the batch graph's order: per tensor its op and the relative gap (largest
++//   absolute difference over the largest absolute one-token value of that row). The onset is the first tensor whose gap is over 1e-6; a jump is
++//   the first tensor whose gap reaches 1e-2 while every tensor before it in that layer stayed at or under 1e-4 (the op that makes a small gap big).
++//   A tensor with no token dimension (its batch and one-token shapes do not differ in one dimension only) is listed with a null gap.
 +
 +#include "arg.h"
 +#include "chat.h"
@@ -522,7 +528,7 @@ index 0000000..47e7951
 +
 +    // this tool's own flags are taken out before llama.cpp's parser sees the rest
 +    std::string cases_path, out_path;
-+    bool nextn = false, replay = false, selfref = false;
++    bool nextn = false, replay = false, selfref = false, opdiff = false;
 +    int max_cases = 0, rs = -1;
 +    std::string layer_names;
 +    double big = 1e-3;
@@ -536,12 +542,13 @@ index 0000000..47e7951
 +        else if (a == "--nextn") { nextn = true; }
 +        else if (a == "--replay") { replay = true; }
 +        else if (a == "--selfref") { selfref = true; }
++        else if (a == "--opdiff") { opdiff = true; }
 +        else if (a == "--rs" && i + 1 < argc) { rs = atoi(argv[++i]); }
 +        else if (a == "--layer-names" && i + 1 < argc) { layer_names = argv[++i]; }
 +        else { rest.push_back(argv[i]); }
 +    }
 +    if (cases_path.empty() || out_path.empty()) {
-+        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay | --selfref] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
++        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay | --selfref [--opdiff]] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
 +                        "[--layer-names a,b]\n", argv[0]);
 +        return 2;
 +    }
@@ -593,6 +600,10 @@ index 0000000..47e7951
 +    }
 +    auto tmpls = common_chat_templates_init(model, params.chat_template);
 +    const int n_layer = llama_model_n_layer(model);
++    if (opdiff && !selfref) {
++        fprintf(stderr, "batch-compare: --opdiff needs --selfref\n");
++        return 2;
++    }
 +    if (replay && selfref) {
 +        fprintf(stderr, "batch-compare: --replay and --selfref are two modes; give one\n");
 +        return 2;
@@ -765,6 +776,63 @@ index 0000000..47e7951
 +                    o["dec_row"] = row;
 +                    o["dec_flip"] = first;
 +                    o["layer_gap"] = lo;
++                    if (opdiff) {
++                        int Lr = -1, La = -1;
++                        for (int L = 0; L < n_layer; L++) {
++                            if (cap.recurrent.count(L)) {
++                                if (Lr < 0) { Lr = L; }
++                            } else if (La < 0) {
++                                La = L;
++                            }
++                        }
++                        json od = json::object();
++                        for (const auto & kl : std::vector<std::pair<std::string, int>>{{"r", Lr}, {"a", La}}) {
++                            if (kl.second < 0) {
++                                continue;
++                            }
++                            run_out Bo = run(ctx, cap, pre, sb, true, kl.second);
++                            run_out So = run(ctx, cap, pre, sb, false, kl.second);
++                            if (!Bo.ok || !So.ok) {
++                                dec_ok = false;
++                                break;
++                            }
++                            const capture & cb = Bo.caps[0];
++                            const capture & cs = So.caps[(size_t) row];
++                            json ops = json::array(), onset = nullptr, jump = nullptr;
++                            double before = 0.0;
++                            int no_dim = 0, missing = 0;
++                            for (const std::string & key : cb.order) {
++                                auto it = cs.nodes.find(key);
++                                if (it == cs.nodes.end()) {
++                                    missing++;
++                                    continue;
++                                }
++                                const node_rec & nb2 = cb.nodes.at(key);
++                                const int k = token_dim(nb2, it->second, nb);
++                                if (k < 0) {
++                                    no_dim++;
++                                    ops.push_back(json::array({key, nb2.op, nullptr}));
++                                    continue;
++                                }
++                                const diff_t d = row_diff(nb2, it->second, k, row);
++                                const double rel = d.max_abs > 0.0 ? d.rel() : 0.0;
++                                ops.push_back(json::array({key, nb2.op, rel}));
++                                if (onset.is_null() && rel > 1e-6) {
++                                    onset = {{"node", key}, {"op", nb2.op}, {"rel", rel}};
++                                }
++                                if (jump.is_null() && rel >= 1e-2 && before <= 1e-4) {
++                                    jump = {{"node", key}, {"op", nb2.op}, {"rel", rel}, {"before", before}};
++                                }
++                                before = std::max(before, rel);
++                            }
++                            od[kl.first] = {{"layer", kl.second}, {"n", (int) cb.order.size()}, {"no_dim", no_dim}, {"missing", missing},
++                                            {"onset", onset}, {"jump", jump}, {"ops", ops}};
++                        }
++                        if (!dec_ok) {
++                            break;
++                        }
++                        o["opdiff"] = od;
++                    }
 +                }
 +            }
 +            if (o.value("layers_short", false)) {

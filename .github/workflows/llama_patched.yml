@@ -348,6 +348,20 @@ jobs:
             Write-Host "llama-batch-compare --selfref --rs ${arm}: $($sl.Line)"
           }
           if ((Get-Content bc_self0.jsonl -Raw) -ne (Get-Content bc_self2.jsonl -Raw)) { throw "selfref: the --rs arms differ on a model without recurrent layers" }
+          # --opdiff: every named tensor of the first recurrent and the first attention layer at the deciding step; Granite has no recurrent
+          # layer, so only "a" (layer 0) is there; the rest of the row is the plain --selfref row
+          & $exe -m granite.gguf -ngl 0 -c 2048 -ub 512 -b 512 --cases bc_replay.jsonl --out bc_opd.jsonl --selfref --nextn --rs 0 --opdiff 2> bc_opd.err | Tee-Object bc_opd.out
+          if ($LASTEXITCODE -ne 0) { Get-Content bc_opd.err -Tail 30; throw "llama-batch-compare --opdiff exit $LASTEXITCODE" }
+          $orows = Get-Content bc_opd.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($r in $orows) {
+            $od = $r.opdiff
+            if (-not $od -or -not $od.a -or $od.r -or $od.a.layer -ne 0 -or $od.a.n -lt 5 -or $od.a.ops.Count -lt 5 -or $od.a.missing -ne 0) { throw "opdiff row: $($r | ConvertTo-Json -Compress -Depth 3)" }
+            if ($r.steps.Count -ne ($srows | Where-Object { $_.i -eq $r.i -and $_.j -eq $r.j } | ForEach-Object { $_.steps.Count })) { throw "opdiff: the steps differ from the --selfref run" }
+          }
+          Write-Host "llama-batch-compare --opdiff: $($orows.Count) rows, layer 0 tensors $($orows[0].opdiff.a.n), onset $($orows[0].opdiff.a.onset | ConvertTo-Json -Compress)"
+          $one = Start-Process -FilePath $exe -ArgumentList @("-m", "granite.gguf", "-ngl", "0", "-c", "2048", "--cases", "bc_replay.jsonl", "--out", "bc_one.jsonl", "--opdiff") -NoNewWindow -Wait -PassThru -RedirectStandardError bc_one.err -RedirectStandardOutput bc_one.out
+          if ($one.ExitCode -ne 2) { Get-Content bc_one.err -Tail 20; throw "llama-batch-compare: --opdiff without --selfref was not refused (exit $($one.ExitCode))" }
+          Write-Host "llama-batch-compare: --opdiff without --selfref refused (exit 2)"
           # an expected non-zero exit: Start-Process, so the step's own exit code is not the tool's
           $two = Start-Process -FilePath $exe -ArgumentList @("-m", "granite.gguf", "-ngl", "0", "-c", "2048", "--cases", "bc_replay.jsonl", "--out", "bc_two.jsonl", "--selfref", "--replay") -NoNewWindow -Wait -PassThru -RedirectStandardError bc_two.err -RedirectStandardOutput bc_two.out
           if ($two.ExitCode -ne 2) { Get-Content bc_two.err -Tail 20; throw "llama-batch-compare: --selfref with --replay was not refused (exit $($two.ExitCode))" }
