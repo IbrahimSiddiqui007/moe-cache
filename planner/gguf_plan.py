@@ -3086,8 +3086,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                         break
             if give_back:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps "
-                           f"{slack_mib} MiB (over its {max(BLOCK_HEADROOM_MIN_MIB, pays_mib)} MiB minimum) instead of being switched off (PC, Inkling-2-Mini 64k: prompt "
-                           f"368 tok/s with the block off against 685 with it, n=2; NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)")
+                           f"{slack_mib} MiB (over its {max(BLOCK_HEADROOM_MIN_MIB, pays_mib)} MiB minimum) "
+                           f"instead of being switched off, so long prompts still use the GPU for the CPU expert layers (NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)")
             elif floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
                 if comp_measured or model_shape(path) not in SCALABLE_SHAPES:
                     # critic eda63ce8 F1: the table errs high only where our records show it (the Qwen3.6 / Qwen4 35B shapes); elsewhere (glm5-next sat ABOVE it) the

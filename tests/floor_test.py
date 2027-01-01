@@ -220,6 +220,17 @@ def layer_offset_test():
     class A:
         pass
     saved = (mc.floor_model_shape, mc._loop_switch_plan)
+    # LAUNCHER-2050 (critic 66e13f10 N1): a give-back plan can keep fewer GPU expert layers than the stock twin (the plugin's room is smaller even without the block);
+    # then ours = twin + that deficit + the given-back layers, more than the block's own layers, so the floor refuses it and pins llama.cpp's count, as before;
+    # a give-back within the block's layers passes
+    class PG(P):
+        def __init__(self, n, ub, a=None, back=1):
+            super().__init__(n, ub, a); self.engine = "plugin"; self.tuned = {"floor_give_back": back}
+    ag = A(); ag.lp_kv = False; ag.lp_shape35 = False; ag.model = "m"; ag.n_cpu_moe = None; ag.exact = False; ag.ub = "auto"
+    vd = mc._floor_compare(ag, [], PG(23, 2048, ag), P(20, 2048))
+    check(not vd["ok"] and vd["pin"].get("ncmoe") == 20, f"LAUNCHER-2050 N1: a give-back of 1 on top of a 2-layer deficit (23 CPU layers, twin 20) is pinned to the twin's 20 ({vd['pin']})")
+    vg = mc._floor_compare(ag, [], PG(21, 2048, ag), P(20, 2048))
+    check("ncmoe" not in vg["pin"], f"LAUNCHER-2050 N1: a give-back of 1 alone (21 CPU layers, twin 20) passes the floor ({vg['pin']})")
     calls = []
     def switch(a, extra, argv, machine, notes, quiet, ub=4096):
         calls.append(a.n_cpu_moe)

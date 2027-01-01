@@ -196,7 +196,8 @@ pub struct Floor {
     pub floor_ncmoe: i128,
     pub floor_block_off: bool,
     pub floor_block_forecast: bool,
-    /// The GPU expert layers the floor gave back so the long-prompt block keeps its headroom (0: none).
+    /// The GPU expert layers the floor gave back so the long-prompt block keeps its headroom (0: none). A key of tune's result ("floor_give_back"), not of
+    /// the launch-plan contract: the launcher's floor reads it to allow those layers on the CPU.
     pub floor_give_back: i128,
 }
 
@@ -500,6 +501,7 @@ impl Buf {
 }
 
 /// gguf_plan.floor_keeps_block(): off for "0" / false / no / off (trimmed, any case); on when unset or anything else.
+/// Python's str.strip() also strips U+001C-U+001F, which Rust's trim() keeps: a value made of those is read differently (not reachable from a shell in practice).
 fn floor_keeps_block(v: &Option<String>) -> bool {
     !matches!(v.as_deref().map(|x| x.trim().to_lowercase()).as_deref(), Some("0" | "false" | "no" | "off"))
 }
@@ -1345,6 +1347,8 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
             let share_f = tables::floor_block_pays_share(a.env.floor_block_share.as_deref())?;
             let pays_mib = float_int(py_floordiv(mul(Num::Float(share_f), block)?.f(), MIB as f64)?)?;
             // gguf_plan tune, the same loop: before the block is switched off, give back the fewest GPU expert layers that leave it its headroom
+            // (the GPU layers are counted from the top index, as the slack above is; for a looped -ot placement the GPU layers are the use-count ones, and the
+            // per-layer bytes differ only a little there)
             if floor_on && slack_mib < BLOCK_HEADROOM_MIN_MIB.max(pays_mib) && (comp_measured || !t.is_scalable()) && floor_keeps_block(&a.env.floor_keeps_block) {
                 for k in 1..(gpu_no_blk - cur_gpu).max(0) {
                     let g = gpu_no_blk - k;
@@ -1361,7 +1365,7 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
                 }
             }
             if give_back > 0 {
-                why.push(format!("never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps {slack_mib} MiB (over its {} MiB minimum) instead of being switched off (PC, Inkling-2-Mini 64k: prompt 368 tok/s with the block off against 685 with it, n=2; NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)",
+                why.push(format!("never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps {slack_mib} MiB (over its {} MiB minimum) instead of being switched off, so long prompts still use the GPU for the CPU expert layers (NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)",
                                  BLOCK_HEADROOM_MIN_MIB.max(pays_mib)));
             } else if floor_on && slack_mib < BLOCK_HEADROOM_MIN_MIB.max(pays_mib) {
                 if comp_measured || !t.is_scalable() {
