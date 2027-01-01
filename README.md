@@ -10,7 +10,7 @@
 </p>
 
 <p align="center"><a href="docs/results/results-current.md"><b>Benchmark card and current results</b></a><br>
-<sub>The one speed figure we claim for v0.4.0 is Inkling 2 Mini at 64k on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs of one setting, drafting off. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
+<sub>The one speed figure we claim for v0.4.1 is Inkling 2 Mini at 64k on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), two runs of one setting, drafting off. Method and caveats: <a href="docs/results/results-current.md">current results</a>.</sub></p>
 
 ## How it works
 
@@ -78,11 +78,11 @@ This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never pub
 
 ## Results
 
-| Inkling 2 Mini UD-IQ4_XS, 64k, long conversation script (46 turns), drafting off | v0.4.0 kit b86ac94c | |
+| Inkling 2 Mini UD-IQ4_XS, 64k, long conversation script (46 turns), drafting off | v0.4.1 kit 4748678e | |
 |---|---|---|
-| Prompt reading | 685 tok/s | on our test PC, mean of two runs (695 and 675) <!-- claim:2026-12-29_pc_4e2592 --> |
-| Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2026-12-29_pc_4e2592 --> |
-| Peak RAM / GPU memory | 9.8 / 13.0 GiB | same runs: process RAM peaks of 10061 and 10071 MiB, GPU memory peaks of 13285 and 13286 MiB (record only, no claim cell) |
+| Prompt reading | 593 tok/s | on our test PC, mean of two runs (605 and 581) <!-- claim:2027-01-01_pc_5f737d --> |
+| Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2027-01-01_pc_5f737d --> |
+| Peak RAM / GPU memory | 9.9 / 13.0 GiB | same runs: process RAM peaks of 10106 and 10099 MiB, GPU memory peaks of 13284 and 13292 MiB (record only, no claim cell) |
 
 These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. In v0.4.1 it is on by default only for dense, non-recurrent models (prompt n-gram drafting). MTP drafting stays off by default (a wrong-output guard), so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` or `--mtp`; neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in v0.4.0, and no other speed figure. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 

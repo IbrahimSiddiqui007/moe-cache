@@ -1,14 +1,14 @@
-# Current results (v0.4.0)
+# Current results (v0.4.1)
 
-> **The only speed figures claimed for v0.4.0** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.0 kit b86ac94c, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.0 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
+> **The only speed figures claimed for v0.4.1** are for Inkling 2 Mini on our test PC (RX 9070 XT 16 GB, v0.4.1 kit 4748678e, 64k, the long conversation script of 46 turns, drafting off, mean of two runs). No figure against the release before or against plain llama.cpp is claimed. Older pages (earlier llama.cpp builds, not v0.4.1 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md).
 
 The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it).
 
 <!-- card:begin -->
 
-**Benchmark card · v0.4.0 · on our test PC**
+**Benchmark card · v0.4.1 · on our test PC**
 
-njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
+njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.1 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.
 
 | Machine | |
 |---|---|
@@ -20,16 +20,16 @@ njae is a llama.cpp plugin and launcher that keeps the experts a model uses in R
 
 | Headline | What it is |
 |---|---|
-| 685 tok/s | prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (695 and 675 tok/s), 46-turn conversation, v0.4.0 kit b86ac94c, on our test PC, drafting off <!-- claim:2026-12-29_pc_4e2592 --> |
+| 593 tok/s | prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (605 and 581 tok/s), 46-turn conversation, v0.4.1 kit 4748678e, on our test PC, drafting off <!-- claim:2027-01-01_pc_5f737d --> |
 | 0 empty | answers: every turn of both runs answered, thinking off |
-| 43.0 tok/s | answering at 64k (same two runs, drafting off) <!-- claim:2026-12-29_pc_4e2592 --> |
+| 43.0 tok/s | answering at 64k (same two runs, drafting off) <!-- claim:2027-01-01_pc_5f737d --> |
 
-### Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.0 kit
+### Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.1 kit
 
-| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off | v0.4.0 kit b86ac94c |
+| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off | v0.4.1 kit 4748678e |
 |---|---|
-| Prompt reading | 685 tok/s <!-- claim:2026-12-29_pc_4e2592 --> |
-| Answering (decode) | 43.0 tok/s <!-- claim:2026-12-29_pc_4e2592 --> |
+| Prompt reading | 593 tok/s <!-- claim:2027-01-01_pc_5f737d --> |
+| Answering (decode) | 43.0 tok/s <!-- claim:2027-01-01_pc_5f737d --> |
 | Peak server RAM / GPU memory | 9.8 / 13.0 GiB |
 
 ### Catalogue models (no speed figure claimed in this release)
@@ -46,10 +46,10 @@ njae is a llama.cpp plugin and launcher that keeps the experts a model uses in R
 
 ### What the Inkling figures mean
 
-- **Where it comes from.** The v0.4.0 kit (b86ac94c) with llama.cpp b13565 on Vulkan, Inkling 2 Mini UD-IQ4_XS at 64k: nine expert layers (0-5 and 18-20) on the CPU, op offload off (`--no-op-offload`), `-ub` 512 and `-b` 2048, f16 KV, thinking off, drafting off; the full llama-server command is in the run record (`benchmarks/runs/2026-12-29_pc_4e2592.json`).
+- **Where it comes from.** The v0.4.1 kit (4748678e) with llama.cpp b13565 on Vulkan, Inkling 2 Mini UD-IQ4_XS at 64k: nine expert layers (0-5 and 18-20) on the CPU, op offload off (`--no-op-offload`), `-ub` 512 and `-b` 2048, f16 KV, thinking off, drafting off; the full llama-server command is in the run record (`benchmarks/runs/2027-01-01_pc_5f737d.json`).
 - **128k.** Not measured in these runs: this card has no 128k figure.
 - **Quality.** Not measured for this plan. The mean KL figures in the Output quality section below were taken on other setups; no KL run exists for the plan behind these figures (op offload off, nine expert layers on the CPU).
-- **Scope.** One PC, one model and quant, two runs on one setting: measured, not a promise. No comparison with another release or with plain llama.cpp is claimed. Inkling 2 Small is not measured. Record: `benchmarks/runs/2026-12-29_pc_4e2592.json`.
+- **Scope.** One PC, one model and quant, two runs on one setting: measured, not a promise. No comparison with another release or with plain llama.cpp is claimed. Inkling 2 Small is not measured. Record: `benchmarks/runs/2027-01-01_pc_5f737d.json`.
 
 ### Where it does not help
 
@@ -85,7 +85,7 @@ python3 bin/moe_cache.py bench-report MODEL.gguf
 
 <!-- card:end -->
 
-## Older results (earlier builds, not v0.4.0 numbers)
+## Older results (earlier builds, not v0.4.1 numbers)
 
 | Page | What is in it |
 |---|---|

@@ -77,9 +77,9 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
 
 <div class="wrap">
   <header>
-    <div class="eyebrow">Benchmark card · v0.4.0 · on our test PC</div>
+    <div class="eyebrow">Benchmark card · v0.4.1 · on our test PC</div>
     <h1>Big MoE models on a 32 GB PC</h1>
-    <p class="lede">njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.0 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.</p>
+    <p class="lede">njae is a llama.cpp plugin and launcher that keeps the experts a model uses in RAM and reads the rest from the SSD. The only speed figures claimed here are for Inkling 2 Mini at 64k with the v0.4.1 kit (two runs, on our test PC, drafting off). No figure against the release before or against plain llama.cpp is claimed.</p>
     <div class="machine">
       <span>Ryzen 9 7950X (16 cores)</span><span>RX 9070 XT 16 GB</span><span>32 GB DDR5 at 6000 MT/s</span><span>Windows 11</span><span>bundled llama.cpp b13565</span>
     </div>
@@ -87,23 +87,23 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
 
   <section aria-label="Headline figures">
     <div class="tiles">
-      <div class="tile"><b>685 tok/s</b><span>prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (695 and 675 tok/s), 46-turn conversation, v0.4.0 kit b86ac94c, on our test PC, drafting off <!-- claim:2026-12-29_pc_4e2592 --></span></div>
+      <div class="tile"><b>593 tok/s</b><span>prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (605 and 581 tok/s), 46-turn conversation, v0.4.1 kit 4748678e, on our test PC, drafting off <!-- claim:2027-01-01_pc_5f737d --></span></div>
       <div class="tile"><b>0 empty</b><span>answers: every turn of both runs answered, thinking off</span></div>
-      <div class="tile"><b>43.0 tok/s</b><span>answering at 64k (same two runs, drafting off) <!-- claim:2026-12-29_pc_4e2592 --></span></div>
+      <div class="tile"><b>43.0 tok/s</b><span>answering at 64k (same two runs, drafting off) <!-- claim:2027-01-01_pc_5f737d --></span></div>
     </div>
   </section>
 
   <section>
-    <h2>Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.0 kit</h2>
+    <h2>Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.1 kit</h2>
     <div class="chart">
-      <div class="legend"><span><i style="background:var(--plugin)"></i>v0.4.0 kit b86ac94c</span><span>mean of two runs · 46-turn conversation · f16 KV · thinking off · drafting off · llama-server's own timings</span></div>
-      <div class="chart-row"><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini prompt speed with the v0.4.0 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Prompt reading, tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.0</text><rect x="120" y="28" width="256.9" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="384.9" y="43">685</text></svg><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini decode speed with the v0.4.0 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Answering (decode), tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.0</text><rect x="120" y="28" width="322.8" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="450.8" y="43">43.0</text></svg></div>
+      <div class="legend"><span><i style="background:var(--plugin)"></i>v0.4.1 kit 4748678e</span><span>mean of two runs · 46-turn conversation · f16 KV · thinking off · drafting off · llama-server's own timings</span></div>
+      <div class="chart-row"><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini prompt speed with the v0.4.1 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Prompt reading, tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.1</text><rect x="120" y="28" width="222.4" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="350.4" y="43">593</text></svg><svg class="bars" viewBox="0 0 470 54" role="img" aria-label="Inkling 2 Mini decode speed with the v0.4.1 kit at 64k, on our test PC"><text class="grp" x="0" y="14">Answering (decode), tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.4.1</text><rect x="120" y="28" width="322.8" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="450.8" y="43">43.0</text></svg></div>
     </div>
     <table class="md-only">
-      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off</th><th>v0.4.0 kit b86ac94c</th></tr></thead>
+      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off</th><th>v0.4.1 kit 4748678e</th></tr></thead>
       <tbody>
-        <tr><td>Prompt reading</td><td>685 tok/s</td></tr><!-- claim:2026-12-29_pc_4e2592 -->
-        <tr><td>Answering (decode)</td><td>43.0 tok/s</td></tr><!-- claim:2026-12-29_pc_4e2592 -->
+        <tr><td>Prompt reading</td><td>593 tok/s</td></tr><!-- claim:2027-01-01_pc_5f737d -->
+        <tr><td>Answering (decode)</td><td>43.0 tok/s</td></tr><!-- claim:2027-01-01_pc_5f737d -->
         <tr><td>Peak server RAM / GPU memory</td><td>9.8 / 13.0 GiB</td></tr>
       </tbody>
     </table>
@@ -130,10 +130,10 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
   <section>
     <h2>What the Inkling figures mean</h2>
     <ul>
-      <li><b>Where it comes from.</b> The v0.4.0 kit (b86ac94c) with llama.cpp b13565 on Vulkan, Inkling 2 Mini UD-IQ4_XS at 64k: nine expert layers (0-5 and 18-20) on the CPU, op offload off (<code>--no-op-offload</code>), <code>-ub</code> 512 and <code>-b</code> 2048, f16 KV, thinking off, drafting off; the full llama-server command is in the run record (<code>benchmarks/runs/2026-12-29_pc_4e2592.json</code>).</li>
+      <li><b>Where it comes from.</b> The v0.4.1 kit (4748678e) with llama.cpp b13565 on Vulkan, Inkling 2 Mini UD-IQ4_XS at 64k: nine expert layers (0-5 and 18-20) on the CPU, op offload off (<code>--no-op-offload</code>), <code>-ub</code> 512 and <code>-b</code> 2048, f16 KV, thinking off, drafting off; the full llama-server command is in the run record (<code>benchmarks/runs/2027-01-01_pc_5f737d.json</code>).</li>
       <li><b>128k.</b> Not measured in these runs: this card has no 128k figure.</li>
       <li><b>Quality.</b> Not measured for this plan. The mean KL figures in the Output quality section below were taken on other setups; no KL run exists for the plan behind these figures (op offload off, nine expert layers on the CPU).</li>
-      <li><b>Scope.</b> One PC, one model and quant, two runs on one setting: measured, not a promise. No comparison with another release or with plain llama.cpp is claimed. Inkling 2 Small is not measured. Record: <code>benchmarks/runs/2026-12-29_pc_4e2592.json</code>.</li>
+      <li><b>Scope.</b> One PC, one model and quant, two runs on one setting: measured, not a promise. No comparison with another release or with plain llama.cpp is claimed. Inkling 2 Small is not measured. Record: <code>benchmarks/runs/2027-01-01_pc_5f737d.json</code>.</li>
     </ul>
   </section>
 
@@ -174,5 +174,5 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
     </div>
   </section>
 
-  <footer>Older cards and tables (earlier builds, not v0.4.0 numbers): <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/benchmark-card-v0.3.8.html">benchmark card v0.3.8</a>, <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md">Windows desktop results</a>, <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md">old Linux laptop results</a>. Source: <a href="https://github.com/IbrahimSiddiqui007/moe-cache">github.com/IbrahimSiddiqui007/moe-cache</a>.</footer>
+  <footer>Older cards and tables (earlier builds, not v0.4.1 numbers): <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/benchmark-card-v0.3.8.html">benchmark card v0.3.8</a>, <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-windows-desktop.md">Windows desktop results</a>, <a href="https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.6/docs/results/archive/results-old-laptop.md">old Linux laptop results</a>. Source: <a href="https://github.com/IbrahimSiddiqui007/moe-cache">github.com/IbrahimSiddiqui007/moe-cache</a>.</footer>
 </div>
