@@ -29,7 +29,10 @@ echo "2/2 server with the plugin"
 # IDENT_PASSTHROUGH=1: no MOE_CACHE_SIZE_GIB, so the plugin runs in pass-through mode (TOOLS-1715: the sanitize job covers that path too)
 ENVV=("${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL"); [ -z "$IDENT_PASSTHROUGH" ] && ENVV+=(MOE_CACHE_SIZE_GIB=auto); [ -n "$RAM" ] && ENVV+=(MOE_CACHE_RAM_GIB="$RAM")
 [ -n "$IDENT_PLUGIN_ENV" ] && ENVV+=($IDENT_PLUGIN_ENV)
-"${PRE[@]}" env "${ENVV[@]}" "$LS" "${COMMON[@]}" > "$TMP/plugin.log" 2>&1 & SPID=$!; wait_up; python3 "$HERE/tests/ident.py" "$TMP/plugin.json" $PORT $N
+"${PRE[@]}" env "${ENVV[@]}" "$LS" "${COMMON[@]}" > "$TMP/plugin.log" 2>&1 & SPID=$!; wait_up
+# IDENT_AFTER_UP="command": run once the plugin server has loaded, before its prompts (e.g. replace the model file under the running server)
+[ -n "$IDENT_AFTER_UP" ] && bash -c "$IDENT_AFTER_UP"
+python3 "$HERE/tests/ident.py" "$TMP/plugin.json" $PORT $N
 if [ -n "$IDENT_IDLE" ]; then
   # IDENT_IDLE=1: idle release (N3, what on-demand sends after its idle time): the server's resident memory must drop, and the same prompts
   # afterwards must give the same tokens (audit 2026-10-29 N1: with the Linux file view it gave nothing back but said it did)

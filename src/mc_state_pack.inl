@@ -206,7 +206,7 @@
 
     // critic-2 c8e904b2 N1: a model file opened again by path after the pack check must be the file the pack was checked against. Returns false (and says
     // the pack is not used, with the pack check's own line, once) when the new handle has another size or time; true without a pack.
-    bool pack_reopen_ok(const plat::file_t & f, size_t si, std::string * why_out = nullptr) {
+    bool pack_reopen_ok(const plat::file_t & f, size_t si, std::string * short_out = nullptr) {
         if (!pack_on || si >= pack_guard.size()) {
             return true;
         }
@@ -218,8 +218,8 @@
             return true;
         }
         pack_say_stale(why, say);
-        if (why_out) {
-            *why_out = why;
+        if (short_out) {
+            *short_out = pack_guard.short_reason(si, have, sz, mt);     // critic-2 d7b66295 N1: no pack advice in a line about the model file
         }
         return false;
     }
