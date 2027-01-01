@@ -1173,6 +1173,209 @@ def _fuzz_inputs(rnd, n_main):
     return t, p, k, b
 
 
+# The record lookup (planner/load_record.py lookup): stores made by the real writers (keep_largest_buffers_by_engine, merge_overhead) plus hand-made and broken
+# entries, from small pools so the keys of a query meet them, each store queried many times. Its own random stream (seed + 1): the planner cases above keep theirs.
+LK_MACHINES, LK_BUILDS, LK_MODELS = ["gpuA", "gpuB"], ["b1", "b2", "b3"], ["m1", "m2"]
+LK_CTX, LK_UBS, LK_KVS = [8192, 65536], [512, 2048], [False, True, "q4_0", ["q8_0", "q4_0"]]
+LK_FA, LK_BASES = ["on", "off", "auto", None], ["b13565", "b13000", None, ""]
+LK_H, LK_N = "h" + "0123456789abcdef", "n" + "eb8f96b720343d58"      # a content hash, and the reviewed digest of the neutral patch 0108 (load_record.NEUTRAL_PATCH_DIGESTS)
+LK_PATCHES = [None, ["0001", "0002", LK_H], ["0001", "0002", LK_H, "0108", LK_N], ["0001", "0002", LK_H, "0108"], ["0001", "0002", "0108", LK_N, "h" + "f" * 16],
+              ["0108"], [], "0001", ["0001", "0001", LK_H], [LK_H, LK_N], ["0001", 5, LK_H], ["0001", "0002", LK_H, "0201"], ["0001", "0002", LK_H, "nffff"]]
+
+
+def _lk_at(r):
+    return r.choice(["2027-01-01 10:00", "2027-01-01 10:00", "2026-12-31 23:59", "2027-01-02 08:30", "", None, 20270101, ["x"], "2027-01-01 10:00 é"])
+
+
+def _lk_fig(r):
+    return r.choice([r.randint(1, 3000), round(r.uniform(1, 3000), 1), round(r.uniform(1, 3000), 1), 0, -5, True, "900", None, float("nan"), float("inf"), 10**30, 5e-324])
+
+
+def _lk_store(lr, r):
+    """One store as the launcher writes it (and a few it never writes): -> (text, or None for no file, or bytes for a file that is not UTF-8; the loads
+    written, as hints for queries that meet them)."""
+    kv_names = [lr.kv_name(k) for k in LK_KVS]
+    hints = []
+    d = {"schema": r.choice([1, 1, 1, 1, 1.0, True, 2]) , **{k: {} for k in lr.KINDS}}
+    for _ in range(r.randint(0, 10)):                  # buffers, by the real writer: a few loads of either engine into one entry
+        key = [r.choice(LK_MACHINES), r.choice(LK_BUILDS), r.choice(LK_MODELS), r.choice(LK_CTX), r.choice(LK_UBS), r.choice(kv_names)]
+        if r.random() < 0.05:
+            key[3] = float(key[3])                     # a key part Python's == takes (65536.0 == 65536), its text does not
+        k = json.dumps(key)
+        if r.random() < 0.2:                           # an older store: no per-engine window
+            ent = {"compute_mib": _lk_fig(r), "context_mib": _lk_fig(r), "at": _lk_at(r)}
+            for f, vals in (("engine", ["stock", "plugin", None]), ("mtp", [True, False, 1, None]), ("fa", LK_FA), ("base", LK_BASES), ("loads", [1, 3, True, "2"])):
+                if r.random() < 0.7:
+                    ent[f] = r.choice(vals)
+        else:
+            ent = d["buffers"].get(k)
+            for _ in range(r.randint(1, 3)):
+                eng = r.choice(["stock", "plugin"])
+                new = {"compute_mib": _lk_fig(r) if r.random() < 0.3 else round(r.uniform(50, 3000), 1), "context_mib": round(r.uniform(0, 2000), 1),
+                       "at": _lk_at(r), "engine": eng, "mtp": r.choice([True, False, False]), "fa": r.choice(LK_FA), "base": r.choice(LK_BASES),
+                       "patches": r.choice(LK_PATCHES)}
+                try:
+                    ent = lr.keep_largest_buffers_by_engine(ent, new, eng)
+                except (TypeError, ValueError):
+                    break                              # a broken entry the real save cannot merge into (it returns False): the entry stays as it is
+                hints.append(dict(new, key=key))
+        if r.random() < 0.6 and isinstance(ent, dict):
+            ent["fit_mib"], ent["fit_recipe"] = r.choice([1000.0] * 6 + [1200.5, 0, None, "x", True, float("nan")]), r.choice(["r1", "r1", "r1", "r2", None])
+        if r.random() < 0.4:                           # a fit figure stored into one engine's window
+            by = ent.get("by_engine") if isinstance(ent, dict) else None
+            sub = by.get(r.choice(["stock", "plugin"])) if isinstance(by, dict) else None
+            if isinstance(sub, dict):
+                sub["fit_mib"], sub["fit_recipe"] = r.choice([1000.0, 1000.0, 1200.5]), r.choice(["r1", "r1", "r2"])
+        if r.random() < 0.06:                          # broken shapes: what a hand edit or another version might leave
+            ent = r.choice([[1, 2], "x", 0, 7, {}, {"by_engine": [1]}, {"by_engine": {"stock": 5}}, {"by_engine": {"stock": {}, "plugin": "x"}},
+                            {"by_engine": {"": {"compute_mib": 900}}, "compute_mib": 800}, {"compute_mib": 900, "fa": ["on"]}, {"by_engine": "stock"}])
+        d["buffers"][k] = ent
+    for _ in range(r.randint(0, 3)):                   # the model's weights, per MTP on / off
+        k = lr._key(r.choice(LK_MACHINES), r.choice(LK_BUILDS), r.choice(LK_MODELS), r.random() < 0.3)
+        d["weights"][k] = r.choice([{"non_expert_mib": _lk_fig(r), "at": _lk_at(r)}, {"non_expert_mib": round(r.uniform(300, 9000), 1), "at": _lk_at(r)}, {}, [1], "x", 3])
+    for _ in range(r.randint(0, 3)):                   # the ready-time overhead, by the real writer, and broken windows
+        k = lr._key(r.choice(LK_MACHINES), r.choice(LK_BUILDS), r.choice(["stock", "plugin"]), False, r.choice([None, "nvidia-smi", "amd-sysfs"]))
+        o = None
+        for _ in range(r.randint(1, 3)):
+            o = lr.merge_overhead(o, round(r.uniform(0, 900), 1), _lk_at(r), r.choice(["ready", "exit"]))
+        if r.random() < 0.15:
+            o = r.choice([{"gap_mib": 300, "how": "ready", "recent": r.choice(["abc", 5, {"a": 1}, True, None, []])}, {"gap_mib": True, "how": "ready"},
+                          {"gap_mib": "300"}, [1], "x", 2])
+        d["overhead"][k] = o
+    for _ in range(r.randint(0, 8)):                   # the MTP drafts, keyed as the buffers
+        k = json.dumps(r.choice(hints)["key"] if hints and r.random() < 0.7 else
+                       [r.choice(LK_MACHINES), r.choice(LK_BUILDS), r.choice(LK_MODELS), r.choice(LK_CTX), r.choice(LK_UBS), r.choice(kv_names)])
+        dr = {"draft_mib": r.choice([round(r.uniform(50, 900), 1), round(r.uniform(50, 900), 1), 0, True, "x"]), "at": _lk_at(r),
+              "draft_ub": r.choice([512, 2048, 4096, 512, 2048, "2048", " 512 ", "5_12", "1.5", 2048.7, True, None, 0, [512], {"u": 1}, float("inf"), float("nan")]),
+              "parse": r.choice([3, 3, 3, 1, 2, None, "3", [3], 3.5, True, float("nan")])}
+        if r.random() < 0.4:
+            dr.update(draft_mib=round(r.uniform(50, 900), 1), draft_ub=4096, parse=3)      # a draft every plan here can use
+        if r.random() < 0.5:
+            dr["shared_compute_mib"] = r.choice([round(r.uniform(20, 400), 1), 100, True, "x", None])
+        if r.random() < 0.05:
+            dr = r.choice([[1], "x", 4])
+        d["drafts"][k] = dr
+    for kind in lr.KINDS:
+        if r.random() < 0.02:
+            d[kind] = r.choice([[], "x", None, 5])        # _read puts {} in its place
+    if r.random() < 0.02:
+        d.pop("schema")
+    text = json.dumps(d, indent=r.choice([None, 1]), ensure_ascii=r.random() < 0.8)
+    text = _lk_text(r, text, d)
+    return text, hints
+
+
+def _lk_text(r, text, d):
+    """The store's text, sometimes broken: no file, a BOM, bytes that are not UTF-8, not JSON, a key written twice, NaN and 1e400."""
+    c = r.random()
+    if c < 0.03:
+        return None                                    # no store file
+    if c < 0.05:
+        return r.choice([b"\xef\xbb\xbf" + text.encode(), text.encode()[:-1] + b"\xff}", b"\x80"])     # a BOM, bytes that are not UTF-8
+    if c < 0.08:
+        return r.choice([text[:-3], text + " x", "[1, 2]", "", "null", '{"schema": 1, "buffers": {} } }'])   # not JSON, not a dict
+    if c < 0.12 and d["buffers"]:                      # a key written twice: Python keeps the first place and the last value
+        k0 = next(iter(d["buffers"]))
+        at = text.index('"buffers": {') + len('"buffers": {')
+        return text[:at] + json.dumps(k0) + ': {"compute_mib": 1234.5, "at": "2030-01-01"}, ' + text[at:]
+    if c < 0.14:
+        return text.replace("0.0", "NaN", 1).replace("1.5", "1e400", 1)
+    return text
+
+
+def lookup_fuzz(d, seed, n):
+    """n random lookups over stores from _lk_store (written under d/lookup): -> {"stores": [...], "queries": [...]} for cases.json. Each query's answer (or its
+    error class and text), its key order, and how many times the fit probe was called and in what order: the Rust port must call it at Python's point."""
+    import importlib.util, random
+    spec = importlib.util.spec_from_file_location("load_record_fuzz", os.path.join(HERE, "planner", "load_record.py"))
+    lr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lr)
+    r = random.Random(seed + 1)
+    stores, queries = [], []
+    hints = []
+    for i in range(max(1, n // 20)):
+        s, h = _lk_store(lr, r)
+        hints.append(h)
+        sd = os.path.join(d, "lookup", f"s{i}")
+        os.makedirs(sd, exist_ok=True)
+        if s is not None:
+            with open(os.path.join(sd, lr.FILE_NAME), "wb") as f:
+                f.write(s if isinstance(s, bytes) else s.encode("utf-8"))
+        stores.append({"text": s} if isinstance(s, str) or s is None else {"hex": s.hex()})
+    for _ in range(n):
+        i = r.randrange(len(stores))
+        a = {"machine": r.choice(LK_MACHINES + [""]) if r.random() < 0.03 else r.choice(LK_MACHINES), "build": r.choice(LK_BUILDS), "model": r.choice(LK_MODELS),
+             "ctx": r.choice(LK_CTX), "ub": r.choice(LK_UBS + [None]), "kv": r.choice(LK_KVS), "engine": r.choice(["stock", "plugin"]), "mtp": r.random() < 0.3,
+             "free_source": r.choice([None, "nvidia-smi", "amd-sysfs"]), "draft_ub": r.choice([None, None, 512, 2048, 4096]), "base": r.choice(LK_BASES + ["b13565"]),
+             "fa": r.choice(LK_FA + ["on"]), "patches": r.choice(LK_PATCHES)}
+        if hints[i] and r.random() < 0.8:              # a query that meets a load written into this store, or its neighbour: another build, KV type or engine
+            h = r.choice(hints[i])
+            kvs = {lr.kv_name(k): k for k in LK_KVS}
+            a.update(machine=h["key"][0], build=h["key"][1], model=h["key"][2], ctx=int(h["key"][3]), ub=h["key"][4], kv=kvs[h["key"][5]], engine=h["engine"],
+                     mtp=h["mtp"], fa=h["fa"] if r.random() < 0.9 else a["fa"], base=h["base"] if r.random() < 0.9 else a["base"])
+            c = r.random()
+            if c < 0.35:
+                a["build"] = r.choice([b for b in LK_BUILDS if b != a["build"]])
+                p = h["patches"]
+                a["patches"] = r.choice([p, LK_PATCHES[1] if p == LK_PATCHES[2] else LK_PATCHES[2] if p == LK_PATCHES[1] else r.choice(LK_PATCHES), r.choice(LK_PATCHES)])
+            elif c < 0.55:
+                a["kv"] = r.choice([k for k in LK_KVS if lr.kv_name(k) != h["key"][5]])
+            elif c < 0.7:
+                a["engine"] = "plugin" if a["engine"] == "stock" else "stock"
+            if r.random() < 0.4:
+                a["mtp"] = True
+        fit = r.choice([None, None, {"ret": [r.choice([1000.0, 1004.0, 1100.0, 900.0]), "r1"]}, {"raise": True}, {"ret": None}, {"ret": [r.choice([1000.0, 1004.0, 1100.0, 900.0, 1500.0, 700.0, 1000]), r.choice(["r1", "r1", "r2"])]},
+                        {"ret": [r.choice([1000.0, 1004.0, 1100.0, 900.0]), "r1"]},
+                        {"ret": [r.choice([0, -1.0, True, "x", float("nan")]), "r1"]}, {"ret": [None, None, "this start's probe budget (10 s) was spent"]}])
+        env = r.choice([None, None, "0", "1"])
+        calls = []
+        def fit_now(fit=fit):
+            calls.append(1)
+            if "raise" in fit:
+                raise RuntimeError("probe failed")
+            return tuple(fit["ret"]) if fit["ret"] is not None else None
+        if env is not None:
+            os.environ["MOE_CACHE_OTHER_BUILD_FIT"] = env
+        try:
+            kv = tuple(a["kv"]) if isinstance(a["kv"], list) else a["kv"]
+            out = {"ok": lr.lookup(os.path.join(d, "lookup", f"s{i}"), **dict(a, kv=kv), fit_now=fit_now if fit is not None else None)}
+            out["keys"] = list(out["ok"])
+        except Exception as e:  # noqa: BLE001  (the class and the text are what the Rust side must copy)
+            out = {"err": type(e).__name__, "msg": str(e)}
+        finally:
+            os.environ.pop("MOE_CACHE_OTHER_BUILD_FIT", None)
+        queries.append({"store": i, "args": gguf_build.enc(a), "fit": gguf_build.enc(fit), "env": env, "out": gguf_build.enc(json.loads(json.dumps(out))), "fit_calls": len(calls)})
+    return {"stores": stores, "queries": queries}
+
+
+def lookup_coverage(lk, n):
+    """The lookup fuzz's floors (about 80 % of the counts the generator gives at seed 20261230 and 10000 cases; local 3.14 emit: 9506 answers, 6701 empty,
+    4 error classes, 131 / 2194 / 1620 / 44 / 284 / 29 / 265 / 1617 / 270 / 15 / 141 / 10 / 389 / 424 / 214 / 315 / 118 / 141 in the order below):
+    each branch of lookup stays reached. -> the shortfalls."""
+    if n < 10000:
+        return []
+    qs = lk["queries"]
+    ok = [q["out"]["ok"] for q in qs if "ok" in q["out"]]
+    has = lambda k: sum(1 for o in ok if k in o)
+    cf = [o["compute_from"] for o in ok if "compute_from" in o]
+    floors = [("answers", len(ok), 7600), ("empty answers", sum(1 for o in ok if not o), 5300), ("error classes", len({q["out"]["err"] for q in qs if "err" in q["out"]}), 4),
+              ("non_expert_mib", has("non_expert_mib"), 100), ("compute_mib", has("compute_mib"), 1750), ("context_mib", has("context_mib"), 1300),
+              ("buffer_legacy", has("buffer_legacy"), 35), ("buffer_forecast", has("buffer_forecast"), 225), ("buffer_gap", has("buffer_gap"), 23),
+              ("buffer_engine", has("buffer_engine"), 210), ("buffer_loads", has("buffer_loads"), 1300), ("compute_from", len(cf), 215),
+              ("compute_from neutral", sum(1 for c in cf if c.get("neutral_patches")), 12), ("compute_from fit_text", sum(1 for c in cf if "fit_text" in c), 110),
+              ("compute_from fit rule used", sum(1 for c in cf if "fit_text" in c and not c["fit_text"].startswith("fit-figure rule not used")), 8),
+              ("compute_from_kv", has("compute_from_kv"), 310), ("gap_mib", has("gap_mib"), 340), ("gap_mib_how", has("gap_mib_how"), 170),
+              ("draft_mib", has("draft_mib"), 250), ("draft_shared_compute_mib", has("draft_shared_compute_mib"), 94),
+              ("fit probe calls", sum(q["fit_calls"] for q in qs), 110)]
+    short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
+    errs = {}
+    for q in qs:
+        if "err" in q["out"]:
+            errs[q["out"]["err"]] = errs.get(q["out"]["err"], 0) + 1
+    print("  fuzz: lookup coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + f"; errors {dict(sorted(errs.items()))}" + (f"; FAIL: {short}" if short else ""))
+    return short
+
+
 # Fake amdgpu sysfs cards for the machine fuzz: (vendor, mem_info_vram_total, mem_info_vram_used or None for a missing file)
 FUZZ_CARDS = [("0x1002", 16 << 30, 1 << 30), ("0x1002", 512 << 20, 0), ("0x10de", 24 << 30, 0), ("0x1002", 8 << 30, (15 << 29)), ("0x1002", 3 << 30, None),
               ("0x1002", 16 << 30, 4 << 30)]
@@ -1379,6 +1582,7 @@ def fuzz_check(out_dir, seed, n):
                           "tbl": gguf_build.enc(bi), "tbl_out": _fuzz_tables(gp, p, bi, run),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
                                                                "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
+        lk = lookup_fuzz(d, seed, n)          # inside the cleaned environment: MOE_CACHE_OTHER_BUILD_FIT is set per query only
     finally:
         for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
             os.environ.pop(k, None)
@@ -1387,7 +1591,7 @@ def fuzz_check(out_dir, seed, n):
     with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
     with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
-        json.dump({"seed": seed, "n": n, "os": os.name, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases},
+        json.dump({"seed": seed, "n": n, "os": os.name, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases, "lookup": lk},
                   f, indent=0, ensure_ascii=True)
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
@@ -1397,7 +1601,8 @@ def fuzz_check(out_dir, seed, n):
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
         return 1
-    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n, seed) else 1
+    short = fuzz_coverage(cases, models, n, seed) + lookup_coverage(lk, n)
+    return 0 if len(cases) == n and ok > n // 2 and not short else 1
 
 
 def fuzz_coverage(cases, models, n, seed=None):
@@ -1459,8 +1664,8 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "8bdd6416d3969da29c69863d82078c12c5dd1df6c5b3830e9fb516254e5f1f46",   # posix 8bdd6416: the quick-rust emit of quick run 53131075878 (tip ac63497b)
-            (20261230, 10000, "nt"): "0026bf3348f4ce64e61defb81c1cca2afe510a1c941d58ec5bfaf8cd29bf3b51"}      # nt 0026bf33: the rust-windows emit of windows run 53131074995 (tip ac63497b); both moved with the KV sizes' 'not modelled' for a size stored as text, a list or a flag (were 24748c9a / db0fc00a)
+FUZZ_SHA = {(20261230, 10000, "posix"): "55062fe3c674dc00e9fa3ad55071032a5cb5975c226b44d87e9b19da03ba3b9d",   # posix 55062fe3: local 3.14 emit (CI's posix oracle), to be confirmed by the quick-rust emit
+            (20261230, 10000, "nt"): "0026bf3348f4ce64e61defb81c1cca2afe510a1c941d58ec5bfaf8cd29bf3b51"}      # nt 0026bf33: the rust-windows emit of windows run 53131074995 (tip ac63497b); both move with the record lookup's block in cases.json (were 8bdd6416 / 0026bf33)
 
 
 def fuzz_sha(d):

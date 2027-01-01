@@ -532,3 +532,97 @@ fn tune_matches_python() {
     assert!(bad.is_empty(), "{} of {} tune cases differ from Python ({unsupported} of them Unsupported)", bad.len(), cases.len());
     eprintln!("tune: {} fuzz cases equal to Python", cases.len());
 }
+
+/// A value the Python side wrote with gguf_build.enc (floats as {"f": bits}), as the Raw tree the port reads.
+fn raw_of(v: &Value) -> Raw {
+    match v {
+        Value::Null => Raw::None,
+        Value::Bool(b) => Raw::Bool(*b),
+        Value::String(s) => Raw::Str(s.clone()),
+        Value::Array(l) => Raw::List(l.iter().map(raw_of).collect()),
+        Value::Object(o) if o.len() == 1 && o.contains_key("f") => Raw::Num(dec_num(v)),
+        Value::Object(o) => Raw::Map(o.iter().map(|(k, v)| (k.clone(), raw_of(v))).collect()),
+        other => Raw::Num(dec_num(other)),
+    }
+}
+
+/// A Raw answer written as gguf_build.enc writes Python's.
+fn enc_raw(v: &Raw) -> Value {
+    match v {
+        Raw::None => Value::Null,
+        Raw::Bool(b) => json!(b),
+        Raw::Num(n) => num(*n),
+        Raw::Str(s) => json!(s),
+        Raw::List(l) => Value::Array(l.iter().map(enc_raw).collect()),
+        Raw::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), enc_raw(v))).collect()),
+        Raw::Dict(_) => panic!("lookup answers only str-keyed dicts"),
+    }
+}
+
+fn opt_str(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+fn kv_arg(v: &Value) -> KvType {
+    match v {
+        Value::Array(p) => KvType::Pair(kv_one(&p[0]), kv_one(&p[1])),
+        other => KvType::One(kv_one(other)),
+    }
+}
+
+#[test]
+fn lookup_matches_python() {
+    use mc_plan::lookup::{FitProbe, LookupArgs, lookup, read_store};
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let o = fuzz_full(&dir);
+    let lk = &o["lookup"];
+    let stores: Vec<mc_plan::Result<Raw>> = lk["stores"].as_array().expect("no stores").iter().map(|s| {
+        if let Some(h) = s.get("hex").and_then(Value::as_str) {
+            let b: Vec<u8> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex")).collect();
+            read_store(Some(&b))
+        } else {
+            match s["text"].as_str() {
+                Some(t) => read_store(Some(t.as_bytes())),
+                None => read_store(None),
+            }
+        }
+    }).collect();
+    let queries = lk["queries"].as_array().expect("no queries");
+    assert!(queries.len() as u64 >= o["n"].as_u64().expect("n"), "fewer lookups than planner cases");
+    let mut bad = Vec::new();
+    for (i, q) in queries.iter().enumerate() {
+        let a = &q["args"];
+        let args = LookupArgs {
+            machine: a["machine"].as_str().expect("machine").into(), build: a["build"].as_str().expect("build").into(), model: a["model"].as_str().expect("model").into(),
+            ctx: a["ctx"].as_i64().expect("ctx") as i128, ub: a["ub"].as_i64().map(i128::from), kv: kv_arg(&a["kv"]), engine: a["engine"].as_str().expect("engine").into(),
+            mtp: a["mtp"].as_bool().expect("mtp"), free_source: opt_str(&a["free_source"]), draft_ub: a["draft_ub"].as_i64().map(i128::from),
+            base: opt_str(&a["base"]), fa: opt_str(&a["fa"]), patches: raw_of(&a["patches"]), other_build_fit: q["env"].as_str() != Some("0"),
+        };
+        let fit = &q["fit"];
+        let calls = std::cell::Cell::new(0u64);
+        let mut probe = || {
+            calls.set(calls.get() + 1);
+            if fit.get("raise").is_some() {
+                FitProbe::Raised
+            } else {
+                FitProbe::Returned(fit["ret"].as_array().map(|t| t.iter().map(raw_of).collect()))
+            }
+        };
+        let got = stores[q["store"].as_u64().expect("store") as usize].clone().and_then(|d| lookup(&d, &args, if fit.is_null() { None } else { Some(&mut probe) }));
+        let got = match got {
+            Ok(r) => {
+                let keys: Vec<Value> = match &r { Raw::Map(m) => m.iter().map(|(k, _)| json!(k)).collect(), _ => vec![] };
+                json!({"ok": enc_raw(&r), "keys": keys})
+            }
+            Err(e) => json!({"err": e.class, "msg": e.msg}),
+        };
+        if got != q["out"] || calls.get() != q["fit_calls"].as_u64().expect("fit_calls") {
+            bad.push(format!("query {i} (store {}): rust {got} ({} probe calls) python {} ({} probe calls)", q["store"], calls.get(), q["out"], q["fit_calls"]));
+        }
+    }
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(bad.is_empty(), "{} of {} lookups differ from Python", bad.len(), queries.len());
+    eprintln!("lookup: {} fuzz lookups equal to Python", queries.len());
+}

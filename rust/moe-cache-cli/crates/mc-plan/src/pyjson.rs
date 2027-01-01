@@ -418,7 +418,7 @@ fn eq_in(a: &Raw, b: &Raw, inside: bool) -> Result<bool> {
     })
 }
 
-fn in_ranges(t: &[(u32, u32)], u: u32) -> bool {
+pub(crate) fn in_ranges(t: &[(u32, u32)], u: u32) -> bool {
     let k = t.partition_point(|&(a, _)| a <= u);                 // sorted, apart ranges: only the one before can hold u
     k > 0 && u <= t[k - 1].1
 }
