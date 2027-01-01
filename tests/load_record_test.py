@@ -289,11 +289,22 @@ def pyjson_corpus():
     return {"python": sys.version.split()[0], "unidata": unicodedata.unidata_version, "cases": cases,
             "chars": [[c, repr(chr(c))] for c in PYJSON_CHARS], "nonprintable": ranges}
 
+PYJSON_TABLE = os.path.join(ROOT, "rust", "moe-cache-cli", "crates", "mc-plan", "src", "pyjson_printable.rs")
+
+def pyjson_table(corpus):
+    rows = "".join(f"    ({a:#x}, {b:#x}),\n" for a, b in corpus["nonprintable"])
+    return (f"// Written by tests/load_record_test.py --write-pyjson-corpus from CPython {corpus['python']} (Unicode {corpus['unidata']}): the code point\n"
+            "// ranges str.isprintable() rejects. pyjson classifies a character only where this table and Rust's own Unicode tables agree.\n"
+            f"pub(crate) const UNIDATA: &str = \"{corpus['unidata']}\";\npub(crate) const NONPRINTABLE: &[(u32, u32)] = &[\n{rows}];\n")
+
 if __name__ == "__main__" and "--write-pyjson-corpus" in sys.argv:
+    _pc = pyjson_corpus()
     with open(PYJSON_CORPUS, "w") as f:
-        json.dump(pyjson_corpus(), f, indent=0)
+        json.dump(_pc, f, indent=0)
         f.write("\n")
-    print("wrote", PYJSON_CORPUS)
+    with open(PYJSON_TABLE, "w") as f:
+        f.write(pyjson_table(_pc))
+    print("wrote", PYJSON_CORPUS, "and", PYJSON_TABLE)
     sys.exit(0)
 if __name__ == "__main__":                     # not in the worker processes (they import this file)
     _pc_old, _pc_new = json.load(open(PYJSON_CORPUS)), pyjson_corpus()
@@ -303,6 +314,7 @@ if __name__ == "__main__":                     # not in the worker processes (th
         check(_pc_old["nonprintable"] == _pc_new["nonprintable"], "pyjson corpus: the printable table is this Python's")
     else:
         print("  note pyjson corpus: printable table from Unicode", _pc_old["unidata"], "; this Python has", _pc_new["unidata"], "(not compared)")
+    check(open(PYJSON_TABLE).read() == pyjson_table(_pc_old), "pyjson corpus: mc-plan/src/pyjson_printable.rs is the corpus's table")
 
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")

@@ -406,17 +406,24 @@ fn eq_in(a: &Raw, b: &Raw, inside: bool) -> Result<bool> {
     })
 }
 
-/// Python's str.isprintable() for one character, where the port can decide it from the standard library and a few fixed ranges: Some(printable),
-/// or None when the general category is not known here (the caller refuses: Unsupported).
+fn in_table(u: u32) -> bool {
+    let t = crate::pyjson_printable::NONPRINTABLE;
+    let k = t.partition_point(|&(a, _)| a <= u);                 // sorted, apart ranges: only the one before can hold u
+    k > 0 && u <= t[k - 1].1
+}
+
+/// Python's str.isprintable() for one character: Some(printable) where CPython's table (pyjson_printable.rs) and Rust's own Unicode tables agree
+/// (a letter or number both call printable, white space both reject, and fixed ASCII / Latin-1 / punctuation ranges), or None when they do not or
+/// the category is not known here (a newer or older Unicode, Cf, Co, Cn, symbols): the caller refuses with Unsupported.
 fn printable(c: char) -> Option<bool> {
     let u = c as u32;
     Some(match u {
         0x20..=0x7e => true,
         0..=0x1f | 0x7f..=0xa0 | 0xad => false,
         0xa1..=0xff => true,
-        _ if c.is_alphanumeric() => true,
         0x2010..=0x2027 | 0x2030..=0x205e => true,
-        _ if c.is_whitespace() => false,
+        _ if c.is_alphanumeric() && !in_table(u) => true,
+        _ if c.is_whitespace() && in_table(u) => false,
         _ => return None,
     })
 }
@@ -557,11 +564,11 @@ mod tests {
         assert_eq!((py_str(&Raw::None).unwrap(), py_str(&f(2.5)).unwrap(), py_str(&s("x")).unwrap()), ("None".to_string(), "2.5".to_string(), "x".to_string()));
         assert!(py_truthy(&f(f64::NAN)) && !py_truthy(&f(-0.0)) && !py_truthy(&Raw::Map(vec![])) && py_truthy(&s(" ")) && !py_truthy(&i(0)));
         // F1: repr escapes what str.isprintable() rejects (answers from CPython 3.14)
-        for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{ad}', "'\\xad'"), ('\u{200b}', "'\\u200b'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
+        for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{ad}', "'\\xad'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
                           ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('😀', "'😀'"), ('\u{10000}', "'\u{10000}'")] {
             assert_eq!(py_repr_str(&c.to_string()).unwrap(), want, "{c:?}");
         }
-        for c in ['\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}'] {   // Cf, Co, Cn: escaped by Python; the port cannot classify them
+        for c in ['\u{200b}', '\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}'] {   // Cf, Co, Cn: escaped by Python; the port cannot classify them
             assert_eq!(py_repr_str(&c.to_string()).unwrap_err().class, "Unsupported", "{c:?}");
         }
     }
@@ -627,5 +634,6 @@ mod tests {
             }
         }
         assert!(known >= 140_000, "only {known} characters classified");
+        assert_eq!(corpus["unidata"].as_str().unwrap(), crate::pyjson_printable::UNIDATA, "the table and the corpus come from one Python");
     }
 }
