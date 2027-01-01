@@ -1740,6 +1740,9 @@ def fuzz_coverage(cases, models, n, seed=None):
               ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
               ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
               ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
+              # LAUNCHER-2050: the floor gives GPU expert layers back to the block (local 3.14 emit: 31 of 1331 floor answers), and the block still goes off (23)
+              ("tune cases where the floor gives layers back to the block", sum(1 for t in tok if (t.get("floor_give_back") or 0) > 0), 25),
+              ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
               # the record lookup's own words (local 3.14 emit: 33 / 39 / 22 / 4 / 8 / 19 / 39 / 196 / 164 / 9 / 19 / 22 / 164)
               *((f"tune cases whose rows say {txt!r}", sum(1 for t in tok if any(txt in r["why"] for r in t["inputs"])), need) for txt, need in (
                   ("measured with KV type", 20), ("measured on build", 25), ("(none: the two builds differ only by patch", 14), ("; compute buffer only, the load itself", 2),
