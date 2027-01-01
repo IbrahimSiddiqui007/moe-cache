@@ -4875,7 +4875,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     check(k <= 1, f"{mname} {mlabel} {ctx}: {n}: its ON line at most once ({k})")
                     if k:
                         seen_on.add(n)
-                ex = on_lines(lpt.run_case(mname, base + ["--exact"], [], model, tmp))
+                rex = lpt.run_case(mname, base + ["--exact"], [], model, tmp)
+                ex = on_lines(rex)
+                _xl = [l for l in ((rex.get("stdout") or "") + "\n" + (rex.get("stderr") or "")).splitlines() if l.startswith("njae: --exact:") and "neither pins nor uses them" in l]
+                for _n, _w in (("pinning to the performance cores", "CPU pinning"), ("expert executor on efficiency cores", "efficiency cores")):
+                    if d.get(_n):
+                        check(len(_xl) == 1 and _w in _xl[0], f"{mname} {mlabel} {ctx}: --exact turns {_n} off and says so in one start line ({_xl})")
                 on_ex = [n for n, k in ex.items() if k]
                 check(not on_ex, f"{mname} {mlabel} {ctx}: --exact turns every speed feature off" + (f" (still on: {', '.join(on_ex)})" if on_ex else ""))
                 for f in FEATS:
@@ -4900,6 +4905,8 @@ for f in FEATS:
     n_off = len(re.findall(r"sfp\.off\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src.replace("_sfp.", "sfp.")))
     check(bool(fn) and n_on >= 1 and n_off >= 1 and re.search(r"(?<![\w])(?:\w+:)?" + re.escape(case) + r"(?![\w])", quick) is not None,
           f"{f['name']}: never on in these fixtures, so its own test ({fn}, case {case}) matches its start line on real output (on {n_on}, off {n_off}) and runs in the quick suite")
+for _n in ("never-slower floor", "pinning to the performance cores", "expert executor on efficiency cores"):          # critic 2799c66a: no own test exists for these, so the fixtures must show them ON; a silent-off regression fails here by name
+    check(_n in seen_on, f"{_n}: ON in the fixtures (a plan that silently stops using it fails here)")
 check(bool(seen_on), "at least one feature is ON in the fixtures (the dynamic part checks something)")
 
 print("default plan features test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
