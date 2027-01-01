@@ -2299,6 +2299,10 @@ def floor_block_pays_share():
     except ValueError:
         return FLOOR_BLOCK_PAYS_SHARE
     return min(1.0, max(0.0, f)) if math.isfinite(f) else FLOOR_BLOCK_PAYS_SHARE
+def floor_keeps_block():
+    """LAUNCHER-2050: NJAE_FLOOR_KEEPS_BLOCK=0 (or false / no / off) keeps the floor's old rule in tune too (never a GPU expert layer given back for the block), the same
+    reading as the launcher's _floor_keeps_block_on (bin/mcinc_loopfloor.py)."""
+    return os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() not in ("0", "false", "no", "off")
 BLOCK_FULL_CTX = 32768
 BLOCK_MIN_WEIGHT_SHARE = 0.25
 
@@ -3067,7 +3071,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
             pays_mib = int(floor_block_pays_share() * block // MiB)           # LAUNCHER-1728: a block split into many parts costs more than it gives
-            if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS and (comp_measured or model_shape(path) not in SCALABLE_SHAPES):
+            if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS and (comp_measured or model_shape(path) not in SCALABLE_SHAPES) and floor_keeps_block():
                 # LAUNCHER-2050 (rule 8, PC 01-01 n0101rel041: Inkling-2-Mini UD-IQ4_XS 64k, prompt 368 vs 685 tok/s in v0.4.0, n=2; a measured compute record of 369 MiB
                 # let the twin keep one more GPU expert layer): before the block is switched off, give back the fewest GPU expert layers (at most the block's own
                 # reserve, gpu_no_blk - cur_gpu - 1, so the floor still trims at least one) that leave the block its headroom, and keep the block capped at that slack
@@ -3083,7 +3087,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             if give_back:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps "
                            f"{slack_mib} MiB (over its {max(BLOCK_HEADROOM_MIN_MIB, pays_mib)} MiB minimum) instead of being switched off (PC, Inkling-2-Mini 64k: prompt "
-                           f"368 tok/s with the block off against 685 with it, n=2; --no-floor turns the floor off)")
+                           f"368 tok/s with the block off against 685 with it, n=2; NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)")
             elif floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
                 if comp_measured or model_shape(path) not in SCALABLE_SHAPES:
                     # critic eda63ce8 F1: the table errs high only where our records show it (the Qwen3.6 / Qwen4 35B shapes); elsewhere (glm5-next sat ABOVE it) the
