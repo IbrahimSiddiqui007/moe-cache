@@ -26,7 +26,7 @@ check("if (!ok) {" in gg and "s.sum_unclaim.store(true" in gg[gg.index("if (!ok)
 # and copies it into out only after the last part. Each check must also fail on a copy of the source with its line removed.
 def stage_problems(b):
     p = []
-    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{(?:(?!\n    \}\n).){0,600}?out_stage\.reset\(new \(std::nothrow\) uint8_t\[ggml_nbytes\(out\)\]\);", b, re.S):
+    if not re.search(r"if \(mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), reads\)\) \{(?:(?!\n    \}\n).){0,600}?out_stage = mcsplit::stage_take\(c->out_stage_keep, c->out_stage_cap, ggml_nbytes\(out\)\);", b, re.S):
         p.append("the split block no longer asks mcsplit::stage_out_needed whether out shares memory with what its parts read")
     if "memcpy(out_dst + off, res + off, row);" not in b:
         p.append("the parts loop writes its rows into out directly again")
@@ -34,20 +34,23 @@ def stage_problems(b):
         p.append("the compact parts loop (NJAE_GPU_COMPACT) writes its rows into out directly again")
     if len(re.findall(r"if \(out_stage\) \{[^\n]*\n\s*ggml_tensor staged = \*out;[^\n]*\n\s*staged\.data = out_dst;\s*if \(gpu_result_bad\(c, s, &staged, seg, gdev\)\) \{[^}]*\}\s*memcpy\(out->data, out_dst, ggml_nbytes\(out\)\);", b)) != 2:
         p.append("the staged copy of out is not checked and then copied into out after the last part (both parts loops)")
-    if "new (std::nothrow) uint8_t[ggml_nbytes(out)]" not in b or "if (!out_stage) {" not in b:
-        p.append("the staging copy is not allocated without throwing (a failed allocation must keep the block on the CPU)")
+    if b.count("out_stage = mcsplit::stage_take(c->out_stage_keep, c->out_stage_cap, ggml_nbytes(out));") != 2 or b.count("if (!out_stage) {") < 2:
+        p.append("the staging copy is not taken from the kept buffer at both sites, or a failed growth no longer keeps the block on the CPU")
+    # PREFILL-2046: the copy is kept between blocks; a fresh array per block (page faults and a free each time: 8-9 % of prompt on our test PC) must not come back
+    if re.search(r"new\s*(?:\(std::nothrow\))?\s*uint8_t\[ggml_nbytes\(out\)\]", b):
+        p.append("a long-prompt block allocates its staging copy anew (new uint8_t[ggml_nbytes(out)]) instead of the kept buffer (PREFILL-2046)")
     if "out_dst != (char *) out->data" in b:
         p.append("a staged copy is chosen by comparing out_dst with out->data: an unsplit block that takes the GPU sum moves out to the sum node, so that "
                  "copies the raw expert rows over the right sum (ENGINE-1923 round 3, Qwen3.6-35B-A3B PPL 102 vs 11.13)")
     if len(re.findall(r"stage_out_needed\([^\n]*\) \{\s*if \(!ggml_is_contiguous\(out\)\) \{", b)) != 2:
         p.append("a strided out is staged (the copy back is one whole-buffer memcpy; split and whole blocks)")
     # ENGINE-1925: a whole block decides after out may have moved to the sum node, and its read-back goes into the copy
-    w = re.search(r"if \(n_chunk == 1 && s\.gpu_check && mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), block_reads\(\)\)\) \{(?:(?!\n    \}\n).){0,900}?out_dst = \(char \*\) out_stage\.get\(\);", b, re.S)
+    w = re.search(r"if \(n_chunk == 1 && s\.gpu_check && mcsplit::stage_out_needed\(\(uintptr_t\) out->data, ggml_nbytes\(out\), block_reads\(\)\)\) \{(?:(?!\n    \}\n).){0,900}?out_dst = \(char \*\) out_stage;", b, re.S)
     if not w:
         p.append("a whole block no longer writes into a copy of out when out shares memory with what it reads")
     elif "            out = sum;" not in b or b.index("            out = sum;") > w.start():
         p.append("a whole block decides whether to copy before out moves to the sum node (it would test the wrong tensor)")
-    if "char * whole_dst = out_stage ? (char *) out_stage.get() : (char *) out->data;" not in b or "memcpy(whole_dst, res, out_bytes);" not in b or "ggml_backend_tensor_get(gout, whole_dst, 0, out_bytes);" not in b:
+    if "char * whole_dst = out_stage ? (char *) out_stage : (char *) out->data;" not in b or "memcpy(whole_dst, res, out_bytes);" not in b or "ggml_backend_tensor_get(gout, whole_dst, 0, out_bytes);" not in b:
         p.append("a whole block reads its result back into out directly again")
     return p
 # ENGINE-1923 round 3: tests/split_ids_test.cpp block_emu models every place gpu_segment points out elsewhere (its start and the GPU-sum take);
@@ -65,7 +68,9 @@ for name, a, b2 in (("decision dropped", "if (mcsplit::stage_out_needed(", "if (
                     ("compact rows straight into out", "memcpy(out_dst + (size_t) rows[(size_t) r].second", "memcpy((char *) out->data + (size_t) rows[(size_t) r].second"),
                     ("no final copy", "memcpy(out->data, out_dst, ggml_nbytes(out));        // ENGINE-1923: after the last part", "(void) 0;        // ENGINE-1923: after the last part"),
                     ("copy checked after it overwrote out", "if (gpu_result_bad(c, s, &staged, seg, gdev)) {\n            ctx_free(c, ctx);", "if (false) {\n            ctx_free(c, ctx);"),
-                    ("throwing allocation", "new (std::nothrow) uint8_t[ggml_nbytes(out)]", "new uint8_t[ggml_nbytes(out)]"),
+                    ("fresh array per block (PREFILL-2046)", "out_stage = mcsplit::stage_take(c->out_stage_keep, c->out_stage_cap, ggml_nbytes(out));", "out_stage = new (std::nothrow) uint8_t[ggml_nbytes(out)];"),
+                    ("whole: fresh array per block (PREFILL-2046)", "        out_stage = mcsplit::stage_take(c->out_stage_keep, c->out_stage_cap, ggml_nbytes(out));\n        if (!out_stage) {        // no host memory", "        out_stage = new uint8_t[ggml_nbytes(out)];\n        if (!out_stage) {        // no host memory"),
+                    ("failed growth not kept on the CPU", "if (!out_stage) {        // critic-2 F3", "if (false) {        // critic-2 F3"),
                     ("staged copy chosen by address", "    if (out_stage) {        // was anything staged", "    if (out_dst != (char *) out->data) {        // was anything staged"),
                     ("strided out staged", "if (!ggml_is_contiguous(out)) {        // critic-2 F4", "if (false) {        // critic-2 F4"),
                     ("whole: decision dropped", "if (n_chunk == 1 && s.gpu_check && mcsplit::stage_out_needed(", "if (false && n_chunk == 1 && s.gpu_check && mcsplit::stage_out_needed("),
