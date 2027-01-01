@@ -486,6 +486,10 @@ with tempfile.TemporaryDirectory() as t:
     sv = src_qg[src_qg.index("def serve_and_run_tasks"):src_qg.index("def ", src_qg.index("def serve_and_run_tasks") + 10)]
     check('out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json"))' in sv and "os.replace(ctmp, canon)" in sv and "atexit.register(lambda: os.path.exists(out) and os.remove(out))" in sv,
           "serve_and_run_tasks: the yardstick writes a private name; the usual name is swapped in by rename")
+    # TOOLS-2042: the task servers get --cache-ram 0 (the default 8 GiB prompt cache filled the PC beside a mapped model), unless the caller passes its own
+    check(qg.task_cache_ram(["-c", "4096"]) == ["--cache-ram", "0"] and qg.task_cache_ram(["-cram", "512"]) == [] and qg.task_cache_ram(["--cache-ram=256"]) == [],
+          "task servers: --cache-ram 0 unless the caller's own cache size is passed")
+    check("cmd += task_cache_ram(cmd)" in sv, "serve_and_run_tasks adds the prompt-cache cap to the server command")
     # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
     bind = os.path.join(t, "bin"); os.makedirs(bind)
     exe = os.path.join(bind, "pplx"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
