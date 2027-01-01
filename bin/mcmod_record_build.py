@@ -1,7 +1,17 @@
 # mcmod_record_build: part of bin/moe_cache_record.py (env lines, sampler, hashes, record assembly, report text, schema check, monitor and assemble commands, main; CLEANUP-1709 P1), run into its globals
-def env_from_lines(lines, start=None, end=None):
-    """The block from the lines of a chain .gtm.jsonl (text lines). start / end: 'YYYY-MM-DDTHH:MM:SS' bounds of one run (inclusive); None = all lines."""
+def env_from_lines(lines, start=None, end=None, launch=None):
+    """The block from the lines of a chain .gtm.jsonl (text lines). start / end: 'YYYY-MM-DDTHH:MM:SS' bounds of one run (inclusive); None = all lines.
+    launch (default: start): our server's launch time; the idle shared figure is the last line BEFORE it (TOOLS-2041, critic 45ee6d86 1a). Neither launch nor start given = no idle figure."""
     tr = EnvTrack()
+    launch = launch or start
+    if launch:
+        for ln in lines:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if str(d.get("t") or "") < launch and isinstance(d.get("gputaskman"), dict) and isinstance(d["gputaskman"].get("shared_used"), (int, float)):
+                tr.set_idle(round(d["gputaskman"]["shared_used"] / GIB, 2))
     for ln in lines:
         try:
             d = json.loads(ln)
@@ -21,8 +31,9 @@ def env_line(env, label="working desktop", server="njae"):
         return None
     f = lambda x: f"{x:.1f} GB" if isinstance(x, (int, float)) else NR
     parts = [f"{env['ram_total_gb']:.0f} GB RAM"]
+    tag = " (all llama-server processes)" if env.get("server_pids_basis") == "all llama-server processes" else ""     # TOOLS-2041 critic 004a60b9 a
     if isinstance(env.get("ram_moe_cache_gb"), (int, float)):
-        parts.append(f"{server} {f(env['ram_moe_cache_gb'])}")
+        parts.append(f"{server}{tag} {f(env['ram_moe_cache_gb'])}")
     if isinstance(env.get("ram_rest_of_system_gb"), (int, float)):
         t = env.get("top_programs")
         names = ""
@@ -36,7 +47,12 @@ def env_line(env, label="working desktop", server="njae"):
         rest = sum(x[1] for x in v if x[0] != "moe-cache" and isinstance(x[1], (int, float)))
         g = []
         if mc and isinstance(mc[1], (int, float)):
-            g.append(f"{server} {f(mc[1])}" + (f" ({mc[2]:.1f} GB spilled)" if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else ""))
+            sp, scope = env.get("gpu_shared_over_gb"), env.get("gpu_shared_over_scope")      # TOOLS-2041: the line says whose memory the figure is; never "spilled"
+            shr = mc[2] if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else None
+            num = isinstance(sp, (int, float)) and sp >= 0.05
+            g.append(f"{server}{tag} {f(mc[1])}" + (f" ({sp:.1f} GB own shared GPU memory, includes pinned buffers)" if num and scope == "own" else
+                                               f" ({sp:.1f} GB card-wide shared above idle, other programs included)" if num and scope == "card" else
+                                               f" ({shr:.1f} GB shared, no idle figure)" if shr is not None and not isinstance(sp, (int, float)) else ""))
         if len(v) > (1 if mc else 0):
             g.append(f"desktop {f(rest)}")
         if g:
@@ -704,10 +720,10 @@ def main(argv=None):
     r = sub.add_parser("card", help="print a record as card lines / row / RESULTS section / issue body"); r.add_argument("record")
     r.add_argument("--as", dest="fmt", choices=["details", "row", "results", "issue", "gaps", "env"], default="details"); r.add_argument("--section"); r.add_argument("--title", default="TITLE")
     e = sub.add_parser("env-from-gtm", help="the environment block from a bench run's .gtm.jsonl lines, optionally one run's time window")
-    e.add_argument("file"); e.add_argument("--start"); e.add_argument("--end"); e.add_argument("--line", action="store_true", help="print the one-line text instead of the JSON")
+    e.add_argument("file"); e.add_argument("--start"); e.add_argument("--end"); e.add_argument("--launch", help="our server's launch time (default --start): the idle figure is the last line before it"); e.add_argument("--line", action="store_true", help="print the one-line text instead of the JSON")
     a = ap.parse_args(argv)
     if a.cmd == "env-from-gtm":
-        blk = env_from_lines(READ(a.file).splitlines(), a.start, a.end)
+        blk = env_from_lines(READ(a.file).splitlines(), a.start, a.end, a.launch)
         print((env_line(blk) or NR) if a.line else json.dumps(blk, indent=1, ensure_ascii=False))
         return 0 if blk != NR else 1
     if a.cmd == "collect":

@@ -138,6 +138,12 @@ int main() {
             CHECK(none.all_same(2, [](size_t, uint64_t & sz, uint64_t & mt) { sz = 1; mt = 1; return true; }, files, why, say) && !say && !none.stale());
             CHECK(!reopen_guard_t::extract_on(false, none.stale(), 5));
             CHECK(!reopen_guard_t::extract_on(true, false, 1));             // a lone slice is cheaper from the model file
+            // critic-2 d7b66295 N1: the lazy refusal's own line gets the short reason, with no pack advice
+            CHECK(g.short_reason(1, true, 200, 10) == "it was changed or replaced after it was loaded");
+            CHECK(g.short_reason(1, true, 201, 9) == "its size is now 201 bytes, it was 200");
+            CHECK(g.short_reason(0, false, 0, 0) == "its size and time cannot be read");
+            CHECK(g.short_reason(0, true, 100, 7).empty() && g.short_reason(9, true, 1, 1).empty());
+            CHECK(g.short_reason(1, true, 200, 10).find("pack") == std::string::npos);
         }
         // sample offsets: the values bin/moe_cache_pack.py sample_offsets gives (samples 1, 32 and 64)
         CHECK(SAMPLES == 64);
