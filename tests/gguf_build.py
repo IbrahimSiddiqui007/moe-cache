@@ -142,6 +142,9 @@ def fixtures():
     for i in (1, 2, 3):
         add(f"split model é-0000{i}-of-00003.gguf", gguf([], 1, tensor(f"p{i}", [4], 0, 0)), 4096)
     add("split model é-00002-of-00004.gguf", gguf([]))
+    # LAUNCHER-2023 (Codex review b501df42 #6): an unpadded 10-part set: from "-1-of-10" the tenth part is "-10-of-10" (both readers list all ten, in part order)
+    for i in range(1, 11):
+        add(f"unpadded-{i}-of-10.gguf", gguf([], 1, tensor(f"u{i}", [4], 0, 0)), 4096)
     # header values (A.2a2a): an MLA header with every key the value readers look at, the same keys with odd types, arrays at the 4096 limit
     mla = [kv_str("general.architecture", "deepseek2"), kv_str("general.name", "Deep Seek"), kv_str("general.basename", "ds"), kv_u32("general.file_type", 15),
            kv("general.sampling.temp", 6, 0.6), kv_u32("general.sampling.top_k", 20), kv("general.sampling.min_p", 12, 0.05), kv_u32("deepseek2.block_count", 4),
@@ -154,7 +157,8 @@ def fixtures():
     add("values_wkv.gguf", gguf([kv_str("general.architecture", "r"), kv_u32("r.wkv.head_size", 64)]))
     for tag, extra in (("lora_f32", [kv("x.attention.kv_lora_rank", 6, 512.0)]), ("nextn_str", [kv_str("x.nextn_predict_layers", "two")]),
                        ("indexer_str", [kv_str("x.attention.indexer.key_length", "k")]), ("indexer_f64", [kv("x.attention.indexer.key_length", 12, 1.5)]),
-                       ("blocks_bool", [kv("x.block_count", 7, True)]), ("blocks_zero", [kv_u32("x.block_count", 0)]), ("indexer_zero", [kv_u32("x.attention.indexer.key_length", 0)])):
+                       ("blocks_bool", [kv("x.block_count", 7, True)]), ("blocks_zero", [kv_u32("x.block_count", 0)]), ("indexer_zero", [kv_u32("x.attention.indexer.key_length", 0)]),
+                       ("nextn_neg", [kv("x.nextn_predict_layers", 5, -1)]), ("nextn_past", [kv_u32("x.nextn_predict_layers", 9)])):     # LAUNCHER-2023: outside 0..block_count
         keys = {"x.block_count": kv_u32("x.block_count", 4), "x.attention.kv_lora_rank": kv_u32("x.attention.kv_lora_rank", 512),
                 "x.rope.dimension_count": kv_u32("x.rope.dimension_count", 64)}
         for e in extra:
