@@ -1740,6 +1740,7 @@ def fuzz_coverage(cases, models, n, seed=None):
               ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
               ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
               ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
+              ("tune cases where the floor gives GPU expert layers back to the block", sum(1 for t in tok if any("fewer than plain llama.cpp's own plan" in x for x in t["why"])), 25),
               # LAUNCHER-2050: the floor gives GPU expert layers back to the block (local 3.14 emit: 31 of 1331 floor answers), and the block still goes off (23)
               ("tune cases where the floor gives layers back to the block", sum(1 for t in tok if (t.get("floor_give_back") or 0) > 0), 25),
               ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
@@ -1777,7 +1778,7 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "65ba870ef01a4cd7e8b268339808af47852561cc5f425309087226d355c5a458",   # posix 65ba870e: the quick-rust emit of quick run 53166709941 (tip 6ae9722e)
+FUZZ_SHA = {(20261230, 10000, "posix"): "e0afcc5ce6feb2a4051306e47d3aaac593508bb26f39a68182791aad3f14b7be",   # posix e0afcc5c: local emit (3.14, equal to CI posix so far), to check on quick-rust; moved with the floor giving layers back (was 65ba870e)
             (20261230, 10000, "nt"): "fc92c970a746e9a0634a4e823a2e21f144f4805308c0496cec75a031ee1c5488"}      # nt fc92c970: the rust-windows emit of windows run 53166709000 (tip 6ae9722e); both moved with the record lookup and measured_loads blocks in cases.json (were 8bdd6416 / 0026bf33)
 
 
