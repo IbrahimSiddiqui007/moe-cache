@@ -207,7 +207,8 @@ pub fn py_int(v: Option<&Meta>) -> Result<i128> {
 /// ValueError, OverflowError) and a float that is not a whole number are refused; the value is shown as repr(), cut at 200 characters.
 fn header_int(place: &str, key: &str, v: Option<&Meta>, class: &str) -> Result<i128> {
     let Some(m) = v else { return raise(class, format!("{place}: the header has no {key}: cannot plan this model")) };
-    let bad = matches!(m, Meta::Float(x) if !(x.is_finite() && x.fract() == 0.0)); // float.is_integer() is False for inf and nan too
+    let bad = matches!(m, Meta::Float(x) if !(x.is_finite() && x.fract() == 0.0)) // float.is_integer() is False for inf and nan too
+        || matches!(m, Meta::Bool(_)); // a flag is not a header number (True was read as 1)
     let got = if bad { Err(PyErr { class: "ValueError".to_string(), msg: String::new() }) } else { py_int(Some(m)) };
     match got {
         Err(e) if matches!(e.class.as_str(), "TypeError" | "ValueError" | "OverflowError") => {
@@ -250,6 +251,11 @@ pub fn py_str(v: Option<&Meta>) -> String {
         Some(Meta::Float(x)) => mc_gguf::py_float_repr(*x),
         Some(Meta::List(_)) => py_repr_meta(v.unwrap()),
     }
+}
+
+/// gguf_plan.hnum: a header size the KV readers may do arithmetic on: an int or a float, never a bool, a text or a list (those answer 'not modelled').
+pub(crate) fn hnum(v: Option<&Meta>) -> bool {
+    matches!(v, Some(Meta::Int(_) | Meta::Float(_)))
 }
 
 fn is_int(v: Option<&Meta>) -> bool {
@@ -576,14 +582,17 @@ pub fn mtp_draft_kv_bytes(path: &str, ctx: i128) -> Result<Num> {
     let g = |k: &str| mc_gguf::get(&m, &format!("{arch}.{k}"));
     let blocks = g("block_count");
     let nv = g("nextn_predict_layers");
+    if truthy(nv) && !hnum(nv) {
+        return Ok(Num::Int(0)); // a NextN count stored as text, a list or a bool: not modelled
+    }
     let n_next = if truthy(nv) { py_int(nv)? } else { 0 };
     let (heads, kvh) = (g("attention.head_count"), g("attention.head_count_kv"));
     if !is_int(blocks) || n_next <= 0 || kv::main_blocks(int_of(blocks.unwrap()), nv)?.is_none() {     // more NextN layers than blocks is not a layout
         return Ok(Num::Int(0));
     }
     let blocks = int_of(blocks.unwrap());
-    // a length or head count the header stores as text or a list is a layout this does not model: 0 (the caller prints "not modelled")
-    let num = |v: Option<&Meta>| matches!(v, Some(Meta::Int(_) | Meta::Float(_) | Meta::Bool(_)));
+    // a size stored as text, a list or a bool is a layout this does not model: 0 (the caller prints "not counted")
+    let num = hnum;
     let ikl = g("attention.indexer.key_length");
     if truthy(ikl) && !num(ikl) {
         return Ok(Num::Int(0));
@@ -677,6 +686,9 @@ pub fn mtp_draft_estimate(path: &str, ctx: i128, draft_ub: i128) -> Result<(f64,
         let at = |k: &str| mc_gguf::get(&m, &format!("{arch}.{k}"));
         let mla = at("attention.kv_lora_rank").is_some() || at("attention.key_length_mla").is_some();
         let nx = at("nextn_predict_layers");
+        if truthy(nx) && !hnum(nx) {
+            return Some((mla, true)); // a NextN count stored as text or a flag still says the model has draft layers
+        }
         let next = if truthy(nx) { py_int(nx).ok()? } else { 0 };
         Some((mla, next > 0))
     }).unwrap_or((false, false));
@@ -684,7 +696,7 @@ pub fn mtp_draft_estimate(path: &str, ctx: i128, draft_ub: i128) -> Result<(f64,
         format!("KV cache {} MiB at this context (header, f16{})", tune::py_fixed(kv, 0),
                 if mla { "; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" } else { "" })
     } else if has_next {
-        "KV cache not modelled for this model's layout (only the floor below covers it)".to_string()
+        "KV cache not counted: this model's layout is not modelled (the estimate is short by it; the floor below and the margin stand)".to_string()
     } else {
         "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)".to_string()
     };
@@ -808,6 +820,10 @@ fn py_max_meta(l: &[Meta]) -> Meta {
     best.clone()
 }
 
+/// plan.py SCALAR_KV_KEYS: header sizes that are one number in every layout the KV readers model (head_count and head_count_kv may be per-layer lists).
+const SCALAR_KV_KEYS: [&str; 11] = ["embedding_length", "attention.key_length", "attention.value_length", "full_attention_interval", "nextn_predict_layers",
+    "attention.indexer.key_length", "ssm.inner_size", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel"];
+
 /// plan.py plan_info(model, ctx, kv, mtp, vram_gib, ram_gib, profile): the placement plan, or the exception Python raises.
 pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let r = mini_gguf(&a.model)?;
@@ -858,6 +874,12 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     let iv = val(&k("full_attention_interval"), Some(Meta::Int(0)));
     let interval = if truthy(iv.as_ref()) { whole("full_attention_interval", iv.as_ref())? } else { 0 };
     let ssm = val(&k("ssm.inner_size"), None).is_some();
+    for key in ["attention.indexer.key_length", "ssm.inner_size", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel"] {
+        let v = val(&k(key), None); // every other size the KV readers use is refused by name too (they answer 'not modelled')
+        if v.is_some() {
+            whole(key, v.as_ref())?;
+        }
+    }
     let n_attn = if interval != 0 { int_floordiv(n_main, interval)? } else { n_main };
 
     // model_parts() and all_tensors(): every shard of a split name, in order: mc_gguf::shards, the one bounded list
@@ -891,6 +913,19 @@ pub fn plan_info(a: &PlanArgs, mach: &Machine) -> Result<PlanInfo> {
     ] {
         if n > cap {
             return raise("PlanError", format!("{}: the header's {key} is {n}, more than {what}: cannot plan this model", a.model));
+        }
+    }
+    // the KV sizes take only numbers; checked after the size caps above (a huge count stored as text keeps that message). whole() reads a number
+    // stored as text and val() a list as its largest value: say so by name here
+    for key in SCALAR_KV_KEYS.iter().copied().chain(["attention.head_count", "attention.head_count_kv"]) {
+        let Some(raw) = r.get(&k(key)) else { continue };
+        if matches!(raw, Meta::List(_)) && SCALAR_KV_KEYS.contains(&key) {
+            return raise("PlanError", format!("{}: the header's {} is a list, not a whole number: cannot size the KV cache", a.model, k(key)));
+        }
+        if let Some(Meta::Str(t)) = val(&k(key), None) {
+            let rp = mc_gguf::py_repr(&t);
+            let rp = if rp.chars().count() > 200 { rp.chars().take(200).collect::<String>() + "..." } else { rp };
+            return raise("PlanError", format!("{}: the header's {} is {rp}, a number stored as text: cannot size the KV cache", a.model, k(key)));
         }
     }
     let mut exp_layer: Vec<(i128, i128)> = Vec::new(); // insertion-ordered, as the defaultdict

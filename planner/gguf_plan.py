@@ -501,12 +501,30 @@ def blocks_fit(blocks):
     return not isinstance(blocks, int) or blocks <= LLAMA_MAX_LAYERS
 
 
+def hnum(v):
+    """LAUNCHER-2043: True for a header size the KV readers may do arithmetic on: an int or a float, never a bool, a text or a list. A KV reader that meets
+    any other value answers 'layout not modelled' (None; the draft KV 0) instead of a TypeError; plan.py refuses the same header by name first."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def kv_lens(g, heads):
+    """LAUNCHER-2043: (key length, value length) as the KV readers take them (key_length, else embedding_length // heads; value_length, else the key length),
+    or None when one the reader would use is not a number (hnum)."""
+    kl, vl, emb = g("attention.key_length"), g("attention.value_length"), g("embedding_length", 0)
+    if (kl and not hnum(kl)) or (vl and not hnum(vl)) or (not kl and not hnum(emb)):
+        return None
+    k_len = kl or (emb // heads)
+    return k_len, vl or k_len
+
+
 def main_blocks(blocks, nextn):
     """LAUNCHER-2023 (Codex review b501df42 #5): blocks - nextn (the main stack under the NextN / MTP layers), or None unless blocks is a whole number (a bool
     counts, as isinstance(True, int)) and 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS. A negative nextn made the derived count larger than the capped block count
     (a Gemma 3 header with a zero window then built per-layer lists that long), and one past blocks gave a zero or negative KV estimate; nextn None or 0 = none.
     Checked before the subtraction, in every sizing path; None is the 'layout not modelled' answer the KV readers' callers already handle."""
-    nextn = int(nextn or 0)             # int() as before (a float or numeric string header value converts; one that does not raises, the caller's old path)
+    if nextn and not hnum(nextn):       # LAUNCHER-2043: a NextN count stored as text, a list or a bool: a layout this does not model (plan.py refuses it by name)
+        return None
+    nextn = int(nextn or 0)             # int() of a number (a float is cut, as before)
     if not isinstance(blocks, int):
         return None
     return blocks - nextn if 0 <= nextn <= blocks <= LLAMA_MAX_LAYERS else None
@@ -997,13 +1015,17 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
         return None
     if heads <= 0:
         return None
+    if kv_list is None and kvh and not hnum(kvh):            # LAUNCHER-2043: a head count, length or size stored as text, a list or a bool: not modelled
+        return None
     kvh = (max(kv_list) if kv_list else heads) if kv_list is not None else (kvh or heads)
     n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
     if n_main is None:
         return None
-    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
-    v_len = g("attention.value_length") or k_len
-    interval = int(g("full_attention_interval", 0) or 0)
+    lens, iv, ikl = kv_lens(g, heads), g("full_attention_interval", 0), g("attention.indexer.key_length")
+    if lens is None or (iv and not hnum(iv)) or (ikl and not hnum(ikl)):
+        return None
+    k_len, v_len = lens
+    interval = int(iv or 0)
     n_attn = n_main // interval if interval else n_main
     ek, ev = kv_elems(kv_q8)
     elem = (ek + ev) / 2
@@ -1012,12 +1034,14 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
         per_tok = sum(kv_list[:n_main]) * (k_len * ek + v_len * ev)
     else:
         per_tok = n_attn * kvh * (k_len * ek + v_len * ev)
-    if g("attention.indexer.key_length"):
-        per_tok += 2 * n_attn * g("attention.indexer.key_length") * elem    # the indexer's cache: 2 x key_length per token and attention layer (PC, 256k: 1536 MiB f16)
+    if ikl:
+        per_tok += 2 * n_attn * ikl * elem    # the indexer's cache: 2 x key_length per token and attention layer (PC, 256k: 1536 MiB f16)
     state = 0
     if g("ssm.inner_size"):
         inner, n_state, groups, rank, conv = (g("ssm.inner_size"), g("ssm.state_size", 0), g("ssm.group_count", 1), g("ssm.time_step_rank") or 1,
                                               g("ssm.conv_kernel", 4))
+        if not all(hnum(x) for x in (inner, n_state, groups, rank, conv)):
+            return None
         per_layer = rank * (inner // rank) * n_state * 4 + (conv - 1) * (inner + 2 * groups * n_state) * 4
         state = (n_main - n_attn) * per_layer * n_seq
     return ctx * per_tok + state
@@ -1033,10 +1057,13 @@ def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
     n_main = main_blocks(blocks, g("nextn_predict_layers", 0))
     if n_main is None:
         return None
+    ikl = g("attention.indexer.key_length")
+    if ikl and not hnum(ikl):           # LAUNCHER-2043
+        return None
     ek, ev = kv_elems(kv_q8)
     per_tok = n_main * (lora + rope) * ek
-    if g("attention.indexer.key_length"):
-        per_tok += 2 * n_main * g("attention.indexer.key_length") * (ek + ev) / 2
+    if ikl:
+        per_tok += 2 * n_main * ikl * (ek + ev) / 2
     return ctx * per_tok
 
 
@@ -1056,7 +1083,8 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_fu
         return None
     k_len = g("attention.key_length") or 0
     v_len = g("attention.value_length") or k_len
-    if not k_len:
+    emb = g("embedding_length")
+    if not k_len or not hnum(k_len) or not hnum(v_len) or (emb and not hnum(emb)):       # LAUNCHER-2043
         return None
     ek, ev = kv_elems(kv_q8)
     swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)      # LAUNCHER-1983: the server's -ub and --swa-full, as swa_kv_bytes counts them
@@ -1140,9 +1168,13 @@ def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4
         if len(per_layer_kvh) < n_main:
             return None
     else:
+        if kvh and not hnum(kvh):       # LAUNCHER-2043
+            return None
         per_layer_kvh = [int(kvh or heads)] * n_main
-    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
-    v_len = g("attention.value_length") or k_len
+    lens = kv_lens(g, heads)
+    if lens is None:
+        return None
+    k_len, v_len = lens
     if not k_len:
         return None
     ek, ev = kv_elems(kv_q8)
@@ -2087,11 +2119,13 @@ def mtp_draft_kv_bytes(path, ctx):
         return 0
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
-    blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
+    nv = g("nextn_predict_layers", 0)
+    if nv and not hnum(nv):             # LAUNCHER-2043 (critic N2): a NextN count stored as text, a list or a bool: not modelled
+        return 0
+    blocks, n_next, heads, kvh = g("block_count"), int(nv or 0), g("attention.head_count"), g("attention.head_count_kv")
     if not isinstance(blocks, int) or n_next <= 0 or main_blocks(blocks, n_next) is None:     # LAUNCHER-2023: more NextN layers than blocks is not a layout
         return 0
-    num = lambda v: isinstance(v, (int, float))       # bool counts, as in Python's arithmetic
-    # a length or head count the header stores as text or a list is a layout this does not model: 0 (the caller prints "not modelled"), never a TypeError
+    num = hnum                          # LAUNCHER-2043: a size stored as text, a list or a bool is a layout this does not model: 0 (the caller prints "not counted")
     ikl = g("attention.indexer.key_length")
     if ikl and not num(ikl):
         return 0
@@ -2177,11 +2211,12 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub, shared=False, floor=True):
         _m = read_meta(shards(path)[0])
         _a = _m.get("general.architecture")
         mla = _m.get(f"{_a}.attention.kv_lora_rank") is not None or _m.get(f"{_a}.attention.key_length_mla") is not None
-        has_next = int(_m.get(f"{_a}.nextn_predict_layers", 0) or 0) > 0
+        _nx = _m.get(f"{_a}.nextn_predict_layers", 0)
+        has_next = bool(_nx) and (not hnum(_nx) or int(_nx) > 0)      # LAUNCHER-2043: a NextN count stored as text or a flag still says the model has draft layers
     except Exception:
         mla = has_next = False
     kv_text = (f"KV cache {kv:.0f} MiB at this context (header, f16" + ("; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" if mla else "") + ")" if kv
-               else "KV cache not modelled for this model's layout (only the floor below covers it)" if has_next
+               else "KV cache not counted: this model's layout is not modelled (the estimate is short by it; the floor below and the margin stand)" if has_next
                else "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)")
     comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub
     score = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 4 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and mtp_has_indexer(path) else 0.0
@@ -2194,7 +2229,7 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub, shared=False, floor=True):
     hn = MTP_DRAFT_HNEXTN_MIB * (max(1.0, ctx / MTP_DRAFT_FIT_CTX) if mtp_has_indexer(path) else 1.0)
     if shared:
         est = kv + hn + MTP_DRAFT_SHARED_MARGIN_MIB
-        kv_part = kv_text if kv else "KV cache not modelled for this model's layout"
+        kv_part = kv_text if kv else "KV cache not counted: this model's layout is not modelled"
         return est, (f"{kv_part} + h_nextn {hn:.0f} + {MTP_DRAFT_SHARED_MARGIN_MIB} MiB margin (rule of ours) = {est:.0f} MiB; its compute buffer is the target's: this llama.cpp build "
                      "shares the target's compute buffers with the draft (newer llama.cpp; our laptop measured 84 MiB for Qwen4-35B-A3B at 8k, one model: a forecast for others)")
     est = kv + hn + comp + score + mask
@@ -2642,7 +2677,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         kv = ctx_m * MiB
         note("gpu_kv_mib", ctx_m, "measured", "KV cache and recurrent state at this context and KV type, from llama-server's buffer lines at the last load")
     else:
-        kv = _kv_or_flat(path, ctx, kv_q8)
+        kvb = kv_bytes(path, ctx, kv_q8)
+        kv = kvb if kvb is not None else _kv_or_flat(path, ctx, kv_q8)
         mla_txt = ""
         try:
             if kv_is_mla(path):
@@ -2650,7 +2686,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                            "not measured on a load of this model")
         except Exception:
             pass
-        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header" + mla_txt)
+        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header" + mla_txt if kvb is not None else
+             "KV cache at this context and KV type: the flat 40 KB per token (f16, scaled by the KV type), because this model's KV layout is not modelled from its header")   # LAUNCHER-2043: never a silent flat figure
     fixed = weights + kv
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB
