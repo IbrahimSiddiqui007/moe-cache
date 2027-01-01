@@ -1741,6 +1741,7 @@ def fuzz_coverage(cases, models, n, seed=None):
               ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
               ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
               ("tune cases where the floor gives GPU expert layers back to the block", sum(1 for t in tok if any("fewer than plain llama.cpp's own plan" in x for x in t["why"])), 25),
+              ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
               # LAUNCHER-2050: the floor gives GPU expert layers back to the block (local 3.14 emit: 31 of 1331 floor answers), and the block still goes off (23)
               ("tune cases where the floor gives layers back to the block", sum(1 for t in tok if (t.get("floor_give_back") or 0) > 0), 25),
               ("tune cases where the floor still turns the block off", sum(1 for t in tok if t.get("floor_block_off")), 18),
