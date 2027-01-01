@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 
@@ -1128,6 +1129,47 @@ def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=N
         return None
 
 
+def _repair_stored(kind, e, engine):
+    """LAUNCHER-2049 (rule 8): a stored buffers or overhead entry made fit for the merge save() does with a new load: -> (the entry to merge into, or None
+    when it is replaced; the words for what was dropped, empty when nothing was). Only what the merge reads is checked (critic-2 9d093b3a F1): the
+    by_engine shape, THIS engine's own window (its compute / context *_recent windows), the entry's top level only when it has no by_engine (an older
+    store), and the overhead's recent window. A broken part is dropped and the rest kept; another engine's window is never read, so it is kept as it is.
+    Before, such a part made save() fail with nothing printed, and that load was never recorded again."""
+    if e is None:
+        return None, []
+    if not isinstance(e, dict):
+        return None, [f"it is of type {type(e).__name__}, not a dict: dropped"]
+    notes = []
+    def fix_recent(w, where):
+        for k in (("recent",) if kind == "overhead" else ("compute_mib_recent", "context_mib_recent")):
+            if w.get(k) and not isinstance(w[k], list):
+                notes.append(f"{where}{k} (of type {type(w[k]).__name__}) dropped")
+                w.pop(k)
+    if kind == "overhead":
+        fix_recent(e, "its ")
+        return e, notes
+    eng = str(engine or "stock")
+    by = e.get("by_engine")
+    if by and not isinstance(by, dict):
+        notes.append(f"its by_engine (of type {type(by).__name__}) dropped, its own fields kept as an older store's")
+        e.pop("by_engine")
+        by = None
+    if by:
+        own = by.get(eng)
+        if own is not None and not isinstance(own, dict):
+            notes.append(f"its {eng!r} window (of type {type(own).__name__}) dropped, {'the other windows' if len(by) > 1 else 'nothing else'} kept")
+            by.pop(eng)
+        elif isinstance(own, dict):
+            fix_recent(own, f"its {eng!r} window's ")
+    else:
+        fix_recent(e, "its ")
+    return e, notes
+
+
+def _warn(line):
+    print(line, file=sys.stderr, flush=True)
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -1145,6 +1187,14 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
+                    if kind in ("buffers", "overhead"):         # merged with the stored entry; weights, drafts and edges entries are replaced, never merged
+                        fixed, notes = _repair_stored(kind, d[kind].get(key), engine)
+                        if notes:
+                            _warn(f"njae: load record: the stored {kind} entry {key}: " + "; ".join(notes) + "; this load is recorded")
+                            if fixed is None:
+                                d[kind].pop(key, None)
+                            else:
+                                d[kind][key] = fixed
                     if kind == "buffers" and isinstance(ent[kind], dict) and "fit_mib" not in ent[kind]:
                         prev = _own_window(d[kind].get(key), engine)      # LAUNCHER-2033 N1: this engine's own figure, never the other engine's on the top level
                         if isinstance(prev, dict) and prev.get("fit_mib") and prev.get("fit_recipe") and prev.get("base") == ent[kind].get("base") and prev.get("fa") == ent[kind].get("fa"):
@@ -1161,7 +1211,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                         del d[kind][old]
             if "edge_ok" in ent:                                   # a load at this value came up: a failure recorded at this value or a higher one is out of date
                 e = d["edges"].get(ekey)
-                if e and isinstance(e.get("fail_ncmoe"), int) and e["fail_ncmoe"] >= ent["edge_ok"]:
+                if isinstance(e, dict) and isinstance(e.get("fail_ncmoe"), int) and e["fail_ncmoe"] >= ent["edge_ok"]:
                     del d["edges"][ekey]
             _write(cache_dir, d)
         return True
