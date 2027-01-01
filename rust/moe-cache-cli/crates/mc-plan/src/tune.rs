@@ -129,6 +129,8 @@ pub struct TuneEnv {
     pub prefill_no_layer_loss: Option<String>,
     pub room_gap_mib: Option<String>,
     pub floor_block_share: Option<String>,
+    /// MOE_CACHE_FLOOR_KEEPS_BLOCK, the off switch for giving layers back to the block (gguf_plan.floor_keeps_block()).
+    pub floor_keeps_block: Option<String>,
 }
 
 /// tune()'s arguments, Python's defaults in [`TuneArgs::new`].
@@ -194,6 +196,8 @@ pub struct Floor {
     pub floor_ncmoe: i128,
     pub floor_block_off: bool,
     pub floor_block_forecast: bool,
+    /// The GPU expert layers the floor gave back so the long-prompt block keeps its headroom (0: none).
+    pub floor_give_back: i128,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -495,6 +499,11 @@ impl Buf {
     }
 }
 
+/// gguf_plan.floor_keeps_block(): off for "0" / false / no / off (trimmed, any case); on when unset or anything else.
+fn floor_keeps_block(v: &Option<String>) -> bool {
+    !matches!(v.as_deref().map(|x| x.trim().to_lowercase()).as_deref(), Some("0" | "false" | "no" | "off"))
+}
+
 impl TuneEnv {
     /// The four values tune reads, from this process's environment (unset: None). A value that is not UTF-8 is Unsupported.
     pub fn from_env() -> Result<TuneEnv> {
@@ -504,7 +513,8 @@ impl TuneEnv {
             Err(std::env::VarError::NotUnicode(_)) => unsupported(&format!("{k} that is not UTF-8")),
         };
         Ok(TuneEnv { plan_rule: get("MOE_CACHE_PLAN_RULE")?, prefill_no_layer_loss: get("MOE_CACHE_PREFILL_NO_LAYER_LOSS")?,
-                     room_gap_mib: get("MOE_CACHE_ROOM_GAP_MIB")?, floor_block_share: get("MOE_CACHE_FLOOR_BLOCK_SHARE")? })
+                     room_gap_mib: get("MOE_CACHE_ROOM_GAP_MIB")?, floor_block_share: get("MOE_CACHE_FLOOR_BLOCK_SHARE")?,
+                     floor_keeps_block: get("MOE_CACHE_FLOOR_KEEPS_BLOCK")? })
     }
 }
 
@@ -1316,7 +1326,7 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
         block_cost_layers = (tables::gpu_layers_that_fit(&fit_lay, add(room, block)?)? - (fit_n - n_cpu_moe)).max(0);
     }
     let comp_measured = inputs.iter().any(|r| r.setting == "gpu_compute_mib" && r.source == "measured");
-    let (mut floor_slack, mut floor_block_off, mut floor_block_forecast) = (0, false, false);
+    let (mut floor_slack, mut floor_block_off, mut floor_block_forecast, mut give_back) = (0, false, false, 0i128);
     let floor_on = a.floor_ncmoe.is_some_and(|f| n_cpu_moe != 999 && n_cpu_moe > f);
     let per_num = || per.map_or(Num::Int(0), Num::Float);
     let layer_bytes = |i: i128| fit_lay.expert_bytes_by_layer.iter().find(|p| p.0 as i128 == i).map_or_else(per_num, |p| Num::Int(p.1 as i128));
@@ -1329,12 +1339,31 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
         let cur_gpu = fit_n - n_cpu_moe;
         if gpu_no_blk > cur_gpu {
             let used_exp = py_sum_nums((fit_n - gpu_no_blk..fit_n).map(&layer_bytes))?;
-            let slack_mib = floor_mib(sub(no_blk_room, used_exp)?)?.max(0);
+            let mut slack_mib = floor_mib(sub(no_blk_room, used_exp)?)?.max(0);
             n_cpu_moe = fit_n - gpu_no_blk;
             block_cap = slack_mib.max(64);
             let share_f = tables::floor_block_pays_share(a.env.floor_block_share.as_deref())?;
             let pays_mib = float_int(py_floordiv(mul(Num::Float(share_f), block)?.f(), MIB as f64)?)?;
-            if floor_on && slack_mib < BLOCK_HEADROOM_MIN_MIB.max(pays_mib) {
+            // gguf_plan tune, the same loop: before the block is switched off, give back the fewest GPU expert layers that leave it its headroom
+            if floor_on && slack_mib < BLOCK_HEADROOM_MIN_MIB.max(pays_mib) && (comp_measured || !t.is_scalable()) && floor_keeps_block(&a.env.floor_keeps_block) {
+                for k in 1..(gpu_no_blk - cur_gpu).max(0) {
+                    let g = gpu_no_blk - k;
+                    let used_k = py_sum_nums((fit_n - g..fit_n).map(&layer_bytes))?;
+                    let slack_k = floor_mib(sub(no_blk_room, used_k)?)?.max(0);
+                    if slack_k >= BLOCK_HEADROOM_MIN_MIB.max(pays_mib) {
+                        give_back = k;
+                        gpu_no_blk = g;
+                        slack_mib = slack_k;
+                        n_cpu_moe = fit_n - g;
+                        block_cap = slack_mib.max(64);
+                        break;
+                    }
+                }
+            }
+            if give_back > 0 {
+                why.push(format!("never-slower floor: kept {gpu_no_blk} GPU expert layers, {give_back} fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps {slack_mib} MiB (over its {} MiB minimum) instead of being switched off (PC, Inkling-2-Mini 64k: prompt 368 tok/s with the block off against 685 with it, n=2; NJAE_FLOOR_KEEPS_BLOCK=0 keeps llama.cpp's count with the block off)",
+                                 BLOCK_HEADROOM_MIN_MIB.max(pays_mib)));
+            } else if floor_on && slack_mib < BLOCK_HEADROOM_MIN_MIB.max(pays_mib) {
                 if comp_measured || !t.is_scalable() {
                     floor_block_off = true;
                     block_cap = 0;
@@ -1368,7 +1397,7 @@ pub fn tune(path: &str, a: &TuneArgs) -> Result<Tune> {
     } else {
         None
     };
-    let floor = a.floor_ncmoe.filter(|_| n_cpu_moe != 999).map(|f| Floor { floor_block_mib: floor_slack, floor_ncmoe: f, floor_block_off, floor_block_forecast });
+    let floor = a.floor_ncmoe.filter(|_| n_cpu_moe != 999).map(|f| Floor { floor_block_mib: floor_slack, floor_ncmoe: f, floor_block_off, floor_block_forecast, floor_give_back: give_back });
     let rest = TuneRest {
         pin_room, floor, block_cost_layers, kv_mib: floor_mib(kv)?, block_cap_mib: block_cap, compute_mib: comp, loop_bias_mib: 0,
         gap_mib: py_round(Num::Float(div_mib(gap)?))?, plugin: a.plugin, static_n_cpu_moe: static_n, room_mib: floor_mib(room)?, cache_room_mib: if own_c != 0.0 { floor_mib(sub(room, Num::Float(own_c))?)? } else { floor_mib(room)? },

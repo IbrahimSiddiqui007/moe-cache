@@ -451,11 +451,26 @@ def main():
                               f"so the long-prompt GPU block stays on, capped at {fl['block_cap_mib']} MiB: the plugin checks the free GPU memory before each block and runs it on the CPU when there is not enough")
                   for w in fl["why"]),
               "fresh machine: one why line says the compute buffer is the table's, not measured on this machine, and the block stays on capped")
+        # LAUNCHER-2050 (rule 8): with a measured row the block is no longer switched off under the headroom: tune gives back the fewest GPU expert layers that leave it
+        # its headroom (here 1: 27 CPU layers, stock 26) and keeps it capped at that slack; NJAE_FLOOR_KEEPS_BLOCK=0 keeps the old rule (llama.cpp's 26, the block off)
         fm = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26, measured={"buffers": {2048: {"compute_mib": 990}}})
-        check(fm["n_cpu_moe"] == 26 and fm["floor_block_off"] and fm["block_cap_mib"] == 0 and fm["floor_block_mib"] == 61
-              and any(f"the {fm['floor_block_mib']} MiB left is under the plugin's {gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" in w for w in fm["why"]),
-              f"the same inputs with a measured gpu_compute_mib row: the old behaviour, the block off ({fm['n_cpu_moe']} CPU layers, block off {fm['floor_block_off']}, "
-              f"cap {fm['block_cap_mib']}, slack {fm['floor_block_mib']} MiB)")
+        check(fm["n_cpu_moe"] == 27 and not fm["floor_block_off"] and fm["floor_give_back"] == 1 and fm["block_cap_mib"] == fm["floor_block_mib"] >= gguf_plan.BLOCK_HEADROOM_MIN_MIB
+              and any("GPU expert layers, 1 fewer than plain llama.cpp's own plan, so the long-prompt GPU block keeps" in w for w in fm["why"]),
+              f"LAUNCHER-2050: the same inputs with a measured gpu_compute_mib row: 1 GPU expert layer given back, the block stays on ({fm['n_cpu_moe']} CPU layers, "
+              f"block off {fm['floor_block_off']}, cap {fm['block_cap_mib']}, slack {fm['floor_block_mib']} MiB)")
+        os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
+        try:
+            fm0 = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26, measured={"buffers": {2048: {"compute_mib": 990}}})
+        finally:
+            os.environ.pop("MOE_CACHE_FLOOR_KEEPS_BLOCK", None)
+        check(fm0["n_cpu_moe"] == 26 and fm0["floor_block_off"] and fm0["block_cap_mib"] == 0 and fm0["floor_block_mib"] == 61 and fm0["floor_give_back"] == 0
+              and any(f"the {fm0['floor_block_mib']} MiB left is under the plugin's {gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" in w for w in fm0["why"]),
+              f"LAUNCHER-2050 off (NJAE_FLOOR_KEEPS_BLOCK=0), measured row: the old behaviour, the block off ({fm0['n_cpu_moe']} CPU layers, block off {fm0['floor_block_off']}, "
+              f"cap {fm0['block_cap_mib']}, slack {fm0['floor_block_mib']} MiB)")
+        # no layer to give back (the block's reserve is a single layer: the floor must still trim it): the block stays off, as before
+        fm1 = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=27, measured={"buffers": {2048: {"compute_mib": 990}}})
+        check(fm1["floor_give_back"] == 0 and (fm1["floor_block_off"] or fm1["floor_block_mib"] >= gguf_plan.BLOCK_HEADROOM_MIN_MIB),
+              f"LAUNCHER-2050: a twin at 27 (the slack already over the headroom) gives nothing back (give back {fm1['floor_give_back']}, block off {fm1['floor_block_off']}, slack {fm1['floor_block_mib']} MiB)")
         # critic eda63ce8 F1: B only where the table errs high in our records (SCALABLE_SHAPES); a model of another shape keeps the old block-off on a first start too
         _ms = gguf_plan.model_shape
         gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)
@@ -463,8 +478,9 @@ def main():
             fo = gguf_plan.tune(model, 8192, free=8 * 2**30, want_cache=False, floor_ncmoe=26)
         finally:
             gguf_plan.model_shape = _ms
-        check(fo["floor_block_off"] and fo["block_cap_mib"] == 0 and not fo.get("floor_block_forecast"),
-              f"fresh machine, a shape whose table is not known to err high: the old rule, the block off (block off {fo['floor_block_off']}, cap {fo['block_cap_mib']})")
+        check(not fo["floor_block_off"] and fo["floor_give_back"] == 1 and fo["block_cap_mib"] >= gguf_plan.BLOCK_HEADROOM_MIN_MIB and not fo.get("floor_block_forecast"),
+              f"fresh machine, a shape whose table is not known to err high: LAUNCHER-2050 gives back 1 GPU expert layer and keeps the block (block off {fo['floor_block_off']}, "
+              f"give back {fo['floor_give_back']}, cap {fo['block_cap_mib']})")
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): the plugin keeps the block's layers; its off flag and your MOE_CACHE_GPU_MIN_TOKENS=0 give the old rule (critic plan review F7)
         def fix1(env):
             def c(e=env):
@@ -628,10 +644,15 @@ def main():
                 r = lpt.run_case("pc16", ["--ram", ram, "--ctx", "65536"] + more, [], loopm, tmp, flag="--plan-json", call=build)
                 lpt.mc._LS_BUILD.clear()
                 p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
-                got[arm] = (lpt.mc.floor_facts(type("P", (), {"cmd": [str(x) for x in p["argv"]]})())[0], p["engine"]) if p else (None, None)
+                got[arm] = (lpt.mc.floor_facts(type("P", (), {"cmd": [str(x) for x in p["argv"]]})())[0], p["engine"],
+                            dict((k, v) for k, v in p.get("env") or []).get("MOE_CACHE_GPU_MIN_TOKENS") != "0", " ".join(t for t, _ in p.get("notes") or [])) if p else (None, None, None, "")
             n, ns = got["ours"][0], got["stock"][0]
-            check(n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin",
-                  f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers (stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
+            # LAUNCHER-2050 (PC 01-01: with the block off at llama.cpp's placement the prompt ran 368 against 685 tok/s): one more CPU layer than the twin only for the block's room,
+            # with the block running and the floor line saying so
+            check(n is not None and ns is not None and got["ours"][1] == "plugin" and got["ours"][2]
+                  and (n <= ns or (n == ns + 1 and "the long-prompt block's room (1 layers" in got["ours"][3])),
+                  f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers, block on {got['ours'][2]} "
+                  f"(stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
         # critic d76e9601 B2 (main 12-23): the floor cannot hold llama.cpp's placement (an old plugin build, MOE_CACHE_GPU_CHUNKS=0) on a model that nearly fits the GPU:
         # the plugin's own plan runs (LAUNCHER-1675; it was plain llama-server at llama.cpp's own placement), and the plan says why
         for label, opts2, env2 in (("old plugin build", ["@oldplugin"], {}), ("NJAE_GPU_CHUNKS=0", [], {"MOE_CACHE_GPU_CHUNKS": "0"})):

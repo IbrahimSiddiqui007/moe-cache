@@ -1089,7 +1089,8 @@ def _fuzz_inputs(rnd, n_main):
     t["env"] = {k: w.choice(vals) for k, vals in (("MOE_CACHE_PREFILL_NO_LAYER_LOSS", [None, None, "1", " On ", "no", "true"]),
                                                     ("MOE_CACHE_ROOM_GAP_MIB", [None, None, "600", " 250 ", "0", "x"]),
                                                     ("MOE_CACHE_FLOOR_BLOCK_SHARE", [None, None, "0.9", "0.1", "abc"]),
-                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""])) if w.random() < 0.3}
+                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""]),
+                                                    ("MOE_CACHE_FLOOR_KEEPS_BLOCK", [None, None, "0", " Off ", "1"])) if w.random() < 0.3}    # LAUNCHER-2050
     # the record lookup's other keys, as measured_loads builds them (drawn after the draws above, so those keep their values): the ready-time overhead's
     # history, per -ub drafts and the draft's own compute, the floor's twin, the miss texts, and per buffer: its time, load count, the other engine's
     # figure (plus a margin, or times the engines' ratio), another build's or another KV type's load, a store from before the engines were kept apart
