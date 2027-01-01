@@ -3578,7 +3578,6 @@ ALLOW = {
     ("planner/gguf_plan.py", "-{i:0{len(m.group(2))}d}-of-{m.group(3)}"): "the one place: _split_parts builds the names of the parts (shards, shards_found and missing_parts take them; plan.py too, LAUNCHER-2023)",
     ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-{i:0w$}-of-{total}.gguf"): "the one place in Rust: split_parts builds the names of the parts (mc-plan's plan twin takes them, LAUNCHER-2023)",
     ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-of-{total}.gguf"): "the same split_parts line (its tail)",
-    ("bin/mcinc_draftwrap.py", "-{i:05d}-of-{m.group(2)}"): "model_file_bytes: exactly parts 1..N by name, and it compares them with what is on disk itself",
     ("bin/mcmod_pick_find.py", "-{i:05d}-of-{n:05d}"): "picker listing: counts the parts present of the total and shows 'incomplete'",
     ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
     ("bin/moe_cache_probe.py", "-?????-of-"): "probe cache key: the signatures of the parts that exist",

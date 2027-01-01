@@ -538,6 +538,11 @@ fn say_once(msg: &str) -> bool {
     true
 }
 
+/// gguf_plan.refused_text: a split-model name that is not a real part set (a count past MAX_SHARDS or 0, a part number outside 1..N).
+fn refused_text(path: &str, why: &str) -> String {
+    format!("{path}: the name reads as one part of a split model, but {why}: rename the file (a whole model in one file needs no -N-of-M in its name; the parts of a split model are numbered 1 to N)")
+}
+
 /// gguf_plan.say_missing's text: past 20 names the count and the first and last missing name.
 fn say_missing_text(path: &str, gone: &[String]) -> String {
     let said = if gone.len() <= 20 { gone.join(", ") } else { format!("{} parts, from {} to {}", gone.len(), gone[0], gone[gone.len() - 1]) };
@@ -550,15 +555,17 @@ fn say_missing_text(path: &str, gone: &[String]) -> String {
 pub fn shards(path: &str) -> Result<Vec<String>> {
     let parts = match split_parts(path) {
         Parts::NotSplit => return Ok(vec![path.to_string()]),
-        Parts::Refused(r) => Err(vec![r]),
-        Parts::Names(v) => Ok(v),
+        Parts::Refused(why) => {
+            // its own text (rename), not the missing-part one: "every part in the same folder" is wrong advice for a stray or mislabelled name
+            let msg = refused_text(path, &why);
+            say_once(&msg);
+            return Err(Error::Split(msg));
+        }
+        Parts::Names(v) => v,
     };
-    let gone = match &parts {
-        Err(r) => r.clone(),
-        Ok(v) => v.iter().filter(|p| !std::path::Path::new(p.as_str()).is_file()).map(|p| base_name(p)).collect(),
-    };
+    let gone: Vec<String> = parts.iter().filter(|p| !std::path::Path::new(p.as_str()).is_file()).map(|p| base_name(p)).collect();
     if gone.is_empty() {
-        return Ok(parts.unwrap_or_default());
+        return Ok(parts);
     }
     let msg = say_missing_text(path, &gone);
     say_once(&msg);
@@ -1607,7 +1614,8 @@ mod tests {
         assert_eq!(missing_parts(&format!("{d}/m-0-of-10.gguf")), ["part 0 of 10 (not a part number of this split)"]);
         assert_eq!(missing_parts(&format!("{d}/m-1-of-010001.gguf")), ["10001 parts (not a real count)"]);
         assert_eq!(shards_found(&format!("{d}/m-11-of-10.gguf")), [format!("{d}/m-11-of-10.gguf")]);
-        assert!(shards(&format!("{d}/m-1-of-0.gguf")).is_err());
+        assert_eq!(shards(&format!("{d}/m-11-of-10.gguf")).unwrap_err().msg(), format!("{d}/m-11-of-10.gguf: the name reads as one part of a split model, but part 11 of 10 (not a part number of this split): rename the file (a whole model in one file needs no -N-of-M in its name; the parts of a split model are numbered 1 to N)"));
+        assert!(shards(&format!("{d}/m-1-of-0.gguf")).unwrap_err().msg().contains("but 0 parts (not a real count): rename the file"));
         // past 20 missing names the line gives the count and the first and last name
         let gone: Vec<String> = (1..=30).map(|i| format!("z-{i}-of-30.gguf")).collect();
         assert_eq!(say_missing_text("z-1-of-30.gguf", &gone), "z-1-of-30.gguf: one part of a split model, but not found next to it: 30 parts, from z-1-of-30.gguf to z-30-of-30.gguf");
