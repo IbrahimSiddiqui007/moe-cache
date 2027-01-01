@@ -788,7 +788,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
     nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     fixed += float(spec_gib_per_slot or 0.0) * nseq           # DECODE-1612 (review F1): the n-gram flag grows the output rows and so the compute buffer, per slot; planned before the fit, not after
-    if not free_bytes:
+    if free_bytes is None:          # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), not "no reading"
         return None
     try:
         total, emb, pairs = 0, 0, []

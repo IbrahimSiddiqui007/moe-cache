@@ -570,7 +570,7 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}     # default: the tuner's own 0.5 GB
     desk_kw = None
     room = getattr(a, "room_gib", None)          # LAUNCHER-1133: Windows AMD / Intel, the room the card really gives (never set for the user's own --vram)
-    free, use_room = plan_free_bytes(fresh, room if a.vram is not None else None, mmb)          # LAUNCHER-1182 (c): the shared free-memory calculation
+    free, use_room = plan_free_bytes(fresh, room if a.vram else None, mmb)          # LAUNCHER-1182 (c): the shared free-memory calculation
     if use_room:
         # planner map fix 1, "real room on every path": the MoE plan used the Vulkan budget (PC, desktop on the card: 15.4 GiB "free", 13.1-13.5 GiB kept); without the plugin's
         # block on the stock path that alone put every expert of the 35B on the card at 32k (the 2.2 GiB spill of LAUNCHER-1152). The room already leaves the other programs

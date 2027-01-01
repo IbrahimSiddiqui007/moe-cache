@@ -382,7 +382,11 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 }
                 nf.push_back(f);
             }
-            if (nf.size() == fds.size()) {
+            bool same = nf.size() == fds.size();
+            for (size_t si = 0; same && si < nf.size(); si++) {
+                same = pack_reopen_ok(nf[si], si);      // critic-2 c8e904b2 N1: the path may name another file by now; then keep the checked handles
+            }
+            if (same) {
                 for (size_t si = 0; si < fds.size(); si++) {
                     CloseHandle(fds[si].h);
                     fds[si] = nf[si];

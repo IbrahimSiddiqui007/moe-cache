@@ -12,4 +12,8 @@ struct state_pack_t {
     std::vector<pack_layer_t> pack_layers;
     std::unordered_map<std::string, std::pair<int, int>> pack_by_name;   // tensor name -> (layer record, slot)
     std::atomic<uint64_t> pack_reads{0}, pack_bytes{0}, pack_slices{0}, pack_fallbacks{0};
+    // critic-2 c8e904b2 N1: each model file's size and time as the pack check read them from the handles in fds; a handle opened again by path later
+    // (the Windows buffered reopen, the lazy buffered handle) is compared with them. pack_stale: a later handle found another file, so no more pack reads.
+    std::vector<std::pair<uint64_t, uint64_t>> pack_src;
+    std::atomic<bool> pack_stale{false};
 };
