@@ -13,6 +13,107 @@ def check(ok, what):
     if not ok:
         fails.append(what)
 
+# L2a1 (critic-2 N2 on 9614d94c, N2 on fb5a52b0): the Rust port of the store's json rules (mc-plan/src/pyjson.rs) is checked against CPython's
+# answers kept in PYJSON_CORPUS (written by CPython 3.14 / Unicode 16.0). The printable table marks as "varies" every character whose
+# str.isprintable() differs between this Python's Unicode and the 3.2 database every Python ships (unicodedata.ucd_3_2_0), or that is not yet
+# assigned here: a character assigned or changed since, or one a newer Python may assign, whose answer depends on the Python the launcher
+# runs on (3.8 is Unicode 12.1, 3.12 is 15.0, 3.15 is 17.0). The port refuses those. Every
+# Python that runs this file checks the table's claims for every other character and FAILS on any difference (no skip); quick-rust runs
+# --check-pyjson-table on 3.8 and 3.15 too. `--write-pyjson-corpus` writes the corpus and mc-plan/src/pyjson_printable.rs again.
+PYJSON_CORPUS = os.path.join(ROOT, "rust", "moe-cache-cli", "crates", "mc-plan", "tests", "pyjson_corpus.json")
+PYJSON_TABLE = os.path.join(ROOT, "rust", "moe-cache-cli", "crates", "mc-plan", "src", "pyjson_printable.rs")
+PYJSON_TEXTS = ["1" * 39, "170141183460469231731687303715884105727", "170141183460469231731687303715884105728", "-170141183460469231731687303715884105728",
+                "-170141183460469231731687303715884105729", "-" + "1" * 4300, "-" + "1" * 4301, "1" * 4300, "1" * 4301, "1e999999999999999999", "1" * 400 + ".5",
+                "0." + "0" * 400 + "1", "1.5e-400", "123456789012345678901234567890.0", "[1e16, 1e-5, 0.0001, 5e-324, 1.7976931348623157e308, -0.0, 1E5, 0.0e0]",
+                '"a b"', '"\x7f"', '"\\u0000"', '"\\ud83dA"', '"\\ude00\\ud83d"', '"\\ud83d\\ude00"', '"\\ud800"', '"\\ud800\\udc00"',
+                '"\\u00a0"', '"\\u00ad"', '"\\u200b"', '"\\u2028"', '"\\u2029"', '"\\ufeff"', '"\\ue000"', '"\\u0378"', '"\\u00e9"', '"e\\u0301"', '"\\u0085"',
+                '"\\u3000"', '"\\u00ff\\u0100"', '"it\'s"', '"a\'b\\"c"', '"\\\\"', '"\\t\\n\\r\\b\\f"', '"GPU \\u00e9 \\u00a0x"',
+                "[NaN]", '{"a": NaN}', "[[NaN], 1]", "NaN", "[Infinity, -Infinity]", "[1.0, 1, true]", '{"b": 1, "a": [true, null, -0.0]}', '{"k": 1, "k": 2}',
+                "[]", "{}", '{"1": 2, "true": 3}', "[1,]", '{"a":1,}', "01", "[" * 300 + "]" * 300, "[" * 200 + "]" * 200, "﻿[]", "  ", "[1] x",
+                "Infinityx", "-Infinit", "nul", "1e", "1e+", "-", '"\\x"', '"a\tb"', '[1, "\\ud800", 01]', '[01, "\\ud800"]']
+PYJSON_CHARS = list(range(0, 0x300)) + list(range(0x2000, 0x2070)) + [0x3000, 0xfeff, 0xe000, 0x378, 0xfff9, 0xfffd, 0xffff, 0x10000, 0x1f600,
+                                                                      0xe0001, 0xf0000, 0x10fffd]
+
+def _no_surrogate(t):
+    return t if isinstance(t, str) and not any(0xd800 <= ord(c) < 0xe000 for c in t) else None
+
+def _ranges(flags):
+    out, st = [], None
+    for c in range(0x110001):
+        f = c < 0x110000 and flags(c)
+        if f and st is None:
+            st = c
+        elif not f and st is not None:
+            out.append([st, c - 1])
+            st = None
+    return out
+
+def _printable_old(c):
+    import unicodedata
+    return c == 0x20 or unicodedata.ucd_3_2_0.category(chr(c)) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs")
+
+def pyjson_table_ranges():
+    import unicodedata                     # unassigned here (Cn) varies too: a newer Python may assign it (3.15 is Unicode 17.0)
+    return (_ranges(lambda c: not chr(c).isprintable()),
+            _ranges(lambda c: chr(c).isprintable() != _printable_old(c) or unicodedata.category(chr(c)) == "Cn"))
+
+def pyjson_corpus():
+    import unicodedata
+    cases = []
+    for t in PYJSON_TEXTS:
+        try:
+            v = json.loads(t)
+        except ValueError:
+            cases.append({"text": t, "class": "ValueError"})
+            continue
+        cases.append({"text": t, "class": "ok", "dumps": _no_surrogate(json.dumps(v)), "repr": _no_surrogate(repr(v)), "str": _no_surrogate(str(v)),
+                      "eq_self": json.loads(t) == json.loads(t)})
+    nonprintable, varies = pyjson_table_ranges()
+    return {"python": sys.version.split()[0], "unidata": unicodedata.unidata_version, "cases": cases,
+            "chars": [[c, repr(chr(c))] for c in PYJSON_CHARS], "nonprintable": nonprintable, "varies": varies}
+
+def pyjson_table(corpus):
+    rows = lambda rs: "".join(f"    ({a:#x}, {b:#x}),\n" for a, b in rs)
+    return (f"// Written by tests/load_record_test.py --write-pyjson-corpus from CPython {corpus['python']} (Unicode {corpus['unidata']}).\n"
+            "// NONPRINTABLE: the code point ranges str.isprintable() rejects. VARIES: the ranges whose answer differs from the Unicode 3.2 database\n"
+            "// (assigned or changed since: the answer depends on the Python version), which pyjson refuses. pyjson classifies a character only\n"
+            "// where this table and Rust's own Unicode tables agree.\n"
+            f"pub(crate) const UNIDATA: &str = \"{corpus['unidata']}\";\n"
+            f"pub(crate) const NONPRINTABLE: &[(u32, u32)] = &[\n{rows(corpus['nonprintable'])}];\n"
+            f"pub(crate) const VARIES: &[(u32, u32)] = &[\n{rows(corpus['varies'])}];\n")
+
+def pyjson_check_table(corpus):
+    """This Python's isprintable() for every character outside VARIES is the table's: a difference fails, whatever the Unicode version."""
+    def flags(rs):
+        out = bytearray(0x110000)
+        for a, b in rs:
+            out[a:b + 1] = b"\x01" * (b + 1 - a)
+        return out
+    vs, np = flags(corpus["varies"]), flags(corpus["nonprintable"])
+    bad = [c for c in range(0x110000) if not vs[c] and chr(c).isprintable() == bool(np[c])]
+    check(not bad, f"pyjson table: this Python ({sys.version.split()[0]}, Unicode {__import__('unicodedata').unidata_version}) agrees with the "
+                   f"table on every character outside VARIES ({len(bad)} differ{': ' + ', '.join('U+%04X' % c for c in bad[:40]) if bad else ''})")
+
+if __name__ == "__main__" and "--write-pyjson-corpus" in sys.argv:
+    _pc = pyjson_corpus()
+    with open(PYJSON_CORPUS, "w") as f:
+        json.dump(_pc, f, indent=0)
+        f.write("\n")
+    with open(PYJSON_TABLE, "w") as f:
+        f.write(pyjson_table(_pc))
+    print("wrote", PYJSON_CORPUS, "and", PYJSON_TABLE)
+    sys.exit(0)
+if __name__ == "__main__":                     # not in the worker processes (they import this file)
+    _pc_old = json.load(open(PYJSON_CORPUS))
+    _pc_new = pyjson_corpus()
+    check(_pc_old["cases"] == _pc_new["cases"] and _pc_old["chars"] == _pc_new["chars"],
+          "pyjson corpus: CPython's answers for every text and character are the committed ones (else --write-pyjson-corpus)")
+    pyjson_check_table(_pc_old)
+    check(open(PYJSON_TABLE).read() == pyjson_table(_pc_old), "pyjson corpus: mc-plan/src/pyjson_printable.rs is the corpus's table")
+    if "--check-pyjson-table" in sys.argv:
+        print("FAIL: %d" % len(fails) if fails else "all ok")
+        sys.exit(1 if fails else 0)
+
 # 1. out-of-memory lines of other backends set "oom" in the parsed load, and Recorder.feed keeps them (it filters lines by text)
 OOM_LINES = ["ggml_vulkan: Device memory allocation of size 940714752 failed.", "ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory",
              "llama_model_load: error loading model: unable to allocate Vulkan0 buffer", "hipMalloc failed: out of memory", "CUDA error: out of memory",
@@ -244,6 +345,7 @@ try:
     check(False, "N3: store_fit without an engine is refused")
 except TypeError:
     check(True, "N3: store_fit without an engine is refused (the engine is a required argument)")
+
 
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")

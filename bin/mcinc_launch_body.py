@@ -438,7 +438,10 @@ def _launch_plan(a, extra, argv, machine):
     if not os.path.isfile(model):
         raise SystemExit(f"usage: njae-server MODEL.gguf [options]  (model file not found: '{model}')")
     planner_path()
-    from gguf_plan import missing_parts
+    from gguf_plan import missing_parts, split_refusal, refused_text
+    bad = split_refusal(model)      # LAUNCHER-2023 N1: a name that is not a real part set gets its own advice (rename), not "put every part in the same folder"
+    if bad:
+        raise SystemExit("njae: " + refused_text(os.path.basename(model), bad))
     gap = missing_parts(model)      # LAUNCHER-1984: a split model with a part missing is never planned over the parts that are there (part 1 missing would read a later part as the header)
     if gap:
         raise SystemExit(f"njae: {os.path.basename(model)} is one part of a split model, but not found next to it: {', '.join(gap)}; put every part in the same folder")
@@ -584,6 +587,13 @@ def _launch_plan(a, extra, argv, machine):
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
     a.fa_off = flash_attn_off(extra)                         # DEFAULTS-1613: the compact-bias default (loop_compact_ub) needs flash attention: the compact bias exists only inside it
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
+    if gcache not in ("", "off") and a.vulkan_listing:        # CACHE-1834 (main 01-01): the one Vulkan measurement, with its label (rule 7); never on by default there
+        # critic-2 on 2a81ed39 N3: printed at plan time, before the load, so it says "if the cache is used" (the load can still refuse or shrink it)
+        say("njae: note: if the GPU expert cache is used on Vulkan, expect it to be slower: on our test PC (Windows, RX 9070 XT, Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS, "
+            "64k context, drafting off, 2 runs each, 2027-01-01) the whole 6-turn conversation took 2.1 times as long with --gpu-cache "
+            "(llama.cpp's own cache, --stock, asked 1705 MiB): 3.5 tok/s decode, 264 tok/s prompt; without it (our default launch, auto-tune off): "
+            "23.2 tok/s decode, 347 tok/s prompt. "
+            "Measured with one model whose experts were larger than RAM; other models and cards are not measured. --gpu-cache off turns it off")
     # --fast also stores the KV cache as q8_0 (idea I6: KL 0.0045 on its own, RESULTS 53): half the KV memory, which at agent-sized contexts is the
     # VRAM a bigger micro-batch needs. Your own -ctk / -ctv after the -- win.
     # LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 at every context; the 128k+ q8_0 default of 2026-10-30 is gone (quality gate at 4k only; users report lower quality on Flash-Next). q8_0 comes

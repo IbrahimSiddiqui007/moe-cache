@@ -459,12 +459,22 @@ def base_ties(path, chunks=None):
         return None
 
 
+def task_cache_ram(args, env=None):
+    """TOOLS-2042 (PC 01-01 qg_fast_before_r2): the tasks send cache_prompt false, yet llama-server still saves every request's prompt into its prompt cache
+    (default 8 GiB); beside a memory-mapped model that filled a 32 GB PC and the commit guard stopped the yardstick. --cache-ram 0 unless the caller passes its own.
+    Not in the task fingerprint: the prompt cache does not change the answers here (nothing is reused with cache_prompt false).
+    The caller's own size wins (critic-2 on 4ef4697b N1/N2): --cache-ram / --cache_ram / -cram in the command, with or without =, or LLAMA_ARG_CACHE_RAM in env."""
+    own = any(x.split("=", 1)[0].replace("_", "-") in ("--cache-ram", "-cram") for x in args)
+    return [] if own or (env or {}).get("LLAMA_ARG_CACHE_RAM") not in (None, "") else ["--cache-ram", "0"]
+
+
 def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
            "--no-warmup", "--port", str(port), "--seed", "42"] + a.common_args.split() + extra
     logf = open(os.path.join(a.out, f"server_{tag}.log"), "w", encoding="utf-8")
     e = child_env(dict({"MOE_CACHE_STATS": "1"}, **env), drop)
+    cmd += task_cache_ram(cmd, e)          # after the env is built: a LLAMA_ARG_CACHE_RAM there is the caller's own size
     srv = subprocess.Popen(cmd, env=e, stdout=logf, stderr=subprocess.STDOUT)
     try:
         for _ in range(300):

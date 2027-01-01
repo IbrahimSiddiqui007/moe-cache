@@ -418,20 +418,26 @@ fn tune_args(t: &Value, env: &Value, order: &[String]) -> TuneArgs {
     a.env = mc_plan::TuneEnv { plan_rule: e("MOE_CACHE_PLAN_RULE"), prefill_no_layer_loss: e("MOE_CACHE_PREFILL_NO_LAYER_LOSS"), room_gap_mib: e("MOE_CACHE_ROOM_GAP_MIB"),
                                floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE") };
     if let Some(m) = t.get("measured").filter(|m| !m.is_null()) {
+        const MKEYS: [&str; 12] = ["non_expert_mib", "gap_mib", "gap_mib_at", "gap_mib_how", "draft_mib", "drafts", "drafts_shared_compute", "twin", "miss",
+                                   "miss_by_ub", "miss_weights", "buffers"];
         for k in m.as_object().expect("measured").keys() {
-            assert!(["non_expert_mib", "gap_mib", "draft_mib", "buffers"].contains(&k.as_str()), "a measured key the fuzz is not meant to give: {k}");
+            assert!(MKEYS.contains(&k.as_str()), "a measured key the fuzz is not meant to give: {k}");
         }
-        // through the caller's boundary (Measured::from_raw), buffers in the case's own key order
-        let raw = |v: &Value| -> Raw {
+        // through the caller's boundary (Measured::from_raw), buffers in the case's own key order; inside a buffer every read is by key, so serde's
+        // sorted maps are fine there. A float is the oracle's {"f": hex} object.
+        fn raw(v: &Value) -> Raw {
             match v {
                 Value::Null => Raw::None,
                 Value::Bool(b) => Raw::Bool(*b),
                 Value::String(s) => Raw::Str(s.clone()),
+                Value::Array(l) => Raw::List(l.iter().map(raw).collect()),
+                Value::Object(o) if o.len() == 1 && o.contains_key("f") => Raw::Num(dec_num(v)),
+                Value::Object(o) => Raw::Map(o.iter().map(|(k, v)| (k.clone(), raw(v))).collect()),
                 other => Raw::Num(dec_num(other)),
             }
-        };
+        }
         let bufs = &m["buffers"];
-        let mut top: Vec<(String, Raw)> = ["non_expert_mib", "gap_mib", "draft_mib"].iter().filter_map(|k| m.get(*k).map(|v| (k.to_string(), raw(v)))).collect();
+        let mut top: Vec<(String, Raw)> = MKEYS[..11].iter().filter_map(|k| m.get(*k).map(|v| (k.to_string(), raw(v)))).collect();
         if !bufs.is_null() {
             top.push(("buffers".into(), Raw::Map(order.iter().map(|u| {
                 let e = bufs[u.as_str()].as_object().expect("a buffer");
@@ -474,6 +480,9 @@ fn tune_json(t: &Tune) -> Value {
         put(&mut o, "plugin", json!(r.plugin));
         if let Some(n) = &r.compute_note {
             put(&mut o, "compute_note", json!(n));
+        }
+        if let Some(n) = &r.record_miss {
+            put(&mut o, "record_miss", json!(n));
         }
         if let Some(b) = r.block_mib {
             put(&mut o, "block_mib", int(b));

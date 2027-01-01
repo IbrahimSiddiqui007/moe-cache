@@ -136,6 +136,23 @@ inline std::string reopen_mismatch(const std::vector<std::pair<uint64_t, uint64_
     return source_mismatch(FORMAT, src[si].first, src[si].second, size, have, mtime, file);
 }
 
+// critic-2 d7b66295 N1: the reason for a line about the model file itself (the lazy refusal), without the pack's rebuild advice: "" when it is the same
+inline std::string reopen_short(const std::vector<std::pair<uint64_t, uint64_t>> & src, size_t si, bool have, uint64_t size, uint64_t mtime) {
+    if (si >= src.size()) {
+        return "";
+    }
+    if (!have) {
+        return "its size and time cannot be read";
+    }
+    if (size != src[si].first) {
+        return "its size is now " + std::to_string(size) + " bytes, it was " + std::to_string(src[si].first);
+    }
+    if (mtime != src[si].second) {
+        return "it was changed or replaced after it was loaded";
+    }
+    return "";
+}
+
 // critic-2 9c737474 N1/N2: the model files opened again by path after the pack check (the Windows buffered reopen, the lazy buffered handle).
 // record() holds each shard's size and time as the check read them from its handle; check() compares a new handle with them. A mismatch stops the pack
 // (stale(): no new pack jobs) and says so once (say_pack); a lazy handle that names another file is refused and remembered per shard (refuse()), so the
@@ -171,6 +188,8 @@ public:
         }
         return true;
     }
+    // critic-2 d7b66295 N1: the short reason of check()'s mismatch, for the lazy refusal's own line
+    std::string short_reason(size_t si, bool have, uint64_t size, uint64_t mtime) const { return reopen_short(src_, si, have, size, mtime); }
     // lazy handle of shard si refused: true the first time (say the shard's own line once); later calls false
     bool refuse(size_t si) {
         if (si >= refused_.size() || refused_[si]) {

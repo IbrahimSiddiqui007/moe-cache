@@ -670,6 +670,16 @@ def linux_top_ram():
     return rows
 
 
+def own_shared_gb(g, pids, counters=None):
+    """TOOLS-2041 (critic 45ee6d86 1b): our server's OWN shared GPU memory: gputaskman's per-process shared_bytes for our pids (whatever its shared_is_spill flag says),
+    else the Windows GPU counters' shared_mib for our pids (gtm_sampler.ps1 gpu_counters.llama_process_mib). NR when neither has a figure for our pids."""
+    vals = [p.get("shared_bytes") for p in (g or {}).get("processes") or [] if p.get("pid") in pids and isinstance(p.get("shared_bytes"), (int, float))]
+    if vals:
+        return gb(sum(vals))
+    cm = [x.get("shared_mib") for x in counters or [] if x.get("pid") in pids and isinstance(x.get("shared_mib"), (int, float))]
+    return round(sum(cm) / 1024, 2) if cm else NR
+
+
 def env_snapshot(pr, pids, g=None, t_s=None):
     """The block's fields at this moment. pr: probe, pids: the server's process tree (njae), g: a gputaskman dict or None."""
     pids = set(pids)
@@ -724,7 +734,8 @@ def env_snapshot(pr, pids, g=None, t_s=None):
             per = [["moe-cache", round(procv / 1024, 2), NR]] + ([["other programs", round(max(sysv - procv, 0) / 1024, 2), NR]] if sysv is not None else [])
     cf = getattr(pr, "commit_free", None)
     cfree = cf() if cf else None
-    snap.update({"vram_total_gb": vt, "vram_per_process": per, "commit_free_gb": gb(cfree)})
+    snap.update({"vram_total_gb": vt, "vram_per_process": per, "commit_free_gb": gb(cfree), "gpu_shared_gb": gb((g or {}).get("shared_used")), "server_running": bool(pids),
+                 "gpu_shared_own_gb": own_shared_gb(g, pids)})
     snap["source"] = "gputaskman --json" if g else "own counters (no gputaskman)" + (" + /proc for the programs" if top_src == "/proc" else "")
     return snap
 
@@ -735,14 +746,27 @@ class EnvTrack:
     def __init__(self):
         self.start = self.peak = self.end = None
         self.n = 0
+        self.shared_idle = self.shared_peak = self.own_peak = None      # TOOLS-2041: idle = card shared before our launch (set_idle); peaks while our server runs
 
     def add(self, snap):
         self.n += 1
+        if snap.get("server_running"):            # TOOLS-2041 (rule 8): peaks only while our server runs
+            sh, own = snap.get("gpu_shared_gb"), snap.get("gpu_shared_own_gb")
+            if isinstance(sh, (int, float)):
+                self.shared_peak = sh if self.shared_peak is None else max(self.shared_peak, sh)
+            if isinstance(own, (int, float)):
+                self.own_peak = own if self.own_peak is None else max(self.own_peak, own)
+
         self.start = self.start or snap
         self.end = snap
         key = lambda x: x["ram_used_total_gb"] if isinstance(x.get("ram_used_total_gb"), (int, float)) else -1
         if self.peak is None or key(snap) > key(self.peak):
             self.peak = snap
+
+    def set_idle(self, shared_gb):
+        """TOOLS-2041 (critic 45ee6d86 1a): the card's shared GPU memory from a sample taken BEFORE our launch time (the caller compares the sample's time with the launch)."""
+        if isinstance(shared_gb, (int, float)):
+            self.shared_idle = shared_gb
 
     def block(self):
         """The structured block: the peak snapshot's fields on top, `sampled_at` holds all three."""
@@ -752,6 +776,23 @@ class EnvTrack:
         out["basis"] = "the snapshot with the highest RAM in use during the run"
         out["sampled_at"] = {"start": self.start, "peak": self.peak, "end": self.end}
         out["samples"] = self.n
+        # TOOLS-2041 (rule 8, PC 01-01 n0102margin2020: 0.59 GiB shared was read as a spill, 0.46 of it the desktop's idle share): a spill is only the share ABOVE the idle figure
+        out["gpu_shared_idle_gb"] = NR if self.shared_idle is None else self.shared_idle
+        out["gpu_shared_peak_gb"] = NR if self.shared_peak is None else self.shared_peak
+        out["gpu_shared_own_peak_gb"] = NR if self.own_peak is None else self.own_peak
+        # TOOLS-2041 (critic 6aa63c76 b): neither figure is called a spill. The record has no pinned / host-visible buffer sizes (gtm_sampler.ps1:42 subtracts them
+        # from the server log; this reader does not see that log), so our own figure still holds those deliberate buffers and says so.
+        if self.own_peak is not None:
+            out["gpu_shared_over_gb"], out["gpu_shared_over_scope"] = self.own_peak, "own"
+            out["gpu_shared_over_basis"] = ("our server's own shared GPU memory at its peak (per process: gputaskman or the Windows GPU counters, our kits\\ server only); "
+                                            "includes its pinned / host-visible buffers, which the driver places there on purpose: not a spill figure")
+        elif self.shared_peak is not None and self.shared_idle is not None:
+            out["gpu_shared_over_gb"], out["gpu_shared_over_scope"] = round(max(self.shared_peak - self.shared_idle, 0.0), 2), "card"
+            out["gpu_shared_over_basis"] = "card-wide shared GPU memory at the peak minus the idle figure before our launch (other programs and pinned buffers included)"
+        else:
+            out["gpu_shared_over_gb"], out["gpu_shared_over_scope"] = NR, NR
+            out["gpu_shared_over_basis"] = ("not recorded: no per-process shared figure for our server and no idle shared figure before our launch "
+                                            "(a shared figure alone is not a spill)")
         return out
 
 
@@ -761,6 +802,18 @@ def snapshot_from_gtm_line(d):
     g = d.get("gputaskman") if isinstance(d.get("gputaskman"), dict) else None
     llama = d.get("llama") or []
     pids = {x.get("pid") for x in llama}
+    gc = (d.get("gpu_counters") or {}).get("llama_process_mib") if isinstance(d.get("gpu_counters"), dict) else None
+    # TOOLS-2041 (critic 45ee6d86 3, 6aa63c76 a/c): gtm_sampler.ps1:22 lists in gpu_counters.llama_process_mib only llama-server.exe under a kits\ folder (ours); its
+    # `llama` list (gtm_sampler.ps1:48) is every llama-server / llama-bench / llama-perplexity on the PC by name. The "own" figure comes ONLY from the kits\ list: with it
+    # empty or missing, no own figure is taken and the block falls back to the card-wide figure (labelled, other programs included). The by-name list still says whether a
+    # server was up (server_running), which only gates the card-wide peak. Not applied here: the spill stop's listening-port filter (gtm_sampler.ps1:25, LAUNCHER-1685),
+    # which drops a kits\ llama-server that owns no listening port (one still starting, or one another tool ran from a kits\ folder); such a server still counts as ours.
+    # critic 004a60b9 a: the server's RAM and VRAM rows use the kits\ pids too when the list is there; without it they sum every llama-server by name and say so.
+    ours = {x.get("pid") for x in gc or [] if isinstance(x, dict)}
+    byname = not ours
+    if ours:
+        pids = ours
+        llama = [x for x in llama if x.get("pid") in ours]
     mine = sum(x.get("ws_gb") or 0 for x in llama)
     total, used = d.get("total_ram_gb"), d.get("used_ram_gb")
     if g and (g.get("system") or {}).get("ram"):
@@ -776,6 +829,9 @@ def snapshot_from_gtm_line(d):
             "ram_rest_of_system_gb": round(max(used - mine, 0), 2) if isinstance(used, (int, float)) and llama else NR,
             "top_programs": [[n, gb(b)] for n, b in top] if top else NR, "vram_total_gb": NR, "vram_per_process": NR, "commit_free_gb": NR,
             "source": "gputaskman --json via our PC test runner's gtm_sampler.ps1" if g else "our PC test runner's gtm_sampler.ps1 (no gputaskman data in this line)"}
+    snap.update({"t": str(d.get("t") or ""), "gpu_shared_gb": gb((g or {}).get("shared_used")), "server_running": bool(ours or llama),
+                 "server_pids_basis": "all llama-server processes" if byname and pids else "our kits\\ servers",
+                 "gpu_shared_own_gb": own_shared_gb(g, ours, gc) if ours else NR})      # TOOLS-2041: the card's shared GPU memory and whether our server was up
     if g and g.get("processes") is not None:
         s = env_snapshot(_NoProbe(), pids, g)
         snap.update({"vram_total_gb": s["vram_total_gb"], "vram_per_process": s["vram_per_process"]})

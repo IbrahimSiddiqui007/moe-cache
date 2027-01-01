@@ -44,7 +44,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     say_fn = say_fn or say
     if not model or not os.path.isfile(model):
         return cmd, env, None
-    off = "--exact" if a.exact else "--stock" if a.stock else "NJAE_NO_AUTOTUNE is set" if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
+    off = "--exact" if a.exact else "--stock" if a.stock else ("--no-autotune" if getattr(a, "no_autotune", False) else "NJAE_NO_AUTOTUNE is set") if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
     if off:            # said, not silent: a user who looks for the tuner finds out why it is not there
         line = f"njae: auto-tune: off ({off})"
         say_fn(line)
