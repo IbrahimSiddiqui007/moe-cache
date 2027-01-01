@@ -183,7 +183,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
     (Qwen3.8-27B Q3_K_XL on the 16 GB RX 9070 XT, 14.65 GiB free, 2026-11-08: f16 KV at 32k and q8_0 KV at 64k run all on the GPU at 26.5 / 26.6 tok/s, f16 at 64k spills to 18.9);
     with nvidia-smi / sysfs the CUDA-measured 0.30 GiB + 0.25 GiB margin and the 0.4 GiB reporting gap."""
     free, gap = dense_fit_free(a, machine)
-    if not free:
+    if free is None:          # critic-2 N1 on 43b774d3: 0.0 free (other programs hold the card) is a reading, not "no reading"
         return None
     try:
         from gguf_plan import dense_gpu_fit
