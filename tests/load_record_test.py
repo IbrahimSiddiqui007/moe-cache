@@ -15,8 +15,9 @@ def check(ok, what):
 
 # L2a1 (critic-2 N2 on 9614d94c, N2 on fb5a52b0): the Rust port of the store's json rules (mc-plan/src/pyjson.rs) is checked against CPython's
 # answers kept in PYJSON_CORPUS (written by CPython 3.14 / Unicode 16.0). The printable table marks as "varies" every character whose
-# str.isprintable() differs between this Python's Unicode and the 3.2 database every Python ships (unicodedata.ucd_3_2_0): a character assigned
-# or changed since, whose answer depends on the Python the launcher runs on (3.8 is Unicode 12.1, 3.12 is 15.0). The port refuses those. Every
+# str.isprintable() differs between this Python's Unicode and the 3.2 database every Python ships (unicodedata.ucd_3_2_0), or that is not yet
+# assigned here: a character assigned or changed since, or one a newer Python may assign, whose answer depends on the Python the launcher
+# runs on (3.8 is Unicode 12.1, 3.12 is 15.0, 3.15 is 17.0). The port refuses those. Every
 # Python that runs this file checks the table's claims for every other character and FAILS on any difference (no skip); quick-rust runs
 # --check-pyjson-table on 3.8 and 3.15 too. `--write-pyjson-corpus` writes the corpus and mc-plan/src/pyjson_printable.rs again.
 PYJSON_CORPUS = os.path.join(ROOT, "rust", "moe-cache-cli", "crates", "mc-plan", "tests", "pyjson_corpus.json")
@@ -52,7 +53,9 @@ def _printable_old(c):
     return c == 0x20 or unicodedata.ucd_3_2_0.category(chr(c)) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs")
 
 def pyjson_table_ranges():
-    return _ranges(lambda c: not chr(c).isprintable()), _ranges(lambda c: chr(c).isprintable() != _printable_old(c))
+    import unicodedata                     # unassigned here (Cn) varies too: a newer Python may assign it (3.15 is Unicode 17.0)
+    return (_ranges(lambda c: not chr(c).isprintable()),
+            _ranges(lambda c: chr(c).isprintable() != _printable_old(c) or unicodedata.category(chr(c)) == "Cn"))
 
 def pyjson_corpus():
     import unicodedata
