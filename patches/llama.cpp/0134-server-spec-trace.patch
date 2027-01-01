@@ -1,0 +1,205 @@
+moe-cache patch 0134: an opt-in trace of each speculative verify step. With LLAMA_SPEC_TRACE=<file>, llama-server appends one JSON line per verify step: the draft, the accepted tokens, the accept rule (match / rejection / synth / replay after a checkpoint restore), whether the step restores a checkpoint, and per batch position the target's top 5 raw logits, the draft token's logit and the emitted token. It only reads: nothing computed or sampled changes. Unset or empty: off, no extra work. The launcher never sets it.
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index ee2feb7..9e41819 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,5 +1,6 @@
+ #include "server-context.h"
+ #include "server-reuse-why.h"
++#include "server-spec-trace.h"
+ #include <atomic>
+ #include <thread>
+ #include <cstdlib>
+@@ -1790,6 +1791,7 @@ private:
+         {
+             const char * LLAMA_TRACE = getenv("LLAMA_TRACE");
+             trace = LLAMA_TRACE ? atoi(LLAMA_TRACE) : 0;
++            server_spec_trace_file(); // moe-cache patch 0134: says at start whether LLAMA_SPEC_TRACE is on (opens the file once)
+ 
+             if (trace) {
+                 SRV_WRN("LLAMA_TRACE = %d\n", trace);
+@@ -5656,6 +5658,32 @@ private:
+                     ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
+                     (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_draft > llama_n_rs_seq(ctx_tgt));
+ 
++                // moe-cache patch 0134: with LLAMA_SPEC_TRACE set, one line per verify step (the raw target logits at every position,
++                // the draft, what was accepted and by which rule); it only reads, so nothing that is computed or sampled changes
++                if (server_spec_trace_file()) {
++                    server_spec_trace_in tr;
++                    tr.task     = slot.task ? slot.task->id : -1;
++                    tr.n_gen    = slot.stats.n_gen;
++                    tr.n_prompt = slot.task ? slot.task->n_tokens() : 0;
++                    tr.rule     = !synth_probs.empty() ? "synth" : slot.spec_is_replay ? "replay" : use_rejection ? "rejection" : "match";
++                    tr.temp     = slot.task ? slot.task->params.sampling.temp : 0.0f;
++                    tr.ckpt     = n_rollback > 0 && use_ckpt_tgt;
++                    tr.draft.assign(slot.spec_draft.begin(), slot.spec_draft.end());
++                    tr.accepted.assign(accepted.begin(), accepted.end());
++                    const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt)));
++                    for (size_t j = 0; j < spec_i_batch.size(); ++j) {
++                        const float * lg = llama_get_logits_ith(slot.ctx_tgt, spec_i_batch[j]);
++                        server_spec_trace_pos p = lg ? server_spec_trace_top(lg, n_vocab, SERVER_SPEC_TRACE_TOP) : server_spec_trace_pos();
++                        if (lg && j < slot.spec_draft.size()) {
++                            const int32_t d = slot.spec_draft[j];
++                            p.has_draft = d >= 0 && d < n_vocab;
++                            p.draft_logit = p.has_draft ? lg[d] : 0.0f;
++                        }
++                        tr.pos.push_back(p);
++                    }
++                    server_spec_trace_write(tr);
++                }
++
+                 // check for partial draft acceptance
+                 if (n_rollback > 0) {
+                     if (use_ckpt_tgt) {
+diff --git a/tools/server/server-spec-trace.h b/tools/server/server-spec-trace.h
+new file mode 100644
+index 0000000..d8e42da
+--- /dev/null
++++ b/tools/server/server-spec-trace.h
+@@ -0,0 +1,145 @@
++#pragma once
++
++// moe-cache patch 0134: an opt-in trace of each speculative verify step, for finding where drafting changes a greedy answer.
++// With LLAMA_SPEC_TRACE=<file> set, llama-server appends one JSON line per verify step to <file>: the drafted tokens, the
++// tokens the step accepted, which accept rule ran (match / rejection / synthetic / replay after a checkpoint restore), whether
++// this step restores a checkpoint, and for every batch position the target's top tokens with their raw logits (before the
++// sampler) and the draft token's logit. Read only: nothing that is computed or sampled changes. Unset or empty: off, and the
++// verify step does no extra work. Never set by the launcher.
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++static constexpr int SERVER_SPEC_TRACE_TOP = 5;
++
++struct server_spec_trace_pos {
++    int     n_top                           = 0;
++    int32_t top_id[SERVER_SPEC_TRACE_TOP]   = {};
++    float   top_logit[SERVER_SPEC_TRACE_TOP] = {};
++    bool    has_draft                       = false; // this position checks a drafted token (all but the last one)
++    float   draft_logit                     = 0.0f;  // the drafted token's raw logit at this position
++};
++
++struct server_spec_trace_in {
++    int                                task     = -1;
++    int                                n_gen    = 0;  // tokens of this answer sent before this step: position j predicts answer token n_gen + j
++    int                                n_prompt = 0;  // tokens of the request's prompt
++    const char *                       rule     = ""; // "match", "rejection", "synth" or "replay"
++    float                              temp     = 0.0f;
++    bool                               ckpt     = false; // this step restores a checkpoint and replays the accepted tokens next
++    std::vector<int32_t>               draft;
++    std::vector<int32_t>               accepted;
++    std::vector<server_spec_trace_pos> pos;           // one per batch position: draft.size() + 1
++};
++
++// the k highest logits of one position, highest first; ties keep the lower token id first
++static inline server_spec_trace_pos server_spec_trace_top(const float * logits, int n_vocab, int k) {
++    server_spec_trace_pos p;
++    if (k > SERVER_SPEC_TRACE_TOP) {
++        k = SERVER_SPEC_TRACE_TOP;
++    }
++    for (int32_t id = 0; id < n_vocab; ++id) {
++        const float v = logits[id];
++        if (!(v == v)) {
++            continue; // NaN never ranks
++        }
++        int at = p.n_top;
++        while (at > 0 && v > p.top_logit[at - 1]) {
++            --at;
++        }
++        if (at >= k) {
++            continue;
++        }
++        const int last = p.n_top < k ? p.n_top : k - 1;
++        for (int j = last; j > at; --j) {
++            p.top_id[j]    = p.top_id[j - 1];
++            p.top_logit[j] = p.top_logit[j - 1];
++        }
++        p.top_id[at]    = id;
++        p.top_logit[at] = v;
++        if (p.n_top < k) {
++            p.n_top++;
++        }
++    }
++    return p;
++}
++
++static inline void server_spec_trace_num(std::string & s, float v) {
++    if (std::isfinite(v)) {
++        char b[32];
++        snprintf(b, sizeof(b), "%.6g", (double) v);
++        s += b;
++    } else {
++        s += "null";
++    }
++}
++
++static inline void server_spec_trace_ids(std::string & s, const std::vector<int32_t> & v) {
++    s += "[";
++    for (size_t i = 0; i < v.size(); ++i) {
++        s += (i ? "," : "") + std::to_string(v[i]);
++    }
++    s += "]";
++}
++
++// the JSON line of one step (no newline). emitted: the accepted token at that position, or -1 past the accepted ones
++static inline std::string server_spec_trace_line(const server_spec_trace_in & in) {
++    std::string s = "{\"task\":" + std::to_string(in.task) + ",\"n_gen\":" + std::to_string(in.n_gen) + ",\"n_prompt\":" + std::to_string(in.n_prompt) +
++                    ",\"rule\":\"" + in.rule + "\",\"temp\":";
++    server_spec_trace_num(s, in.temp);
++    s += std::string(",\"ckpt\":") + (in.ckpt ? "true" : "false") + ",\"draft\":";
++    server_spec_trace_ids(s, in.draft);
++    s += ",\"accepted\":";
++    server_spec_trace_ids(s, in.accepted);
++    s += ",\"pos\":[";
++    for (size_t j = 0; j < in.pos.size(); ++j) {
++        const server_spec_trace_pos & p = in.pos[j];
++        const int32_t emitted = j < in.accepted.size() ? in.accepted[j] : -1;
++        s += j ? ",{" : "{";
++        s += "\"top\":[";
++        for (int t = 0; t < p.n_top; ++t) {
++            s += (t ? ",[" : "[") + std::to_string(p.top_id[t]) + ",";
++            server_spec_trace_num(s, p.top_logit[t]);
++            s += "]";
++        }
++        s += "],\"draft_logit\":";
++        if (p.has_draft) {
++            server_spec_trace_num(s, p.draft_logit);
++        } else {
++            s += "null";
++        }
++        s += ",\"emitted\":" + std::to_string(emitted);
++        s += std::string(",\"argmax_is_emitted\":") + (emitted >= 0 && p.n_top > 0 && p.top_id[0] == emitted ? "true" : "false") + "}";
++    }
++    s += "]}";
++    return s;
++}
++
++// the trace file, opened on first use; nullptr = off (unset, empty, or the file could not be opened: said once)
++static inline FILE * server_spec_trace_file() {
++    static FILE * f    = nullptr;
++    static bool   done = false;
++    if (!done) {
++        done = true;
++        const char * path = getenv("LLAMA_SPEC_TRACE");
++        if (path && *path) {
++            f = fopen(path, "a");
++            fprintf(stderr, f ? "spec trace: one line per verify step is appended to %s (LLAMA_SPEC_TRACE)\n"
++                              : "spec trace: cannot open %s for appending (LLAMA_SPEC_TRACE); no trace is written\n", path);
++        }
++    }
++    return f;
++}
++
++static inline void server_spec_trace_write(const server_spec_trace_in & in) {
++    FILE * f = server_spec_trace_file();
++    if (f) {
++        const std::string s = server_spec_trace_line(in);
++        fprintf(f, "%s\n", s.c_str());
++        fflush(f);
++    }
++}

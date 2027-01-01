@@ -969,6 +969,17 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
 BUFFER_WINDOW = 8          # LAUNCHER-1688: the largest of the last 8 loads (critic compact-1 rev2 C2: one big load must not pin an over-reserve for good)
 
 
+def _own_window(entry, engine):
+    """LAUNCHER-2033: `engine`'s own part of a buffers entry: its by_engine window, or the entry itself only when the entry's top level is that engine's
+    (an older store with no windows); None when neither is."""
+    if not isinstance(entry, dict):
+        return None
+    sub = (entry.get("by_engine") or {}).get(str(engine or "stock"))
+    if isinstance(sub, dict):
+        return sub
+    return entry if str(entry.get("engine") or "stock") == str(engine or "stock") else None
+
+
 def _engine_view(entry, engine):
     """LAUNCHER-1688: a buffers entry as one engine sees it: that engine's own window over the entry's fields; the fit figure stored later beside the entry
     (LAUNCHER-1592 B', written into the entry itself) is kept when the window has none. An entry with no per-engine window (an older store) is returned as it is."""
@@ -976,10 +987,10 @@ def _engine_view(entry, engine):
     if not isinstance(sub, dict):
         return entry
     out = {k: v for k, v in entry.items() if k != "by_engine"}
-    out.update(sub)
     for k in ("fit_mib", "fit_recipe"):
-        if k not in sub and k in entry:
-            out[k] = entry[k]
+        if str(entry.get("engine") or "stock") != str(engine or "stock"):
+            out.pop(k, None)       # LAUNCHER-2033: a fit figure on the top level is the last-loaded engine's (probed with its flash-attention setting), never another engine's
+    out.update(sub)
     return out
 
 
@@ -1135,7 +1146,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
                     if kind == "buffers" and isinstance(ent[kind], dict) and "fit_mib" not in ent[kind]:
-                        prev = d[kind].get(key)
+                        prev = _own_window(d[kind].get(key), engine)      # LAUNCHER-2033 N1: this engine's own figure, never the other engine's on the top level
                         if isinstance(prev, dict) and prev.get("fit_mib") and prev.get("fit_recipe") and prev.get("base") == ent[kind].get("base") and prev.get("fa") == ent[kind].get("fa"):
                             ent[kind]["fit_mib"], ent[kind]["fit_recipe"] = prev["fit_mib"], prev["fit_recipe"]      # critic-opus-25 R3: same build and plan: an auto-tune save keeps this build's figure
                     if kind == "buffers" and isinstance(ent[kind], dict):
@@ -1162,10 +1173,12 @@ def _buffers_entry(d, machine, build, model, ctx, run_ub, run_kv):
     return d["buffers"].get(_key(machine, build, model, int(ctx), int(run_ub or 0), run_kv if isinstance(run_kv, str) else kv_name(run_kv)))
 
 
-def stored_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fa, recipe):
-    """(figure, recipe) already stored beside this build's load of this plan with this probe recipe, else None (critic-opus-25 H1)."""
+def stored_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fa, recipe, engine):
+    """(figure, recipe) already stored beside this build's load of this plan with this probe recipe, else None (critic-opus-25 H1). Read through `engine`'s own
+    window (LAUNCHER-2033: the entry's top level is the engine loaded last, its flash-attention setting and fit figure not this engine's)."""
     try:
         e = _buffers_entry(_read(cache_dir), machine, build, model, ctx, run_ub, run_kv)
+        e = _engine_view(e, engine) if isinstance(e, dict) else e
         if isinstance(e, dict) and recipe and e.get("fit_recipe") == recipe and e.get("fa") == fa and isinstance(e.get("fit_mib"), (int, float)) and e["fit_mib"] > 0:
             return float(e["fit_mib"]), e["fit_recipe"]
     except Exception:
@@ -1173,15 +1186,21 @@ def stored_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fa, recipe
     return None
 
 
-def store_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fit):
-    """Add the fit figure to the buffers entry a load already wrote (it changes nothing else); True when written."""
+def store_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fit, engine):
+    """Add the fit figure to the buffers entry a load already wrote (it changes nothing else); True when written. LAUNCHER-2033: into `engine`'s own window
+    (and the top level only while the top level is that engine's), so another engine never reads it as its own."""
     try:
         with _store_lock(cache_dir):
             d = _read(cache_dir)
             e = _buffers_entry(d, machine, build, model, ctx, run_ub, run_kv)
             if not isinstance(e, dict):
                 return False
-            e["fit_mib"], e["fit_recipe"] = round(float(fit[0]), 1), fit[1]
+            fig = {"fit_mib": round(float(fit[0]), 1), "fit_recipe": fit[1]}
+            sub = (e.get("by_engine") or {}).get(str(engine or "stock"))
+            if isinstance(sub, dict):
+                sub.update(fig)
+            if not isinstance(sub, dict) or str(e.get("engine") or "stock") == str(engine or "stock"):
+                e.update(fig)
             _write(cache_dir, d)
         return True
     except (OSError, TypeError, ValueError):
@@ -1225,7 +1244,7 @@ class Recorder:
         except Exception:
             fit = None
         secs = time.monotonic() - t0
-        ok = bool(fit and fit[0]) and store_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], run_ub, run_kv, fit)
+        ok = bool(fit and fit[0]) and store_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], run_ub, run_kv, fit, engine=c.get("engine"))
         try:
             if c.get("say"):
                 c["say"](f"njae: fit-params probe for the next kit's first start: {'stored' if ok else 'no figure'} ({secs:.1f} s, run beside the server)")
@@ -1249,7 +1268,7 @@ class Recorder:
         want_probe = False
         if isinstance(ent.get("buffers"), dict) and ent["buffers"].get("compute_mib") and c.get("fit_probe") and other_build_fit_on():
             # critic-opus-25 H1: the probe runs once per build, plan and recipe, and never on the reader thread: a figure this build already stored for this plan is carried over
-            have = stored_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], ent.get("at_ub") or c.get("ub"), ent.get("at_kv") or c.get("kv"), c.get("fa"), c.get("fit_recipe"))
+            have = stored_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], ent.get("at_ub") or c.get("ub"), ent.get("at_kv") or c.get("kv"), c.get("fa"), c.get("fit_recipe"), engine=c.get("engine"))
             if have:
                 fit = have
             else:

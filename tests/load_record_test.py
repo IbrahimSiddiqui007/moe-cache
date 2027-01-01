@@ -205,6 +205,46 @@ check("compute_from_kv" not in got, "kv scan: an MTP-on plan does not take an MT
 got = lr.lookup(KD, "m", "b", "mod", 65536, 512, False, "plugin", False, fa="off")
 check("compute_from_kv" not in got, "kv scan: a plan with flash attention off does not take a load that ran with it on")
 
+# LAUNCHER-2033 follow-up: the fit figure belongs to the engine whose load it was probed for. The plugin loads (flash attention on) and its probe is
+# stored; then plain llama-server loads with flash attention off. Stock never reads the plugin's figure as its own; the plugin still finds its own.
+FD = tempfile.mkdtemp(prefix="loadrec-fit-")
+_args = ("m", "b", "mod", 65536, 512, "f16/f16")
+def _fit_save(eng, fa):
+    d = lr._read(FD)
+    d["buffers"][lr._key(*_args)] = lr.keep_largest_buffers_by_engine(d["buffers"].get(lr._key(*_args)), {"compute_mib": 600.0, "at": "2027-01-01 10:00",
+                                                                      "base": "b100", "engine": eng, "mtp": False, "fa": fa}, eng)
+    with open(lr.store_path(FD), "w", encoding="utf-8") as f:
+        json.dump(d, f)
+_fit_save("plugin", "on")
+check(lr.store_fit(FD, *_args, (812.0, "r1"), engine="plugin") is True, "fit: the plugin's probe is stored")
+_fit_save("stock", "off")
+_ent = lr._read(FD)["buffers"][lr._key(*_args)]
+check(_ent["by_engine"]["plugin"].get("fit_mib") == 812.0 and "fit_mib" not in _ent["by_engine"]["stock"], f"fit: stored in the plugin's own window only: {_ent['by_engine']}")
+check(lr.stored_fit(FD, *_args, "on", "r1", engine="plugin") == (812.0, "r1"), "fit: the plugin finds its own figure after a stock load")
+check(lr.stored_fit(FD, *_args, "off", "r1", engine="stock") is None and lr.stored_fit(FD, *_args, "on", "r1", engine="stock") is None,
+      "fit: stock never takes the plugin's figure")
+check("fit_mib" not in lr._engine_view(_ent, "stock") and lr._engine_view(_ent, "plugin").get("fit_mib") == 812.0, "fit: each engine's view carries only its own figure")
+# an older store's figure written on the top level counts only for the engine that top level is
+_old = {"compute_mib": 600.0, "engine": "plugin", "fa": "on", "fit_mib": 700.0, "fit_recipe": "r1", "by_engine": {"plugin": {"compute_mib": 600.0, "engine": "plugin", "fa": "on"},
+        "stock": {"compute_mib": 650.0, "engine": "stock", "fa": "off"}}}
+check(lr._engine_view(_old, "plugin").get("fit_mib") == 700.0 and "fit_mib" not in lr._engine_view(_old, "stock"), "fit: a top-level figure counts for its own engine only")
+# LAUNCHER-2033 N1 / N2: save()'s carry of the fit figure (an auto-tune save keeps this build's figure) takes this engine's own, never the other's. The
+# plugin's load is saved with its probe's figure, then plain llama-server's with the same base and flash-attention setting and no figure of its own.
+SD = tempfile.mkdtemp(prefix="loadrec-carry-")
+_sv = lambda eng, fit=None: lr.save(SD, "m", "b", "mod", 65536, 512, False, eng, False, {"buffers": {"compute_mib": 600.0, "at": "2027-01-01 10:00"}},
+                                    base="b100", fa="on", fit=fit)
+check(_sv("plugin", (812.0, "r1")) and _sv("stock"), "carry: the plugin's load with a figure, then stock's without one, are saved")
+_by = lr._read(SD)["buffers"][lr._key("m", "b", "mod", 65536, 512, "f16/f16")]["by_engine"]
+check(_by["plugin"].get("fit_mib") == 812.0 and "fit_mib" not in _by["stock"], f"carry: stock's window never takes the plugin's figure ({_by['stock'].get('fit_mib')})")
+check(_sv("plugin") and lr._read(SD)["buffers"][lr._key("m", "b", "mod", 65536, 512, "f16/f16")]["by_engine"]["plugin"].get("fit_mib") == 812.0,
+      "carry: the plugin's next load without a probe keeps its own figure")
+check(lr.stored_fit(SD, "m", "b", "mod", 65536, 512, "f16/f16", "on", "r1", engine="stock") is None, "carry: stock's stored_fit finds no figure")
+try:
+    lr.store_fit(SD, "m", "b", "mod", 65536, 512, "f16/f16", (1.0, "r1"))
+    check(False, "N3: store_fit without an engine is refused")
+except TypeError:
+    check(True, "N3: store_fit without an engine is refused (the engine is a required argument)")
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="loadrec-")
     check(run_workers(tmp), "6 processes x 15 saves all returned True")
