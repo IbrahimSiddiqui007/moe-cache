@@ -2444,6 +2444,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
     d2 = os.path.join(tmp, "draftname")
     main2 = model(os.path.join(d2, "Qwen4-35B-A3B-GSQ-RCO-Q2_0-00001-of-00002.gguf"), "Qwen4-35B-A3B")
+    import shutil; shutil.copyfile(main2, os.path.join(d2, "Qwen4-35B-A3B-GSQ-RCO-Q2_0-00002-of-00002.gguf"))      # LAUNCHER-1984: a split model has every part (shards() refuses a missing one)
     side2 = model(os.path.join(d2, "mtp-Qwen4-35B-A3B-draft.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(main2) or [None])[0] == side2, "sidecar: a head named mtp-<model>-draft.gguf (no quant in its name) is found (DEFAULTS-1613)")
     check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")

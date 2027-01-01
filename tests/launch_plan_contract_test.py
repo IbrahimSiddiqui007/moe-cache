@@ -1063,6 +1063,33 @@ def _fuzz_inputs(rnd, n_main):
                          "buffers": {u: {"compute_mib": rnd.uniform(50, 3000), "context_mib": rnd.uniform(0, 2000)} for u in rnd.sample([256, 512, 1024, 2048, 4096], rnd.randint(1, 3))}}
         if rnd.random() < 0.5:
             t["measured"]["draft_mib"] = rnd.uniform(0, 800)
+    # critic N1 (d1c port): the rest of the input space the Rust tune has fields for, drawn from a generator seeded by one draw of rnd (the draws above keep
+    # their values in this case; every later case's draws move, rnd being one stream for all cases): KV type names and pairs, the stock row and the MTP head, the draft micro-batch, the build at the boundary, the "room" free figure,
+    # int-typed and zero recorded figures, and the environment values tune reads (set around its call, never MOE_CACHE_PLAN_RULE on: Rust refuses that)
+    w = type(rnd)(rnd.random())
+    if w.random() < 0.3:
+        t["kv_q8"] = w.choice(["q4_0", "f16", "bf16", "q5_1", "zz9", ("q8_0", "q4_0"), ("f16", "f16")])
+    if w.random() < 0.15:
+        t.update(plugin=False, stock_row_ok=True, ctx=w.choice([65536, 65536, t["ctx"]]), kv_q8=w.choice([False, "f16", t["kv_q8"]]))
+    t["mtp_head_loaded"] = w.random() < 0.3
+    t["mtp_draft_ub"] = w.choice([None, None, None, 256, 512, 2048, 4096])
+    if w.random() < 0.3:
+        t["llama_build"] = w.choice([12650, 12651, 12652])
+    if w.random() < 0.15:
+        t["free_source"] = w.choice(["room", "room", ""])
+    if "measured" in t and w.random() < 0.5:
+        mm = t["measured"]
+        for k in ("non_expert_mib", "gap_mib", "draft_mib"):
+            if k in mm and w.random() < 0.5:
+                mm[k] = w.choice([0, w.randint(1, 9000)])
+        for v in mm["buffers"].values():
+            for k in ("compute_mib", "context_mib"):
+                if w.random() < 0.4:
+                    v[k] = w.choice([0, 0.0, w.randint(1, 3000)])
+    t["env"] = {k: w.choice(vals) for k, vals in (("MOE_CACHE_PREFILL_NO_LAYER_LOSS", [None, None, "1", " On ", "no", "true"]),
+                                                    ("MOE_CACHE_ROOM_GAP_MIB", [None, None, "600", " 250 ", "0", "x"]),
+                                                    ("MOE_CACHE_FLOOR_BLOCK_SHARE", [None, None, "0.9", "0.1", "abc"]),
+                                                    ("MOE_CACHE_PLAN_RULE", [None, None, "0", ""])) if w.random() < 0.3}
     # plan_info reads the machine (nvidia-smi, AMD sysfs, free RAM) for a figure it is not given: given here, or read from the stubbed machine below
     p = {"ctx": t["ctx"], "kv": rnd.choice(["f16", "f16", "q8_0", "q8_0", "q4_0", "bf16"]), "mtp": t["mtp"], "vram_gib": rnd.choice([0.0, rnd.uniform(0, 32)]),
          "ram_gib": rnd.uniform(4, 128), "profile": rnd.choice([None, None, None, "", "p.usage"])}   # bf16: plan.py refuses it (PlanError)
@@ -1070,7 +1097,8 @@ def _fuzz_inputs(rnd, n_main):
     if rnd.random() < 0.25:
         m = {"smi": rnd.choice(["rows", "rows", "cli", "rows_none", "none", "cli_two", "cli_garbage", "cli_empty"]), "smi_mib": rnd.choice([0, rnd.randint(1, 49152)]),
              "cards": sorted(rnd.sample(range(len(FUZZ_CARDS)), rnd.randint(0, 3))), "mem_kib": rnd.randint(0, 64 << 20),
-             "mem": rnd.choice(["ok", "ok", "ok", "no_line"])}      # no_line: /proc/meminfo without MemAvailable (Windows: the memory query fails)
+             "mem": rnd.choice(["ok", "ok", "old_kernel", "no_line"])}      # no_line: /proc/meminfo with MemFree only (Windows: the memory query fails);
+        # old_kernel: no MemAvailable, but MemFree, Buffers, Cached and Shmem (fuzz_machine; Windows: the query works)
         p["machine"] = m
         if rnd.random() < 0.8:
             p["vram_gib"] = None
@@ -1117,10 +1145,16 @@ def fuzz_machine(d, m):
         if v == "0x1002" and used is not None and tot >= 2**30 and (best is None or tot > best[0]):
             best = (tot, tot - used)
     # nvidia-smi: two GPUs give the first one's figure; text that is not a number, or no output, gives None (plan.py's smi() catches the error)
-    mem_ok = m.get("mem", "ok") == "ok"
+    mode = m.get("mem", "ok")
+    mem_ok = mode != "no_line"                       # Windows: GlobalMemoryStatusEx answers mem_kib unless no_line
+    k = m["mem_kib"]
+    # old_kernel's lines from mem_kib (no draw of its own): Shmem past Buffers + Cached on odd mem_kib (the estimate stops at MemFree), under it on even
+    free, buf, cached, shmem = k // 4, k // 16, k // 2, (k * 7 // 10 if k % 2 else k // 8)
+    linux = {"ok": k * 1024, "no_line": 1024, "old_kernel": max(free, free + buf + cached - shmem) * 1024}[mode]   # plan.py: MemAvailable; else MemFree + Buffers + Cached - Shmem, never under MemFree
     want = {"smi_free": float(mib) * 2**20 if m["smi"] in ("rows", "cli", "cli_two") else None, "amd_free": best[1] if best else None,
-            "mem_avail": m["mem_kib"] * 1024 if mem_ok else (8 * 2**30 if os.name == "nt" else 1024)}     # Windows: a failed query assumes 8 GiB; Linux: MemFree + Buffers + Cached (1 kB)
-    meminfo = f"MemTotal:       99999999 kB\nMemAvailable:   {m['mem_kib']} kB\n" if mem_ok else "MemTotal:       99999999 kB\nMemFree:        1 kB\n"
+            "mem_avail": (k * 1024 if mem_ok else 8 * 2**30) if os.name == "nt" else linux, "mem_line": mode}   # Windows: a failed query assumes 8 GiB
+    meminfo = {"ok": f"MemTotal:       99999999 kB\nMemAvailable:   {k} kB\n", "no_line": "MemTotal:       99999999 kB\nMemFree:        1 kB\n",
+               "old_kernel": f"MemTotal:       99999999 kB\nMemFree:   {free} kB\nBuffers:   {buf} kB\nCached:   {cached} kB\nShmem:   {shmem} kB\n"}[mode]
 
     def check_output(cmd, **kw):
         out = {"cli": f"{mib}\n", "cli_two": f"{mib}\n77\n", "cli_garbage": "[N/A]\n", "cli_empty": ""}.get(m["smi"])
@@ -1208,7 +1242,9 @@ def fuzz_tables(gp):
                            "arch_table_factor": pairs(gp._ARCH_TABLE_FACTOR), "shape_compute_2048": [[list(k), [list(x) for x in v]] for k, v in gp._SHAPE_COMPUTE_2048.items()],
                            "scalable_shapes": [list(s) for s in gp.SCALABLE_SHAPES], "qwen35b_dims": pairs(gp.QWEN35B_DIMS),
                            "numbers": {k: getattr(gp, k) for k in ("_SHAPE_FLOOR_MIB", "SCALE_MARGIN", "SCALE_DOWN_MARGIN", "SMI_GAP_GIB", "SMI_FREE_GAP_GIB", "FLOOR_BLOCK_PAYS_SHARE",
-                                                                    "ROOM_GAP_FIRST_START_MIB", "BLOCK_FULL_CTX", "BLOCK_MIN_WEIGHT_SHARE")}})
+                                                                    "ROOM_GAP_FIRST_START_MIB", "BLOCK_FULL_CTX", "BLOCK_MIN_WEIGHT_SHARE",
+                                                                    "SMALL_OUTPUTS_BUILD", "STOCK_ROW_MIN_FREE", "PLAN_RULE_DEFAULT_ON", "BLOCK_HEADROOM_MIN_MIB")},
+                           "floor_block_wins": list(gp.FLOOR_BLOCK_WINS), "prompt_gain": pairs(gp._PROMPT_GAIN), "compute_table_label": gp.COMPUTE_TABLE_LABEL})
 
 
 def fuzz_check(out_dir, seed, n):
@@ -1245,6 +1281,17 @@ def fuzz_check(out_dir, seed, n):
             models.append(names[0])
             for name in names:
                 fixtures.append({"file": name, "exists": True, "size": os.path.getsize(os.path.join(d, name)), **gguf_build.oracle(gp, d, name, pl)})
+        # LAUNCHER-1984 F2: split-model names (a sibling quant, another index width, an index past or at zero, a missing part, a count that is not real, Arabic-Indic digits): the
+        # reader oracle records shards() for each, so Python and Rust are compared on the rule itself (small files: the readers refuse them and say so, both sides)
+        shard_names = ("shardcase-00001-of-00002.gguf", "shardcase-00002-of-00002.gguf", "shardcase-Q4-00001-of-00002.gguf", "shardcase-Q4-00002-of-00002.gguf",
+                     "shardcase-0001-of-00002.gguf", "shardcase-00003-of-00002.gguf", "shardcase-00000-of-00002.gguf", "shardmiss-00002-of-00003.gguf",
+                     "shardhuge-00001-of-99999.gguf", "shardhuge-00001-of-99999999999999999999999999999999999999999.gguf",
+                     "shardu-\u0660\u0660\u0660\u0660\u0661-of-00002.gguf", "shardu-00001-of-00002.gguf", "shardu-00002-of-00002.gguf")
+        for name in shard_names:             # every file first: a fixture's shards() lists its siblings
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"GGUF")
+        for name in shard_names:
+            fixtures.append({"file": name, "exists": True, "size": 4, **gguf_build.oracle(gp, d, name, pl)})
         mask = lambda s: s.replace(json.dumps(d)[1:-1], "<DIR>").replace(d, "<DIR>")         # the JSON-escaped folder (Windows backslashes doubled) and the plain one
         cases = []
         for k in range(n):
@@ -1273,7 +1320,15 @@ def fuzz_check(out_dir, seed, n):
             pinfo = gguf_build.enc(pi)
             if mach is not None:
                 pinfo["machine"] = gguf_build.enc(fuzz_machine(d, mach)[2])
-            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_out": run(lambda: gp.tune(p, reread=False, **ti)),     # reread=False: free=None never reads this machine's GPU
+            tenv = ti.pop("env", {})
+            def tune_out():
+                os.environ.update({k: v for k, v in tenv.items() if v is not None})
+                try:
+                    return run(lambda: gp.tune(p, reread=False, **ti))
+                finally:
+                    for k in tenv:
+                        os.environ.pop(k, None)
+            cases.append({"model": name, "tune": gguf_build.enc(ti), "tune_env": tenv, "tune_out": tune_out(),     # reread=False: free=None never reads this machine's GPU
                           "plan_info": pinfo, "plan_info_out": plan_out(),
                           "tbl": gguf_build.enc(bi), "tbl_out": _fuzz_tables(gp, p, bi, run),
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
@@ -1309,6 +1364,7 @@ def fuzz_coverage(cases, models, n):
     kv = [c["kv_out"]["kv_bytes"] for c in cases]
     big = {m for m in models if int(m[4:7]) % 50 == 7}       # gguf_build.fuzz_model: header i % 50 == 7 claims 513 or 600 blocks (fuzz007, fuzz057)
     tbl = [v for c in cases for v in c["tbl_out"].values()]
+    tok = [c["tune_out"]["ok"] for c in cases if "ok" in c["tune_out"]]
     floors = [("plan_info error classes", len({err(c["plan_info_out"]) for c in cases} - {None}), 2),                 # CI: PlanError, ValueError
               ("tune error classes", len({err(c["tune_out"]) for c in cases} - {None}), 2),                           # CI: TypeError, ValueError
               ("table helper error classes", len({err(v) for v in tbl} - {None}), 2),                                 # CI: ValueError, ZeroDivisionError
@@ -1318,6 +1374,12 @@ def fuzz_coverage(cases, models, n):
               ("headers past 512 blocks with kv_bytes None", len({c["model"] for c, o in zip(cases, kv) if "ok" in o and o["ok"] is None and c["model"] in big}), 2),
               ("headers with the measured Qwen3.6-35B-A3B dims", len({c["model"] for c in cases if c["tbl_out"].get("qwen35b_dims_ok") == {"ok": True}}), 5),
               ("plan_info cases on a stubbed machine", sum(1 for c in cases if c["plan_info"].get("machine")), n * 19 // 100),  # CI: 2486
+              ("plan_info cases on an old kernel's meminfo", sum(1 for c in cases if (c["plan_info"].get("machine") or {}).get("mem_line") == "old_kernel"), n * 5 // 100),  # expected ~620
+              # the thin tune branches the wider inputs reach (local 3.14 emit = CI's posix oracle: 4 / 37 / 24 / 7)
+              ("tune cases on the stock engine's shape row", sum(1 for t in tok if any("on the stock engine" in r["why"] for r in t["inputs"])), 3),
+              ("tune cases with the room gap from the environment", sum(1 for t in tok if any(r["setting"] == "gpu_overhead_mib" and r["source"] == "user" for r in t["inputs"])), 25),
+              ("tune cases under the no-layer-loss rule", sum(1 for t in tok if any("no-layer-loss rule" in x for x in t["why"])), 16),
+              ("tune cases on the floor's forecast block", sum(1 for t in tok if any("errs high in our records" in x for x in t["why"])), 5),
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
@@ -1328,8 +1390,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "5cbf7df05ecf08472e05182bc5c8d6648a38f5c888fcd298528e569b892aaedf",
-            (20261230, 10000, "nt"): "54cbb57c871ed9d45260b47237ad841832357e7260cb57355b7ad3544754ca26"}      # nt: windows run 52934710598 (rust-windows, 7449a0d5; the looped KV now follows -ub and --swa-full)
+FUZZ_SHA = {(20261230, 10000, "posix"): "f67f5c93a7c7bfcd35c1287cd7d534614f86f18784ab0e65cb5e4e3cf6096d40",   # posix f67f5c93: the quick-rust emit of quick run 53046303108 (tip b588265e)
+            (20261230, 10000, "nt"): "d3ba7087a5e04bc700c87c606f887a6fb181271386f616eb4db603d98fb7e4f7"}      # nt d3ba7087: the rust-windows emit of windows run 53046318109 (tip b588265e); both moved with LAUNCHER-2023 (a split part number outside 1..N, a total of 0 and a count past 10,000 refused; NextN outside 0..block_count not sized; new reader fixtures) (were ddfe43c3 / d369a491)
 
 
 def fuzz_sha(d):
@@ -1350,6 +1412,17 @@ def _dir_slashes(js):
     return re.sub(r'<DIR>(?:\\\\|[^"\\])*', lambda m: m.group(0).replace("\\\\", "/"), js)
 
 
+PLAN_RAM_KEYS = ("ram_available_GiB", "cache_GiB", "cache_holds_all_cpu_experts")     # the plan_info keys made from free RAM (plan.py _compute)
+
+
+def _mem_masked(c):
+    """A fuzz case with its machine's free-RAM figure and the plan keys made from it set to None (compare_fuzz across OSes)."""
+    out = c.get("plan_info_out")
+    if isinstance(out, dict) and isinstance(out.get("ok"), dict):
+        out = {**out, "ok": {k: (None if k in PLAN_RAM_KEYS else v) for k, v in out["ok"].items()}}
+    return {**c, "plan_info": {**c["plan_info"], "machine": {**c["plan_info"]["machine"], "mem_avail": None}}, "plan_info_out": out}
+
+
 def compare_fuzz(a, b):
     """Two fuzz oracles (cases.json of --emit-fuzz with the same seed and N, made by different Pythons): every case whose answers differ, by output.
     -> the number of cases that differ in an answer, an error class, or the figures of an error text (main() fails the run on any). A difference only
@@ -1367,11 +1440,10 @@ def compare_fuzz(a, b):
         ca, cb = ({**c, "cases": json.loads(_dir_slashes(json.dumps(c["cases"])))} for c in (ca, cb))
     diff, text, own, osd = {}, {}, [], []
     for i, (x, y) in enumerate(zip(ca["cases"], cb["cases"])):
-        mems = [((c.get("plan_info") or {}).get("machine") or {}).get("mem_avail", 0) for c in (x, y)]
-        if cross and sorted(mems) == [1024, 8 * 2**30] and x != y:
-            osd.append(i)                             # fuzz_machine mem "no_line": Linux's MemFree + Buffers + Cached (1 kB), a failed Windows query (8 GiB assumed):
-            x, y = ({**c, "plan_info": {**c["plan_info"], "machine": {**c["plan_info"]["machine"], "mem_avail": None}}, "plan_info_out": None} for c in (x, y))
-            # only the memory figure and the plan made from it are set apart; the case's other answers (tune, tables, kv) are still compared
+        ms = [((c.get("plan_info") or {}).get("machine") or {}) for c in (x, y)]
+        if cross and ms[0].get("mem_line") in ("no_line", "old_kernel") and ms[0].get("mem_avail") != ms[1].get("mem_avail"):
+            osd.append(i)        # fuzz_machine mem no_line / old_kernel: Linux reads /proc/meminfo's older lines, Windows its own query (8 GiB when it fails):
+            x, y = (_mem_masked(c) for c in (x, y))   # only the free-RAM figure and the three plan keys made from it are set apart; every other answer counts
         for k in sorted(set(x) | set(y)):
             xv, yv = x.get(k), y.get(k)
             if k == "tbl_out" and isinstance(xv, dict) and isinstance(yv, dict) and xv.get("sum_floats") != yv.get("sum_floats"):
@@ -1386,7 +1458,7 @@ def compare_fuzz(a, b):
     print(f"  fuzz compare: {nt} more cases differ only in an error's words (listed, not counted)" + "".join(f"; {k}: {len(v)} cases {v}" for k, v in text.items()))
     if cross:
         print(f"  fuzz compare: oracles of two OSes ({ca.get('os')} against {cb.get('os')}): <DIR> separators as /; {len(osd)} cases on a machine with no"
-              f" memory line differ by design in the memory figure and its plan (listed, not counted; their other answers counted): {osd}")
+              f" memory line or with an old kernel's lines differ by design in the free-RAM figure and its three plan keys (listed, not counted; every other answer counted): {osd}")
     print(f"  fuzz compare: {len(own)} cases differ in sum() of floats itself (Python's own sum, compensated only from 3.12 on; listed, not counted): {own}")
     for k, v in text.items():                         # every distinct wording pair, once
         pairs = sorted({(json.dumps(ca["cases"][i][k])[:200], json.dumps(cb["cases"][i][k])[:200]) for i in v})

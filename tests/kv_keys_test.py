@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---
     class Stop(Exception):
         pass
-    def limits_of(cmd):
+    def limits_of(cmd, argv=("--dry",), keys=("ctk", "ctv"), **attrs):
         got = {}
         real = at.key_parts
         def spy(*args, **kw):
@@ -221,15 +221,17 @@ with tempfile.TemporaryDirectory() as tmp:
             raise Stop
         at.key_parts = spy
         a = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=False)
+        for k_, v_ in attrs.items():
+            setattr(a, k_, v_)
         saved_cd = mc.CACHE_DIR
         mc.CACHE_DIR = os.path.join(tmp, "cache")
         try:
-            mc.autotune_stage(a, ["--dry"], [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
+            mc.autotune_stage(a, list(argv), [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
         except Stop:
             pass
         finally:
             at.key_parts, mc.CACHE_DIR = real, saved_cd
-        return {k: v for k, v in got.get("limits", {}).items() if k in ("ctk", "ctv")}
+        return {k: v for k, v in got.get("limits", {}).items() if k in keys}
     with env_kv():
         l_none, l_q8, l_mix = limits_of([]), limits_of(["-ctk", "q8_0", "-ctv", "q8_0"]), limits_of(["-ctk", "q8_0", "-ctv", "q4_0"])
     with env_kv("q4_0", "q4_0"):
@@ -242,6 +244,51 @@ with tempfile.TemporaryDirectory() as tmp:
     check(l_none == {} and l_q8 == {"ctk": "q8_0"}, f"pick key: no type -> no KV entry, q8_0 / q8_0 -> ctk only: the keys stored before still match ({l_none}, {l_q8})")
     check(l_mix == {"ctk": "q8_0", "ctv": "q4_0"}, f"pick key: K q8_0 / V q4_0 is its own key (was the same as q8_0 / q8_0) ({l_mix})")
     check(l_env == {"ctk": "q4_0"} and l_env != l_none, f"pick key: LLAMA_ARG_CACHE_TYPE q4_0 is its own key (was the f16 one) ({l_env})")
+
+    # LAUNCHER-1986 (Codex review ded466e7 finding 22): the pick key carries the VALUES of what the user fixed, not only the names of the dimensions
+    with env_kv():
+        ex = lambda *u: limits_of(list(u), argv=list(u), keys=("explicit",))
+        e_none, e_t4, e_t16, e_t4b = ex(), ex("-t", "4"), ex("-t", "16"), ex("-t", "4")
+        e_ub, e_ub2 = ex("-ub", "256"), ex("-ub", "512")
+        e_ot = ex("-ot", "blk\\.1\\.ffn=CPU")
+    check(e_none == {} and e_t4 == e_t4b != e_t16 and e_t4 and e_t16, f"pick key: -t 4 and -t 16 are two keys, the same -t twice is one, nothing fixed adds nothing ({e_none}, {e_t4}, {e_t16})")
+    check(e_ub != e_ub2 and e_ub and e_ub2 and e_ot and "ncmoe" in e_ot["explicit"], f"pick key: -ub 256 / 512 differ, a -ot placement is keyed ({e_ub}, {e_ub2}, {e_ot})")
+
+    # LAUNCHER-1986 (critic 1233d7d3, rule 8): the key is built from the RESOLVED values (a.ub, a.n_cpu_moe, a.hybrid, a.mtp), so a value a profile or the environment set, with no flag in
+    # argv and none in the command, still changes the key
+    with env_kv():
+        r = lambda **kw: limits_of([], argv=["--dry"], keys=("explicit",), **kw)
+        r_none, r_ub256, r_ub512, r_nc8, r_nc9, r_hy, r_mtp, r_nomtp = (r(), r(ub="256"), r(ub="512"), r(n_cpu_moe="8"), r(n_cpu_moe="9"), r(hybrid=True), r(mtp=True), r(mtp=False))
+    check(r_none == {} and r_ub256 and r_ub256 != r_ub512 and r_nc8 and r_nc8 != r_nc9 and r_hy and r_hy != r_nc8 and r_mtp and r_mtp != r_nomtp,
+          f"pick key: values a profile or the environment resolved (no flag in argv) change the key ({r_none}, {r_ub256}, {r_ub512}, {r_nc8}, {r_nc9}, {r_hy}, {r_mtp}, {r_nomtp})")
+
+    # LAUNCHER-1986 (critic 1233d7d3): a model above the full-hash limit says once that its pick is keyed by a sample; a small one says nothing
+    def said_for(path):
+        lines, real = [], at.key_parts
+        def spy2(*args, **kw):
+            raise Stop
+        at.key_parts = spy2
+        a2 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True)
+        saved_cd = mc.CACHE_DIR
+        mc.CACHE_DIR = os.path.join(tmp, "cache")
+        try:
+            for _ in range(2):
+                try:
+                    mc.autotune_stage(a2, ["--dry"], [LS, "-m", path, "-c", "65536"], [], [], path, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: lines.append(t))
+                except Stop:
+                    pass
+        finally:
+            at.key_parts, mc.CACHE_DIR = real, saved_cd
+        return [x for x in lines if "keyed by the model's name, size and a sample" in x]
+    big = os.path.join(tmp, "big-sample.gguf")
+    with open(big, "wb") as f_:
+        f_.truncate(300 * 2**20)
+    small = os.path.join(tmp, "small-sample.gguf")
+    with open(small, "wb") as f_:
+        f_.truncate(1 * 2**20)
+    mc._SAMPLE_SAID.discard(big)
+    got_big, got_small = said_for(big), said_for(small)
+    check(len(got_big) == 1 and "256 MiB" in got_big[0] and got_small == [], f"auto-tune: a model above the full-hash limit says once that its pick is keyed by a sample; a small one says nothing ({got_big}, {got_small})")
 
     # --- warm-keeper saved-state name: a real start (run_child faked) with --agent; the name carries the KV types llama-server runs with ---
     def warm(opts, extra):
@@ -306,6 +353,19 @@ with tempfile.TemporaryDirectory() as tmp:
     i_r = src_w.index("def restore():")
     check(0 < src_w.find("healthy(port, api_key)", i_r) < src_w.find("project_id_ok(slotdir, a.project)", i_r) < src_w.find("/slots/0?action=restore", i_r),
           "project restore: the identity is judged once the server is up (the f16 retry rewrites server.id), then the state is restored")
+    # --- LAUNCHER-1984 F1: a split model with a part missing stops the launch and names the part; the complete set starts ---
+    spl = os.path.join(tmp, "spl2"); os.makedirs(spl, exist_ok=True)
+    for nm in ("gap-00001-of-00003.gguf", "gap-00003-of-00003.gguf"):
+        if not os.path.lexists(os.path.join(spl, nm)):
+            os.symlink(model, os.path.join(spl, nm))
+    with env_kv():
+        r_gap = lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], os.path.join(spl, "gap-00001-of-00003.gguf"), tmp)
+    check(r_gap["rc"] not in (0, None) and "gap-00002-of-00003.gguf" in r_gap["stderr"] and "not found next to it" in r_gap["stderr"],
+          f"split model with part 2 missing: the launch stops and names the part ({r_gap['rc']}, {r_gap['stderr'][-200:]!r})")
+    os.symlink(model, os.path.join(spl, "gap-00002-of-00003.gguf"))
+    with env_kv():
+        r_full = lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], os.path.join(spl, "gap-00001-of-00003.gguf"), tmp)
+    check("not found next to it" not in r_full["stderr"], "split model with every part: no missing-part stop")
     # --- LAUNCHER-1981 F1: a split model's warm states made under the old key (first shard only) are named once at the start, only when such files exist ---
     def split_start(old_file, split=True, fresh=True, days=None):
         import shutil as _sh2
@@ -400,8 +460,38 @@ with tempfile.TemporaryDirectory() as tmp:
         m_after = sorted(os.listdir(notes))
     check(len(sa) == 1 and len(o1) == 1 and o2 == [] and len(m_both) == len(m_agent) + 1,
           f"two slot folders, one model: each says it once and has its own marker ({len(sa)}, {len(o1)}, {o2}, {m_agent} -> {m_both})")
-    check(len(m_after) == len(m_both) - 1 and any(n in m_after for n in m_both),
-          f"two slot folders: the folder with no old files removes only its own marker ({m_both} -> {m_after})")
+    # exactly the other folder's marker survives, and the cleaned folder's own marker is the one that went
+    only_other = sorted(set(m_both) - set(m_agent))
+    check(len(only_other) == 1 and m_after == only_other and not (set(m_agent) & set(m_after)),
+          f"two slot folders: the folder with no old files removes only its own marker; the other folder's marker stays ({m_both} -> {m_after})")
+    # the marker follows the folder, not how it is spelled (a trailing slash, a dotted path): one folder, one marker
+    import hashlib as _hl
+    _one = os.path.join(tmp, "cache", "slots", "agent")
+    _id = lambda x: _hl.sha256(os.path.normcase(os.path.realpath(x)).encode()).hexdigest()[:12]
+    _ids = {_id(x) for x in (_one, _one + os.sep, os.path.join(_one, "..", "agent"))}
+    check(len(_ids) == 1, f"one slot folder spelled three ways is one marker id ({_ids})")
+    # a case variant: one folder on Windows (normcase), two on Linux (the case is part of the name)
+    _case = {_id(_one), _id(os.path.join(os.path.dirname(_one), "AGENT"))}
+    check(len(_case) == (1 if os.name == "nt" else 2), f"a case variant of the folder name: {'one' if os.name == 'nt' else 'two'} marker id(s) here ({len(_case)})")
+    # an upgrade that changes the id: the marker under the old id (sha256 of the real path, as the version before normcase wrote it) is removed, the new one is written
+    _cased = os.path.join(tmp, "cache", "slots", "CaseDir"); os.makedirs(_cased, exist_ok=True)
+    _real_nc = os.path.normcase
+    _fold = lambda p_: os.path.join(os.path.dirname(p_), os.path.basename(p_).swapcase()) if os.path.basename(p_) == 'CaseDir' else _real_nc(p_)      # a folding of this folder's name that differs from none and from lower case; every other path is folded as before
+    with env_kv():
+        os.path.normcase = lambda p_: p_                          # no folding: the id is the old one, sha256(realpath), on every system: marker O
+        try:
+            start_in(_cased, True)
+        finally:
+            os.path.normcase = _real_nc
+        _before = set(os.listdir(notes))
+        os.path.normcase = _fold                                  # the new id B differs from O
+        try:
+            start_in(_cased, True)
+        finally:
+            os.path.normcase = _real_nc
+        _after = set(os.listdir(notes))
+    _gone, _new = sorted(_before - _after), sorted(_after - _before)
+    check(len(_gone) == 1 and len(_new) == 1 and not (set(_gone) & _after), f"the id changed (normcase): the old marker is removed and the new one written ({_gone} -> {_new})")
 
     # --- LAUNCHER-1985 N2 / N3: the project restore thread against a fake server (mc.healthy, mc.http, mc.run_child patched): restored when the saved state's identity is
     #     the one the server runs with NOW, refused (and said) when it was saved with the other KV type, also after the f16 retry rewrote server.id ---

@@ -143,7 +143,7 @@ pub fn compute_buffer_guess_mib(ctx: i128, ub: i128) -> Result<Num> {
 
 /// Python's `shape in SCALABLE_SHAPES` / a dict lookup of the shape: element by element with Python's == (40.0 == 40, True == 1); a list in the shape
 /// cannot be hashed (TypeError) where Python hashes it.
-fn shape_is(sh: &[Option<Meta>], s: &Shape) -> bool {
+pub fn shape_is(sh: &[Option<Meta>], s: &Shape) -> bool {
     let eq_int = |m: &Option<Meta>, v: i128| match m {
         Some(Meta::Int(i)) => *i == v,
         Some(Meta::Bool(b)) => (*b as i128) == v,
@@ -151,6 +151,11 @@ fn shape_is(sh: &[Option<Meta>], s: &Shape) -> bool {
         _ => false,
     };
     sh.len() == 5 && matches!(&sh[0], Some(Meta::Str(a)) if a == s.0) && eq_int(&sh[1], s.1) && eq_int(&sh[2], s.2) && eq_int(&sh[3], s.3) && eq_int(&sh[4], s.4)
+}
+
+/// `shape in SCALABLE_SHAPES` for model_shape's answer (None: False).
+pub fn is_scalable_shape(sh: Option<&[Option<Meta>]>) -> bool {
+    sh.is_some_and(|sh| SCALABLE_SHAPES.iter().any(|s| shape_is(sh, s)))
 }
 
 fn hashable(sh: &[Option<Meta>]) -> Result<()> {
@@ -225,7 +230,7 @@ pub fn scaled_compute_mib(mbuf: &[(i128, Num)], ub: i128) -> Result<(Option<Num>
 
 /// gguf_plan.qwen35b_dims_ok
 pub fn qwen35b_dims_ok(path: &str) -> bool {
-    let Some(first) = mc_gguf::shards(path).into_iter().next() else { return false };
+    let Some(first) = mc_gguf::shards(path).ok().and_then(|v| v.into_iter().next()) else { return false };
     let Ok(m) = mc_gguf::read_meta(&first) else { return false };
     QWEN35B_DIMS.iter().all(|(k, v)| {
         let x = mc_gguf::get(&m, &format!("qwen35moe.{k}")).or_else(|| mc_gguf::get(&m, &format!("qwen35moe.attention.{k}")));
@@ -344,7 +349,7 @@ pub fn smi_gap_gib(free_source: Option<&str>) -> f64 {
 }
 
 /// Python's str.strip() of an ASCII string: space, \t \n \v \f \r and \x1c-\x1f.
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\x1c'..='\x1f'))
 }
 

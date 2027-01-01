@@ -2,11 +2,10 @@
 # ---- small helpers ----
 
 def model_parts(model):
-    m = re.search(r"-\d{5}-of-(\d{5})\.gguf$", model)
-    if m:
-        # the folder and file name are the user's text: '[', '*' and '?' in them match themselves, only the shard number is a wildcard
-        return sorted(glob.glob(glob.escape(model[:m.start()]) + "-[0-9][0-9][0-9][0-9][0-9]-of-" + m.group(1) + ".gguf"))
-    return [model]
+    """The parts that are there of a split model, from the one list gguf_plan keeps (LAUNCHER-1984): the launcher has already stopped on a part that is missing."""
+    planner_path()
+    from gguf_plan import shards_found
+    return shards_found(model)
 
 
 HDD_LOAD_GBS = (0.08, 0.2)   # assumed sequential read of a hard disk, GB/s: general figure, NOT measured on our machines (LAUNCHER-1758); only a hard disk (disk_kind) uses it

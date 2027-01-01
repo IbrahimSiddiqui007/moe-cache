@@ -272,9 +272,12 @@ def collect_environment(model=None, llama_server=None, listing=None, version_lin
     md = {"file": NR, "quant": NR, "size_gb": NR, "sha256_head16MiB": NR, "sha256_full": NR, "source_url": nr(model_url)}
     if model and os.path.isfile(model):
         parts = [model]
-        m = re.search(r"-\d{5}-of-(\d{5})\.gguf$", model)
-        if m:
-            parts = sorted(glob.glob(glob.escape(model[:m.start()]) + "-[0-9][0-9][0-9][0-9][0-9]-of-" + m.group(1) + ".gguf")) or parts
+        try:
+            planner_path()
+            from gguf_plan import shards_found      # the one place that lists the parts of a split model (LAUNCHER-1984); a record shows the parts that are there
+            parts = shards_found(model) or parts
+        except Exception:
+            pass
         head = sha256_head(model)
         md.update(file=os.path.basename(model), size_gb=round(sum(os.path.getsize(p) for p in parts) / 1e9, 2), sha256_head16MiB=nr(head and head[:16]),
                   quant=nr(identity.get("quant") if identity else _file_quant(model)))

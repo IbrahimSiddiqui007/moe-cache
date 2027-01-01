@@ -1,10 +1,10 @@
 //! The planner against the Python planner. With MC_GGUF=DIR (tests/launch_plan_contract_test.py --emit-gguf DIR) the built-in reader is compared on
-//! every reader fixture; with MC_FUZZ=DIR (--emit-fuzz DIR SEED N) the reader on every fuzz header and plan_info on every fuzz case, field by field,
+//! every reader fixture; with MC_FUZZ=DIR (--emit-fuzz DIR SEED N) the reader on every fuzz header and plan_info, the KV and table helpers and tune on every fuzz case, field by field,
 //! floats by their bits. A missing variable fails the test: it never skips.
 
 use mc_gguf::Meta;
 use mc_plan::tables::{self, Shape};
-use mc_plan::{KvOne, KvType, Machine, Num, PlanArgs, PyErr};
+use mc_plan::{KvOne, KvType, Machine, Measured, Num, PlanArgs, PyErr, Raw, Tune, TuneArgs};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -264,7 +264,12 @@ fn tables_equal_pythons() {
         "numbers": {"_SHAPE_FLOOR_MIB": int(tables::SHAPE_FLOOR_MIB), "SCALE_MARGIN": float(tables::SCALE_MARGIN), "SCALE_DOWN_MARGIN": float(tables::SCALE_DOWN_MARGIN),
                     "SMI_GAP_GIB": float(tables::SMI_GAP_GIB), "SMI_FREE_GAP_GIB": float(tables::SMI_FREE_GAP_GIB), "FLOOR_BLOCK_PAYS_SHARE": float(tables::FLOOR_BLOCK_PAYS_SHARE),
                     "ROOM_GAP_FIRST_START_MIB": int(tables::ROOM_GAP_FIRST_START_MIB), "BLOCK_FULL_CTX": int(tables::BLOCK_FULL_CTX),
-                    "BLOCK_MIN_WEIGHT_SHARE": float(tables::BLOCK_MIN_WEIGHT_SHARE)},
+                    "BLOCK_MIN_WEIGHT_SHARE": float(tables::BLOCK_MIN_WEIGHT_SHARE), "SMALL_OUTPUTS_BUILD": int(mc_plan::tune::SMALL_OUTPUTS_BUILD),
+                    "STOCK_ROW_MIN_FREE": float(mc_plan::tune::STOCK_ROW_MIN_FREE), "PLAN_RULE_DEFAULT_ON": mc_plan::tune::PLAN_RULE_DEFAULT_ON,
+                    "BLOCK_HEADROOM_MIN_MIB": int(mc_plan::tune::BLOCK_HEADROOM_MIN_MIB)},
+        "floor_block_wins": mc_plan::tune::FLOOR_BLOCK_WINS.to_vec(),
+        "prompt_gain": mc_plan::tune::PROMPT_GAIN.iter().map(|(u, g)| json!([int(*u), float(*g)])).collect::<Vec<_>>(),
+        "compute_table_label": mc_plan::tune::COMPUTE_TABLE_LABEL,
     });
     assert_eq!(&mine, t, "the Rust tables differ from gguf_plan.py's");
 }
@@ -324,4 +329,197 @@ fn table_helpers_match_python() {
     }
     assert!(bad.is_empty(), "{} of {} table-helper cases differ from Python (the first 40 listed)", bad.len(), cases.len());
     eprintln!("tables: {} fuzz cases equal to Python", cases.len());
+}
+
+/// The key order of each case's tune measured["buffers"] (Python's dict order decides which load gives the KV figure; serde_json's map is sorted).
+fn buffer_orders(dir: &str) -> Vec<Vec<String>> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct Keys(Vec<String>);
+    impl<'de> serde::Deserialize<'de> for Keys {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Keys;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("an object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Keys, A::Error> {
+                    let mut k = Vec::new();
+                    while let Some((key, _)) = m.next_entry::<String, IgnoredAny>()? {
+                        k.push(key);
+                    }
+                    Ok(Keys(k))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Meas {
+        buffers: Option<Keys>,
+    }
+    #[derive(serde::Deserialize)]
+    struct TuneIn {
+        measured: Option<Meas>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        tune: TuneIn,
+    }
+    #[derive(serde::Deserialize)]
+    struct All {
+        cases: Vec<Case>,
+    }
+    let all: All = serde_json::from_str(&fs::read_to_string(format!("{dir}{SEP}cases.json")).expect("no cases.json")).expect("not JSON");
+    all.cases.into_iter().map(|c| c.tune.measured.and_then(|m| m.buffers).map_or_else(Vec::new, |k| k.0)).collect()
+}
+
+fn opt_num(v: &Value) -> Option<Num> {
+    if v.is_null() { None } else { Some(dec_num(v)) }
+}
+
+fn tune_args(t: &Value, env: &Value, order: &[String]) -> TuneArgs {
+    const KNOWN: [&str; 19] = ["ctx", "free", "kv_q8", "want_cache", "reserve_gb", "ub", "long_prompt", "plugin", "free_source", "mtp", "keep_ub", "cut_block", "llama_build",
+                               "floor_ncmoe", "floor_ub_max", "measured", "mtp_head_loaded", "stock_row_ok", "mtp_draft_ub"];
+    for k in t.as_object().expect("tune args").keys() {
+        assert!(KNOWN.contains(&k.as_str()), "a tune argument this port has no field for: {k}");
+    }
+    let mut a = TuneArgs::new();
+    let b = |k: &str, d: bool| t.get(k).map_or(d, |v| v.as_bool().expect("a flag"));
+    let oi = |k: &str| t.get(k).and_then(|v| v.as_i64()).map(|x| x as i128);
+    a.ctx = oi("ctx").unwrap_or(8192);
+    a.free = t.get("free").and_then(opt_num);
+    a.kv_q8 = match t.get("kv_q8") {
+        None => a.kv_q8,
+        Some(Value::Array(p)) => KvType::Pair(kv_one(&p[0]), kv_one(&p[1])),
+        Some(v) => KvType::One(kv_one(v)),
+    };
+    a.want_cache = b("want_cache", true);
+    if let Some(r) = t.get("reserve_gb") {
+        a.reserve_gb = dec_float(r);
+    }
+    a.ub = oi("ub");
+    a.long_prompt = b("long_prompt", false);
+    a.plugin = b("plugin", true);
+    a.free_source = t.get("free_source").and_then(|v| v.as_str()).map(String::from);
+    a.mtp = b("mtp", false);
+    a.keep_ub = b("keep_ub", false);
+    a.cut_block = b("cut_block", true);
+    a.llama_build = oi("llama_build");
+    a.floor_ncmoe = oi("floor_ncmoe");
+    a.floor_ub_max = oi("floor_ub_max");
+    a.mtp_head_loaded = b("mtp_head_loaded", false);
+    a.stock_row_ok = b("stock_row_ok", false);
+    a.mtp_draft_ub = oi("mtp_draft_ub");
+    let e = |k: &str| env.get(k).and_then(|v| v.as_str()).map(String::from);
+    for k in env.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        assert!(["MOE_CACHE_PREFILL_NO_LAYER_LOSS", "MOE_CACHE_ROOM_GAP_MIB", "MOE_CACHE_FLOOR_BLOCK_SHARE", "MOE_CACHE_PLAN_RULE"].contains(&k.as_str()), "an environment value tune does not read: {k}");
+    }
+    a.env = mc_plan::TuneEnv { plan_rule: e("MOE_CACHE_PLAN_RULE"), prefill_no_layer_loss: e("MOE_CACHE_PREFILL_NO_LAYER_LOSS"), room_gap_mib: e("MOE_CACHE_ROOM_GAP_MIB"),
+                               floor_block_share: e("MOE_CACHE_FLOOR_BLOCK_SHARE") };
+    if let Some(m) = t.get("measured").filter(|m| !m.is_null()) {
+        for k in m.as_object().expect("measured").keys() {
+            assert!(["non_expert_mib", "gap_mib", "draft_mib", "buffers"].contains(&k.as_str()), "a measured key the fuzz is not meant to give: {k}");
+        }
+        // through the caller's boundary (Measured::from_raw), buffers in the case's own key order
+        let raw = |v: &Value| -> Raw {
+            match v {
+                Value::Null => Raw::None,
+                Value::Bool(b) => Raw::Bool(*b),
+                Value::String(s) => Raw::Str(s.clone()),
+                other => Raw::Num(dec_num(other)),
+            }
+        };
+        let bufs = &m["buffers"];
+        let mut top: Vec<(String, Raw)> = ["non_expert_mib", "gap_mib", "draft_mib"].iter().filter_map(|k| m.get(*k).map(|v| (k.to_string(), raw(v)))).collect();
+        if !bufs.is_null() {
+            top.push(("buffers".into(), Raw::Map(order.iter().map(|u| {
+                let e = bufs[u.as_str()].as_object().expect("a buffer");
+                (u.clone(), Raw::Map(e.iter().map(|(k, v)| (k.clone(), raw(v))).collect()))
+            }).collect())));
+        }
+        a.measured = Some(Measured::from_raw(&top).expect("the boundary refused a fuzz case"));
+    }
+    a
+}
+
+fn tune_json(t: &Tune) -> Value {
+    let mut o = serde_json::Map::new();
+    let put = |o: &mut serde_json::Map<String, Value>, k: &str, v: Value| {
+        o.insert(k.to_string(), v);
+    };
+    put(&mut o, "n_cpu_moe", int(t.n_cpu_moe));
+    put(&mut o, "ub", int(t.ub));
+    put(&mut o, "gpu_cache_mib", int(t.gpu_cache_mib));
+    put(&mut o, "why", json!(t.why));
+    put(&mut o, "inputs", Value::Array(t.inputs.iter().map(|r| json!({"setting": r.setting, "value": int(r.value), "source": r.source, "why": r.why})).collect()));
+    if let Some(r) = &t.rest {
+        if let Some(p) = &r.pin_room {
+            put(&mut o, "block_room_by_cpu_layers", Value::Array(p.block_room_by_cpu_layers.iter().map(|x| int(*x)).collect()));
+            put(&mut o, "block_mib", int(p.block_mib));
+            put(&mut o, "block_off_under_mib", int(p.block_off_under_mib));
+        }
+        if let Some(f) = &r.floor {
+            put(&mut o, "floor_block_mib", int(f.floor_block_mib));
+            put(&mut o, "floor_ncmoe", int(f.floor_ncmoe));
+            put(&mut o, "floor_block_off", json!(f.floor_block_off));
+            put(&mut o, "floor_block_forecast", json!(f.floor_block_forecast));
+        }
+        for (k, v) in [("block_cost_layers", r.block_cost_layers), ("kv_mib", r.kv_mib), ("block_cap_mib", r.block_cap_mib), ("loop_bias_mib", r.loop_bias_mib),
+                       ("gap_mib", r.gap_mib), ("static_n_cpu_moe", r.static_n_cpu_moe), ("room_mib", r.room_mib), ("cache_room_mib", r.cache_room_mib),
+                       ("hard_room_mib", r.hard_room_mib)] {
+            put(&mut o, k, int(v));
+        }
+        put(&mut o, "compute_mib", r.compute_mib.map_or(Value::Null, num));
+        put(&mut o, "plugin", json!(r.plugin));
+        if let Some(n) = &r.compute_note {
+            put(&mut o, "compute_note", json!(n));
+        }
+        if let Some(b) = r.block_mib {
+            put(&mut o, "block_mib", int(b));
+        }
+        if let Some(u) = r.ub_fit {
+            put(&mut o, "ub_fit", int(u));
+        }
+        if r.ub_nofit {
+            put(&mut o, "ub_nofit", json!(true));
+        }
+        if let Some(u) = &r.ub_over {
+            put(&mut o, "ub_over", json!({"over_mib": int(u.over_mib), "fit": u.fit.map_or(Value::Null, int), "draft_mib": int(u.draft_mib),
+                                          "draft_what": u.draft_what, "block_mib": int(u.block_mib)}));
+        }
+    }
+    Value::Object(o)
+}
+
+#[test]
+fn tune_matches_python() {
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let mask = |t: &str| mask_dir(t, &dir);
+    let o = fuzz_full(&dir);
+    let cases = o["cases"].as_array().expect("no cases");
+    let orders = buffer_orders(&dir);
+    assert_eq!(orders.len(), cases.len());
+    let (mut bad, mut unsupported) = (Vec::new(), 0);
+    for (i, c) in cases.iter().enumerate() {
+        let model = format!("{dir}{SEP}{}", c["model"].as_str().expect("no model"));
+        let a = tune_args(&c["tune"], &c["tune_env"], &orders[i]);
+        let got = res(mc_plan::tune(&model, &a), |t| tune_json(&t), &mask);
+        if got.get("err").and_then(|e| e.as_str()) == Some("Unsupported") {
+            unsupported += 1;
+        }
+        if got != c["tune_out"] {
+            let keys: Vec<String> = match (got.get("ok").and_then(|v| v.as_object()), c["tune_out"].get("ok").and_then(|v| v.as_object())) {
+                (Some(g), Some(p)) => g.keys().chain(p.keys()).filter(|k| g.get(*k) != p.get(*k)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter()
+                    .map(|k| format!("{k}: rust {} python {}", g.get(&k).unwrap_or(&Value::Null), p.get(&k).unwrap_or(&Value::Null))).collect(),
+                _ => vec![format!("rust {got} python {}", c["tune_out"])],
+            };
+            bad.push(format!("case {i} ({}): {}", c["model"], keys.join("; ")));
+        }
+    }
+    for l in &bad {
+        eprintln!("  DIFF {l}");
+    }
+    assert!(bad.is_empty(), "{} of {} tune cases differ from Python ({unsupported} of them Unsupported)", bad.len(), cases.len());
+    eprintln!("tune: {} fuzz cases equal to Python", cases.len());
 }

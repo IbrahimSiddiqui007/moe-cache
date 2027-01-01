@@ -44,6 +44,8 @@ pub enum Error {
     Os(String),
     /// IndexError: `shards(path)[0]` when the split-name glob finds no part
     Index(String),
+    /// SplitModelError (gguf_plan.SplitModelError, an OSError): a split model with a part missing
+    Split(String),
 }
 
 impl Error {
@@ -55,13 +57,14 @@ impl Error {
             Error::NotFound(_) => "FileNotFoundError",
             Error::Os(_) => "OSError",
             Error::Index(_) => "IndexError",
+            Error::Split(_) => "SplitModelError",
         }
     }
 
     /// The message, as Python's str(exception).
     pub fn msg(&self) -> &str {
         match self {
-            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) | Error::Index(m) => m,
+            Error::Value(m) | Error::Struct(m) | Error::NotFound(m) | Error::Os(m) | Error::Index(m) | Error::Split(m) => m,
         }
     }
 }
@@ -473,32 +476,103 @@ fn path_join(head: &str, name: &str) -> String {
     }
 }
 
-/// gguf_plan.shards: every part of a split model ("x-00001-of-00003.gguf" and its siblings, sorted), or the path itself when the name is not a
-/// split name. Like Python's glob, a folder that cannot be listed gives no parts, and each part is os.path.join(folder, name). On Windows names match
-/// case-insensitively (glob's os.path.normcase). Owed: a folder name with glob's special characters (*?[: Python then lists the folder by pattern),
-/// and a Windows model path that is a bare UNC share.
-pub fn shards(path: &str) -> Vec<String> {
-    let Some((prefix, total)) = split_name(path) else {
-        return vec![path.to_string()];
+/// A split count past this is not real: gguf_plan.MAX_SHARDS.
+const MAX_SHARDS: u32 = 10000;
+
+/// gguf_plan._split_parts: a split name's parts, in part order, each index at the given name's width or wider
+/// ("m-1-of-10.gguf" has "m-10-of-10.gguf" as its tenth part; the old folder listing matched one-digit indexes only and dropped it); a refusal text, no name
+/// built, when the count is past MAX_SHARDS or 0 or the given index is not one of 1..N.
+enum Parts {
+    NotSplit,
+    Refused(String),
+    Names(Vec<String>),
+}
+
+/// Python's int() of a run of ASCII digits, as text: no leading zeros (all zeros: "0"), any length.
+fn py_digits(s: &str) -> &str {
+    let t = s.trim_start_matches('0');
+    if t.is_empty() { "0" } else { t }
+}
+
+fn split_parts(path: &str) -> Parts {
+    let Some((prefix, total)) = split_name(path) else { return Parts::NotSplit };
+    // the index of the given name: the digits between "<prefix>-" and "-of-<total>" (their width is every part's least width)
+    let idx = path.trim_end_matches('\n').strip_suffix(".gguf").map_or("", |s| &s[prefix.len() + 1..s.len() - "-of-".len() - total.len()]);
+    let w = idx.len();
+    let n = match total.parse::<u32>().ok().filter(|n| *n <= MAX_SHARDS && *n > 0) {
+        Some(n) => n,
+        None => return Parts::Refused(format!("{} parts (not a real count)", py_digits(total))),
     };
+    if !idx.parse::<u32>().is_ok_and(|k| k >= 1 && k <= n) {
+        return Parts::Refused(format!("part {} of {n} (not a part number of this split)", py_digits(idx)));
+    }
     let dir = path_head(prefix);
     let base = &prefix[prefix.rfind(path_sep).map_or(if cfg!(windows) { win_drive_len(prefix).min(prefix.len()) } else { 0 }, |i| i + 1)..];
-    let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
-    let head = fold(&format!("{base}-"));
-    let tail = fold(&format!("-of-{total}.gguf"));
-    let mut out: Vec<String> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "." } else { dir }) {
-        for e in rd.flatten() {
-            let n = e.file_name();
-            let Some(n) = n.to_str() else { continue };
-            let f = fold(n);
-            if f.len() >= head.len() + tail.len() && f.starts_with(head.as_str()) && f.ends_with(tail.as_str()) {
-                out.push(if dir.is_empty() { n.to_string() } else { path_join(dir, n) });
-            }
-        }
+    Parts::Names((1..=n).map(|i| path_join(dir, &format!("{base}-{i:0w$}-of-{total}.gguf"))).collect())
+}
+
+fn base_name(p: &str) -> String {
+    p[p.rfind(path_sep).map_or(if cfg!(windows) { win_drive_len(p).min(p.len()) } else { 0 }, |i| i + 1)..].to_string()
+}
+
+/// gguf_plan.missing_parts: the names of the parts of a split model that are not files next to `path`, none for a model that is not split or is complete;
+/// one refusal text when the count or the given index is not real.
+pub fn missing_parts(path: &str) -> Vec<String> {
+    match split_parts(path) {
+        Parts::NotSplit => Vec::new(),
+        Parts::Refused(r) => vec![r],
+        Parts::Names(v) => v.iter().filter(|p| !std::path::Path::new(p.as_str()).is_file()).map(|p| base_name(p)).collect(),
     }
-    out.sort();
-    out
+}
+
+/// No silent fallback: a caller that turns the refusal into "unknown" still leaves the "part missing" line on stderr, once per model and process.
+/// True when it was written now (false: said before).
+fn say_once(msg: &str) -> bool {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut said) = SAID.lock() else { return false };
+    if said.iter().any(|m| m == msg) {
+        return false;
+    }
+    eprintln!("njae: {msg}");
+    said.push(msg.to_string());
+    true
+}
+
+/// gguf_plan.say_missing's text: past 20 names the count and the first and last missing name.
+fn say_missing_text(path: &str, gone: &[String]) -> String {
+    let said = if gone.len() <= 20 { gone.join(", ") } else { format!("{} parts, from {} to {}", gone.len(), gone[0], gone[gone.len() - 1]) };
+    format!("{path}: one part of a split model, but not found next to it: {said}")
+}
+
+/// gguf_plan.shards (the checked list, the one place that builds it): every part of a split model in part order, exactly the paths checked to be files
+/// (no second folder listing), or the path itself when the name is not split. A part missing, a count that is not real or an index outside
+/// it is refused with SplitModelError naming the part(s).
+pub fn shards(path: &str) -> Result<Vec<String>> {
+    let parts = match split_parts(path) {
+        Parts::NotSplit => return Ok(vec![path.to_string()]),
+        Parts::Refused(r) => Err(vec![r]),
+        Parts::Names(v) => Ok(v),
+    };
+    let gone = match &parts {
+        Err(r) => r.clone(),
+        Ok(v) => v.iter().filter(|p| !std::path::Path::new(p.as_str()).is_file()).map(|p| base_name(p)).collect(),
+    };
+    if gone.is_empty() {
+        return Ok(parts.unwrap_or_default());
+    }
+    let msg = say_missing_text(path, &gone);
+    say_once(&msg);
+    Err(Error::Split(msg))
+}
+
+/// gguf_plan.shards_found: the parts of a split model that are files, in part order, or the path itself when the name is not split or its count or index
+/// is not real. The names are split_parts' (the same name, the given index width, the same total: "m-Q4-00001-of-00002.gguf" is another model's part);
+/// the folder is not listed, each name is checked with is_file.
+pub fn shards_found(path: &str) -> Vec<String> {
+    match split_parts(path) {
+        Parts::Names(v) => v.into_iter().filter(|p| std::path::Path::new(p.as_str()).is_file()).collect(),
+        _ => vec![path.to_string()],
+    }
 }
 
 /// A header value as Python's read_meta gives it.
@@ -589,10 +663,6 @@ pub fn py_int_value(s: &str) -> Option<i128> {
     Some(if neg { -v } else { v })
 }
 
-fn py_int_parses(s: &str) -> bool {
-    py_int_value(s).is_some()
-}
-
 /// Python's int(v or 0) of a header value; None where it raises (inf, NaN, a string that is not a number, a list).
 fn py_int_of(v: Option<&Meta>) -> Option<i128> {
     if !truthy(v) {
@@ -649,7 +719,7 @@ pub fn read_meta(path: &str) -> Result<Vec<(String, Meta)>> {
 
 /// shards(path)[0]
 fn first_shard(path: &str) -> Result<String> {
-    shards(path).into_iter().next().ok_or_else(|| Error::Index("list index out of range".to_string()))
+    shards(path)?.into_iter().next().ok_or_else(|| Error::Index("list index out of range".to_string()))
 }
 
 /// gguf_plan.sampling_meta
@@ -769,7 +839,7 @@ pub fn model_shape(path: &str) -> Option<Vec<Option<Meta>>> {
 }
 
 /// gguf_plan.kv_is_mla: whether _mla_kv_bytes(g, block_count, 1) returns a number, False on any error. Only its type rules decide that:
-/// latent size, rope size and block count positive ints (a bool counts, as isinstance(True, int)); int() of nextn_predict_layers must not raise;
+/// latent size, rope size and block count positive ints (a bool counts, as isinstance(True, int)); int() of nextn_predict_layers must not raise and must lie in 0..=block_count <= 512;
 /// a string or list indexer key length makes the arithmetic raise.
 pub fn kv_is_mla(path: &str) -> bool {
     let Ok(first) = first_shard(path) else { return false };
@@ -782,15 +852,13 @@ pub fn kv_is_mla(path: &str) -> bool {
     if !(pos_int(get_arch(&m, "attention.kv_lora_rank")) && pos_int(get_arch(&m, "rope.dimension_count")) && pos_int(get_arch(&m, "block_count"))) {
         return false;
     }
-    let nextn = get_arch(&m, "nextn_predict_layers");
-    let nextn_ok = match nextn {
-        v if !truthy(v) => true,
-        Some(Meta::Int(_)) | Some(Meta::Bool(_)) => true,
-        Some(Meta::Float(x)) => x.is_finite(),
-        Some(Meta::Str(s)) => py_int_parses(s),
-        _ => false,
+    // int() of nextn_predict_layers must not raise, and (gguf_plan.main_blocks) 0 <= nextn <= block_count <= 512
+    let blocks = match get_arch(&m, "block_count") {
+        Some(Meta::Int(i)) => *i,
+        _ => 1,      // a bool block count: pos_int above let only True through
     };
-    if !nextn_ok {
+    let Some(nx) = py_int_of(get_arch(&m, "nextn_predict_layers")) else { return false };
+    if !(0 <= nx && nx <= blocks && blocks <= 512) {
         return false;
     }
     let kl = get_arch(&m, "attention.indexer.key_length");
@@ -1224,7 +1292,7 @@ fn ratio(a: u128, b: u128) -> f64 {
 
 /// gguf_plan.mtp_layers: (layers with blk.N.nextn.* tensors in the files, <arch>.nextn_predict_layers of the first file or 0).
 pub fn mtp_layers(path: &str) -> Result<(usize, i128)> {
-    let files = shards(path);
+    let files = shards(path)?;
     let first = files.first().ok_or_else(|| Error::Index("list index out of range".to_string()))?;
     let Some(idx) = kv_index(first)? else { return Ok((0, 0)) };
     let mut declared = 0i128;
@@ -1271,7 +1339,7 @@ pub fn model_layout(path: &str) -> Result<Layout> {
     let (mut layers, mut tmax, mut other_by_block) = (BTreeMap::<u128, u128>::new(), BTreeMap::<u128, u128>::new(), HashMap::<u128, u128>::new());
     let mut mtp = BTreeSet::new();
     let (mut other, mut table, mut emb, mut has_output) = (0u128, 0u128, 0u128, false);
-    for p in shards(path) {
+    for p in shards(path)? {
         for (name, size) in read_tensors(&p)? {
             let size = size as u128;
             let b = blk(&name);
@@ -1332,7 +1400,7 @@ pub fn nextn_bytes(path: &str) -> u128 {
         }
         let first = (blocks - n_next) as u128;
         let (mut total, mut has) = (0u128, false);
-        for p in shards(path) {
+        for p in shards(path).ok()? {
             for (name, size) in read_tensors(&p).ok()? {
                 if let Some((d, _)) = blk(&name) {
                     if blk_index(d) >= first {
@@ -1480,6 +1548,70 @@ mod tests {
         for bad in [r#"[]"#, r#"[["a",-1]]"#, r#"[["a",1.0]]"#, r#"[["a",true]]"#, r#"[[1,2]]"#, r#"[["a",1,2]]"#, r#"{"a":1}"#] {
             assert_eq!(entry_ok(serde_json::from_str::<J>(bad).ok().as_ref()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn shards_exact_parts() {
+        // a part has the same name, an index of the same width from 1 to the total, and the same total (Python gguf_plan.shards)
+        let dir = std::env::temp_dir().join(format!("mc-gguf-shards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf", "m-0001-of-00002.gguf",
+                  "m-00003-of-00002.gguf", "m-00000-of-00002.gguf", "m-00001-of-00003.gguf", "m-x1-of-00002.gguf"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let d = dir.to_str().unwrap();
+        let names = |p: String| shards_found(&p).iter().map(|x| x.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(format!("{d}/m-00001-of-00002.gguf")), ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]);
+        assert_eq!(names(format!("{d}/m-Q4-00002-of-00002.gguf")), ["m-Q4-00001-of-00002.gguf", "m-Q4-00002-of-00002.gguf"]);
+        assert_eq!(names(format!("{d}/m-0001-of-00002.gguf")), ["m-0001-of-00002.gguf"]);
+        assert_eq!(shards_found("x.gguf"), ["x.gguf"]);
+        assert!(say_once("m-00001-of-00002.gguf: one part of a split model, but not found next to it: m-00002-of-00002.gguf"));
+        assert!(!say_once("m-00001-of-00002.gguf: one part of a split model, but not found next to it: m-00002-of-00002.gguf"), "said once per model and process");
+        assert!(say_once("other-00001-of-00002.gguf: one part of a split model, but not found next to it: other-00002-of-00002.gguf"));
+        // a part missing is named, a complete set and a name that is not split give nothing; a count that is not real is one file (Python: gguf_plan.missing_parts)
+        std::fs::remove_file(dir.join("m-00002-of-00002.gguf")).unwrap();
+        assert_eq!(missing_parts(&format!("{d}/m-00001-of-00002.gguf")), ["m-00002-of-00002.gguf"]);
+        assert_eq!(missing_parts(&format!("{d}/m-00002-of-00003.gguf")), ["m-00002-of-00003.gguf", "m-00003-of-00003.gguf"]);
+        assert!(missing_parts(&format!("{d}/m-Q4-00001-of-00002.gguf")).is_empty() && missing_parts("x.gguf").is_empty());
+        assert_eq!(missing_parts(&format!("{d}/m-00001-of-99999.gguf")), ["99999 parts (not a real count)"]);
+        assert_eq!(shards_found(&format!("{d}/m-00001-of-99999.gguf")), [format!("{d}/m-00001-of-99999.gguf")]);
+        assert!(shards(&format!("{d}/m-00001-of-00002.gguf")).unwrap_err().msg().contains("m-00002-of-00002.gguf") && shards(&format!("{d}/m-Q4-00001-of-00002.gguf")).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shards_unpadded_widths() {
+        // from "m-1-of-10.gguf" the tenth part is "m-10-of-10.gguf" (the old listing matched one-digit indexes only and
+        // dropped it), 99 -> 100 the same; the list is in part order (not "1, 10, 2"); total 0, an index outside 1..N and a count past MAX_SHARDS are refused, no name built
+        let dir = std::env::temp_dir().join(format!("mc-gguf-unpadded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=10 {
+            std::fs::write(dir.join(format!("m-{i}-of-10.gguf")), b"x").unwrap();
+        }
+        for i in 1..=100 {
+            std::fs::write(dir.join(format!("h-{i:02}-of-100.gguf")), b"x").unwrap();
+        }
+        let d = dir.to_str().unwrap();
+        let names = |v: Vec<String>| v.iter().map(|x| x.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>();
+        let ten: Vec<String> = (1..=10).map(|i| format!("m-{i}-of-10.gguf")).collect();
+        assert_eq!(names(shards_found(&format!("{d}/m-1-of-10.gguf"))), ten);
+        assert_eq!(names(shards(&format!("{d}/m-1-of-10.gguf")).unwrap()), ten, "shards gives exactly the parts it checked");
+        assert!(missing_parts(&format!("{d}/m-1-of-10.gguf")).is_empty());
+        let hundred: Vec<String> = (1..=100).map(|i| format!("h-{i:02}-of-100.gguf")).collect();
+        assert_eq!(names(shards(&format!("{d}/h-01-of-100.gguf")).unwrap()), hundred);
+        std::fs::remove_file(dir.join("m-10-of-10.gguf")).unwrap();
+        assert_eq!(missing_parts(&format!("{d}/m-1-of-10.gguf")), ["m-10-of-10.gguf"]);
+        assert!(shards(&format!("{d}/m-1-of-10.gguf")).unwrap_err().msg().ends_with("not found next to it: m-10-of-10.gguf"));
+        assert_eq!(missing_parts(&format!("{d}/m-1-of-0.gguf")), ["0 parts (not a real count)"]);
+        assert_eq!(missing_parts(&format!("{d}/m-11-of-10.gguf")), ["part 11 of 10 (not a part number of this split)"]);
+        assert_eq!(missing_parts(&format!("{d}/m-0-of-10.gguf")), ["part 0 of 10 (not a part number of this split)"]);
+        assert_eq!(missing_parts(&format!("{d}/m-1-of-010001.gguf")), ["10001 parts (not a real count)"]);
+        assert_eq!(shards_found(&format!("{d}/m-11-of-10.gguf")), [format!("{d}/m-11-of-10.gguf")]);
+        assert!(shards(&format!("{d}/m-1-of-0.gguf")).is_err());
+        // past 20 missing names the line gives the count and the first and last name
+        let gone: Vec<String> = (1..=30).map(|i| format!("z-{i}-of-30.gguf")).collect();
+        assert_eq!(say_missing_text("z-1-of-30.gguf", &gone), "z-1-of-30.gguf: one part of a split model, but not found next to it: 30 parts, from z-1-of-30.gguf to z-30-of-30.gguf");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

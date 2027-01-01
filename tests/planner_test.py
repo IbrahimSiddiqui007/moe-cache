@@ -4,7 +4,7 @@
    python3 tests/planner_test.py                a synthetic 18 GB MoE header, no download (sparse file) and a fake llama-server: runs model-free in quick.yml (AUD-091)
 Checks rules that must hold for any model: more VRAM never puts more expert layers on the CPU, the margin is respected, the micro-batch is one the
 tuner knows, plan.py's answer is in range, and the launcher passes --vram to the tuner in GiB (audit A12) and --gpu-margin through (audit A05)."""
-import json, os, shutil, subprocess, sys, types
+import json, os, shutil, subprocess, sys, time, types
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -897,6 +897,28 @@ for i in (1, 2, 3):
 s3 = _plan._compute(_plan_ns(_sh))[1]
 check(abs(s3["per_layer"] - 3 * s1["per_layer"]) < 0.05 * s1["per_layer"],
       f"a -1-of-3 name is read as all 3 shards (experts per layer {s3['per_layer'] / 1e9:.1f} GB vs 3 x {s1['per_layer'] / 1e9:.1f} GB)")
+# LAUNCHER-1984: a part missing is a refusal that names it, not a plan over the parts that are there
+os.remove(os.path.join(_TMP, "moe-2-of-3.gguf"))
+try:
+    _plan._compute(_plan_ns(_sh)); _gone = None
+except _plan.PlanError as e:
+    _gone = str(e)
+check(_gone is not None and "moe-2-of-3.gguf" in _gone and "moe-1-of-3" not in _gone.split("not found next to it:")[-1], f"a split model with part 2 missing is refused, naming the part ({_gone})")
+# LAUNCHER-2023 (Codex review b501df42 #7): plan.py takes gguf_plan.shards, the one bounded list: an unpadded -1-of-10 name reads all 10 parts in part order,
+# and a count past 10,000 is refused before any name is built (model_parts built every expected name and then a missing-name list first)
+for i in range(1, 11):
+    shutil.copy(_m1, os.path.join(_TMP, f"ten-{i}-of-10.gguf"))
+s10 = _plan._compute(_plan_ns(os.path.join(_TMP, "ten-1-of-10.gguf")))[1]
+check(abs(s10["per_layer"] - 10 * s1["per_layer"]) < 0.05 * s1["per_layer"], f"LAUNCHER-2023: a -1-of-10 name is read as all 10 parts ({s10['per_layer'] / 1e9:.1f} GB vs 10 x {s1['per_layer'] / 1e9:.1f})")
+for _big in ("10001", "4000000000"):
+    shutil.copy(_m1, os.path.join(_TMP, f"big-1-of-{_big}.gguf"))
+    _t0 = time.monotonic()
+    try:
+        _plan._compute(_plan_ns(os.path.join(_TMP, f"big-1-of-{_big}.gguf"))); _big_e = None
+    except _plan.PlanError as e:
+        _big_e = str(e)
+    check(_big_e is not None and f"{_big} parts (not a real count)" in _big_e and time.monotonic() - _t0 < 10,
+          f"LAUNCHER-2023: a split count of {_big} is refused at once, before any part name is built ({_big_e}, {time.monotonic() - _t0:.1f} s)")
 os.environ.pop("MOE_PLAN_MINI")
 
 # LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)

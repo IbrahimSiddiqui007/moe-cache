@@ -40,6 +40,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check(lr.build_id(os.path.join(a, "llama-server")) == lr.build_id(os.path.join(b, "llama-server")) != "", "build_id: the same build copied again keeps its id")
     check(lr.model_id(os.path.join(a, "m.gguf")) == lr.model_id(os.path.join(b, "m.gguf")) != "", "model_id: a big (sampled) model copied again keeps its id")
     check(mc.autotune_model_id(os.path.join(a, "m.gguf")) == mc.autotune_model_id(os.path.join(b, "m.gguf")), "autotune_model_id: copied model, same key")
+    # LAUNCHER-1986: a big file that differs only between content_id's 8 samples still gets another id (the deeper sample), and a split model counts every part
+    ci0 = mc.autotune_model_id(os.path.join(a, "m.gguf"))
+    shutil.copyfile(os.path.join(a, "m.gguf"), os.path.join(b, "deep.gguf"))
+    sz = os.path.getsize(os.path.join(b, "deep.gguf"))
+    with open(os.path.join(b, "deep.gguf"), "r+b") as f:
+        f.seek((sz - 64 * 1024) * 5 // 31 + 1000); f.write(b"\x5a" * 16)      # between content_id's 8 spots, inside one of the 32 deeper blocks
+    check(mc.autotune_model_id(os.path.join(b, "deep.gguf")).split(":", 1)[1] != ci0.split(":", 1)[1], "autotune_model_id: a change away from content_id's 8 samples, found by the deeper sample")
+    sp = os.path.join(b, "sp"); os.makedirs(sp)
+    for i, name in ((1, "s-00001-of-00002.gguf"), (2, "s-00002-of-00002.gguf")):
+        open(os.path.join(sp, name), "wb").write(b"GGUF" + bytes([i]) * 4096)
+    id1 = mc.autotune_model_id(os.path.join(sp, "s-00001-of-00002.gguf"))
+    open(os.path.join(sp, "s-00002-of-00002.gguf"), "wb").write(b"GGUF" + b"\x09" * 4096)
+    check(id1 != mc.autotune_model_id(os.path.join(sp, "s-00001-of-00002.gguf")), "autotune_model_id: a split model's second part counts (it was the first part only)")
     with open(os.path.join(b, "libggml-base.so"), "r+b") as f:
         f.seek(2 * 2**20); c = f.read(1); f.seek(2 * 2**20); f.write(bytes([c[0] ^ 0xFF]))     # flip the byte: a fixed b"X" equalled the random byte 1 time in 256 (flaky)
     lib = os.path.join(b, "libggml-base.so"); st = os.stat(lib)

@@ -549,15 +549,76 @@ with tempfile.TemporaryDirectory() as t:
     _sr = next((r for r in _rec["settings"] if r.get("setting") == "slots"), None)
     check(_sr is not None and "dense spill margin" in str(_sr.get("why", "")), f"the plain start: the plan file's slots row says the margin set -np 1 ({_sr})")
     check("beyond the measured range" not in t1, "1.1 GiB over (measured range): no such clause")
-    unchanged("far over the room (2.6 GiB, over the 2.5 cap): the warn-only notice only", fit=dict(SPILL, over_gib=2.6))
-    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6))
-    check("-np" not in n7 and "GiB over" in t7, "over the cap: the warn-only notice prints, not the default's line")
+    # LAUNCHER-2020 (rule 8, main 12-31): above the old 2.5 GiB cap the margin applies too (it only warned there, past the crash mark), with the beyond-range line
+    t7, n7, a7 = run(optin=False, fit=dict(SPILL, over_gib=2.6, need_gib=16.1))
+    check("-np" in n7 and getattr(a7, "dense_margin_mib", None) and "beyond the measured range" in t7 and "not applied" not in t7,
+          f"LAUNCHER-2020: 2.6 GiB over (above the old 2.5 cap): the margin applies, beyond-range line ({t7[:120]})")
+    t7b, n7b, a7b = run(optin=False, fit=dict(SPILL, over_gib=4.0, need_gib=17.5))
+    check("-np" in n7b and a7b.dense_margin_mib <= int(16304 * 0.20), f"LAUNCHER-2020: 4.0 GiB over: applied, margin still at most 20 % of the card ({a7b.dense_margin_mib} MiB)")
     # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
     mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
     t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
-    check(kvc > 0.1 * 2**30 and "-np" not in n8 and "KV cache for the layers kept on the CPU" in t8, f"RAM floor: the KV of the CPU layers ({kvc / 2**30:.2f} GiB) is counted ({t8[-160:]})")
+    # LAUNCHER-2020 (rule 8, main 12-31): over the 2.0 GiB crash mark the RAM floor gives way (PC plan-only 12-31: 27B UD-IQ4_XS 64k, 2.3 GiB over, 1.7 GiB of RAM left: warned only)
+    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "the RAM guards still apply" in t8 and "not applied" not in t8,
+          f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
+    t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
+    # LAUNCHER-2020 (owner E-596 12-31 yes): over the crash mark with no RAM left, the context is shortened in 4k steps to at most 2.0 GiB over, with a line
+    mc.mem_available_now = lambda: _mb + 2**30 - 2 * 2**30           # no RAM left for the CPU layers at all
+    _sh = []; _real_sh = mc.dense_ctx_shrink
+    mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_: (_sh.append((c_, o_)), mc.set_cmd_flag(list(cmd_), "-c", "49152", ("--ctx-size",)))[1]
+    try:
+        t10, n10, a10 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9), cmd=["llama-server", "-m", m, "-c", "65536", "-ub", "512", "-fitt", "256"])
+        t12, n12, a12 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
+    finally:
+        mc.dense_ctx_shrink = _real_sh
+    check(_sh == [(65536, 2.4)] and n10[n10.index("-c") + 1] == "49152" and "-np" not in n10, f"LAUNCHER-2020: no RAM left, 2.4 GiB over: the shrink is called and its command runs ({_sh}, {n10})")
+    check("-c" not in n12, "LAUNCHER-2020: no RAM left but under the crash mark: no shrink, the context is kept")
     mc.mem_available_now = lambda: 64 * 2**30
+    # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
+    _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
+    mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
+    def _shr(over_at, argv=(), ctx=65536, tried=None):
+        def _kv(tr, *x, **k):
+            if tried is not None: tried.append(tr)
+            return dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
+        mc.kv_fit_entry = _kv
+        out = []; mc.say = lambda x, **k: out.append(x)
+        try:
+            a_h = mc.parse_server([m] + list(argv))[0]; a_h.model = m
+            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4), " ".join(out), a_h
+        finally:
+            mc.say = real_say
+    try:
+        g1, o1, h1 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2))
+        g2, o2, h2 = _shr(lambda c: 2.4)
+        # critic-2 2cc84d88 F1: agent mode never below the agent's 64000 window (the first 4k step, 61440, is under it): kept, said
+        g3, o3, h3 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--agent"])
+        g3b, o3b, h3b = _shr(lambda c: 1.9 if c <= 64000 else 2.4, argv=["--agent"])
+        # N1: a --ctx you typed is not shortened; the line names the context that would fit
+        g4, o4, h4 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--ctx", "65536"])
+        # N2: a context that is not a multiple of 4096 tries the largest multiple below it first
+        tried5 = []; g5, o5, h5 = _shr(lambda c: 2.0, ctx=65000, tried=tried5)
+    finally:
+        mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
+    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk == (65536, 49152) and "context shortened from 65536 to 49152" in o1
+          and "2.0 GiB over" in o1 and "--exact keeps a context of yours" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
+    check(g2 is None and "no context down to 8192" in o2, f"LAUNCHER-2020: no ctx fits: None, said ({o2})")
+    check(g3 is None and getattr(h3, "dense_ctx_shrunk", None) is None and "no context down to 64000" in o3 and "agent" in o3, f"critic-2 F1: agent mode, 65536, nothing fits at 64000+: kept, the line names the agent floor ({o3})")
+    check(g3b and g3b[g3b.index("-c") + 1] == "64000" and "agent window" in o3b, f"critic-2 F1: agent mode: the floor 64000 itself is tried and taken ({g3b}, {o3b})")
+    check(g4 is None and getattr(h4, "dense_ctx_shrunk", None) is None and "--ctx 49152 would bring this plan" in o4 and "your --ctx 65536 is kept" in o4, f"critic-2 N1: a typed --ctx is kept, the hint names 49152 ({o4})")
+    check(tried5[:1] == [61440] and g5 and g5[g5.index("-c") + 1] == "61440", f"critic-2 N2: 65000 tries 61440 first ({tried5[:3]})")
+    # N3 + N4: the stage resets the shortened context of an earlier plan, and the later stages plan at the shortened one (ctx_after_dense, called right after the stage in _launch_plan)
+    a_n = mc.parse_server([m])[0]; a_n.dense_ctx_shrunk = (65536, 49152); a_n.exact = True
+    mc.dense_spill_stage(a_n, ["llama-server", "-m", m], "512", [], 65536, "ls", mach, True)
+    check(a_n.dense_ctx_shrunk is None and mc.ctx_after_dense(a_n, 65536) == 65536, "critic-2 N3: dense_spill_stage resets an earlier plan's shortened context")
+    a_n.dense_ctx_shrunk = (65536, 49152)
+    import inspect
+    _src = inspect.getsource(mc._launch_plan)
+    _i = _src.index("dense_spill_stage(")
+    check(mc.ctx_after_dense(a_n, 65536) == 49152 and _src.index("ctx = ctx_after_dense(a, ctx)") > _i and "commit_stage(" in _src[_src.index("ctx = ctx_after_dense(a, ctx)"):]
+          and _src.count("\n", _i, _src.index("ctx = ctx_after_dense(a, ctx)")) == 1, "critic-2 N4: _launch_plan takes the shortened context on the line after dense_spill_stage, before commit_stage")
     # LAUNCHER-1932 (compact-1 note 3): a consistency check across 128k, not 'no jump': both sides print a plan, each names its rule
     tl, nl, al = run(ctx=131071, fit=dict(SPILL, over_gib=2.4, need_gib=15.9)); th, nh, ah = run(ctx=131072, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     check("-np" in nl and "fit margin" in tl and "-np" in nh and "dense spill rule" in th, "128k boundary: just under it the margin, at it the 128k rule; both set -np 1 and name their rule")
@@ -834,6 +895,28 @@ with tempfile.TemporaryDirectory() as tmp:
             check(_ok, f"LAUNCHER-1982: block_count {_n}: kv_bytes, ckpt_bytes, swa_layers -> {_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None, None'})")
         except subprocess.TimeoutExpired:
             check(False, f"LAUNCHER-1982: block_count {_n} still runs past 30 s")
+    # LAUNCHER-2023 (Codex review b501df42 #5): a NextN count outside 0..block_count is not a layout. A negative one made blocks - nextn larger than the capped
+    # block count (Gemma 3 with a zero window then built per-layer lists that long: -1e6 here is about 8 MB, the header's i32 floor would be 16 GB), one past
+    # the blocks a zero or negative size. Every sizing path (plain, MLA, window, zero window, checkpoints, the MTP draft) answers None (the draft 0), in a 30 s
+    # process each. -1e6 is far past 512 layers, so the old code answered a size here, not None.
+    _mla = [("deepseek2.attention.kv_lora_rank", U32, 512), ("deepseek2.rope.dimension_count", U32, 64)]
+    for _arch, _win, _extra in (("gemma3", 0, ()), ("gemma3", 1024, ()), ("llama", None, ()), ("deepseek2", None, _mla)):
+        for _nx, _want in ((-1, None), (-10 ** 6, None), (49, None), (1, "a size")):
+            _g = os.path.join(tmp, f"nx-{_arch}-{_win}-{_nx}.gguf")
+            make(_g, _arch, 48, 16, 8, 256, window=_win, extra=tuple(_extra) + ((f"{_arch}.nextn_predict_layers", I32, _nx),))
+            _code = ("import sys; sys.path.insert(0, sys.argv[1]); import gguf_plan as gp\n"
+                     "print(gp.kv_bytes(sys.argv[2], 131072), gp.ckpt_bytes(sys.argv[2]), gp.mtp_draft_kv_bytes(sys.argv[2], 131072), gp.kv_is_mla(sys.argv[2]))")
+            try:
+                _r = subprocess.run([sys.executable, "-c", _code, os.path.join(HERE, "planner"), _g], capture_output=True, text=True, timeout=30)
+                _out = _r.stdout.split()
+                if _want is None:
+                    _ok = len(_out) == 4 and _out[0] == "None" and _out[1] in ("None", "0.0") and _out[2] in ("0", "0.0") and _out[3] == "False"
+                else:
+                    _ok = len(_out) == 4 and _out[0] != "None" and float(_out[0]) > 0 and _out[3] == str(_arch == "deepseek2")
+                check(_ok, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx}: kv_bytes, ckpt_bytes, mtp_draft_kv_bytes, kv_is_mla -> "
+                           f"{_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None or 0.0, 0, False'})")
+            except subprocess.TimeoutExpired:
+                check(False, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx} still runs past 30 s")
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
     # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is

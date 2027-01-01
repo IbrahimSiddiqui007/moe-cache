@@ -10,5 +10,7 @@ struct state_rbstats_t {
     uint64_t rb_rounds = 0, rb_reads = 0, rb_bytes_read = 0, rb_swaps = 0, rb_cancelled = 0, rb_evicted_bytes = 0;
     uint64_t rb_dec_hits = 0, rb_dec_miss = 0, rb_pre_hits = 0, rb_pre_miss = 0;
     uint64_t cls_promotions = 0, cls_demotions = 0;     // touches that moved a node to a higher / lower class list
+    gapwatch_t gapw;                                    // DECODE-1741: long gaps between two short graphs (mc_rebalance.h), always on
+    int64_t gapw_ntok = -1;                             // tokens of the graph running now (-1: no expert group seen yet)
     int    unmatched = 0;              // expert tensors that could not be cached (see register_tensor)
 };

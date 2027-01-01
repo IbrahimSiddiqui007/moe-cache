@@ -655,5 +655,11 @@ for _f in _files:
         if _key_ not in _ALLOW or _seen[_key_] > _ALLOW_TWICE.get(_key_, 1):
             _bad.append("%s:%d" % (_rel, _n.lineno))
 check(not _bad, "TOOLS-1567: every read-only open(..., utf-8) in the tools and the record tool is on the allow-list (else it breaks on a PowerShell BOM): " + ", ".join(_bad))
+# DECODE-1741: the per-turn pauses come from the plugin's list counter "dgap" ([n >= 100 ms, ns, n >= 1 s, ns, longest ns])
+_s0, _s1 = {"dgap": [1, 300000000, 0, 0, 300000000]}, {"dgap": [3, 2800000000, 1, 2000000000, 2000000000]}
+check(cb.delta_at(_s0, _s1, "dgap", 0) == 2 and cb.delta_at(_s0, _s1, "dgap", 1) == 2500000000 and cb.delta_at(_s0, _s1, "dgap", 2) == 1,
+      "the pauses of a turn are the difference of the dgap counters before and after it")
+check(cb.delta_at({}, _s1, "dgap", 0) is None and cb.delta_at(None, _s1, "dgap", 0) is None and cb.delta_at({"dgap": 5}, _s1, "dgap", 0) is None,
+      "an older plugin without dgap (or a missing stats line) gives no pause number, not an error")
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

@@ -625,7 +625,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
         vb = None
     try:
         mc.planner_path()
-        from gguf_plan import kv_bytes, shards
+        from gguf_plan import kv_bytes, shards_found as shards      # a listing line (LAUNCHER-1984)
         kvb = kv_bytes(shards(path)[0], int(ctx))
     except Exception:
         kvb = None
@@ -686,6 +686,16 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
     except Exception:
         out["identity"] = None
     R = out["reasons"]
+    try:
+        mc.planner_path()
+        from gguf_plan import missing_parts
+        gone = missing_parts(path)
+    except Exception:
+        gone = []
+    if gone:          # LAUNCHER-1984: a split model with a part missing is shown as incomplete, never as a smaller model
+        R.append(f"incomplete: {', '.join(gone)} missing next to {os.path.basename(path)} (put every part in the same folder)")
+        out.update(kind="error", verdict=f"incomplete model: {len(gone)} part(s) missing", summary=f"Incomplete split model: {', '.join(gone)} not found next to it, so it cannot start.")
+        return out
     if avail:
         R.append(f"model {gb(size)} {'+' if stock_fits else 'plus'} {HEADROOM / 1e9:.1f} GB headroom "
                  f"{'fits in' if stock_fits else 'is more than'} the {gb(avail)} the server may use"
@@ -2597,8 +2607,8 @@ def model_kind(path):
         k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
         if k not in _KIND:
             mc.planner_path()
-            from gguf_plan import read_tensors, shards
-            _KIND[k] = "moe" if any("_exps" in n for n, _ in read_tensors(shards(path)[0])) else "dense"
+            from gguf_plan import read_tensors, shards_found as shards      # a listing line (LAUNCHER-1984)
+            _KIND[k] = "moe" if any("_exps" in n for sp in shards(path) for n, _ in read_tensors(sp)) else "dense"      # LAUNCHER-1984: every shard (a dense first shard hid the experts of a later one)
         return _KIND[k]
     except Exception:
         return "moe"                      # unreadable: the planner's usual assumption
