@@ -18,7 +18,7 @@ njae) produce the same tokens. The bodies hold the conversation as recorded, so 
 if the model now writes something else, the server re-processes that message (counted in "processed"). Pauses are the agent's own time between a
 response and its next request (tool runs, its own bookkeeping) and are kept as recorded.
 """
-import argparse, getpass, http.client, http.server, json, os, re, socket, statistics, sys, threading, time, urllib.parse
+import argparse, getpass, heapq, http.client, http.server, json, os, re, socket, statistics, sys, threading, time, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from drafting_probe import drafting_block, server_spec_types  # noqa: E402  (TOOLS-1614: shared with conversation_bench)
@@ -186,6 +186,27 @@ def _schedule(reqs):
     return out
 
 
+def _peak_overlap(reqs):
+    """The most requests in flight at once in the recording (at least 1): the size of the replay's worker pool (TOOLS-2027)."""
+    ev = sorted([(e["t_start"], 1) for e in reqs] + [(e["t_end"], -1) for e in reqs], key=lambda x: (x[0], x[1]))
+    cur = peak = 0
+    for _, d in ev:
+        cur += d
+        peak = max(peak, cur)
+    return max(1, peak)
+
+
+def _idle_seconds(rows, total):
+    """Seconds of the run with no request in flight (the replay's own waiting between requests, recorded pauses scaled)."""
+    spans = sorted((r["at"], r["at"] + r["total"]) for r in rows)
+    busy, end = 0.0, 0.0
+    for b, e in spans:
+        if e > end:
+            busy += e - max(b, end)
+            end = e
+    return round(max(0.0, total - busy), 2)
+
+
 def _send(url, e, a, res):
     u = urllib.parse.urlparse(url)
     base = u.path.rstrip("/")
@@ -307,34 +328,85 @@ def replay(a):
         a.api_key = _key_for(a.url)
     T0 = time.perf_counter()
 
-    # t_start must exist before dependants read it: set it before signalling
-    def run_wrapped(i):
-        dep, kind, delay = sched[i]
+    # TOOLS-2027: no thread per request. A request becomes due when the event it waited on in the recording (start or end of an earlier request) has happened, plus its pause
+    # (scaled by --gap-scale); a heap holds the due times and a small pool takes the earliest. The pool is as big as the most requests that overlapped in the recording.
+    kids = {}
+    for i, (dep, kind, delay) in enumerate(sched):
         if dep is not None:
-            (started if kind == "start" else done)[dep].wait()
-            base = res[dep].get("t_start" if kind == "start" else "t_end", time.perf_counter())
-            w = base + delay * a.gap_scale - time.perf_counter()
-            if w > 0:
-                time.sleep(w)
+            kids.setdefault((dep, kind), []).append((i, delay))
+    heap = [(T0, i) for i, (dep, _, _) in enumerate(sched) if dep is None]
+    heapq.heapify(heap)
+    for due0, i in heap:
+        res[i]["due"] = due0          # lateness is measured from the heap key, the time the request was due, not from when a worker popped it
+    cv = threading.Condition()
+    left = [n]          # requests not yet taken by a worker
+    busy = [0]          # workers running a request: a worker is free from the moment its request returns, so the grower never counts a finished worker as busy
+    ths = []            # the workers: the recorded peak overlap at first, then one more each time a due request finds none free; each added worker takes one due request
+                        # that would otherwise wait, so there are never more workers than requests
+
+    def release(j, kind, at):
+        with cv:
+            if kind == "end":
+                busy[0] -= 1
+            for i, delay in kids.get((j, kind), ()):
+                res[i]["due"] = at + delay * a.gap_scale
+                heapq.heappush(heap, (res[i]["due"], i))
+            cv.notify_all()
+
+    def run_one(i):
         res[i]["t_start"] = time.perf_counter()
-        started[i].set()
+        release(i, "start", res[i]["t_start"])
         try:
             _send(a.url, reqs[i], a, res[i])
         except Exception as ex:
             res[i]["error"] = f"{type(ex).__name__}: {ex}"
         finally:
             res[i].setdefault("t_end", time.perf_counter())
-            done[i].set()
+            release(i, "end", res[i]["t_end"])
         r = res[i]; tm = r.get("timings") or {}
         ttft = f"{r['t_first'] - r['t_start']:.2f}" if r.get("t_first") else "-"
         tps = f"{tm['predicted_per_second']:.1f}" if tm.get("predicted_per_second") else "-"
         print(f"  {i + 1:3d}/{n}  at {r['t_start'] - T0:7.1f} s  ttft {ttft} s  prompt {tm.get('prompt_n', '-')} new / {tm.get('cache_n', '-')} reused  "
               f"{tm.get('predicted_n', '-')} tok at {tps} tok/s  total {r['t_end'] - r['t_start']:.1f} s" + (f"  ERROR {r['error']}" if r.get("error") else ""), flush=True)
 
-    ths = [threading.Thread(target=run_wrapped, args=(i,), daemon=True) for i in range(n)]
-    for t in ths:
+    def worker():
+        while True:
+            with cv:
+                while True:
+                    if left[0] <= 0:
+                        return
+                    if heap:
+                        wait = heap[0][0] - time.perf_counter()
+                        if wait <= 0:
+                            _, i = heapq.heappop(heap)
+                            left[0] -= 1
+                            busy[0] += 1
+                            break
+                        cv.wait(wait)
+                    else:
+                        cv.wait(1.0)
+            run_one(i)
+            with cv:
+                cv.notify_all()
+
+    def spawn():
+        t = threading.Thread(target=worker, daemon=True)
+        ths.append(t)
         t.start()
-    for t in ths:
+
+    def grower():          # a request is due and every worker is busy (a slower server than the recording): add a worker, so no request waits for a thread
+        with cv:
+            while left[0] > 0:
+                if heap and heap[0][0] <= time.perf_counter() - 0.005 and busy[0] >= len(ths):
+                    spawn()
+                cv.wait(0.01)
+
+    for _ in range(max(1, _peak_overlap(reqs))):
+        spawn()
+    g = threading.Thread(target=grower, daemon=True)
+    g.start()
+    g.join()
+    for t in list(ths):
         t.join()
     T1 = time.perf_counter()
     rows = []
@@ -348,7 +420,13 @@ def replay(a):
                      "recorded_cache_n": ((e["recorded"].get("timings") or {}).get("cache_n") if "recorded" in e else None),
                      "recorded_predicted_n": ((e["recorded"].get("timings") or {}).get("predicted_n") if "recorded" in e else None),
                      "status": r.get("status"), "error": r.get("error")})
-    summ = summarize(rows, T1 - T0, sum(d for _, _, d in sched))
+    summ = summarize(rows, T1 - T0, sum(d for _, _, d in sched) * a.gap_scale)
+    summ["pauses_recorded_s"] = round(sum(d for _, _, d in sched), 2)          # TOOLS-2027: pauses_s is what the replay waited (recorded x --gap-scale); this is the recording's
+    summ["gap_scale"] = a.gap_scale
+    lates = [max(0.0, r["t_start"] - r["due"]) for r in res if "due" in r]
+    summ["late_count"] = sum(1 for x in lates if x > 0.05)          # a request that started more than 50 ms after it was due (the schedule was not kept)
+    summ["late_s"] = round(sum(x for x in lates if x > 0.05), 2)
+    summ["idle_s"] = _idle_seconds(rows, T1 - T0)          # wall-clock time with no request in flight
     warn = []
     for r in rows:
         if r["prompt_n"] is None and not r["error"]:
@@ -396,7 +474,7 @@ def print_summary(out):
         ttft = "-" if r["ttft"] is None else f"{r['ttft']:.2f}"
         tps = "-" if not r["predicted_per_second"] else f"{r['predicted_per_second']:.1f}"
         print(f"| {r['i']} | {r['at']:.1f} | {ttft} | {r['prompt_n']} | {r['cache_n']} | {r['predicted_n']} | {tps} | {r['total']:.1f} |")
-    print(f"task {s['task_s']} s (of which {s['pauses_s']} s recorded agent pauses); first TTFT {s['first_ttft_s']} s; follow-up TTFT median "
+    print(f"task {s['task_s']} s (of which {s['pauses_s']} s agent pauses, recorded {s.get('pauses_recorded_s', s['pauses_s'])} s x gap scale {s.get('gap_scale', 1.0)}; {s.get('idle_s', '-')} s idle; {s.get('late_count', 0)} late starts, {s.get('late_s', 0)} s); first TTFT {s['first_ttft_s']} s; follow-up TTFT median "
           f"{s['followup_ttft_median_s']} s, sum {s['followup_ttft_sum_s']} s; prompt {s['prompt_processed']} processed / {s['prompt_reused']} reused; "
           f"{s['generated']} generated, decode median {s['decode_tps_median']} tok/s; errors {s['errors']}")
 

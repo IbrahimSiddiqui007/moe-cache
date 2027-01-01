@@ -47,11 +47,16 @@ def run_launch_plan(plan):
         threading.Thread(target=restore, daemon=True).start()
     if a.agent and not a.no_warm and not a.project and slotdir:
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
+        pinned = {}
         def warm_tag():
             """The saved-state name of the command that runs NOW: file name + size + content fingerprint + ctx + KV types (your LLAMA_ARG_CACHE_TYPE_K / _V too: a state is never
             reused across KV types, DeepSeek c203654e note 4); "" when the model cannot be read. After the f16 KV retry it names f16, not the quantized cache that failed (LAUNCHER-1985)."""
             ident = model_identity(model, ctx, *kv_given(live["cmd"]))
-            return re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}").rstrip("-_") if ident else ""
+            base = ident.rsplit("-", 2)[0] if ident else ""          # everything but the two KV types: file name, size, content fingerprint, context
+            if not ident or ("base" in pinned and base != pinned["base"]):
+                return ""          # LAUNCHER-2025: unreadable now, or the file was replaced since launch (the server may still hold the old one): no name, so nothing is restored or saved
+            pinned.setdefault("base", base)          # the first call is the launch: the file the server is started on
+            return re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}").rstrip("-_")
         def prune_old(now_tag):
             if now_tag and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
                 prune_old_slot_saves(slotdir, now_tag)      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
@@ -512,7 +517,10 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
         return
     start_check_wait()          # ENGINE-1617 N1: the start check uses a slot; a restore must not race it
     if tag_fn:                  # LAUNCHER-1985: the server is up, so any KV retry is over: the name of the command that really runs
-        new_tag = tag_fn() or tag
+        new_tag = tag_fn()
+        if not new_tag:          # LAUNCHER-2025: the model file cannot be identified now, or is not the one the launch named: the first name may carry other KV types or other weights
+            say("njae: warm sessions are off for this run: the model file changed or cannot be read since the start, so no saved state is restored or saved under a name that may not match", err=True)
+            return
         if new_tag != tag and on_tag:
             on_tag(new_tag)     # the cleanup of old saves with the final name (it ran at launch with the first one)
         tag = new_tag
