@@ -51,7 +51,9 @@ int main() {
         CHECK(l.find("--device Vulkan1") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
               && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);                                             // critic F2: both switches
         const std::string e = mcdev::ho_device_mismatch_line("Vulkan1", "Vulkan0", true);
-        CHECK(e.find("could not engage") != std::string::npos && e.find("hand-over summary") != std::string::npos && e.find("--device Vulkan1") != std::string::npos);
+        CHECK(e.find("were on Vulkan1") != std::string::npos && e.find("ran the model on Vulkan0") != std::string::npos
+              && e.find("hand-over summary line for whether it engaged") != std::string::npos && e.find("--device Vulkan1") != std::string::npos);
+        CHECK(e.find("could not") == std::string::npos && e.find("engage (") == std::string::npos && e.find("%") == std::string::npos);  // critic F3: no claim the plugin did not read
         CHECK(mcdev::ho_device_mismatch_line("Vulkan0", "Vulkan0", true).empty());
         CHECK(mcdev::ho_device_mismatch_line("Vulkan0", "Vulkan0").empty());       // the same device: no line
         CHECK(mcdev::ho_device_mismatch_line(nullptr, "Vulkan0").empty() && mcdev::ho_device_mismatch_line("Vulkan0", nullptr).empty()

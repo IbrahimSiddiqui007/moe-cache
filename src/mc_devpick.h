@@ -91,8 +91,8 @@ inline long sched_gpu_entry(const std::vector<size_t> & order, bool split_none, 
 // ENGINE-2051: patch 0099 keeps every graph on the normal path when the GPU llama.cpp runs on is not the one our compute buffers are pinned on (check 12
 // with one GPU backend, check 2 with two), and the user saw only "kept the normal path" and "engaged on 0.0 %". The line naming both devices and the fix;
 // "" when they are the same device or either is not known (no line: nothing is claimed that was not read). critic f00e15a4 F1: the start line runs
-// before any graph check, so it is a prediction and names no check; at_end (the finish() repeat) points at llama.cpp's own hand-over summary, which
-// holds the measured share and its reasons (the plugin does not read them). F2: --no-handover is the launcher's switch; a direct llama-server run unsets
+// before any graph check, so it is a prediction and names no check; at_end (the finish() repeat) states the two devices only and points at
+// llama.cpp's own hand-over summary for whether it engaged (the plugin does not read the share; critic b1eaabaa F3). F2: --no-handover is the launcher's switch; a direct llama-server run unsets
 // GGML_SCHED_HANDOVER.
 inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sched_dev, bool at_end = false) {
     if (!pin_dev || !sched_dev || !*pin_dev || !*sched_dev || std::strcmp(pin_dev, sched_dev) == 0) {
@@ -101,8 +101,9 @@ inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sc
     const std::string fix = std::string("run with --device ") + pin_dev + " (the GPU the plugin uses; or make it the only visible one, e.g. GGML_VK_VISIBLE_DEVICES), "
                             "or turn the hand-over off: --no-handover (njae), or unset GGML_SCHED_HANDOVER for a direct llama-server run";
     if (at_end) {
-        return std::string("njae: hand-over: its pinned compute buffers were on ") + pin_dev + " while llama.cpp ran the model on " + sched_dev +
-               ", so the hand-over could not engage (llama.cpp's hand-over summary line gives the share and the reason). Fix: " + fix;
+        // critic b1eaabaa F3: the plugin never reads the engaged share, so the end line states the device fact only
+        return std::string("njae: hand-over: the pinned compute buffers were on ") + pin_dev + " and llama.cpp ran the model on " + sched_dev +
+               "; see llama.cpp's hand-over summary line for whether it engaged. Fix: " + fix;
     }
     return std::string("njae: hand-over: the plugin's pinned compute buffers are on ") + pin_dev + ", but llama.cpp runs the model on " + sched_dev +
            ": the hand-over will not be able to engage (every graph will keep the normal path). Fix: " + fix;
