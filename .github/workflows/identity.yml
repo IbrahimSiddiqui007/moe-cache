@@ -241,6 +241,19 @@ jobs:
           rm -f stale.moepack v1.moepack
           IDENT_KEEP=ident_pack_off IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_PACK=0" tests/identity.sh granite.gguf --tokens 12 --ctx 2048 --n-cpu-moe 999 | tee identity_pack_off.txt
           if grep -q "expert pack" ident_pack_off/plugin.log; then echo "FAIL: MOE_CACHE_PACK=0 still used the pack"; exit 1; fi
+          # the model file replaced under the running server (a new file with the same bytes and another time, as a re-download or copy would leave), then
+          # every expert read forced to the buffered path (MOE_CACHE_FAULT_EVERY=1 fails each direct attempt): the buffered handle was opened at load,
+          # when the plugin compared each expert tensor with the file, so reads stay on the loaded file: same tokens, no refusal, nothing counted as refused.
+          # (The lazy refusal itself can only happen between the pack check and the first expert tensor of the load; pack_check_test covers its guard.)
+          cp granite.gguf live.gguf && python3 bin/moe_cache.py pack live.gguf --out live.moepack
+          IDENT_KEEP=ident_pack_swap IDENT_AFTER_UP="cp live.gguf live.new && touch -d '+2 min' live.new && mv live.new live.gguf" \
+            IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2 MOE_CACHE_FAULT_EVERY=1 MOE_CACHE_PACK=$PWD/live.moepack" tests/identity.sh live.gguf --tokens 12 --ctx 2048 --n-cpu-moe 999 | tee identity_pack_swap.txt
+          grep -q "^PASS" identity_pack_swap.txt || { echo "FAIL: tokens differ after the model file was replaced under the server"; exit 1; }
+          grep -q "expert pack .*live.moepack" ident_pack_swap/plugin.log || { echo "FAIL: the pack was not in use, so the reopen check was not exercised"; exit 1; }
+          grep -q "direct read failed, used a buffered read instead" ident_pack_swap/plugin.log || { echo "FAIL: no read took the buffered path"; grep "njae:" ident_pack_swap/plugin.log | tail -10; exit 1; }
+          if grep -qE "is no longer the file that was loaded|expert reads failed because|read failed at offset|not used:" ident_pack_swap/plugin.log; then echo "FAIL: a read after the swap was refused or failed"; grep "njae:" ident_pack_swap/plugin.log | tail -10; exit 1; fi
+          [ "$(stat -c %Y live.gguf)" -gt "$(stat -c %Y granite.gguf)" ] || { echo "FAIL: live.gguf was not replaced"; exit 1; }
+          rm -f live.gguf live.moepack
 
       - name: Expert pack - payload hash (CACHE-695) - pack --hash with MOE_CACHE_PACK_VERIFY=1 passes; one flipped payload byte makes the plugin refuse the pack and the output still matches
         env:
