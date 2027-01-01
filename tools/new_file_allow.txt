@@ -1,1 +1,2 @@
 tools/release_smoke.sh: the release smoke script role_release.md step 10 names (TOOLS-2021 A07); a tool, not a one-off
+tests/speed_feature_probe.py: TOOLS-1672 helper the 7 feature tests call to match the SPEED_FEATURES start lines on real output
