@@ -5,8 +5,9 @@
 //! printability the port does not classify (py_repr). Unsupported means "hand the decision to Python or refuse", never "corrupt store".
 //! "CPython" here is CPython 3.14 / Unicode 16.0, the Python the corpus comes from: tests/pyjson_corpus.json (written by
 //! tests/load_record_test.py --write-pyjson-corpus). repr() refuses every character whose printability differs between Pythons (VARIES:
-//! assigned or changed since Unicode 3.2), so its answers hold for the launcher's Pythons from 3.8 (Unicode 12.1) on; quick CI checks the
-//! table on 3.8, 3.12 and 3.15. Symbols (U+2122, U+20AC, arrows, emoji) are refused by repr() and str() of a container by design; dumps and
+//! assigned or changed since Unicode 3.2), so its answers hold for the launcher's Pythons from 3.8 (Unicode 12.1) on. Tested: quick CI checks the
+//! table on 3.8, 3.9, 3.10, 3.11, 3.12, 3.13 and 3.15.3. Supported: those and any later Python whose Unicode only adds characters (a character a
+//! newer Unicode assigns is in VARIES, so it stays refused). Symbols (U+2122, U+20AC, arrows, emoji) are refused by repr() and str() of a container by design; dumps and
 //! key_text write them as \uXXXX and are unaffected.
 
 use crate::tune::Raw;

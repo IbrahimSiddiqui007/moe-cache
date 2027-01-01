@@ -7,8 +7,14 @@
 //! scaled ones included), the -ub ladder with long-prompt mode, a -ub you chose (with its smaller-fit and does-not-fit answers), the cache or
 //! static-layer choice, the block cut below BLOCK_FULL_CTX with its full-room re-plan, the floor (floor_ncmoe / floor_ub_max) and the room per pinned
 //! layer count. Not here (no field for it, so it cannot be asked): the looped-model rules (loop_ubs, loop_compact, loop stage), the plan rule
-//! (MOE_CACHE_PLAN_RULE: Unsupported), fit_params, a draft model (-md), the shared draft compute buffer and the recorded-load variants that carry their
-//! own words (another build, another KV type, another engine, the learned overhead's history, the record-miss texts).
+//! (MOE_CACHE_PLAN_RULE: Unsupported), fit_params, a draft model (-md) and the shared draft compute buffer's estimate. The recorded-load variants with
+//! their own words (another build, another KV type, another engine's forecast and gap, the record-miss texts) are read as the record lookup writes them.
+//!
+//! Types. A recorded value of another type than the record lookup writes (a number, text, list or flag where the lookup writes another) is Unsupported,
+//! and the message names the key: the launcher never writes one, and Python's answer to it (a TypeError deep in tune, or a text of its repr) is not
+//! copied. A per -ub key converts as Python's int() does, and those errors are copied: NaN is ValueError, an infinity OverflowError, None TypeError; a
+//! digit text past 4300 digits or a list is Unsupported. A model header value keeps Python's arithmetic; a length or head count the header stores as
+//! text or a list gives a draft KV "not modelled" (0), in both languages, never a TypeError.
 
 use crate::{Num, PyErr, Result, add, float_int, int_floordiv, int_truediv, mul, py_floordiv, raise, tables, unsupported};
 use crate::{KvOne, KvType, kv_or_flat};
@@ -278,8 +284,8 @@ fn raw_num(what: &str, v: &Raw) -> Result<Option<Num>> {
     }
 }
 
-// Strict readers for the keys measured_loads and lookup build themselves: a value of another type than the one they write is Unsupported (Python's
-// answer to it, a TypeError deep in tune or a text of its repr, is not ported).
+// Strict readers for the keys measured_loads and lookup build themselves: a value of another type than the one they write is Unsupported (see the
+// module header's Types).
 fn strict<T>(what: &str, v: Option<T>) -> Result<T> {
     match v {
         Some(x) => Ok(x),

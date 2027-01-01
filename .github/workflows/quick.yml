@@ -202,7 +202,11 @@ jobs:
         with:
           python-version: |
             3.8
+            3.9
+            3.10
+            3.11
             3.12
+            3.13
             3.15.3
 
       - name: Emit the contract bundles and the GGUF reader fixtures (tests/launch_plan_contract_test.py --emit, --emit-gguf; synthetic header and the header twin, no download)
@@ -223,10 +227,9 @@ jobs:
             python3.15 tests/launch_plan_contract_test.py --compare-fuzz "$RUNNER_TEMP/mc_fuzz" "$RUNNER_TEMP/mc_fuzz_$v"
           done
 
-      - name: The pyjson printable table holds on the launcher's oldest and newest Python (tests/load_record_test.py --check-pyjson-table; 3.12 runs it in the suite)
+      - name: The pyjson printable table holds on every Python the launcher takes (tests/load_record_test.py --check-pyjson-table; 3.12 also runs it in the suite)
         run: |
-          python3.8 tests/load_record_test.py --check-pyjson-table
-          python3.15 tests/load_record_test.py --check-pyjson-table
+          for v in 3.8 3.9 3.10 3.11 3.12 3.13 3.15; do python$v tests/load_record_test.py --check-pyjson-table; done
 
       - name: cargo test, every crate of rust/moe-cache-cli, on the emitted bundles
         working-directory: rust/moe-cache-cli

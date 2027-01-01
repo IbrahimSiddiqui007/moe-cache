@@ -2090,6 +2090,11 @@ def mtp_draft_kv_bytes(path, ctx):
     blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
     if not isinstance(blocks, int) or n_next <= 0 or main_blocks(blocks, n_next) is None:     # LAUNCHER-2023: more NextN layers than blocks is not a layout
         return 0
+    num = lambda v: isinstance(v, (int, float))       # bool counts, as in Python's arithmetic
+    # a length or head count the header stores as text or a list is a layout this does not model: 0 (the caller prints "not modelled"), never a TypeError
+    ikl = g("attention.indexer.key_length")
+    if ikl and not num(ikl):
+        return 0
     rank = g("attention.kv_lora_rank")
     if rank is not None or g("attention.key_length_mla") is not None:
         # MLA (GLM-5.3, DeepSeek-like): llama.cpp caches the compressed latent (kv_lora_rank) plus the rope part of the key per token and layer, f16. ASSUMED from that layout,
@@ -2097,7 +2102,7 @@ def mtp_draft_kv_bytes(path, ctx):
         rope = g("rope.dimension_count")
         if not (isinstance(rank, int) and isinstance(rope, int)):
             return 0
-        idx = 2 * n_next * g("attention.indexer.key_length") * 2.0 if g("attention.indexer.key_length") else 0      # a sparse-attention indexer's keys, as below
+        idx = 2 * n_next * ikl * 2.0 if ikl else 0      # a sparse-attention indexer's keys, as below
         return ctx * (n_next * (rank + rope) * 2.0 + idx)
     if isinstance(heads, list):
         heads = max((h for h in heads if isinstance(h, int)), default=0)
@@ -2108,12 +2113,17 @@ def mtp_draft_kv_bytes(path, ctx):
             return 0
         n_kv = sum(kvh[blocks - n_next:blocks])
     else:
+        if kvh and not num(kvh):
+            return 0
         n_kv = n_next * (kvh or heads)
-    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
-    v_len = g("attention.value_length") or k_len
+    kl, vl, emb = g("attention.key_length"), g("attention.value_length"), g("embedding_length", 0)
+    if (kl and not num(kl)) or (vl and not num(vl)) or (not kl and not num(emb)):
+        return 0
+    k_len = kl or (emb // heads)
+    v_len = vl or k_len
     per_tok = n_kv * (k_len + v_len) * 2.0
-    if g("attention.indexer.key_length"):
-        per_tok += 2 * n_next * g("attention.indexer.key_length") * 2.0
+    if ikl:
+        per_tok += 2 * n_next * ikl * 2.0
     return ctx * per_tok
 
 

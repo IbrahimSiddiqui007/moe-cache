@@ -1436,7 +1436,20 @@ def fuzz_coverage(cases, models, n):
               ("headers", len(models), 100)]
     short = [f"{what}: {got} (floor {need})" for what, got, need in floors if got < need]
     print("  fuzz: coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors) + (f"; FAIL: under the floor: {short}" if short else ""))
+    # the exact answer and error counts of tune (a pin beside the floors: a change in how many cases answer or raise, and of which class, shows here)
+    counts = {"answered": sum("ok" in c["tune_out"] for c in cases)}
+    for c in cases:
+        if "err" in c["tune_out"]:
+            counts[c["tune_out"]["err"]] = counts.get(c["tune_out"]["err"], 0) + 1
+    want = FUZZ_TUNE_COUNTS.get((seed, n))
+    print(f"  fuzz: tune counts {dict(sorted(counts.items()))}" + (f"; FAIL: the pinned counts are {want}" if want is not None and counts != want else ""))
+    if want is not None and counts != want:
+        short.append(f"tune counts {counts} (pinned {want})")
     return short
+
+
+# tune's exact answer and error counts on the CI fuzz (the same on both OS: tune is given its free figure, so no memory query differs)
+FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9281, "TypeError": 148, "ValueError": 571}}     # the TypeErrors: kv_bytes and the SWA sizes on a header length stored as text
 
 
 # The CI fuzz's oracle hash (fuzz_sha) under Python 3.15, one per OS: a pin, so a planner answer that changes fails the emit (a generator or planner
