@@ -44,7 +44,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     say_fn = say_fn or say
     if not model or not os.path.isfile(model):
         return cmd, env, None
-    off = "--exact" if a.exact else "--stock" if a.stock else "NJAE_NO_AUTOTUNE is set" if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
+    off = "--exact" if a.exact else "--stock" if a.stock else ("--no-autotune" if getattr(a, "no_autotune", False) else "NJAE_NO_AUTOTUNE is set") if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
     if off:            # said, not silent: a user who looks for the tuner finds out why it is not there
         line = f"njae: auto-tune: off ({off})"
         say_fn(line)
@@ -452,8 +452,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return None
         if os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", ""):
             return skip("NJAE_DENSE_SPILL_RULE is set: that switch decides")
-        if not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
-            return skip("only on Windows at 64k up to (not including) 128k")
+        if not getattr(machine, "windows", False) or not (0 < int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+            return skip("only on Windows below 128k")
         keep_slots = bool(a.agent or a.project)      # LAUNCHER-1932 (main 12-29, owner E-554): the 09:22 bluescreen run was agent mode (4 slots): --agent / --project keep their slots and get the fit margin only
         if a.gpu_margin is not None or a.ub != "auto":
             return skip("your own --gpu-margin / -ub wins")
@@ -478,7 +478,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         # DEFAULTS-1613: any GPU on Windows (was: the AMD Vulkan 15.5-16.5 GiB class it was measured on; other cards are not measured, which the line says). Windows stays a gate: the
         # margin exists to stop Windows paging the plan into shared GPU memory; elsewhere the driver does not page, so the margin would only move layers to the CPU
         driver, total, room = getattr(a, "room_driver_mib", None), getattr(a, "room_total_mib", None), getattr(a, "room_gib", None)
-        if not driver or not total or not room:
+        if not driver or not total or room is None:          # critic-2 N1 on 56498069: a room of 0.0 (others hold the card) is a figure, not unknown
             return skip("the room figures of this start are not known")
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
@@ -486,10 +486,10 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
             return skip("no GPU memory estimate for this model")
         if fit.get("fits"):
             return skip("the plan fits the room")
-        # LAUNCHER-2020 (rule 8, main 12-31): no upper cap any more. A plan over DENSE_MARGIN_MAX_OVER_GIB was left as it is with a warning only, past the crash mark;
-        # the margin now applies there too (still at most DENSE_MARGIN_CARD_FRACTION of the card), and its line says the plan is beyond the measured range
-        want_margin = int(driver - room * 1024)
-        margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
+        if int(ctx) < DENSE_SPILL_MIN_CTX and round(fit["over_gib"], 1) <= DENSE_OVER_LOUD_GIB:      # LAUNCHER-2022 (critic-2 C1): under 64k only past the crash mark
+            return skip(f"under 64k it runs only past the {DENSE_OVER_LOUD_GIB:.1f} GiB crash mark; this plan is {fit['over_gib']:.1f} GiB over")
+        want_margin = int(driver - room * 1024)      # LAUNCHER-2020: no upper cap (the old DENSE_MARGIN_MAX_OVER_GIB only warned past the crash mark)
+        margin = int(max(256, want_margin if round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB else min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))      # LAUNCHER-2022 (PC 01-01: 11.8 over, capped 3.2 of 11.5 GiB): no card cap past the crash mark
         if margin <= 256:
             return skip("the room is not below llama-server's own free figure: no margin to add")
         # DEFAULTS-1613 RAM check: the layers the margin keeps on the CPU are read from the mapped file every token, so the whole file (the moved layers are part of it) and ~1 GiB of host buffers must
@@ -504,26 +504,24 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if avail and mbytes:
             left = (avail - mbytes - 2**30 - kv_cpu) / 2**30
             crash = round(fit["over_gib"], 1) > DENSE_OVER_LOUD_GIB
-            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and left >= 0 and not asked:
-                # LAUNCHER-2020 (rule 8, main 12-31): over the crash mark a plan left as it is can hang the GPU (the 12-29 PC bluescreen ran 2.4 GiB over); the layers the margin keeps
-                # on the CPU only make RAM tighter, which the RAM guards (commit, memory cap) still watch. So the RAM floor gives way there, and the line says so
-                say(f"njae: dense spill margin applied although about {left:.1f} GiB of RAM will be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor) with the model file ({mbytes / 2**30:.1f} GiB) "
-                    f"held in RAM: the plan is {fit['over_gib']:.1f} GiB over the GPU room, past the {DENSE_OVER_LOUD_GIB:.1f} GiB that ran without a crash on our test PC, and a GPU hang is worse than a "
-                    f"tight RAM (the RAM guards still apply); closing programs gives more room, NJAE_DENSE_SPILL_MARGIN=0 turns the margin off", err=True)
+            if left < DENSE_MARGIN_MIN_FREE_GIB and crash and not asked:      # LAUNCHER-2020/2022 (rule 8; main 01-01): past the crash mark the RAM floor gives way
+                if left < 0:          # main 01-01 (keeps E-596): first a shorter context of the launcher's own (it cuts the KV and the over); the margin anyway only when none fits
+                    new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"], fail="the fit margin is applied anyway (below)")
+                    if new:
+                        return new, ub
+                dense_margin_past_mark_line(a, left, mbytes, fit["over_gib"])
             elif left < DENSE_MARGIN_MIN_FREE_GIB:
                 if not asked:
                     say(f"njae: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
                         f"plus about {kv_cpu / 2**30:.1f} GiB of KV cache for the layers kept on the CPU (our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or NJAE_DENSE_SPILL_MARGIN=1 changes it", err=True)
-                    if crash:
-                        new = dense_ctx_shrink(a, ctx, machine, ls, cmd, fit["over_gib"])
-                        if new:
-                            return new, ub
                     return None
                 say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
         if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
             say(f"njae: NJAE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
         return None
+    if getattr(a, "room_gib", None) is not None and a.room_gib < 1.0:          # LAUNCHER-2022 (critic-2 N-b, N1 on 528bf4c6): on every route where the margin applies
+        say("njae: other programs leave under 1 GiB of the GPU; this runs mostly on the CPU", err=True)
     new = list(cmd) if keep_slots else set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
     a.margin_slots_kept = bool(keep_slots)      # critic-2 N1 on ebe29f1d: --agent / --project keep their slots, so -np is not the margin's and stays the tuner's / plan's own
@@ -531,7 +529,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     a.dense_margin_mib = margin
     a.dense_margin_source = f"dense spill margin option (llama-server free {driver:.0f} MiB - room {room * 1024:.0f} MiB)"
     say(f"njae: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
-        + ("--" + ("agent" if a.agent else "project") + "'s slots stay (it serves several requests at once), and a fit margin of " if keep_slots else "-np 1 (one request at a time) and a fit margin of ") + f"{margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
+        + ("--" + ("agent" if a.agent else "project") + "'s slots stay (it serves several requests at once), and a fit margin of " if keep_slots else "-np 1 (one request at a time) and a fit margin of ") + f"{margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else (f" (not capped at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card: the plan is past the {DENSE_OVER_LOUD_GIB:.1f} GiB crash mark)" if margin > total * DENSE_MARGIN_CARD_FRACTION else "")) + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         + (f"This plan is {fit['over_gib']:.1f} GiB over, beyond the measured range (about {DENSE_MARGIN_MEASURED_OVER_GIB - 0.15:.1f} GiB over, at 64k): more layers stay on the CPU than were measured, and decode may be slower than below. " if fit["over_gib"] > DENSE_MARGIN_MEASURED_OVER_GIB else "") +
         f"On our test PC, two separate tests with different arms (not comparable with each other; both drafting off): (A) AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
         f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; (B) a later run with its own arms, Qwen3.8-27B IQ4_XS at 64k: decode +6.8 % at equal prefill (n1223np1q, forecast). Same-meaning quality check passed on our PC (27B Q3_K_XL -ngl 63 against stock: KLD 0.0011, top-1 98.56 %, 0 task flips, n1223np1q, forecast). "

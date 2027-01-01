@@ -356,26 +356,34 @@ def dense_runs_on_cpu(a, model, machine):
 
 def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     """ENGINE-029, stage "CPU cores": efficiency cores for the expert executor and pinning llama-server to the performance cores on hybrid CPUs (Windows core groups, Linux sysfs). env grows in place. Returns the pinning arguments for llama-server."""
-    if not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():
+    no_pin = a.no_pin or getattr(a, "exact", False)          # rule 6: --exact turns the pinning off too (plain llama.cpp does not pin)
+    if getattr(a, "exact", False):          # rule 6: a default turned off for the user's --exact is printed (one line, only when the machine would have used it)
+        hm0 = hybrid_masks(machine.win_cores()) if win else None
+        free_c = not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra)
+        off = (["CPU pinning to the performance cores"] if not a.no_pin and free_c and (hm0 or machine.has_cpu_core()) else []) + \
+              (["the efficiency cores of the expert executor"] if free_c and not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES") and ((machine.has_cpu_atom() and min(machine.cpu_atom_count(), 4) > 0) or (hm0 and min(len(hm0[1]), 4) > 0)) else [])
+        if off:
+            say("njae: --exact: " + " and ".join(off) + " off (plain llama.cpp neither pins nor uses them; without --exact both are on)")
+    if not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():      # rule 6: --exact turns every speed feature off
         ne = min(machine.cpu_atom_count(), 4)
         if ne > 0:
             env.append(("MOE_CACHE_EXEC_ECORES", str(ne)))
             say(f"njae: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
     pinargs = []
     hm = hybrid_masks(machine.win_cores()) if win else None
-    if machine.win_core_groups() > 1 and not a.no_pin:
+    if machine.win_core_groups() > 1 and not no_pin:
         say("njae: " + WIN_GROUPS_NOTE)
     if hm and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         pmask, ecpus = hm
-        if not a.no_pin:
+        if not no_pin:
             pinargs = ["-C", hex(pmask), "--cpu-strict", "1"]
             env.append(("MOE_CACHE_CPU_MASK", hex(pmask)))
             say(f"njae: hybrid CPU: pinning llama-server threads to the performance cores (-C {hex(pmask)}); --no-pin to disable")
         ne = min(len(ecpus), 4)
-        if ne and not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES"):
+        if ne and not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES"):      # rule 6: --exact turns it off
             env += [("MOE_CACHE_EXEC_ECORES", str(ne)), ("MOE_CACHE_ECORE_MASK", hex(sum(1 << c for c in ecpus)))]
             say(f"njae: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
-    if not a.no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
+    if not no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         mask = machine.perf_core_mask()
         # Dense thread rule (laptop, Qwen3-14B with the FFN in RAM: +30-70 % decode): 8 decode threads on 4 P-cores with two cores left for the GPU driver. It only pays when part of the model
         # really runs on the CPU, i.e. the file does not fit the free GPU memory (then the dense route keeps FFN weights in RAM or --fit splits layers). A dense model that fits the GPU
@@ -698,7 +706,7 @@ def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
         return False, None
     mine = str(getattr(a, "ub", "auto"))
     for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "NJAE_LOOP_FIT=1"),
-                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "NJAE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "--no-loop-compact" if getattr(a, "no_loop_compact", False) else "NJAE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
                       (not loop_compact_sizing_on(), "NJAE_LOOP_COMPACT_SIZING=0"),
                       ((not over_ok) and (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB)), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
         if cond:

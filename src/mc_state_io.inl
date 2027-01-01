@@ -71,8 +71,32 @@
 
     plat::file_t buffered_file(int shard) {
         std::lock_guard<std::mutex> lk(fds_buf_mu);
+        return buffered_file_locked(shard);
+    }
+
+    // the buffered handle of a shard, opened by path the first time (fds_buf_mu held). critic-2 c8e904b2 N1: with a pack in use it must be the file the
+    // pack was checked against; another file is not used (its reads fail, as for a file changed after loading) and the pack stops (pack_reopen_ok).
+    // critic-2 9c737474 N1: the refusal is remembered per shard (not opened and compared again for every read) and said once, in its own line.
+    plat::file_t buffered_file_locked(int shard) {
         if (!fds_buf[shard].ok()) {
-            fds_buf[shard] = plat::file_open(shard_paths[shard].c_str(), false);
+            if (pack_guard.refused((size_t) shard)) {
+                return plat::file_t();
+            }
+            plat::file_t f = plat::file_open(shard_paths[shard].c_str(), false);
+            std::string why;
+            if (f.ok() && !pack_reopen_ok(f, (size_t) shard, &why)) {
+                if (pack_guard.refuse((size_t) shard)) {
+                    fprintf(stderr, "njae: %s is no longer the file that was loaded (%s): experts that are not in memory cannot be read from it, so a request "
+                                    "that needs one fails; the server keeps running (restart it to load the file as it is now)\n", shard_paths[shard].c_str(), why.c_str());
+                }
+#ifdef _WIN32
+                CloseHandle(f.h);
+#else
+                close(f.fd);
+#endif
+                return plat::file_t();
+            }
+            fds_buf[shard] = f;
         }
         return fds_buf[shard];
     }
@@ -509,6 +533,9 @@
             if (cpu_check_reloads) {
                 fprintf(stderr, "njae: internal: %llu experts were loaded again right before llama.cpp's kernels (please report)\n", (unsigned long long) cpu_check_reloads);
             }
+            if (reads_refused) {
+                fprintf(stderr, "njae: %llu expert reads failed because their model file is no longer the file that was loaded\n", (unsigned long long) reads_refused.load());
+            }
             if (pack_on) {
                 fprintf(stderr, "njae: pack: %llu reads of %.1f GB carried %llu expert slices (%llu fallbacks to the model file)\n", (unsigned long long) pack_reads.load(),
                         pack_bytes.load() / 1e9, (unsigned long long) pack_slices.load(), (unsigned long long) pack_fallbacks.load());
@@ -759,12 +786,15 @@
                 }
             }
             plat::file_t bfd;
+            bool refused = false;
             {
                 std::lock_guard<std::mutex> lk(fds_buf_mu);
-                if (!fds_buf[j.fdi].ok()) {
-                    fds_buf[j.fdi] = plat::file_open(shard_paths[j.fdi].c_str(), false);
-                }
-                bfd = fds_buf[j.fdi];
+                bfd = buffered_file_locked(j.fdi);
+                refused = !bfd.ok() && pack_guard.refused((size_t) j.fdi);
+            }
+            if (refused) {      // critic-2 9c737474 N1: said once when it was refused (buffered_file_locked); no read happened, so no read error to print
+                reads_refused++;
+                return false;
             }
             bool unsupported_unused = false;
             // CACHE-271 option c: the graph that needs this expert fails (be_compute returns GGML_STATUS_FAILED, llama.cpp fails the request); never wrong data

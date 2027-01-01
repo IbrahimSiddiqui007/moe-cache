@@ -6,6 +6,7 @@ import os, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import launch_plan_test as lp  # noqa: E402
+import speed_feature_probe as sfp  # noqa: E402
 lp.mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 import gguf_plan  # noqa: E402
 
@@ -26,6 +27,10 @@ with tempfile.TemporaryDirectory() as t:
     on = lp.run_case("win", base + ["--long-prompt"], [], m, t)
     check(" -ub 4096 " in cmd(dflt) + " " and "-ctk" not in cmd(dflt) and "long-prompt mode (the default" in dflt["stdout"] and "NOT MEASURED" in dflt["stdout"], "16 GB card, 64k: the long-prompt mode is the DEFAULT: -ub 4096, the f16 KV cache (LAUNCHER-1354), and the line says so and says NOT MEASURED")
     check(cmd(dflt) == cmd(on), "the default and --long-prompt give the same command at 64k")
+    sfp.on(check, "long-prompt mode (-ub 4096)", dflt["stdout"] + dflt["stderr"], "default start, 16 GB card, 64k")
+    sfp.off(check, "long-prompt mode (-ub 4096)", plain["stdout"] + plain["stderr"], "--no-long-prompt")
+    _ex = lp.run_case("win", base + ["--exact"], [], m, t)
+    sfp.off(check, "long-prompt mode (-ub 4096)", _ex["stdout"] + _ex["stderr"], "--exact")
     check("-ub 4096" not in cmd(plain) and "-ctk" not in cmd(plain) and "long-prompt mode" not in plain["stdout"], "--no-long-prompt gives the old setting (-ub 2048, f16 KV) and says nothing")
     check("fast=kv" not in dflt["stdout"] and "--fast=kv: q8_0" not in dflt["stdout"], "no second 'fast=kv' line: the long-prompt line says what happened")
     short = lp.run_case("win", ["--ram", "12", "--ctx", "8192"], [], m, t)

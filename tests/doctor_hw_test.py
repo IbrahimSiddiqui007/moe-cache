@@ -1384,7 +1384,7 @@ lic = os.path.join(HERE, "LICENSE")
 env = dict(os.environ, LLAMA_LICENSE_FILE=lic)
 nums = ",".join(re.match(r"\d+", os.path.basename(p)).group(0) for p in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))))
 want = f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except 0108,0111,0117,0118,0119,0131 (on by default)"      # PREFILL-093 critic N3: the default-on patches are named
-check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133 (got {nums}); update the docs and this test when it changes")
+check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0114,0115,0116,0117,0118,0119,0120,0126,0127,0128,0131,0132,0133,0134 (got {nums}); update the docs and this test when it changes")
 
 for patch in sorted(glob.glob(os.path.join(HERE, "patches", "*", "*.patch"))):
     subprocess.run(["git", "apply", "--numstat", patch], cwd=HERE, check=True, stdout=subprocess.DEVNULL)
@@ -1801,7 +1801,7 @@ try:
     check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "a changed modification time hashes it again")
     check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "... and then remembers it")
     with open(lk_dest, "r+b") as f:
-        f.write(b"\0")                                                         # same size, other bytes, new time
+        _b0 = f.read(1); f.seek(0); f.write(bytes([_b0[0] ^ 0xFF]))            # same size, other bytes, new time (flip the byte: a fixed b"\0" was no change 1 run in 256)
     os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 2 * 10**9))
     err = fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0)
     check(err and "wrong sha256" in err, "a changed file with the same size is hashed and refused")

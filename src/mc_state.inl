@@ -382,7 +382,14 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 }
                 nf.push_back(f);
             }
-            if (nf.size() == fds.size()) {
+            bool same = nf.size() == fds.size();
+            if (same && pack_on) {                      // critic-2 c8e904b2 N1: the path may name another file by now; then keep the checked handles
+                std::string why;
+                bool say = false;
+                same = pack_guard.all_same(nf.size(), [&](size_t si, uint64_t & sz, uint64_t & mt) { return plat::file_size_mtime(nf[si], sz, mt); }, shard_paths, why, say);
+                pack_say_stale(why, say);
+            }
+            if (same) {
                 for (size_t si = 0; si < fds.size(); si++) {
                     CloseHandle(fds[si].h);
                     fds[si] = nf[si];

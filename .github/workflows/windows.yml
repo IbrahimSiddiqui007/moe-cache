@@ -700,6 +700,40 @@ jobs:
           $m = Select-String $log -Pattern '"exec_checked":(\d+),"exec_mismatch":(\d+)' | Select-Object -Last 1
           if (-not $m -or [int64]$m.Matches[0].Groups[1].Value -eq 0 -or [int64]$m.Matches[0].Groups[2].Value -ne 0) { throw "executor byte check: none checked or mismatches ($($m.Line))" }
 
+      # The pack header holds each model file's size and time as Python's os.stat gives them (st_mtime_ns); the DLL reads them from its open model handle
+      # (GetFileInformationByHandle) and refuses a mismatch. A mismatch here would refuse every pack a Windows user makes, so on NTFS: (a) a pack Python made
+      # must be used by the real DLL; (b) the same through a file symlink to the model (download cache snapshots link their files; the link's own time is not
+      # the model's: the link is made now, the model file keeps its download time); (c) the pack with its time moved by 1 ns must be refused, so the check really runs. The runner shell is elevated, so a real file
+      # symlink is made (New-Item SymbolicLink); a junction cannot point at a file, and the step fails rather than skip if the link cannot be made.
+      - name: Expert pack on NTFS - packed by Python, used by the DLL for the file and through a symlink to it; a pack with another time is refused
+        run: |
+          $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
+          $model = "$env:GITHUB_WORKSPACE\granite.gguf"
+          $link = "$env:RUNNER_TEMP\linked\granite.gguf"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\linked" | Out-Null
+          New-Item -ItemType SymbolicLink -Path $link -Target $model | Out-Null
+          if (-not ((Get-Item $link).LinkType -eq "SymbolicLink")) { throw "could not make a file symlink to the model" }
+          function Pack-And-Run([string]$m, [string]$pack, [string]$label) {
+            python bin\moe_cache.py pack $m --out $pack
+            if ($LASTEXITCODE -ne 0) { throw "pack ($label) failed ($LASTEXITCODE)" }
+            $env:MOE_CACHE_PACK = $pack
+            powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model $m -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 12 -Ctx 2048
+            if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 ($label) failed ($LASTEXITCODE)" }
+            Select-String $log -Pattern "njae: .*pack" | ForEach-Object { $_.Line }
+            if (Select-String $log -Pattern "not used:" -SimpleMatch -Quiet) { throw "${label}: the DLL refused a pack Python made from the same model file (size or time differs between Python and the DLL on NTFS)" }
+            if (-not (Select-String $log -Pattern "njae: expert pack .*layers" -Quiet)) { throw "${label}: the pack was not used" }
+          }
+          Pack-And-Run $model "$env:RUNNER_TEMP\granite.moepack" "the model file"
+          Pack-And-Run $link "$env:RUNNER_TEMP\linked.moepack" "a symlink to the model file"
+          Copy-Item "$env:RUNNER_TEMP\granite.moepack" "$env:RUNNER_TEMP\stale.moepack"
+          python -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(96); t=struct.unpack('<Q',f.read(8))[0]; f.seek(96); f.write(struct.pack('<Q',t+1))" "$env:RUNNER_TEMP\stale.moepack"
+          $env:MOE_CACHE_PACK = "$env:RUNNER_TEMP\stale.moepack"
+          powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model $model -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 12 -Ctx 2048
+          if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (stale pack) failed ($LASTEXITCODE)" }
+          if (-not (Select-String $log -Pattern "not used: pack built from a different model file" -SimpleMatch -Quiet)) { throw "a pack with another model file time was not refused on Windows" }
+          Remove-Item Env:MOE_CACHE_PACK
+          Remove-Item "$env:RUNNER_TEMP\granite.moepack", "$env:RUNNER_TEMP\linked.moepack", "$env:RUNNER_TEMP\stale.moepack", $link
+
       - name: On failure - crash event and the faulting stack (map plugin offsets with x86_64-w64-mingw32-addr2line -e ggml-moe-cache.dll)
         if: failure()
         run: |

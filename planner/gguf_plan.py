@@ -426,10 +426,34 @@ def shards(path):
     parts = _split_parts(path)
     if parts is None:
         return [path]
-    gone = [parts] if isinstance(parts, str) else [os.path.basename(x) for x in parts if not os.path.isfile(x)]
+    if isinstance(parts, str):
+        raise SplitModelError(say_refused(path, parts))
+    gone = [os.path.basename(x) for x in parts if not os.path.isfile(x)]
     if gone:
         raise SplitModelError(say_missing(path, gone))
     return parts
+
+
+def split_refusal(path):
+    """LAUNCHER-2023 N1 (critic dc7af1db): why a split-model NAME is not a real part set (a count past MAX_SHARDS or 0, a part number outside 1..N), or None.
+    Its own text, not the missing-part one: the advice "put every part in the same folder" is wrong for a stray or mislabelled name."""
+    parts = _split_parts(path)
+    return parts if isinstance(parts, str) else None
+
+
+def refused_text(path, why):
+    """The refusal text for a split-model name that is not a real part set (split_refusal); the Rust twin is mc_gguf::refused_text."""
+    return (f"{path}: the name reads as one part of a split model, but {why}: rename the file (a whole model in one file needs no -N-of-M in its name; "
+            f"the parts of a split model are numbered 1 to N)")
+
+
+def say_refused(path, why):
+    """refused_text, written to stderr once per model and process like say_missing."""
+    msg = refused_text(path, why)
+    if msg not in _SPLIT_SAID:
+        _SPLIT_SAID.add(msg)
+        sys.stderr.write("njae: " + msg + "\n")
+    return msg
 
 
 def say_missing(path, gone):
@@ -669,7 +693,10 @@ def ffn_layer_mib(path):
     if not r:
         return None
     ffn, blocks, n_next = r
-    main = [v for k, v in ffn.items() if k < blocks - n_next]
+    n_main = main_blocks(blocks, n_next)        # LAUNCHER-2023 N2: a NextN count outside 0..block_count is not a layout (a negative one counted the MTP head's FFN as a main layer)
+    if n_main is None:
+        return None
+    main = [v for k, v in ffn.items() if k < n_main]
     return (sum(main) / len(main) / 1048576) if main else None
 
 
@@ -788,7 +815,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
     nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     fixed += float(spec_gib_per_slot or 0.0) * nseq           # DECODE-1612 (review F1): the n-gram flag grows the output rows and so the compute buffer, per slot; planned before the fit, not after
-    if not free_bytes:
+    if free_bytes is None:          # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), not "no reading"
         return None
     try:
         total, emb, pairs = 0, 0, []
@@ -3061,7 +3088,7 @@ def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
     re-plan): the measured room (Windows AMD / Intel, LAUNCHER-1133: the other programs and the room's growth reserve are already off it) when it is the smaller figure,
     else the fresh reading (the user's --vram, llama-server's or the machine's, taken at plan time or after a failed load). mm_bytes (projector weights + headroom)
     comes off whichever is used. Returns (bytes or None when there is no reading, True when the room was used)."""
-    use_room = bool(room_gib and fresh_free and room_gib * 2**30 < float(fresh_free))
+    use_room = bool(room_gib is not None and fresh_free and room_gib * 2**30 < float(fresh_free))      # critic-2 N1 on 8789da7a: a room of 0.0 is a figure
     free = room_gib * 2**30 if use_room else fresh_free
     if free is not None and mm_bytes:
         free = max(float(free) - mm_bytes, 0.0)

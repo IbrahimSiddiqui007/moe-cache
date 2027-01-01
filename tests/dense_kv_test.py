@@ -304,6 +304,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import sparsefile   # noqa: E402
 import launch_plan_test as lp   # noqa: E402
+import speed_feature_probe as sfp   # noqa: E402
 mc = lp.mc
 GIB = 2**30
 fails = []
@@ -387,8 +388,10 @@ with tempfile.TemporaryDirectory() as tmp:
         check(bool(ft) and ft["source"] == "probe" and "llama-server free" in ft["why"] and bool(sl) and sl["source"] == "probe" and "built, not measured" in sl["why"], f"--plan-json names the fit target and the slots with their source (critic-fable-2 L3): {ft}")
         o2, cl2, r2 = applied(fm, env={})
         check(" -np 1" in cl2 and "(on by default)" in o2 and "NJAE_DENSE_SPILL_MARGIN=1 turns it on" not in o2, "DEFAULTS-1613: the same plan without the switch: on by default (-np 1 + the margin), said")
+        sfp.on(check, "dense spill margin", o2, "default start, Windows 16 GB card, dense model a little over")
         o3, cl3, r3 = applied(fm, env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
         check(" -np 1" not in cl3 and "-fitt 256" in cl3, "NJAE_DENSE_SPILL_MARGIN=0: unchanged command (-fitt 256, no -np)")
+        sfp.off(check, "dense spill margin", o3, "NJAE_DENSE_SPILL_MARGIN=0 (what --no-dense-margin sets)")
         o3, cl3, r3 = applied(fm, extra=("-np", "2"))
         check(" -np 2" in cl3 and "-np 1" not in cl3 and "not applied (your own -np" in o3, "your own -np after --: wins, and the switch says why it was not applied")
         o4, cl4, r4 = applied(fm, opts=("--no-auto-fit",))
@@ -555,31 +558,39 @@ with tempfile.TemporaryDirectory() as t:
           f"LAUNCHER-2020: 2.6 GiB over (above the old 2.5 cap): the margin applies, beyond-range line ({t7[:120]})")
     t7b, n7b, a7b = run(optin=False, fit=dict(SPILL, over_gib=4.0, need_gib=17.5))
     check("-np" in n7b and a7b.dense_margin_mib <= int(16304 * 0.20), f"LAUNCHER-2020: 4.0 GiB over: applied, margin still at most 20 % of the card ({a7b.dense_margin_mib} MiB)")
+    # LAUNCHER-2022 (critic-2 C1 on 2cc84d88): under 64k the margin runs only past the 2.0 GiB crash mark; under it, the plain note as before
+    t13, n13, a13 = run(optin=False, ctx=32768, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
+    check("-np" in n13 and getattr(a13, "dense_margin_mib", None) and "not applied" not in t13, f"LAUNCHER-2022: 32k, 2.4 GiB over: the margin applies ({t13[:120]})")
+    t14, n14, a14 = run(optin=False, ctx=32768, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n14 and "under 64k" in t14, f"LAUNCHER-2022: 32k, 1.1 GiB over (under the crash mark): the plain note only ({t14[-120:]})")
+    t15, n15, a15 = run(ctx=32768, fit=dict(SPILL, over_gib=1.1))
+    check("-np" not in n15 and "under 64k it runs only past the 2.0 GiB crash mark" in t15, "LAUNCHER-2022: the switch set under 64k and under the mark: says why it is not applied")
     # LAUNCHER-1932 (compact-1 Q4): the RAM floor counts the KV of the layers the margin keeps on the CPU
     mg24 = int(15408 - 13.52 * 1024); kvc = mg24 * 2**20 * (2.7 / 15.9)
     mc.mem_available_now = lambda: _mb + 2**30 + 4.1 * 2**30            # 4.1 GiB left by the old count, under 4 once the CPU layers' KV is counted
     t8, n8, a8 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9))
     # LAUNCHER-2020 (rule 8, main 12-31): over the 2.0 GiB crash mark the RAM floor gives way (PC plan-only 12-31: 27B UD-IQ4_XS 64k, 2.3 GiB over, 1.7 GiB of RAM left: warned only)
-    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "the RAM guards still apply" in t8 and "not applied" not in t8,
+    check("-np" in n8 and "applied although about" in t8 and "past the 2.0 GiB that ran without a crash" in t8 and "read from the model file" in t8 and "expect it to be slow" not in t8 and "not applied" not in t8,
           f"LAUNCHER-2020: 2.4 GiB over, under the RAM floor but RAM left: the margin applies, said ({t8[-200:]})")
     t9, n9, a9 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     check("-np" not in n9 and "dense spill margin not applied" in t9, "LAUNCHER-2020: under the crash mark (1.1 GiB over) the RAM floor still holds (not applied, said)")
     # LAUNCHER-2020 (owner E-596 12-31 yes): over the crash mark with no RAM left, the context is shortened in 4k steps to at most 2.0 GiB over, with a line
     mc.mem_available_now = lambda: _mb + 2**30 - 2 * 2**30           # no RAM left for the CPU layers at all
     _sh = []; _real_sh = mc.dense_ctx_shrink
-    mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_: (_sh.append((c_, o_)), mc.set_cmd_flag(list(cmd_), "-c", "49152", ("--ctx-size",)))[1]
+    mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_, **k: (_sh.append((c_, o_)), mc.set_cmd_flag(list(cmd_), "-c", "49152", ("--ctx-size",)))[1]
     try:
         t10, n10, a10 = run(optin=False, fit=dict(SPILL, over_gib=2.4, need_gib=15.9), cmd=["llama-server", "-m", m, "-c", "65536", "-ub", "512", "-fitt", "256"])
         t12, n12, a12 = run(optin=False, fit=dict(SPILL, over_gib=1.1))
     finally:
         mc.dense_ctx_shrink = _real_sh
-    check(_sh == [(65536, 2.4)] and n10[n10.index("-c") + 1] == "49152" and "-np" not in n10, f"LAUNCHER-2020: no RAM left, 2.4 GiB over: the shrink is called and its command runs ({_sh}, {n10})")
+    check(_sh == [(65536, 2.4)] and n10[n10.index("-c") + 1] == "49152" and "-np" not in n10 and "applied although" not in t10,
+          f"LAUNCHER-2022 (main 01-01, keeps E-596): no RAM left, 2.4 GiB over: the launcher's own ctx is shortened first, no margin ({_sh}, {n10})")
     check("-c" not in n12, "LAUNCHER-2020: no RAM left but under the crash mark: no shrink, the context is kept")
     mc.mem_available_now = lambda: 64 * 2**30
     # the shrink itself: 4k steps down to the first ctx at most 2.0 GiB over; the line names old, new and why; none fits down to 8k: unchanged, said
     _rf, _rk = mc.dense_gpu_fit_pair, mc.kv_fit_entry
     mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
-    def _shr(over_at, argv=(), ctx=65536, tried=None):
+    def _shr(over_at, argv=(), ctx=65536, tried=None, credit=0.0):
         def _kv(tr, *x, **k):
             if tried is not None: tried.append(tr)
             return dict(SPILL, fits=False, over_gib=over_at(tr), free_gib=13.5)
@@ -587,7 +598,7 @@ with tempfile.TemporaryDirectory() as t:
         out = []; mc.say = lambda x, **k: out.append(x)
         try:
             a_h = mc.parse_server([m] + list(argv))[0]; a_h.model = m
-            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4), " ".join(out), a_h
+            return mc.dense_ctx_shrink(a_h, ctx, mach, "ls", ["llama-server", "-m", m, "-c", str(ctx)], 2.4, credit=credit), " ".join(out), a_h
         finally:
             mc.say = real_say
     try:
@@ -600,14 +611,23 @@ with tempfile.TemporaryDirectory() as t:
         g4, o4, h4 = _shr(lambda c: round(2.4 - (65536 - c) / 4096 * 0.1, 2), argv=["--ctx", "65536"])
         # N2: a context that is not a multiple of 4096 tries the largest multiple below it first
         tried5 = []; g5, o5, h5 = _shr(lambda c: 2.0, ctx=65000, tried=tried5)
+        # critic-2 F1 on ab783995: the -ub credit is signed: -ub 1024 costs 0.274 GiB, so an estimate 1.9 over is 2.17 over (refused) and 1.7 is 1.97 (taken)
+        g6, o6, h6 = _shr(lambda c: 1.9, credit=-0.274)
+        g7, o7, h7 = _shr(lambda c: 1.7, credit=-0.274); _po7 = mc.PLAN_OVER_MIB[0]
+        g8, o8, h8 = _shr(lambda c: 2.1, credit=0.137)
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = _rf, _rk
-    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk == (65536, 49152) and "context shortened from 65536 to 49152" in o1
+    check(g1 and g1[g1.index("-c") + 1] == "49152" and g1.count("-c") == 1 and h1.dense_ctx_shrunk[:2] == (65536, 49152) and "context shortened from 65536 to 49152" in o1
           and "2.0 GiB over" in o1 and "--exact keeps a context of yours" in o1, f"LAUNCHER-2020: shrink 65536 -> 49152 (2.0 GiB over), said ({g1}, {o1})")
     check(g2 is None and "no context down to 8192" in o2, f"LAUNCHER-2020: no ctx fits: None, said ({o2})")
     check(g3 is None and getattr(h3, "dense_ctx_shrunk", None) is None and "no context down to 64000" in o3 and "agent" in o3, f"critic-2 F1: agent mode, 65536, nothing fits at 64000+: kept, the line names the agent floor ({o3})")
     check(g3b and g3b[g3b.index("-c") + 1] == "64000" and "agent window" in o3b, f"critic-2 F1: agent mode: the floor 64000 itself is tried and taken ({g3b}, {o3b})")
     check(g4 is None and getattr(h4, "dense_ctx_shrunk", None) is None and "--ctx 49152 would bring this plan" in o4 and "your --ctx 65536 is kept" in o4, f"critic-2 N1: a typed --ctx is kept, the hint names 49152 ({o4})")
+    check(g6 is None and "no context down to 8192" in o6, f"critic-2 F1: estimate 1.9 over, credit -0.274 (true 2.17): refused ({o6[-120:]})")
+    check(g7 and h7.dense_ctx_shrunk[1] == 61440 and abs(h7.dense_ctx_shrunk[2] - 1.974) < 0.001 and "at 61440 it is 2.0 GiB over" in o7 and _po7 and abs(_po7 - 1.974 * 1024) < 1,
+          f"critic-2 F1/F2: estimate 1.7, credit -0.274: taken at 61440, 1.97 over said, the spill watch keeps 1.97 GiB ({h7.dense_ctx_shrunk}, {_po7}, {o7[-160:]})")
+    check(g8 and abs(h8.dense_ctx_shrunk[2] - 1.963) < 0.001, f"critic-2 F1: a positive credit (-ub 256 saves 0.137) lowers the over ({h8.dense_ctx_shrunk})")
+    mc.PLAN_OVER_MIB[0] = None
     check(tried5[:1] == [61440] and g5 and g5[g5.index("-c") + 1] == "61440", f"critic-2 N2: 65000 tries 61440 first ({tried5[:3]})")
     # N3 + N4: the stage resets the shortened context of an earlier plan, and the later stages plan at the shortened one (ctx_after_dense, called right after the stage in _launch_plan)
     a_n = mc.parse_server([m])[0]; a_n.dense_ctx_shrunk = (65536, 49152); a_n.exact = True
@@ -625,6 +645,43 @@ with tempfile.TemporaryDirectory() as t:
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
     check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
+    # LAUNCHER-2022 (main 01-01): the PC case with no RAM left (room 3.6, 11.8 over, agent 65536; the uncapped margin's CPU-layer KV takes RAM under 0): no ctx down to the
+    # margin applies anyway past the mark (main A: shared GPU memory is system RAM too), said, with the cause line (other programs hold the card)
+    mc.mem_available_now = lambda: _mb + 2**30 - 1 * 2**30
+    t5c, n5c, a5c = run(optin=False, user=["--agent"], room_gib=3651 / 1024, room_driver_mib=15419, room_used_gib=11468 / 1024, fit=dict(SPILL, over_gib=11.8, need_gib=15.3))
+    mc.mem_available_now = lambda: 64 * 2**30
+    # the PC plan-only raw figures of 01-01 (kit ed98292d, kept outside this repository: free figure 15419, room 3651, others 11468 MiB; 11768 MiB wanted)
+    check("no context down to 64000" in t5c and "the fit margin is applied anyway" in t5c and "applied although about" in t5c and "expect it to be slow" in t5c
+          and "commit check" not in t5c and "same bytes" not in t5c and t5c.count("other programs hold 11.2 GiB of the GPU") == 1 and a5c.dense_margin_mib == 11768 and "not capped" in t5c,
+          f"LAUNCHER-2022 (main 01-01): HYPOTHETICAL variant of the PC case (agent mode, RAM under 0): no ctx down to the agent floor fits, so the uncapped 11768 MiB margin is applied anyway, slow said, the cause once ({a5c.dense_margin_mib}, {t5c[-400:]})")
+    # critic-2 N2 on 528bf4c6: the PC's REAL state of 01-01 (no agent, RAM left about +0.5 GiB after the uncapped margin's CPU-layer KV): the 11768 MiB margin applies, no shrink
+    _kvc = 11768 * 2**20 * (2.7 / 15.3)
+    mc.mem_available_now = lambda: _mb + 2**30 + _kvc + 0.5 * 2**30
+    _shr_calls = []; _real_shr = mc.dense_ctx_shrink; mc.dense_ctx_shrink = lambda *x, **k: _shr_calls.append(1)
+    try:
+        t5r, n5r, a5r = run(optin=False, room_gib=3651 / 1024, room_driver_mib=15419, room_used_gib=11468 / 1024, fit=dict(SPILL, over_gib=11.8, need_gib=15.3))
+    finally:
+        mc.dense_ctx_shrink = _real_shr
+    mc.mem_available_now = lambda: 64 * 2**30
+    check(not _shr_calls and a5r.dense_margin_mib == 11768 and "-np" in n5r and "about 0.5 GiB of RAM will be left" in t5r and "expect it to be slow" not in t5r and "other programs hold 11.2 GiB" in t5r,
+          f"critic-2 N2: the PC's real 01-01 state (no agent, +0.5 GiB RAM): the 11768 MiB margin applies, no shrink, not 'slow', the cause line ({a5r.dense_margin_mib}, {t5r[-260:]})")
+    # critic-2 N1 on 528bf4c6: the under-1-GiB line on every margin route, RAM fine too
+    t5f, n5f, a5f = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
+    check("-np" in n5f and "applied although" not in t5f and "leave under 1 GiB of the GPU; this runs mostly on the CPU" in t5f, f"critic-2 N1: room 0.8, RAM fine: the line still prints ({t5f[-200:]})")
+    t5g, n5g, a5g = run(optin=False, room_gib=0.0, room_driver_mib=15419, room_used_gib=15.0, fit=dict(SPILL, over_gib=15.4, need_gib=15.4))
+    check("leave under 1 GiB of the GPU" in t5g and "-np" in n5g and a5g.dense_margin_mib == 15419, f"critic-2 N1 on 56498069: room 0.0 is not read as unknown: the under-1-GiB line prints when the margin applies ({t5g[-200:]})")
+    # critic-2 N-b: under 1 GiB of room the line says it runs mostly on the CPU; N-c: the cause line only when the others explain most of the gap
+    mc.mem_available_now = lambda: _mb + 2**30 + 1 * 2**30
+    t5d, n5d, a5d = run(optin=False, room_gib=0.8, room_driver_mib=15419, room_used_gib=14.3, fit=dict(SPILL, over_gib=14.6, need_gib=15.4))
+    t5e, n5e, a5e = run(optin=False, room_gib=11.0, room_driver_mib=15419, room_used_gib=2.6, fit=dict(SPILL, over_gib=6.0, need_gib=17.0))
+    mc.mem_available_now = lambda: 64 * 2**30
+    check("leave under 1 GiB of the GPU; this runs mostly on the CPU" in t5d, f"critic-2 N-b: room 0.8 GiB: said ({t5d[-200:]})")
+    check("applied although about" in t5e and "other programs hold" not in t5e, f"critic-2 N-c: 6.0 over, others 2.6 GiB (a desktop, under half the gap): no cause line ({t5e[-160:]})")
+
+    # LAUNCHER-2022 (PC plan-only 01-01, kit ed98292d: other programs held 11.2 GiB, room 3.6 GiB, 11.8 GiB over, margin capped at 3260 of 11768 MiB): past the crash mark no card cap
+    t5b, n5b, a5b = run(room_gib=3.6, fit=dict(SPILL, over_gib=11.8, need_gib=15.4))
+    check(a5b.dense_margin_mib == int(15408 - 3.6 * 1024) and "not capped at 20 % of the card" in t5b and "capped from" not in t5b,
+          f"LAUNCHER-2022: 11.8 GiB over (room 3.6): the margin is the whole gap, not capped, said ({a5b.dense_margin_mib} MiB)")
     # LAUNCHER-1932 (main 12-29): --device picks the card; naming the measured card keeps the margin, another card or several still skip
     td, nd, ad = run(user=["--", "--device", "Vulkan"], cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--device", "Vulkan"])
     check("-np" in nd and getattr(ad, "dense_margin_mib", None), "--device naming the measured card (room_gpu Vulkan): the margin still applies")
@@ -708,7 +765,7 @@ with tempfile.TemporaryDirectory() as t:
         mach = type("M", (), {"windows": True})()
         real_say = mc.say
         def run(fit, cmd, ctx=65536, exact=False, user=(), machine=None):
-            mc.kv_fit_entry = lambda *x, **k: fit
+            mc.kv_fit_entry = fit if callable(fit) else (lambda *x, **k: fit)
             a.exact = exact
             out = []; mc.say = lambda x, **k: out.append(x)
             try:
@@ -770,6 +827,39 @@ with tempfile.TemporaryDirectory() as t:
         m_af = _re.search(CK, t_af)
         check("dense spill rule" in t_af and m_af and abs(float(m_af.group(1)) - (3.0 - 0.44 - mc.dense_spill_ub_saves(int(n_af[n_af.index("-ub") + 1])))) < 0.06 and "-- -np 1" not in t_af,
               f"128k, still over after the rule: the plain line with what is left, no -np 1 hint ({t_af[-200:]})")
+        # LAUNCHER-2022 (critic-2 F2 on ab783995): the real shrink at 128k runs BEFORE the over note; the note and the spill-watch figure are for the shortened plan; no stale WARNING
+        _rfp = mc.dense_gpu_fit_pair
+        mc.dense_gpu_fit_pair = lambda a_, m_, c_, *x, **k: c_
+        _ov = lambda tr, *x, **k: dict(spill, over_gib=round(4.0 if tr == 131072 else 3.56 - (131072 - tr) / 4096 * 0.1, 3), need_gib=17.5, free_gib=13.5)
+        try:
+            t_f2, n_f2, ub_f2 = run(_ov, base, ctx=131072)
+        finally:
+            mc.dense_gpu_fit_pair = _rfp
+        _cr = mc.dense_spill_ub_saves(int(ub_f2))
+        _c2 = int(n_f2[n_f2.index("-c") + 1]) if "-c" in n_f2 else None
+        _left = round(3.56 - (131072 - (_c2 or 0)) / 4096 * 0.1, 3) - _cr
+        check(_c2 and _c2 < 131072 and round(_left, 1) <= 2.0 and "WARNING" not in t_f2 and t_f2.index("context shortened from 131072") < t_f2.index("dense model at " + str(_c2 // 1024) + "k")
+              and f"rule leaves it there" in t_f2 and "no RAM is left" not in t_f2 and abs(mc.PLAN_OVER_MIB[0] - _left * 1024) < 2,
+              f"critic-2 F2: 128k, 4.0 over: shortened to {_c2} first, then the note for the plan that runs ({_left:.2f} GiB, credit {_cr:+.3f}), no stale WARNING ({t_f2[:300]})")
+        # critic-2 N1: NJAE_DENSE_SPILL_RULE=0 at 128k+ says the plan is over and runs as planned (it said nothing)
+        os.environ["MOE_CACHE_DENSE_SPILL_RULE"] = "0"
+        try:
+            t_n1r, n_n1r, _ = run(dict(spill, over_gib=4.0, need_gib=17.5), base, ctx=131072)
+        finally:
+            del os.environ["MOE_CACHE_DENSE_SPILL_RULE"]
+        check("the rule is off, the plan runs as planned" in t_n1r and "WARNING" in t_n1r and "-np" not in n_n1r, f"critic-2 N1: rule off at 128k, 4.0 over: said, with the loud line ({t_n1r[-200:]})")
+        # LAUNCHER-2022 (rule 8): 128k, still past the crash mark after the rule: the shrink runs on the rule's command with the -ub saving as credit; under the mark it does not
+        _sh2 = []; _real_sh2 = mc.dense_ctx_shrink
+        mc.dense_ctx_shrink = lambda a_, c_, m_, l_, cmd_, o_, credit=0.0, why="": (_sh2.append((c_, round(o_, 2), round(credit, 2), "-np" in cmd_)), mc.set_cmd_flag(list(cmd_), "-c", "114688", ("--ctx-size",)))[1]
+        try:
+            t_s1, n_s1, _ = run(dict(spill, over_gib=4.0, need_gib=17.5), base, ctx=131072)
+            t_s2, n_s2, _ = run(dict(spill, over_gib=2.0, need_gib=15.5), base, ctx=131072)
+        finally:
+            mc.dense_ctx_shrink = _real_sh2
+        _ub1 = mc.dense_spill_ub_saves(int(n_s1[n_s1.index("-ub") + 1]))
+        check(len(_sh2) == 1 and _sh2[0][0] == 131072 and _sh2[0][3] and abs(_sh2[0][2] - _ub1) < 0.01 and n_s1[n_s1.index("-c") + 1] == "114688" and "-np" in n_s1,
+              f"LAUNCHER-2022: 128k, 4.0 GiB over, still past 2.0 after the rule: shrink called on the rule's command with the -ub credit, its command runs ({_sh2}, {n_s1})")
+        check("-c" not in n_s2 or n_s2[n_s2.index("-c") + 1] != "114688", "LAUNCHER-2022: 128k, under the mark after the rule: no shrink")
         t_lx, _, _ = run(far, base + ["-np", "2"], ctx=131072, user=["-np", "2"], machine=type("M", (), {"windows": False})())
         check("slots: the plan needs" not in t_lx and "WARNING" not in t_lx, "not Windows: no shared-memory line (N4)")
         t_ok, _, _ = run(dict(spill, fits=True), base, ctx=131072)
@@ -917,6 +1007,16 @@ with tempfile.TemporaryDirectory() as tmp:
                            f"{_r.stdout.strip() or _r.stderr.strip()[-160:]} (want {_want or 'None, None or 0.0, 0, False'})")
             except subprocess.TimeoutExpired:
                 check(False, f"LAUNCHER-2023: {_arch} window {_win} nextn {_nx} still runs past 30 s")
+    # LAUNCHER-2023 N2 (critic dc7af1db): ffn_layer_mib takes the same range check: a negative NextN count counted the MTP head's FFN (block 2 here) as a main layer
+    _real_ffn_layers = gp.ffn_layers
+    try:
+        _ffn = {0: 100 * 2**20, 1: 100 * 2**20, 2: 40 * 2**20}
+        for _layout, _want in (((_ffn, 3, 1), 100.0), ((_ffn, 3, 0), 80.0), ((_ffn, 3, -1), None), ((_ffn, 3, 4), None)):
+            gp.ffn_layers = lambda path, _l=_layout: _l
+            _got = gp.ffn_layer_mib("x.gguf")
+            check(_got == _want, f"LAUNCHER-2023 N2: ffn_layer_mib with block_count 3, nextn {_layout[2]}: {_got} (want {_want})")
+    finally:
+        gp.ffn_layers = _real_ffn_layers
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
     # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is
@@ -951,6 +1051,16 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         mc.measured_need = _mn; mc.dense_fit_free = _ff
     check(pr and seen_ns and set(seen_ns) == {2}, f"N2: dense_gpu_fit_pair asks for the record of the plan's own slots ({seen_ns})")
+    # critic-2 N1 on 43b774d3: 0.0 free is a reading (nothing fits), None is no reading
+    try:
+        mc.measured_need = lambda *a_, **k_: None
+        mc.dense_fit_free = lambda a_, m_: (0.0, 0.0)
+        p0 = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+        mc.dense_fit_free = lambda a_, m_: (None, 0.0)
+        pn = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+    finally:
+        mc.measured_need = _mn; mc.dense_fit_free = _ff
+    check(p0 is not None and pn is None, f"critic-2 N1 on 43b774d3: dense_gpu_fit_pair plans with 0.0 free and returns None only with no reading ({p0}, {pn})")
     _kb = gp.kv_bytes
     try:
         gp.kv_bytes = lambda *a_, **k_: None          # a layout whose KV size is unknown

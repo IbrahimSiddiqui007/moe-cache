@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""repo_checks_test suite (28 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""repo_checks_test suite (29 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/repo_checks_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: doc_links_test ====
@@ -700,6 +700,16 @@ check(g.run(LINT, 1, W.replace("files README.md", "files docs/results/benchmark-
 check(g.run(LINT, 1, W + "\nsecond line", TODAY)[0] == 1, "a second line is refused")
 check(g.run(LINT, 1, W.replace("reason: v0.3.6 not re-measured yet", "reason: x"), TODAY)[0] == 1, "a reason shorter than 8 characters is refused")
 check(g.run("docs/x.md:3: withdrawn: claim foo\n", 1, W, TODAY)[0] == 1, "other kinds of problem are not waivable")
+# rule 2 drafting problems (critic 0d3ff60e F1, main ruling 12-24): the gate knows them and no waiver covers them
+DL = ("README.md:72: no drafting label: a public speed number needs the label \"drafting off\"\n"
+      "README.md:0: no drafting line: README shows speed numbers but no line says drafting adds more on top\n"
+      "README.md:72: claim drafting: q: no `drafting:` field\n"
+      "README.md: 3 lines show performance numbers; 0 with a current claim; 3 problems\n")
+_rc, _msg = g.run(DL, 1, W, TODAY)
+check(_rc == 1 and "3 of them are rule-2 drafting problems, which no waiver covers" in _msg, f"drafting problems fail the gate even with a valid waiver, and the message says why ({_msg[-160:]!r})")
+check(g.parse_waiver(W.replace("; reason:", "; drafting README.md; reason:"), TODAY)[0] is None, "a waiver line with a drafting field does not parse (there is no such field)")
+check([g.PROBLEM.match(l).group("kind") for l in DL.split("\n")[:3]] == list(g.DRAFTING_KINDS),
+      "the gate parses the three drafting kinds from lint lines")
 print("claims gate test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)
 # ==== end: claims_gate_test ====
@@ -762,7 +772,7 @@ check(wide("<td>12.5 GB/s</td>") == ["12.5 GB/s"], "HTML tags are stripped, the 
 with tempfile.TemporaryDirectory() as td:
     p = os.path.join(td, "sample.md")
     with open(p, "w", encoding="utf-8") as f:
-        f.write("12.5 GB/s faster\n```\n12.5 GB/s faster\n```\n<!-- claim:x --> 30% faster\n")
+        f.write("12.5 GB/s faster\n```\n12.5 GB/s faster\n```\n<!-- claim:x --> 30% faster (drafting off)\n")
     probs, shown, ok = m.lint_file(p, {"x": {"id": "x"}}, {"x": ("current", "")}, wide=True)
     check(probs == [(1, "unclaimed", "12.5 GB/s")], "lint_file wide: fenced code skipped, marker clears, unclaimed line reported")
     check(shown == 2 and ok == 1, "lint_file wide: 2 lines show numbers, 1 with a current claim")
@@ -771,7 +781,7 @@ with tempfile.TemporaryDirectory() as td:
 import tempfile
 with tempfile.TemporaryDirectory() as d:
     cl = os.path.join(d, "CHANGELOG.md")
-    open(cl, "w").write("# Changelog\n## 0.3.9\n- 12 tok/s\n## 0.3.8\n- 99 tok/s\n")
+    open(cl, "w").write("# Changelog\n## 0.3.9\n- 12 tok/s, drafting off\n## 0.3.8\n- 99 tok/s, drafting off\n")
     pr, sh, _ = m.lint_file(cl, {}, {}, wide=True)
     check(pr == [(3, "unclaimed", "12 tok/s")], "wide reads only the newest CHANGELOG section")
     check(len(m.lint_file(cl, {}, {})[0]) == 2, "default lint_file reads the whole file")
@@ -3568,7 +3578,6 @@ ALLOW = {
     ("planner/gguf_plan.py", "-{i:0{len(m.group(2))}d}-of-{m.group(3)}"): "the one place: _split_parts builds the names of the parts (shards, shards_found and missing_parts take them; plan.py too, LAUNCHER-2023)",
     ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-{i:0w$}-of-{total}.gguf"): "the one place in Rust: split_parts builds the names of the parts (mc-plan's plan twin takes them, LAUNCHER-2023)",
     ("rust/moe-cache-cli/crates/mc-gguf/src/lib.rs", "-of-{total}.gguf"): "the same split_parts line (its tail)",
-    ("bin/mcinc_draftwrap.py", "-{i:05d}-of-{m.group(2)}"): "model_file_bytes: exactly parts 1..N by name, and it compares them with what is on disk itself",
     ("bin/mcmod_pick_find.py", "-{i:05d}-of-{n:05d}"): "picker listing: counts the parts present of the total and shows 'incomplete'",
     ("bin/mcmod_pick_find.py", "-00001-of-{mm.group(2)}"): "picker listing: the first part's path, to judge a set once",
     ("bin/moe_cache_probe.py", "-?????-of-"): "probe cache key: the signatures of the parts that exist",
@@ -3623,3 +3632,114 @@ check(used == set(ALLOW), f"every list entry still matches a line (remove the st
 sys.exit(1 if fails else 0)
 
 # ==== end: shard_list_one_place_test ====
+# ==== case: drafting_claims_label_test ====
+#!/usr/bin/env python3
+"""Rule 2 (owner 12-21, 12-22): every public speed number says "drafting off"; the only exception is GLM-5.3-Flash, published with MTP on and
+labelled "MTP on". `bench-record lint` (bin/moe_cache_claims.py) checks the label on the line, its table header or its heading; the claim behind
+the line records its setting (`drafting:` front matter) and its runs must not say MTP was on; README says drafting adds more on top.
+Standard library only.   python3 tests/drafting_claims_label_test.py"""
+import os, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+import moe_cache_claims as m
+
+fails = []
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+CLAIMS = {"q": {"id": "q", "title": "Qwen3.6-35B-A3B at 64k", "runs": ["r1"], "drafting": "off"},
+          "g": {"id": "g", "title": "GLM-5.3-Flash at 64k", "runs": ["r2"], "drafting": "mtp on"},
+          "n": {"id": "n", "title": "Qwen3.6-35B-A3B, no field", "runs": ["r1"]},
+          "w": {"id": "w", "title": "Qwen3.6-35B-A3B, wrong runs", "runs": ["r3"], "drafting": "off"},
+          "gq": {"id": "gq", "title": "Qwen3.6-35B-A3B", "runs": ["r1"], "drafting": "mtp on"}}
+STATUS = {k: ("current", "") for k in CLAIMS}
+RUNS = {"r1": {"settings": {"mtp": "no"}}, "r2": {"settings": {"mtp": "yes"}}, "r3": {"settings": {"mtp": "yes"}}}
+
+
+def lint(text, name="results.md", claims=CLAIMS):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, name)
+        open(p, "w", encoding="utf-8").write(text)
+        return m.lint_file(p, claims, {k: ("current", "") for k in claims}, runs=RUNS)[0]
+
+
+def kinds(probs):
+    return [(n, k) for n, k, _ in probs]
+
+
+# the line itself
+check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:q -->\n")) == [], "a labelled line with a labelled claim passes")
+check(kinds(lint("decode 36.0 tok/s <!-- claim:q -->\n")) == [(1, "no drafting label")], "a speed line without the label fails")
+check(kinds(lint("prompts 2.5× faster <!-- claim:q -->\n")) == [(1, "no drafting label")], "a ratio (2.5×) is a speed number too")
+check(kinds(lint("prompts +12 % <!-- claim:q -->\n")) == [(1, "no drafting label")], "a percent is a speed number too")
+# the table header and the heading carry it for their lines
+check(kinds(lint("| | A | B (drafting off) |\n|---|---|---|\n| decode | 35.5 tok/s | 36.0 tok/s <!-- claim:q --> |\n")) == [], "the table's header row carries the label")
+check(kinds(lint("## Speeds on our test PC, drafting off\n\nSome words.\n\ndecode 36.0 tok/s <!-- claim:q -->\n")) == [], "the nearest heading carries the label")
+check(kinds(lint("## Speeds, drafting off\n\n## Other\n\ndecode 36.0 tok/s <!-- claim:q -->\n")) == [(5, "no drafting label")], "a heading further up does not carry it past a newer heading")
+check(kinds(lint("| decode (drafting off) |\n|---|\n| 1 |\n\nAfter the table: 36.0 tok/s <!-- claim:q -->\n")) == [(5, "no drafting label")], "a table header does not carry past its table")
+check(kinds(lint("<table>\n<tr><th>arm</th><th>decode, drafting off</th></tr>\n<tr><td>B</td><td>36.0 tok/s</td></tr><!-- claim:q -->\n</table>\n", "card.html")) == [],
+      "HTML: the first <tr> of the table carries the label")
+# GLM-5.3-Flash: MTP on, and only there
+check(kinds(lint("GLM-5.3-Flash decode 52 tok/s, MTP on <!-- claim:g -->\n")) == [], "GLM-5.3-Flash with \"MTP on\" passes")
+check(kinds(lint("GLM-5.3-Flash decode 52 tok/s, drafting off <!-- claim:g -->\n")) == [(1, "no drafting label")], "GLM-5.3-Flash needs \"MTP on\", not \"drafting off\"")
+check(kinds(lint("decode 52 tok/s, MTP on <!-- claim:g -->\n")) == [], "the claim's title names GLM-5.3-Flash: the line may leave the model out")
+check(kinds(lint("Qwen decode 36 tok/s, MTP on <!-- claim:q -->\n")) == [(1, "no drafting label")], "\"MTP on\" on a number that is not GLM-5.3-Flash fails")
+# the claim behind the line
+check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:n -->\n")) == [(1, "claim drafting")], "a cited claim with no drafting field fails")
+check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:w -->\n")) == [(1, "claim drafting")], "a claim that says drafting off while its run records mtp yes fails")
+check(kinds(lint("decode 36.0 tok/s, MTP on <!-- claim:gq -->\n")) == [(1, "no drafting label"), (1, "claim drafting")], "a non-GLM claim with drafting mtp on fails")
+check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:n -->\nprefill 775 tok/s, drafting off <!-- claim:n -->\n")) == [(1, "claim drafting")],
+      "a claim's own problem is reported once per file")
+check(m.claim_drafting_problem(CLAIMS["q"], RUNS) is None and m.claim_drafting_problem(CLAIMS["g"], RUNS) is None, "claim check: the two good claims pass")
+# README's line that drafting adds more on top
+check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [(0, "no drafting line")], "README with speeds and no 'drafting adds more' line fails")
+check(kinds(lint("Drafting is on for users and adds more on top.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [], "README with that line passes")
+check(kinds(lint("No speed here.\n", "README.md")) == [], "README without speed numbers needs no such line")
+# critic 0d3ff60e round 1
+check(kinds(lint("<table>\n<tr><th>arm</th><th>decode, drafting off</th></tr>\n<tr>\n<td>B</td><td>36.0 tok/s</td><!-- claim:q -->\n</tr>\n<tr>\n<td>C</td><td>37.0 tok/s</td><!-- claim:q -->\n</tr>\n</table>\n", "card.html")) == [],
+      "F7: a multi-line HTML table keeps its header label for every row")
+check(kinds(lint("Note: drafting stays off in tests; turn it on for more.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [(0, "no drafting line")],
+      "F8a: a sentence that only mentions drafting and 'more' is not the drafting line")
+check(kinds(lint("Drafting is on by default and adds about a third on top of these numbers.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [],
+      "F8a: 'on by default ... on top' is the drafting line")
+check(kinds(lint("+20 % less memory <!-- claim:q -->\n")) == [], "F8b: a percent with no speed word is not a speed number")
+check(kinds(lint("| model | memory |\n|---|---|\n| Qwen | -12 % <!-- claim:q --> |\n")) == [], "F8b: ...also in a table with no speed word")
+check(kinds(lint("| model | decode |\n|---|---|\n| Qwen | +12 % <!-- claim:q --> |\n")) == [(3, "no drafting label")], "F8b: a percent under a speed header is a speed number")
+check(kinds(lint("## Qwen3.6-35B-A3B and GLM-5.3-Flash\n\nQwen3.6-35B-A3B decode 36 tok/s, drafting off <!-- claim:q -->\nGLM-5.3-Flash decode 52 tok/s, MTP on <!-- claim:g -->\n")) == [],
+      "F8c: under a heading naming both, each line is judged by the model it names")
+check(kinds(lint("## GLM-5.3-Flash\n\ndecode 52 tok/s, MTP on <!-- claim:g -->\n")) == [], "F8c: a line naming no model still takes GLM-5.3-Flash from its heading")
+RUNS.update({"r4": {"settings": {"mtp": "on in the mtp arm only (--mtp)"}}, "r5": {"settings": {"mtp": "not recorded"}}, "r6": {"settings": {"mtp": "no"}}})
+for cid, rid, want, what in (("a4", "r4", False, "F9: a run with an MTP arm cannot back a drafting-off claim"),
+                             ("a5", "r5", False, "F9: a run that did not record MTP cannot back a drafting claim"),
+                             ("a6", "r6", True, "F9: a run with mtp no backs a drafting-off claim")):
+    _c = {"id": cid, "title": "Qwen3.6-35B-A3B", "runs": [rid], "drafting": "off"}
+    check((m.claim_drafting_problem(_c, RUNS) is None) == want, what + f" ({m.claim_drafting_problem(_c, RUNS)})")
+check(m.claim_drafting_problem({"id": "g6", "title": "GLM-5.3-Flash", "runs": ["r6"], "drafting": "mtp on"}, RUNS) is not None, "F9: a GLM claim saying MTP on whose run says mtp no fails")
+RUNS["r7"] = {"settings": {"mtp": "no", "command_line": "llama-server -m m.gguf --spec-type ngram-simple -c 65536"}}
+check(m.claim_drafting_problem({"id": "a7", "title": "Qwen3.6-35B-A3B", "runs": ["r7"], "drafting": "off"}, RUNS) is not None, "a drafting-off claim whose run's command line has --spec-type ngram-simple fails")
+RUNS["r8"] = {"settings": {"mtp": "no", "command_line": "llama-server -m m.gguf -c 65536 -fa on"}}
+check(m.claim_drafting_problem({"id": "a8", "title": "Qwen3.6-35B-A3B", "runs": ["r8"], "drafting": "off"}, RUNS) is None, "mtp no and no --spec-type on the command line: drafting off is proven")
+with tempfile.TemporaryDirectory() as _d:     # F10: set the field on an existing claim with the tool
+    os.makedirs(os.path.join(_d, "claims")); os.makedirs(os.path.join(_d, "runs"))
+    _src = "---\nid: \"x1\"\nruns: []\ncells: []\nvalid_moe_cache: [\"0.3.10\", \"0.3.10\"]\nvalid_llama_builds: [1, 1]\nwithdrawn: \"\"\nextra_key: 5\n---\n# Qwen3.6-35B-A3B decode\n\nbody\n"
+    open(os.path.join(_d, "claims", "x1.md"), "w").write(_src)
+    _rc = m.main(["--dir", _d, "claim", "set-drafting", "x1", "--drafting", "off"])
+    _new = open(os.path.join(_d, "claims", "x1.md")).read()
+    check(_rc == 0 and m.parse_claim(_new).get("drafting") == "off" and "extra_key: 5" in _new and _new.endswith("# Qwen3.6-35B-A3B decode\n\nbody\n"),
+          "F10: claim set-drafting writes the field and keeps every other line")
+    m.main(["--dir", _d, "claim", "set-drafting", "x1", "--drafting", "mtp on"])
+    _new = open(os.path.join(_d, "claims", "x1.md")).read()
+    check(_new.count("drafting: ") == 1 and m.parse_claim(_new).get("drafting") == "mtp on", "F10: a second set-drafting replaces the field, not a second line")
+# lines that are not speeds and code are left alone
+check(kinds(lint("```\ndecode 36 tok/s\n```\n")) == [], "fenced code is not public speed text")
+# the claim file round trip keeps the field
+c = {"id": "z", "title": "t", "statement": "s", "runs": [], "cells": [], "valid_moe_cache": ["0.3.10", "0.3.10"], "valid_llama_builds": [1, 1], "withdrawn": "", "drafting": "off"}
+check(m.parse_claim(m.render_claim(c)).get("drafting") == "off", "render_claim / parse_claim keep `drafting:`")
+c.pop("drafting")
+check("drafting" not in m.parse_claim(m.render_claim(c)), "an old claim without the field is written as before")
+
+print("drafting claims label test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
+sys.exit(1 if fails else 0)
+# ==== end: drafting_claims_label_test ====
