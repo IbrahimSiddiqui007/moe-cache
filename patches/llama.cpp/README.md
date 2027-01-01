@@ -434,11 +434,16 @@ steps of its answer before the deciding one; arm R decodes the prompt, then each
 then the deciding batch; arm P decodes the prompt and then every answer token one at a time; R runs twice (control), and the single-batch arm runs too.
 Fidelity is checked (R's top pick at each kept position must be the token accepted there, P's before each answer token must be that token), and the first
 layer where R and P part at the deciding position is named with its kind (recurrent or full attention). `--rs N` keeps N recurrent-state snapshots per
-sequence, as llama-server's target context does with draft-mtp and `--spec-draft-n-max N` (the default with `--replay` is 2). Summary line `BATCHREPLAY`.
+sequence, as llama-server's target context does with draft-mtp and `--spec-draft-n-max N` (the default with `--replay` is 2). Summary line `BATCHREPLAY`. `--selfref` makes the reference in the same run instead: the
+context's own plain greedy answer (one token at a time, so it has this run's ctx, batch sizes and `--rs`), decoded again teacher-forced as a control
+(a case whose control differs says so). Then, at every verify step of the case and at the deciding step, a fresh prefix of that plain answer is decoded as one batch
+and the step's plain tokens as one batch; a step flips where a batch top pick is not the plain token. At the deciding step it writes every layer's largest
+relative gap (batch against one-token steps) with the layer's kind. Two runs that differ only in `--rs` are compared case by case offline. Summary line
+`SELFREF`.
 
 **Soundness:** it adds a tool only (a new folder under `tools/` and one `add_subdirectory` line); llama.cpp itself is unchanged, and the kit's other programs are built as before. The tool is built only when `diag_tools` is set (`kit_patched.yml` on a `ci/kit-patched-diag-*` branch, or a dispatch); `release.yml` never sets it, and `kit_patched.yml` fails a kit without `diag_tools` that holds it. Recording a layer's calculations splits the graph there, which can undo a fused kernel of that layer: the per-layer pass records the layer outputs only (between layers), and a case notes both passes so a difference that the recording itself changes can be seen.
 
-**Tests:** `llama_patched.yml` with `diag_tools` runs it on Granite on the CPU runner: two cases, the two one-token runs agree bit for bit, every case carries its layer outputs and the gap at the deciding position (plumbing only: a CPU runner may show no difference, so no threshold is asserted there); the same cases with a layer name the graph does not have must fail with the missing-layers line; and a `--replay` case with one earlier step runs both arms with its control.
+**Tests:** `llama_patched.yml` with `diag_tools` runs it on Granite on the CPU runner: two cases, the two one-token runs agree bit for bit, every case carries its layer outputs and the gap at the deciding position (plumbing only: a CPU runner may show no difference, so no threshold is asserted there); the same cases with a layer name the graph does not have must fail with the missing-layers line; and a `--replay` case with one earlier step runs both arms with its control. `--selfref` runs the same cases with `--rs 0` and `--rs 2` (Granite has no recurrent layer, so both outputs must be identical), checks the step count, the answer length and one layer gap per layer, and `--selfref` with `--replay` must be refused.
 
 **Measured:** not a speed feature; a PC diagnosis of why greedy answers with MTP drafting can differ from those without it reads it.
 

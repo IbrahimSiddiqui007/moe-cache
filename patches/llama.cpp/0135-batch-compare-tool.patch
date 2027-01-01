@@ -28,10 +28,10 @@ index 0000000..351b055
 +endif()
 diff --git a/tools/batch-compare/batch-compare.cpp b/tools/batch-compare/batch-compare.cpp
 new file mode 100644
-index 0000000..e486c5b
+index 0000000..47e7951
 --- /dev/null
 +++ b/tools/batch-compare/batch-compare.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,924 @@
 +// llama-batch-compare (moe-cache patch 0135): does a multi-token batch compute the same values as one-token steps on the same text?
 +//
 +// A speculative verify step decodes [last token, draft...] as one batch; plain decoding computes the same positions one token at a time.
@@ -62,6 +62,15 @@ index 0000000..e486c5b
 +//   Both read the logits at the deciding position. R runs twice (control). B0 is the single-batch arm above (prefix as one prompt) in this context.
 +//   Fidelity: in R, the top pick at every kept position must be the token the server accepted there; in P, the top pick at every answer position
 +//   before the batch must be the next answer token (the plain run made the same tokens up to the divergence).
++//
++// --selfref (the reference made in this run, in this context): the case's prompt and steps as above, but the answer is this context's own plain
++//   greedy answer, decoded one token at a time (so the reference has this run's ctx, ubatch, batch and n_rs_seq); it is decoded again, teacher-
++//   forced, as a control (a top pick or top logit that differs: the case says so and does not count). Then, at each verify step of the trace
++//   (its answer position and batch size) and at the deciding step: a fresh prefix (prompt + the plain answer before the step) as one batch, then
++//   the step's batch of plain tokens as one batch with every position output; a flip is a position whose top pick is not the plain token. At the
++//   deciding step the layer outputs of the batch and of one-token steps are compared per layer (the largest relative gap of the layer's outputs
++//   at the first flipped position, or the deciding position), with each layer's kind (recurrent: its graph has state_predelta-N). Two runs that
++//   differ only in --rs are then compared case by case (quality_yardstick.py rsab).
 +
 +#include "arg.h"
 +#include "chat.h"
@@ -248,7 +257,7 @@ index 0000000..e486c5b
 +    bool ok = false;
 +};
 +
-+// decode the prefix, then the batch tokens: as one batch (one_batch) or as one-token steps; cap_layer as in capture::layer
++// decode the prefix, then the batch tokens: as one batch (one_batch) or as one-token steps; cap_layer as in capture::layer, -2: no capture
 +run_out run(llama_context * ctx, capture & cap, const std::vector<llama_token> & prefix, const std::vector<llama_token> & bt, bool one_batch, int cap_layer) {
 +    run_out r;
 +    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
@@ -269,7 +278,7 @@ index 0000000..e486c5b
 +        for (size_t k = 0; k < bt.size(); k++) {
 +            batch.add(bt[k], p0 + (llama_pos) k, 0, true);
 +        }
-+        cap.reset(); cap.layer = cap_layer; cap.on = true;
++        cap.reset(); cap.layer = cap_layer; cap.on = cap_layer != -2;
 +        const bool ok = decode(ctx, batch, n_batch);
 +        cap.on = false;
 +        if (!ok) {
@@ -284,7 +293,7 @@ index 0000000..e486c5b
 +        for (size_t k = 0; k < bt.size(); k++) {
 +            batch.clear();
 +            batch.add(bt[k], p0 + (llama_pos) k, 0, true);
-+            cap.reset(); cap.layer = cap_layer; cap.on = true;
++            cap.reset(); cap.layer = cap_layer; cap.on = cap_layer != -2;
 +            const bool ok = decode(ctx, batch, n_batch);
 +            cap.on = false;
 +            if (!ok) {
@@ -435,6 +444,45 @@ index 0000000..e486c5b
 +    return r;
 +}
 +
++// --selfref: this context's plain greedy answer of n tokens after the prompt, one token at a time, with the top logit of each pick;
++// forced: decode `forced` instead (teacher-forced control) and record its picks
++struct plain_out {
++    std::vector<llama_token> tok;
++    std::vector<float> top;
++    bool ok = false;
++};
++
++plain_out plain_answer(llama_context * ctx, const std::vector<llama_token> & prompt, int n, const std::vector<llama_token> * forced) {
++    plain_out r;
++    const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    const int32_t n_batch = (int32_t) llama_n_batch(ctx);
++    llama_memory_clear(llama_get_memory(ctx), true);
++    common_batch batch(ctx);
++    for (size_t i = 0; i < prompt.size(); i++) {
++        batch.add(prompt[i], (llama_pos) i, 0, i + 1 == prompt.size());
++    }
++    if (!decode(ctx, batch, n_batch)) {
++        return r;
++    }
++    const llama_pos np = (llama_pos) prompt.size();
++    for (int i = 0; i < n; i++) {
++        const float * lg = llama_get_logits_ith(ctx, -1);
++        const int t = argmax(lg, n_vocab);
++        r.tok.push_back(t);
++        r.top.push_back(lg[t]);
++        if (i + 1 == n) {
++            break;
++        }
++        batch.clear();
++        batch.add(forced ? (*forced)[(size_t) i] : (llama_token) t, np + (llama_pos) i, 0, true);
++        if (!decode(ctx, batch, n_batch)) {
++            return r;
++        }
++    }
++    r.ok = true;
++    return r;
++}
++
 +// first node (in the batch graph's order) whose row j differs from the one-token step's; big = relative threshold (0: any difference)
 +json first_diff(const capture & b, const capture & s, int64_t n, int64_t j, double big, std::vector<json> * layers) {
 +    json first = nullptr;
@@ -474,7 +522,7 @@ index 0000000..e486c5b
 +
 +    // this tool's own flags are taken out before llama.cpp's parser sees the rest
 +    std::string cases_path, out_path;
-+    bool nextn = false, replay = false;
++    bool nextn = false, replay = false, selfref = false;
 +    int max_cases = 0, rs = -1;
 +    std::string layer_names;
 +    double big = 1e-3;
@@ -487,12 +535,13 @@ index 0000000..e486c5b
 +        else if (a == "--big" && i + 1 < argc) { big = atof(argv[++i]); }
 +        else if (a == "--nextn") { nextn = true; }
 +        else if (a == "--replay") { replay = true; }
++        else if (a == "--selfref") { selfref = true; }
 +        else if (a == "--rs" && i + 1 < argc) { rs = atoi(argv[++i]); }
 +        else if (a == "--layer-names" && i + 1 < argc) { layer_names = argv[++i]; }
 +        else { rest.push_back(argv[i]); }
 +    }
 +    if (cases_path.empty() || out_path.empty()) {
-+        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
++        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay | --selfref] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
 +                        "[--layer-names a,b]\n", argv[0]);
 +        return 2;
 +    }
@@ -505,7 +554,7 @@ index 0000000..e486c5b
 +    llama_backend_init();
 +    llama_numa_init(params.numa);
 +    if (rs < 0) {
-+        rs = replay ? 2 : 0;       // --replay: as llama-server's target context with draft-mtp --spec-draft-n-max 2
++        rs = replay ? 2 : 0;       // --replay: as llama-server's target context with draft-mtp --spec-draft-n-max 2 (--selfref: 0 unless given)
 +    }
 +    if (rs > 0) {                  // n_rs_seq = draft n_max with an MTP draft type (common_context_params_to_llama); no draft context is made here
 +        params.speculative.types = {COMMON_SPECULATIVE_TYPE_DRAFT_MTP};
@@ -544,7 +593,12 @@ index 0000000..e486c5b
 +    }
 +    auto tmpls = common_chat_templates_init(model, params.chat_template);
 +    const int n_layer = llama_model_n_layer(model);
-+    fprintf(stderr, "batch-compare: %s, %d layers, n_rs_seq %u%s\n", replay ? "replay of the real step sequence" : "batch against one-token steps",
++    if (replay && selfref) {
++        fprintf(stderr, "batch-compare: --replay and --selfref are two modes; give one\n");
++        return 2;
++    }
++    fprintf(stderr, "batch-compare: %s, %d layers, n_rs_seq %u%s\n",
++            replay ? "replay of the real step sequence" : selfref ? "batch against this context's own plain answer" : "batch against one-token steps",
 +            n_layer, llama_n_rs_seq(ctx), nextn ? ", nextn on" : "");
 +
 +    std::ifstream in(cases_path);
@@ -555,6 +609,7 @@ index 0000000..e486c5b
 +    }
 +
 +    int n_cases = 0, n_tmpl_ok = 0, n_repro = 0, n_ctrl_bad = 0, n_fail = 0, n_no_big = 0, n_short = 0, n_b0 = 0, n_fid_bad = 0, n_rec = 0;
++    int n_steps = 0, n_steps_flip = 0, n_pos = 0, n_pos_flip = 0;
 +    std::map<std::string, int> big_op, big_buf;
 +    std::vector<int> big_layer;
 +    std::string line;
@@ -612,6 +667,120 @@ index 0000000..e486c5b
 +            out.flush();
 +            return false;
 +        };
++        if (selfref) {
++            const std::vector<llama_token> answer(prefix.begin() + n_prompt, prefix.end());
++            const std::vector<llama_token> prompt_only(prefix.begin(), prefix.begin() + n_prompt);
++            // the steps: [answer position g of the batch's first token + 1 (= n_gen), batch size]; the deciding step last
++            std::vector<std::pair<int, int>> st;
++            for (const json & x : c.value("steps", json::array())) {
++                st.emplace_back(x.at("n_gen").get<int>(), (int) x.at("batch").size());
++            }
++            st.emplace_back((int) answer.size() + 1, (int) n);
++            int need = 0;
++            for (const auto & q : st) {
++                need = std::max(need, q.first + q.second);
++            }
++            const plain_out P  = plain_answer(ctx, prompt_only, need, nullptr);
++            const plain_out P2 = P.ok ? plain_answer(ctx, prompt_only, need, &P.tok) : plain_out();
++            if (!P.ok || !P2.ok) {
++                o["error"] = "the plain answer did not decode";
++                n_fail++;
++                out << o.dump() << "\n";
++                continue;
++            }
++            double ctrl = 0.0;
++            int ctrl_tok = 0;
++            for (size_t k = 0; k < P.tok.size(); k++) {
++                ctrl = std::max(ctrl, (double) std::fabs(P.top[k] - P2.top[k]));
++                ctrl_tok += P.tok[k] != P2.tok[k] ? 1 : 0;
++            }
++            o["ctrl_top_max_abs"] = ctrl;
++            o["ctrl_tok_bad"] = ctrl_tok;
++            n_ctrl_bad += (ctrl > 0.0 || ctrl_tok > 0) ? 1 : 0;
++            o["plain"] = P.tok;
++            // the first answer position where this plain answer leaves the trace's plain answer (the case's prefix, then tok_ref at j)
++            std::vector<llama_token> ref = answer;
++            ref.insert(ref.end(), bt.begin(), bt.begin() + j + 1);
++            if (tr >= 0) {
++                ref.push_back(tr);
++            }
++            int ref_at = -1;          // both are answer positions from 0
++            for (size_t k = 0; k < ref.size() && k < P.tok.size(); k++) {
++                if (ref[k] != P.tok[k]) { ref_at = (int) k; break; }
++            }
++            o["trace_plain_differs_at"] = ref_at;
++            json steps_o = json::array();
++            bool dec_ok = true;
++            for (size_t q = 0; q < st.size(); q++) {
++                const int g = st[q].first, nb = st[q].second;
++                std::vector<llama_token> pre = prompt_only;
++                pre.insert(pre.end(), P.tok.begin(), P.tok.begin() + (g - 1));
++                const std::vector<llama_token> sb(P.tok.begin() + (g - 1), P.tok.begin() + (g - 1 + nb));
++                run_out B = run(ctx, cap, pre, sb, true, -2);
++                if (!B.ok) {
++                    dec_ok = false;
++                    break;
++                }
++                const int32_t n_vocab = (int32_t) B.logits[0].size();
++                int first = -1, nflip = 0;
++                for (int k = 0; k < nb; k++) {
++                    const int bk = argmax(B.logits[(size_t) k].data(), n_vocab);
++                    if (bk != P.tok[(size_t) (g + k)]) {
++                        nflip++;
++                        if (first < 0) { first = k; }
++                    }
++                }
++                n_steps++;
++                n_steps_flip += first >= 0 ? 1 : 0;
++                n_pos += nb;
++                n_pos_flip += nflip;
++                steps_o.push_back(json::array({g, nb, first}));
++                if (q + 1 == st.size()) {
++                    // the deciding step: the layer gaps, batch against one-token steps on the same plain text
++                    run_out Bc = run(ctx, cap, pre, sb, true, -1);
++                    run_out Sc = run(ctx, cap, pre, sb, false, -1);
++                    if (!Bc.ok || !Sc.ok) {
++                        dec_ok = false;
++                        break;
++                    }
++                    if (!layers_ok(Bc.caps[0])) {
++                        dec_ok = false;
++                        o["layers_short"] = true;
++                        break;
++                    }
++                    const int64_t row = first >= 0 ? first : std::min<int64_t>(j, nb - 1);
++                    std::vector<json> layers;
++                    first_diff(Bc.caps[0], Sc.caps[(size_t) row], nb, row, 0.0, &layers);
++                    std::vector<double> per(n_layer, -1.0);
++                    for (const json & l : layers) {
++                        const int L = layer_of(l[0].get<std::string>());
++                        if (L >= 0 && L < n_layer) {
++                            per[(size_t) L] = std::max(per[(size_t) L], l[1].get<double>());
++                        }
++                    }
++                    json lo = json::array();
++                    for (int L = 0; L < n_layer; L++) {
++                        lo.push_back(json::array({L, cap.recurrent.count(L) ? "r" : "a", per[(size_t) L]}));
++                    }
++                    o["dec_row"] = row;
++                    o["dec_flip"] = first;
++                    o["layer_gap"] = lo;
++                }
++            }
++            if (o.value("layers_short", false)) {
++                continue;      // layers_ok wrote the case
++            }
++            if (!dec_ok) {
++                o["error"] = "a step did not decode";
++                n_fail++;
++                out << o.dump() << "\n";
++                continue;
++            }
++            o["steps"] = steps_o;
++            out << o.dump() << "\n";
++            out.flush();
++            continue;
++        }
 +        if (replay) {
 +            const std::vector<llama_token> answer(prefix.begin() + n_prompt, prefix.end());
 +            std::vector<llama_token> prompt_only(prefix.begin(), prefix.begin() + n_prompt);
@@ -765,7 +934,14 @@ index 0000000..e486c5b
 +              {"reproduced", n_repro}, {"no_big_layer", n_no_big}, {"big", big}, {"nextn", nextn}, {"rs", (int) llama_n_rs_seq(ctx)},
 +              {"first_big_layer_min", big_layer.empty() ? -1 : big_layer.front()},
 +              {"first_big_layer_median", big_layer.empty() ? -1 : big_layer[big_layer.size() / 2]}};
-+    if (replay) {
++    if (selfref) {
++        s["steps"] = n_steps;
++        s["steps_flipped"] = n_steps_flip;
++        s["positions"] = n_pos;
++        s["positions_flipped"] = n_pos_flip;
++        s["recurrent_layers"] = (int) cap.recurrent.size();
++        printf("SELFREF %s\n", s.dump().c_str());
++    } else if (replay) {
 +        s["b0_flip"] = n_b0;
 +        s["fidelity_bad"] = n_fid_bad;
 +        s["first_big_recurrent"] = n_rec;

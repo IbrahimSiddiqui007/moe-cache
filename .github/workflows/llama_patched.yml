@@ -334,6 +334,22 @@ jobs:
           $rrows = Get-Content bc_replay_out.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
           if ($rrows[0].steps -ne 1 -or $rrows[0].gap_R -eq $null -or $rrows[0].gap_P -eq $null -or $rrows[0].gap_B0 -eq $null -or $rrows[0].fid_R[1] -ne 3) { throw "replay case 0: $($rrows[0] | ConvertTo-Json -Compress)" }
           Write-Host "llama-batch-compare --replay: $($rl.Line)"
+          # --selfref: the same cases against the context's own plain answer, once per --rs arm (Granite has no recurrent layer, so the arms must agree);
+          # case 0 checks its earlier step and the deciding step, case 1 the deciding step only: 3 steps; the answer covers the furthest step (6 tokens)
+          foreach ($arm in @("0", "2")) {
+            & $exe -m granite.gguf -ngl 0 -c 2048 -ub 512 -b 512 --cases bc_replay.jsonl --out "bc_self$arm.jsonl" --selfref --nextn --rs $arm 2> "bc_self$arm.err" | Tee-Object "bc_self$arm.out"
+            if ($LASTEXITCODE -ne 0) { Get-Content "bc_self$arm.err" -Tail 30; throw "llama-batch-compare --selfref --rs $arm exit $LASTEXITCODE" }
+            $sl = Select-String "bc_self$arm.out" -Pattern '^SELFREF ' | Select-Object -Last 1
+            if (-not $sl) { throw "no SELFREF line (--rs $arm)" }
+            $ss = $sl.Line.Substring(8) | ConvertFrom-Json
+            if ($ss.cases -ne 2 -or $ss.failed -ne 0 -or $ss.layers_short -ne 0 -or $ss.ctrl_nonzero -ne 0 -or $ss.steps -ne 3) { throw "SELFREF --rs ${arm}: $($sl.Line)" }
+            $srows = Get-Content "bc_self$arm.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
+            if ($srows[0].steps.Count -ne 2 -or $srows[0].plain.Count -ne 6 -or $srows[0].layer_gap.Count -ne 24 -or $srows[1].steps.Count -ne 1) { throw "selfref case 0 (--rs $arm): $($srows[0] | ConvertTo-Json -Compress -Depth 4)" }
+            Write-Host "llama-batch-compare --selfref --rs ${arm}: $($sl.Line)"
+          }
+          if ((Get-Content bc_self0.jsonl -Raw) -ne (Get-Content bc_self2.jsonl -Raw)) { throw "selfref: the --rs arms differ on a model without recurrent layers" }
+          & $exe -m granite.gguf -ngl 0 -c 2048 --cases bc_replay.jsonl --out bc_two.jsonl --selfref --replay 2> bc_two.err
+          if ($LASTEXITCODE -ne 2) { throw "llama-batch-compare: --selfref with --replay was not refused (exit $LASTEXITCODE)" }
       - name: Identity at temperature 0 - official, patched (switches off), patched (switches on)
         shell: bash
         run: |
