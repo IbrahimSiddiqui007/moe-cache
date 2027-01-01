@@ -39,6 +39,19 @@ int main() {
         CHECK(o2.size() == 2 && o2[0] == 0 && o2[1] == 2);              // only the first iGPU's backend
         CHECK(mcdev::llama_device_order({}).empty());
     }
+    {   // ENGINE-2051: the hand-over's device line (two fake devices; no ggml)
+        using mcdev::sched_gpu_entry;
+        const std::vector<size_t> order = { 2, 0 };          // llama.cpp's list: device 2 first, then device 0
+        CHECK(sched_gpu_entry(order, false, 0) == 2);          // layer split: the first entry
+        CHECK(sched_gpu_entry(order, true, 1) == 0);           // --split-mode none --main-gpu 1
+        CHECK(sched_gpu_entry(order, true, 5) == -1 && sched_gpu_entry({}, false, 0) == -1);
+        const std::string l = mcdev::ho_device_mismatch_line("Vulkan1", "Vulkan0");
+        CHECK(l.find("on Vulkan1") != std::string::npos && l.find("runs the model on Vulkan0") != std::string::npos);
+        CHECK(l.find("check 12") != std::string::npos && l.find("--device Vulkan1") != std::string::npos && l.find("--no-handover") != std::string::npos);
+        CHECK(mcdev::ho_device_mismatch_line("Vulkan0", "Vulkan0").empty());       // the same device: no line
+        CHECK(mcdev::ho_device_mismatch_line(nullptr, "Vulkan0").empty() && mcdev::ho_device_mismatch_line("Vulkan0", nullptr).empty()
+              && mcdev::ho_device_mismatch_line("", "Vulkan0").empty());         // not known: no line (nothing claimed that was not read)
+    }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("devpick checks passed\n");
     return 0;

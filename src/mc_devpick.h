@@ -79,4 +79,25 @@ inline long main_gpu_entry(const std::vector<size_t> & order, int main_gpu) {
     return (main_gpu >= 0 && (size_t) main_gpu < order.size()) ? (long) order[(size_t) main_gpu] : -1;
 }
 
+// ENGINE-2051 (rule 8, main 01-01): the entry of llama.cpp's device list its scheduler runs the model on: with --split-mode none the --main-gpu entry,
+// else the first entry (with two or more GPUs the hand-over already keeps the normal path at its check 2). -1 for none.
+inline long sched_gpu_entry(const std::vector<size_t> & order, bool split_none, int main_gpu) {
+    if (split_none) {
+        return main_gpu_entry(order, main_gpu);
+    }
+    return order.empty() ? -1 : (long) order[0];
+}
+
+// ENGINE-2051: patch 0099's check 12 keeps every graph on the normal path when the GPU llama.cpp runs on has not mapped our compute buffers, and the
+// user saw only "kept the normal path (check 12)" and "engaged on 0.0 %". The line naming both devices and the fix; "" when they are the same device
+// or either is not known (no line: nothing is claimed that was not read).
+inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sched_dev) {
+    if (!pin_dev || !sched_dev || !*pin_dev || !*sched_dev || std::strcmp(pin_dev, sched_dev) == 0) {
+        return "";
+    }
+    return std::string("njae: hand-over: the plugin's pinned compute buffers are on ") + pin_dev + ", but llama.cpp runs the model on " + sched_dev +
+           ": that GPU cannot reach them, so every graph keeps the normal path (check 12) and the hand-over does nothing. Fix: run with --device " +
+           pin_dev + " (the GPU the plugin uses; or make it the only visible one, e.g. GGML_VK_VISIBLE_DEVICES), or --no-handover to silence this";
+}
+
 }  // namespace mcdev

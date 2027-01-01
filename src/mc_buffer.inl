@@ -57,6 +57,39 @@ ggml_backend_dev_t ho_pin_dev() {
     return nullptr;
 }
 
+// ENGINE-2051: the GPU llama.cpp's scheduler runs the model on, read the way llama.cpp builds its list (mc_devpick.h llama_device_order, --device,
+// --split-mode none with --main-gpu); nullptr when not known (no device, RPC or --device none)
+ggml_backend_dev_t ho_sched_dev() {
+    const mcargs::server_args & sa = server_args();
+    if (sa.device_none) {
+        return nullptr;
+    }
+    std::vector<ggml_backend_dev_t> cand;
+    std::vector<size_t> order;
+    if (!sa.devices.empty()) {
+        for (size_t k = 0; k < sa.devices.size(); k++) {
+            cand.push_back(ggml_backend_dev_by_name(sa.devices[k].c_str()));
+            order.push_back(k);
+        }
+    } else {
+        std::vector<mcdev::dev_info_t> info;
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            const auto t = ggml_backend_dev_type(d);
+            ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+            ggml_backend_dev_props pr;
+            ggml_backend_dev_get_props(d, &pr);
+            cand.push_back(d);
+            info.push_back({ t == GGML_BACKEND_DEVICE_TYPE_GPU ? mcdev::DK_GPU : t == GGML_BACKEND_DEVICE_TYPE_IGPU ? mcdev::DK_IGPU : mcdev::DK_OTHER,
+                             r && ggml_backend_reg_name(r) && std::string(ggml_backend_reg_name(r)) == "RPC", pr.device_id ? pr.device_id : "", (const void *) r });
+        }
+        order = mcdev::llama_device_order(info);
+    }
+    const long e = mcdev::sched_gpu_entry(order, sa.split_mode == "none", sa.main_gpu);
+    ggml_backend_dev_t d = (e >= 0 && (size_t) e < cand.size()) ? cand[(size_t) e] : nullptr;
+    return (d && ggml_backend_dev_backend_reg(d) && std::string(ggml_backend_reg_name(ggml_backend_dev_backend_reg(d))) != "RPC") ? d : nullptr;
+}
+
 // In cache mode the buffer is reserved address space only. On Linux untouched pages appear zero-filled on first touch; on Windows a reserved page
 // faults on any access until it is committed. Expert tensors get their pages from the reads; every other tensor in the buffer (the scheduler's
 // compute buffer: node outputs that ggml's kernels write through tensor->data, with no buffer call) is committed here, once per 64 KiB chunk.
@@ -275,6 +308,16 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
         }
         if (pin) {
             pinned_note(pin, "a hand-over compute buffer");
+            static bool said_dev = false;          // ENGINE-2051: once, at the first pinned compute buffer
+            if (!said_dev) {
+                said_dev = true;
+                ggml_backend_dev_t sd = ho_sched_dev();
+                const std::string line = mcdev::ho_device_mismatch_line(d ? ggml_backend_dev_name(d) : nullptr, sd ? ggml_backend_dev_name(sd) : nullptr);
+                if (!line.empty()) {
+                    fprintf(stderr, "%s\n", line.c_str());
+                    S().ho_mismatch = line;
+                }
+            }
         }
     }
     void * p = pin ? ggml_backend_buffer_get_base(pin) : plat::mem_reserve(size);

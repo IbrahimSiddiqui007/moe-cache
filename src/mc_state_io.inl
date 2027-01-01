@@ -470,6 +470,9 @@
             fprintf(stderr, "njae: auto cache at exit: final budget %.2f GiB, shrinks %llu, grows %llu%s\n", budget / 1073741824.0, (unsigned long long) tune_shrinks, (unsigned long long) tune_grows,
                     live_keep ? (", live-follow shrinks " + std::to_string(live_shrinks) + ", grows " + std::to_string(live_grows)).c_str() : "");
         }
+        if (!ho_mismatch.empty()) {          // ENGINE-2051: the start line again beside llama.cpp's "engaged on 0.0 %" summary (always, not only with stats)
+            fprintf(stderr, "%s\n", ho_mismatch.c_str());
+        }
         if (cache_on && stats) {
             const uint64_t h = hits, m = misses;
             if (read_fallbacks) {
