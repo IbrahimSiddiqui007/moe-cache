@@ -3656,6 +3656,20 @@ with tempfile.TemporaryDirectory() as d4:
         with open(os.path.join(d4, f"m-0000{i}-of-00002.gguf"), "wb") as f:
             f.truncate(1000)
     check(mc.model_file_bytes(d4 + "//m-00001-of-00002.gguf", strict=True) == 2000, "strict: `dir//m-00001-of-00002.gguf` sizes both shards")
+# LAUNCHER-2023 N3 (critic dc7af1db): strict sizing takes the planner's one part list: an unpadded set the planner accepts sizes (its own :05d names refused it),
+# its tenth part counted; a part missing or a part number outside the set is still an error (SplitModelError is an OSError)
+with tempfile.TemporaryDirectory() as d5:
+    for i in range(1, 11):
+        with open(os.path.join(d5, f"u-{i}-of-10.gguf"), "wb") as f:
+            f.truncate(100 * i)
+    check(mc.model_file_bytes(os.path.join(d5, "u-1-of-10.gguf"), strict=True) == 5500, "LAUNCHER-2023 N3: strict sizes an unpadded -1-of-10 set, the tenth part too (5500 bytes)")
+    os.remove(os.path.join(d5, "u-10-of-10.gguf"))
+    for name, what in (("u-1-of-10.gguf", "part 10 missing"), ("u-11-of-10.gguf", "a part number outside the set")):
+        try:
+            mc.model_file_bytes(os.path.join(d5, name), strict=True); _n3 = None
+        except OSError as e:
+            _n3 = str(e)
+        check(_n3 is not None and ("m-10" in _n3 or "u-10-of-10.gguf" in _n3 or "part 11 of 10" in _n3), f"LAUNCHER-2023 N3: strict: {what} is an error that says why ({_n3})")
 mix = ("  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 15000 MiB free)\n")
 agm = mc.auto_gpu_device([], mix)
 check(agm is not None and agm[0] == "Vulkan1", "Core Ultra iGPU beside an Arc A770 card: the card is used")
