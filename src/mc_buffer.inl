@@ -315,7 +315,7 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
                 const std::string line = mcdev::ho_device_mismatch_line(d ? ggml_backend_dev_name(d) : nullptr, sd ? ggml_backend_dev_name(sd) : nullptr);
                 if (!line.empty()) {
                     fprintf(stderr, "%s\n", line.c_str());
-                    S().ho_mismatch = line;
+                    S().ho_mismatch = mcdev::ho_device_mismatch_line(ggml_backend_dev_name(d), ggml_backend_dev_name(sd), true);     // the finish() wording
                 }
             }
         }

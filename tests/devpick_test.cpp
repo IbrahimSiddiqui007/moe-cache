@@ -47,7 +47,12 @@ int main() {
         CHECK(sched_gpu_entry(order, true, 5) == -1 && sched_gpu_entry({}, false, 0) == -1);
         const std::string l = mcdev::ho_device_mismatch_line("Vulkan1", "Vulkan0");
         CHECK(l.find("on Vulkan1") != std::string::npos && l.find("runs the model on Vulkan0") != std::string::npos);
-        CHECK(l.find("check 12") != std::string::npos && l.find("--device Vulkan1") != std::string::npos && l.find("--no-handover") != std::string::npos);
+        CHECK(l.find("will not be able to engage") != std::string::npos && l.find("check") == std::string::npos);       // critic F1: a prediction, no check number
+        CHECK(l.find("--device Vulkan1") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
+              && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);                                             // critic F2: both switches
+        const std::string e = mcdev::ho_device_mismatch_line("Vulkan1", "Vulkan0", true);
+        CHECK(e.find("could not engage") != std::string::npos && e.find("hand-over summary") != std::string::npos && e.find("--device Vulkan1") != std::string::npos);
+        CHECK(mcdev::ho_device_mismatch_line("Vulkan0", "Vulkan0", true).empty());
         CHECK(mcdev::ho_device_mismatch_line("Vulkan0", "Vulkan0").empty());       // the same device: no line
         CHECK(mcdev::ho_device_mismatch_line(nullptr, "Vulkan0").empty() && mcdev::ho_device_mismatch_line("Vulkan0", nullptr).empty()
               && mcdev::ho_device_mismatch_line("", "Vulkan0").empty());         // not known: no line (nothing claimed that was not read)
