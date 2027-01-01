@@ -1443,8 +1443,8 @@ def fuzz_coverage(cases, models, n):
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "96b7a2388c4c6ccbc1011c49b11a943226f280dac79deae63d16d8d9b2bb65f8",   # posix 96b7a238: the quick-rust emit of quick run 53061047439 (tip 965a877b)
-            (20261230, 10000, "nt"): "9d049d2cf23f7fa0b7419b5383d78401a64360af98f1a7cb919f1d29e76afd68"}      # nt 9d049d2c: the rust-windows emit of windows run 53061059560 (tip 965a877b); both moved with LAUNCHER-2023 N1 (a split name that is not a real part set has its own refusal text, in the shards answers) (were f67f5c93 / d3ba7087)
+FUZZ_SHA = {(20261230, 10000, "posix"): "74aa9ee5ba24f107663250f815150267fd04a77bd21d2a72b2ec7d82b6bdbb71",   # posix 74aa9ee5: the quick-rust emit of quick run 53102685651 (tip 32bb696a)
+            (20261230, 10000, "nt"): "5d59139bd173c430e2cff4a978894818429cd654f988ed5704610ed72270dbe0"}      # nt 5d59139b: the rust-windows emit of windows run 53102683681 (tip 32bb696a); both moved with the record lookup's keys the fuzz now draws (tune reads every key, were 96b7a238 / 9d049d2c)
 
 
 def fuzz_sha(d):
