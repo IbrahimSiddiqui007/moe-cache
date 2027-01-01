@@ -6,6 +6,8 @@ must cover every problem it prints. A waiver is ONE line:
 
   claims   the claim ids (or globs such as chain1103-*) whose "claim stale" problems are waived; a bare * is refused
   files    the files whose "unclaimed" numbers are waived (exact paths); leave the field out if there are none
+Rule 2 drafting problems ("no drafting label", "no drafting line", "claim drafting") are NEVER waived (main ruling 12-24 on critic 0d3ff60e F1): the public text
+gets its label, or the claim its `drafting:` field from a record that proves it.
   expires  not in the past, and at most 30 days after the owner date
 Anything else lint reports (a withdrawn or unknown claim, a stale id the waiver does not name, an unclaimed number in a file it does not name) fails the gate.
 
@@ -39,6 +41,9 @@ def parse_waiver(text, today):
     return {"claims": claims, "files": files, "line": lines[0]}, None
 
 
+DRAFTING_KINDS = ("no drafting label", "no drafting line", "claim drafting")     # bin/moe_cache_claims.py lint_file: never waived
+
+
 def uncovered(problems, waiver):
     out = []
     for p in problems:
@@ -48,6 +53,7 @@ def uncovered(problems, waiver):
                 continue
         elif p["kind"] == "unclaimed" and p["file"] in waiver["files"]:
             continue
+
         out.append(p)
     return out
 
@@ -64,7 +70,10 @@ def run(lint_text, lint_rc, waiver_text, today):
     left = uncovered(problems, w)
     if left or not problems:
         shown = "\n".join(f"  {p['file']}:{p['line']}: {p['kind']} {p['rest'] or ''}" for p in left[:20]) or "  (lint failed with no parsable problem line)"
-        return 1, f"claims lint failed; the waiver does not cover {len(left)} problem(s):\n{shown}"
+        nd = sum(1 for p in left if p["kind"] in DRAFTING_KINDS)
+        return 1, (f"claims lint failed; the waiver does not cover {len(left)} problem(s):\n{shown}"
+                   + (f"\n{nd} of them are rule-2 drafting problems, which no waiver covers: label the public text \"drafting off\" (\"MTP on\" for GLM-5.3-Flash) and give the claims "
+                      "their `drafting:` field from a record that proves it (bench-record claim set-drafting)" if nd else ""))
     return 0, "::warning::claims lint has problems; released under the waiver: " + w["line"]
 
 
