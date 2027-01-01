@@ -3,12 +3,16 @@
 //! `==`, `str()`, `repr()` and `bool()` of a value. What Python answers and this port cannot hold is Unsupported, never a different answer: a lone
 //! surrogate, an int past i128, a nesting deeper than [`MAX_DEPTH`], two NaNs compared inside containers (py_eq), and a character whose
 //! printability the port does not classify (py_repr). Unsupported means "hand the decision to Python or refuse", never "corrupt store".
-//! Checked against CPython's own answers in tests/pyjson_corpus.json (written by tests/load_record_test.py --write-pyjson-corpus).
+//! "CPython" here is CPython 3.14 / Unicode 16.0, the Python the corpus comes from: tests/pyjson_corpus.json (written by
+//! tests/load_record_test.py --write-pyjson-corpus). repr() refuses every character whose printability differs between Pythons (VARIES:
+//! assigned or changed since Unicode 3.2), so its answers hold for the launcher's Pythons from 3.8 (Unicode 12.1) on; quick CI checks the
+//! table on 3.8, 3.12 and 3.15. Symbols (U+2122, U+20AC, arrows, emoji) are refused by repr() and str() of a container by design; dumps and
+//! key_text write them as \uXXXX and are unaffected.
 
 use crate::tune::Raw;
 use crate::{Num, PyErr, Result};
 
-/// Deeper than this is refused (Python's own limit is its recursion limit, about 1000 frames: a RecursionError, which the store reader does not catch).
+/// Deeper than this is refused: the port's own limit (CPython 3.14 reads far deeper; the stores the launcher writes are a few levels deep).
 pub const MAX_DEPTH: usize = 256;
 
 /// int() of a digit string longer than this raises ValueError (sys.get_int_max_str_digits() default).
@@ -288,6 +292,13 @@ pub fn dumps(v: &Raw) -> Result<String> {
                     Raw::Map(_) | Raw::Dict(_) => return Err(PyErr { class: "TypeError".into(), msg: "keys must be str, int, float, bool or None, not dict".into() }),
                 })
             };
+            for (n, (k, _)) in m.iter().enumerate() {            // 1, True and 1.0 are one key in a Python dict: such a Dict has no Python twin
+                for (k2, _) in &m[..n] {
+                    if py_eq(k, k2)? {
+                        return unsupported("a dict with two keys Python holds as one (1, True, 1.0)");
+                    }
+                }
+            }
             format!("{{{}}}", m.iter().map(|(k, v)| Ok(format!("{}: {}", str_json(&key(k)?), dumps(v)?))).collect::<Result<Vec<_>>>()?.join(", "))
         }
     })
@@ -406,10 +417,13 @@ fn eq_in(a: &Raw, b: &Raw, inside: bool) -> Result<bool> {
     })
 }
 
-fn in_table(u: u32) -> bool {
-    let t = crate::pyjson_printable::NONPRINTABLE;
+fn in_ranges(t: &[(u32, u32)], u: u32) -> bool {
     let k = t.partition_point(|&(a, _)| a <= u);                 // sorted, apart ranges: only the one before can hold u
     k > 0 && u <= t[k - 1].1
+}
+
+fn in_table(u: u32) -> bool {
+    in_ranges(crate::pyjson_printable::NONPRINTABLE, u)
 }
 
 /// Python's str.isprintable() for one character: Some(printable) where CPython's table (pyjson_printable.rs) and Rust's own Unicode tables agree
@@ -417,6 +431,9 @@ fn in_table(u: u32) -> bool {
 /// the category is not known here (a newer or older Unicode, Cf, Co, Cn, symbols): the caller refuses with Unsupported.
 fn printable(c: char) -> Option<bool> {
     let u = c as u32;
+    if u > 0x7f && in_ranges(crate::pyjson_printable::VARIES, u) {
+        return None;                                             // the answer depends on the Python version
+    }
     Some(match u {
         0x20..=0x7e => true,
         0..=0x1f | 0x7f..=0xa0 | 0xad => false,
@@ -546,6 +563,11 @@ mod tests {
         let d = Raw::Dict(vec![(i(1), i(3)), (Raw::Bool(true), i(4)), (Raw::None, i(5)), (f(1.5), i(6)), (s("s"), i(7))]);
         assert_eq!(dumps(&d).unwrap(), "{\"1\": 3, \"true\": 4, \"null\": 5, \"1.5\": 6, \"s\": 7}");
         assert_eq!(dumps(&Raw::Dict(vec![(Raw::List(vec![]), i(1))])).unwrap_err().class, "TypeError");
+        // N5: 1, True and 1.0 are one key in a Python dict: a Dict holding two of them has no Python twin
+        for k2 in [Raw::Bool(true), f(1.0)] {
+            assert_eq!(dumps(&Raw::Dict(vec![(i(1), i(3)), (k2, i(4))])).unwrap_err().class, "Unsupported");
+        }
+        assert!(dumps(&Raw::Dict(vec![(i(1), i(3)), (i(2), i(4)), (f(f64::NAN), i(5)), (f(f64::NAN), i(6))])).is_ok());   // NaN keys are apart
     }
 
     #[test]
@@ -564,11 +586,12 @@ mod tests {
         assert_eq!((py_str(&Raw::None).unwrap(), py_str(&f(2.5)).unwrap(), py_str(&s("x")).unwrap()), ("None".to_string(), "2.5".to_string(), "x".to_string()));
         assert!(py_truthy(&f(f64::NAN)) && !py_truthy(&f(-0.0)) && !py_truthy(&Raw::Map(vec![])) && py_truthy(&s(" ")) && !py_truthy(&i(0)));
         // F1: repr escapes what str.isprintable() rejects (answers from CPython 3.14)
-        for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{ad}', "'\\xad'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
-                          ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('\u{10000}', "'\u{10000}'")] {
+        for (c, want) in [('\u{a0}', "'\\xa0'"), ('\u{2028}', "'\\u2028'"), ('\u{2029}', "'\\u2029'"),
+                          ('\u{3000}', "'\\u3000'"), ('\u{85}', "'\\x85'"), ('é', "'é'"), ('Ā', "'Ā'")] {
             assert_eq!(py_repr_str(&c.to_string()).unwrap(), want, "{c:?}");
         }
-        for c in ['\u{200b}', '\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}', '😀'] {   // Cf, Co, Cn (escaped by Python) and a symbol (So, kept): the port cannot classify them
+        // Cf, Co, Cn (escaped by Python), a symbol (So, kept) and characters whose answer changed since Unicode 3.2 (U+00AD, U+10000: VARIES)
+        for c in ['\u{200b}', '\u{feff}', '\u{e000}', '\u{378}', '\u{e0001}', '😀', '\u{ad}', '\u{10000}'] {
             assert_eq!(py_repr_str(&c.to_string()).unwrap_err().class, "Unsupported", "{c:?}");
         }
     }
@@ -590,12 +613,16 @@ mod tests {
             }
         };
         let mut full = 0;
-        for c in corpus["cases"].as_array().unwrap() {
+        let mut unsup_texts = vec![];
+        for (n, c) in corpus["cases"].as_array().unwrap().iter().enumerate() {
             let t = c["text"].as_str().unwrap();
             let want = c["class"].as_str().unwrap();
             let got = loads(t);
             let v = match (&got, want) {
-                (Err(e), _) if e.class == "Unsupported" => continue,
+                (Err(e), _) if e.class == "Unsupported" => {
+                    unsup_texts.push(n);
+                    continue;
+                }
                 (Err(e), w) => {
                     assert_eq!(e.class, w, "{t:?}");
                     full += 1;
@@ -613,14 +640,20 @@ mod tests {
                 Err(e) => panic!("eq {t:?}: {}", e.msg),
             }
             full += all as usize;
+            if !all {
+                unsup_texts.push(n);
+            }
         }
-        assert!(full >= 50, "only {full} corpus texts matched in full");
+        // the exact texts the port refuses in some part (ints past i128, lone surrogates, a symbol, VARIES and
+        // unclassified characters, NaNs in containers, the 300-deep nesting, a lone surrogate before a ValueError): a change shows here
+        assert_eq!(unsup_texts, [2, 4, 5, 7, 18, 19, 20, 21, 22, 24, 25, 28, 29, 30, 32, 41, 42, 43, 55, 68], "the corpus texts refused in some part");
+        assert_eq!(full, 50);
         let mut chars = 0;
         for c in corpus["chars"].as_array().unwrap() {
             let ch = char::from_u32(c[0].as_u64().unwrap() as u32).unwrap();
             chars += text_or_unsup(py_repr_str(&ch.to_string()), &c[1], &format!("repr U+{:04X}", ch as u32)) as usize;
         }
-        assert!(chars >= 800, "only {chars} corpus characters matched");
+        assert_eq!(corpus["chars"].as_array().unwrap().len() - chars, 123, "the corpus characters whose repr the port refuses");
         // the classifier never contradicts CPython's printable table (it may only say "not known")
         let np: Vec<(u32, u32)> = corpus["nonprintable"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap() as u32, r[1].as_u64().unwrap() as u32)).collect();
         let mut known = 0;
@@ -633,7 +666,7 @@ mod tests {
                 known += 1;
             }
         }
-        assert!(known >= 140_000, "only {known} characters classified");
+        assert!(known >= 100_000, "only {known} characters classified");
         assert_eq!(corpus["unidata"].as_str().unwrap(), crate::pyjson_printable::UNIDATA, "the table and the corpus come from one Python");
     }
 }
