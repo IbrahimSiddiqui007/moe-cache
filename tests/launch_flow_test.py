@@ -4884,8 +4884,22 @@ with tempfile.TemporaryDirectory() as tmp:
                     off = on_lines(lpt.run_case(mname, base + [f["flag"]], [], model, tmp))
                     check(not off[f["name"]], f"{mname} {mlabel} {ctx}: {f['flag']} turns {f['name']} off")
 print("features seen ON in these fixtures: " + (", ".join(sorted(seen_on)) or "none"))
-# 5. a feature these two fixtures never switch on is NOT proved here (it needs its own machine/model): say which, so the gap is visible (rule 7: say what was checked)
-print("NOT proved by this test (never ON in the fixtures; its own test must match its start line): " + (", ".join(f["name"] for f in FEATS if f["name"] not in seen_on) or "none"))
+# 5. critic 0d3ff60e F4: a feature these two fixtures never switch on is covered by its own test, which matches the start-line pattern against REAL output
+#    (speed_feature_probe.on where it is on, .off under its flag / --exact); that test must sit in a file, run in the quick suite, and call on() and off() for the feature
+OWN_TESTS = {"MTP drafting": ("drafting_test.py", "mtp_default_test"), "n-gram drafting": ("ngram_default_test.py", "ngram_default_test"),
+             "hand-over (decode graphs handed to the plugin)": ("handover_default_launch_test.py", "handover_default_launch_test"),
+             "looped-model compact bias": ("inkling_loop_test.py", "inkling_loop_test"), "dense spill margin": ("dense_kv_test.py", "dense_spill_margin_launch_test"),
+             "long-prompt mode (-ub 4096)": ("long_prompt_test.py", "long_prompt_test"), "auto-tune": ("windows_run_test.py", "autotune_test")}
+quick = open(os.path.join(HERE, "..", "tools", "run_quick_tests.sh"), encoding="utf-8").read()
+for f in FEATS:
+    if f["name"] in seen_on:
+        continue
+    fn, case = OWN_TESTS.get(f["name"], (None, None))
+    src = open(os.path.join(HERE, fn), encoding="utf-8").read() if fn and os.path.exists(os.path.join(HERE, fn)) else ""
+    n_on = len(re.findall(r"sfp\.on\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src.replace("_sfp.", "sfp.")))
+    n_off = len(re.findall(r"sfp\.off\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src.replace("_sfp.", "sfp.")))
+    check(bool(fn) and n_on >= 1 and n_off >= 1 and re.search(r"(?<![\w])(?:\w+:)?" + re.escape(case) + r"(?![\w])", quick) is not None,
+          f"{f['name']}: never on in these fixtures, so its own test ({fn}, case {case}) matches its start line on real output (on {n_on}, off {n_off}) and runs in the quick suite")
 check(bool(seen_on), "at least one feature is ON in the fixtures (the dynamic part checks something)")
 
 print("default plan features test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
