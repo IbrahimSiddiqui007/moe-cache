@@ -1779,8 +1779,8 @@ FUZZ_TUNE_COUNTS = {(20261230, 10000): {"answered": 9474, "ValueError": 526}}   
 # change records the new value, printed by the emit; Python 3.14 gave the Linux hash). Each value is that OS's own CI emit, so it pins Windows against
 # its own earlier answers, not against Linux: Windows answers differently by design (a failed memory query assumes 8 GiB, Linux's no-MemAvailable estimate is 1 kB there; backslashes in its texts).
 # Windows against Linux is --compare-fuzz on the rust-windows job's cases.json (artifact rust-fuzz-cases), which sets those two differences apart.
-FUZZ_SHA = {(20261230, 10000, "posix"): "e0afcc5ce6feb2a4051306e47d3aaac593508bb26f39a68182791aad3f14b7be",   # posix e0afcc5c: local emit (3.14, equal to CI posix so far), to check on quick-rust; moved with the floor giving layers back (was 65ba870e)
-            (20261230, 10000, "nt"): "fc92c970a746e9a0634a4e823a2e21f144f4805308c0496cec75a031ee1c5488"}      # nt fc92c970: the rust-windows emit of windows run 53166709000 (tip 6ae9722e); both moved with the record lookup and measured_loads blocks in cases.json (were 8bdd6416 / 0026bf33)
+FUZZ_SHA = {(20261230, 10000, "posix"): "e0afcc5ce6feb2a4051306e47d3aaac593508bb26f39a68182791aad3f14b7be",   # posix e0afcc5c: the quick-rust emit of quick run 53175631346 (tip 93113975)
+            (20261230, 10000, "nt"): "cf81ac60ebb1b445a70406da4d790b3c505f0933b1d83dc2e6afa5150cb4a3e6"}      # nt cf81ac60: the rust-windows emit of windows run 53175630765 (tip 93113975); both moved with the floor giving GPU expert layers back to the block (were 65ba870e / fc92c970)
 
 
 def fuzz_sha(d):
