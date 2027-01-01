@@ -31,8 +31,9 @@ def env_line(env, label="working desktop", server="njae"):
         return None
     f = lambda x: f"{x:.1f} GB" if isinstance(x, (int, float)) else NR
     parts = [f"{env['ram_total_gb']:.0f} GB RAM"]
+    tag = " (all llama-server processes)" if env.get("server_pids_basis") == "all llama-server processes" else ""     # TOOLS-2041 critic 004a60b9 a
     if isinstance(env.get("ram_moe_cache_gb"), (int, float)):
-        parts.append(f"{server} {f(env['ram_moe_cache_gb'])}")
+        parts.append(f"{server}{tag} {f(env['ram_moe_cache_gb'])}")
     if isinstance(env.get("ram_rest_of_system_gb"), (int, float)):
         t = env.get("top_programs")
         names = ""
@@ -49,7 +50,7 @@ def env_line(env, label="working desktop", server="njae"):
             sp, scope = env.get("gpu_shared_over_gb"), env.get("gpu_shared_over_scope")      # TOOLS-2041: the line says whose memory the figure is; never "spilled"
             shr = mc[2] if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else None
             num = isinstance(sp, (int, float)) and sp >= 0.05
-            g.append(f"{server} {f(mc[1])}" + (f" ({sp:.1f} GB own shared GPU memory, includes pinned buffers)" if num and scope == "own" else
+            g.append(f"{server}{tag} {f(mc[1])}" + (f" ({sp:.1f} GB own shared GPU memory, includes pinned buffers)" if num and scope == "own" else
                                                f" ({sp:.1f} GB card-wide shared above idle, other programs included)" if num and scope == "card" else
                                                f" ({shr:.1f} GB shared, no idle figure)" if shr is not None and not isinstance(sp, (int, float)) else ""))
         if len(v) > (1 if mc else 0):

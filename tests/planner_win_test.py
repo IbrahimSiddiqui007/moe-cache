@@ -854,6 +854,18 @@ _cl["llama"].append({"pid": 777, "name": "llama-server", "ws_gb": 3.0}); _cl["gp
 for p in _cl["gputaskman"]["processes"]:
     p["shared_bytes"] = None
 _sc = rr.snapshot_from_gtm_line(_cl)
+# critic 004a60b9 a: a foreign llama-server's VRAM and RAM are not ours when the kits\ list is there; without it the row says it sums every llama-server
+_fv = json.loads(chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592)))
+_fv["llama"].append({"pid": 777, "name": "llama-server", "ws_gb": 3.0})
+_fv["gputaskman"]["processes"].append({"pid": 777, "name": "llama-server.exe", "vram_bytes": int(2.0 * G), "shared_bytes": 0})
+_fv["gpu_counters"] = {"llama_process_mib": [{"pid": SERVER, "shared_mib": 300.0}]}
+_vs = rr.snapshot_from_gtm_line(_fv)
+check(_vs["vram_per_process"][0][:2] == ["moe-cache", 10.9] and _vs["ram_moe_cache_gb"] == 9.0 and _vs["server_pids_basis"] == "our kits\\ servers"
+      and "(all llama-server processes)" not in rr.env_line(_vs), f"foreign llama-server 777 (2 GiB VRAM, 3 GB RAM) is not in our rows ({_vs['vram_per_process'][0]}, {_vs['ram_moe_cache_gb']})")
+del _fv["gpu_counters"]
+_vn = rr.snapshot_from_gtm_line(_fv)
+check(_vn["vram_per_process"][0][1] == 12.9 and _vn["ram_moe_cache_gb"] == 12.0 and "njae (all llama-server processes) 12.0 GB" in rr.env_line(_vn)
+      and "njae (all llama-server processes) 12.9 GB" in rr.env_line(_vn), f"no kits\\ list: the rows sum every llama-server and say so ({rr.env_line(_vn)})")
 _fl = json.loads(chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592, own=0.40))); _fl["llama"] = [{"pid": SERVER, "name": "llama-server", "ws_gb": 9.0}]
 _fl["gpu_counters"] = {"llama_process_mib": []}
 _fs = rr.snapshot_from_gtm_line(_fl)
@@ -865,7 +877,7 @@ check(rr.env_from_lines(lines)["ram_used_total_gb"] == 30.0 and rr.env_from_line
 tf = os.path.join(tempfile.mkdtemp(), "x.gtm.jsonl"); open(tf, "w").write("\n".join(lines))
 with contextlib.redirect_stdout(io.StringIO()) as out:
     rc = rr.main(["env-from-gtm", tf, "--start", "2026-11-13T01:00:00", "--end", "2026-11-13T01:30:00", "--line"])
-check(rc == 0 and out.getvalue().startswith("working desktop (at peak): 31 GB RAM, njae 9.0 GB"), f"env-from-gtm --line prints the line ({out.getvalue().strip()[:70]})")
+check(rc == 0 and out.getvalue().startswith("working desktop (at peak): 31 GB RAM, njae (all llama-server processes) 9.0 GB"), f"env-from-gtm --line prints the line (no kits list in these lines: labelled) ({out.getvalue().strip()[:70]})")
 
 # ---- 7. where it is printed: a real record of this repo with the block added to its runs, and the same record without
 src = sorted(glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))

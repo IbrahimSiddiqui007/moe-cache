@@ -807,8 +807,13 @@ def snapshot_from_gtm_line(d):
     # `llama` list (gtm_sampler.ps1:48) is every llama-server / llama-bench / llama-perplexity on the PC by name. The "own" figure comes ONLY from the kits\ list: with it
     # empty or missing, no own figure is taken and the block falls back to the card-wide figure (labelled, other programs included). The by-name list still says whether a
     # server was up (server_running), which only gates the card-wide peak. Not applied here: the spill stop's listening-port filter (gtm_sampler.ps1:25, LAUNCHER-1685),
-    # which drops a kits\ server that owns no listening port; a kits\ llama-perplexity or a just-starting server can therefore still count as ours.
+    # which drops a kits\ llama-server that owns no listening port (one still starting, or one another tool ran from a kits\ folder); such a server still counts as ours.
+    # critic 004a60b9 a: the server's RAM and VRAM rows use the kits\ pids too when the list is there; without it they sum every llama-server by name and say so.
     ours = {x.get("pid") for x in gc or [] if isinstance(x, dict)}
+    byname = not ours
+    if ours:
+        pids = ours
+        llama = [x for x in llama if x.get("pid") in ours]
     mine = sum(x.get("ws_gb") or 0 for x in llama)
     total, used = d.get("total_ram_gb"), d.get("used_ram_gb")
     if g and (g.get("system") or {}).get("ram"):
@@ -825,6 +830,7 @@ def snapshot_from_gtm_line(d):
             "top_programs": [[n, gb(b)] for n, b in top] if top else NR, "vram_total_gb": NR, "vram_per_process": NR, "commit_free_gb": NR,
             "source": "gputaskman --json via our PC test runner's gtm_sampler.ps1" if g else "our PC test runner's gtm_sampler.ps1 (no gputaskman data in this line)"}
     snap.update({"t": str(d.get("t") or ""), "gpu_shared_gb": gb((g or {}).get("shared_used")), "server_running": bool(ours or llama),
+                 "server_pids_basis": "all llama-server processes" if byname and pids else "our kits\\ servers",
                  "gpu_shared_own_gb": own_shared_gb(g, ours, gc) if ours else NR})      # TOOLS-2041: the card's shared GPU memory and whether our server was up
     if g and g.get("processes") is not None:
         s = env_snapshot(_NoProbe(), pids, g)
