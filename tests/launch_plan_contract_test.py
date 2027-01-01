@@ -1397,10 +1397,10 @@ def fuzz_check(out_dir, seed, n):
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
         return 1
-    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n) else 1
+    return 0 if len(cases) == n and ok > n // 2 and not fuzz_coverage(cases, models, n, seed) else 1
 
 
-def fuzz_coverage(cases, models, n):
+def fuzz_coverage(cases, models, n, seed=None):
     """The fuzz's own floor, so a generator change cannot make the comparison trivial: -> the shortfalls (printed). Each count floor is about 80 % of what the CI
     run gives (seed 20261230, 10000 cases, 100 headers): it holds there and fails when a branch stops being reached. A smaller run is not held to it."""
     if n < 10000:
