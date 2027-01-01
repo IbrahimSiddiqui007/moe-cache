@@ -818,7 +818,7 @@ check(not rr.validate({"environment": b}, {"type": "object", "properties": {"env
 
 # ---- 5. the one line (the owner's example, with the figures of this fake)
 line = rr.env_line(rr.EnvTrack().block() if False else b)
-check(line == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB (0.4 GB spilled, its own shared GPU memory), desktop 1.8 GB", f"the line (TOOLS-2041: our process's own shared figure): {line}")
+check(line == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: njae 10.9 GB (0.4 GB own shared GPU memory, includes pinned buffers), desktop 1.8 GB", f"the line (TOOLS-2041: our process's own shared figure): {line}")
 check(rr.env_line(NR) is None and rr.env_line({"ram_total_gb": NR}) is None, "no block / no total: no line (never a made-up one)")
 cut = {k: v for k, v in b.items() if k not in ("vram_per_process", "top_programs")}
 check(rr.env_line(cut) == "working desktop (at peak): 31 GB RAM, njae 9.0 GB, other programs 17.5 GB", f"missing parts are left out, not guessed ({rr.env_line(cut)})")
@@ -836,23 +836,30 @@ def _gs(sh, own=None): g = {**gtm(25.0), "shared_used": int(sh * G)}; g["process
 _idle = json.dumps({"t": "2027-01-01T08:32:49", "tag": "sample", "used_ram_gb": 6.0, "total_ram_gb": 31.2, "llama": [], "top_ram": [], "gputaskman": _gs(0.462)})
 _run = [chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592)), chain_line("2027-01-01T08:36:00", 11.5, g=_gs(0.592))]
 _ib = rr.env_from_lines([_idle] + _run, "2027-01-01T08:33:00", "2027-01-01T08:40:00")
-check(_ib["gpu_shared_idle_gb"] == 0.46 and _ib["gpu_shared_peak_gb"] == 0.59 and _ib["gpu_spill_gb"] == 0.13 and _ib["gpu_spill_scope"] == "card",
-      f"TOOLS-2041: no per-process figure: card-wide shared above the idle figure before launch ({_ib['gpu_shared_idle_gb']}, {_ib['gpu_shared_peak_gb']}, {_ib['gpu_spill_gb']})")
+check(_ib["gpu_shared_idle_gb"] == 0.46 and _ib["gpu_shared_peak_gb"] == 0.59 and _ib["gpu_shared_over_gb"] == 0.13 and _ib["gpu_shared_over_scope"] == "card",
+      f"TOOLS-2041: no per-process figure: card-wide shared above the idle figure before launch ({_ib['gpu_shared_idle_gb']}, {_ib['gpu_shared_peak_gb']}, {_ib['gpu_shared_over_gb']})")
 check("0.1 GB card-wide shared above idle, other programs included" in (rr.env_line(_ib) or ""), f"TOOLS-2041: the card-wide line says other programs are included ({rr.env_line(_ib)})")
 _late = json.dumps({"t": "2027-01-01T08:34:30", "tag": "sample", "used_ram_gb": 6.0, "total_ram_gb": 31.2, "llama": [], "top_ram": [], "gputaskman": _gs(0.300)})
 _nb = rr.env_from_lines(_run[:1] + [_late] + _run[1:], "2027-01-01T08:33:00", "2027-01-01T08:40:00")
-check(_nb["gpu_spill_gb"] == NR and _nb["gpu_shared_idle_gb"] == NR and "no idle" in _nb["gpu_spill_basis"],
-      f"TOOLS-2041 1a: a sample with none of our pids AFTER the launch is not an idle figure ({_nb['gpu_shared_idle_gb']}, {_nb['gpu_spill_gb']})")
-check(rr.env_from_lines([_idle] + _run)["gpu_spill_gb"] == NR, "TOOLS-2041 1a: no launch time = no idle figure")
-_other = [chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592, own=0.10)), chain_line("2027-01-01T08:36:00", 11.5, g=_gs(1.900, own=0.12))]
+check(_nb["gpu_shared_over_gb"] == NR and _nb["gpu_shared_idle_gb"] == NR and "no idle" in _nb["gpu_shared_over_basis"],
+      f"TOOLS-2041 1a: a sample with none of our pids AFTER the launch is not an idle figure ({_nb['gpu_shared_idle_gb']}, {_nb['gpu_shared_over_gb']})")
+check(rr.env_from_lines([_idle] + _run)["gpu_shared_over_gb"] == NR, "TOOLS-2041 1a: neither launch nor start given = no idle figure")
+def _kits(ln): d = json.loads(ln); d["gpu_counters"] = {"llama_process_mib": [{"pid": SERVER, "shared_mib": None}]}; return json.dumps(d)      # our kits\ server listed
+_other = [_kits(chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592, own=0.10))), _kits(chain_line("2027-01-01T08:36:00", 11.5, g=_gs(1.900, own=0.12)))]
 _ob = rr.env_from_lines([_idle] + _other, "2027-01-01T08:33:00")
-check(_ob["gpu_spill_gb"] == 0.12 and _ob["gpu_spill_scope"] == "own" and "its own shared GPU memory" in rr.env_line(_ob),
-      f"TOOLS-2041 1b: another program raising the card's shared memory to 1.9 GiB is not our spill: ours {_ob['gpu_spill_gb']} (card peak {_ob['gpu_shared_peak_gb']})")
+check(_ob["gpu_shared_over_gb"] == 0.12 and _ob["gpu_shared_over_scope"] == "own" and "own shared GPU memory, includes pinned buffers" in rr.env_line(_ob) and "spill" not in rr.env_line(_ob),
+      f"TOOLS-2041 1b: another program raising the card's shared memory to 1.9 GiB is not our spill: ours {_ob['gpu_shared_over_gb']} (card peak {_ob['gpu_shared_peak_gb']})")
 _cl = json.loads(chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592)))
 _cl["llama"].append({"pid": 777, "name": "llama-server", "ws_gb": 3.0}); _cl["gpu_counters"] = {"llama_process_mib": [{"pid": SERVER, "shared_mib": 300.0}]}
 for p in _cl["gputaskman"]["processes"]:
     p["shared_bytes"] = None
 _sc = rr.snapshot_from_gtm_line(_cl)
+_fl = json.loads(chain_line("2027-01-01T08:34:05", 11.0, g=_gs(0.592, own=0.40))); _fl["llama"] = [{"pid": SERVER, "name": "llama-server", "ws_gb": 9.0}]
+_fl["gpu_counters"] = {"llama_process_mib": []}
+_fs = rr.snapshot_from_gtm_line(_fl)
+_fb = rr.env_from_lines([_idle, json.dumps(_fl)], "2027-01-01T08:33:00")
+check(_fs["gpu_shared_own_gb"] == NR and _fb["gpu_shared_over_scope"] == "card" and "other programs included" in (rr.env_line(_fb) or ""),
+      f"TOOLS-2041 6aa63c76 a: an empty kits\\ list with a foreign server by name: no own figure, the card-wide labelled path ({_fs['gpu_shared_own_gb']}, {_fb['gpu_shared_over_scope']})")
 check(_sc["gpu_shared_own_gb"] == 0.29 and _sc["server_running"], f"TOOLS-2041 3: our pids come from the kits\\ counter list (another llama-server 777 is not ours): own {_sc['gpu_shared_own_gb']}")
 check(rr.env_from_lines(lines)["ram_used_total_gb"] == 30.0 and rr.env_from_lines(["not json", ""]) == NR, "chain lines: all lines when no window; nothing readable = 'not recorded'")
 tf = os.path.join(tempfile.mkdtemp(), "x.gtm.jsonl"); open(tf, "w").write("\n".join(lines))

@@ -1,7 +1,7 @@
 # mcmod_record_build: part of bin/moe_cache_record.py (env lines, sampler, hashes, record assembly, report text, schema check, monitor and assemble commands, main; CLEANUP-1709 P1), run into its globals
 def env_from_lines(lines, start=None, end=None, launch=None):
     """The block from the lines of a chain .gtm.jsonl (text lines). start / end: 'YYYY-MM-DDTHH:MM:SS' bounds of one run (inclusive); None = all lines.
-    launch (default: start): our server's launch time; the idle shared figure is the last line BEFORE it (TOOLS-2041, critic 45ee6d86 1a). No launch time = no idle figure."""
+    launch (default: start): our server's launch time; the idle shared figure is the last line BEFORE it (TOOLS-2041, critic 45ee6d86 1a). Neither launch nor start given = no idle figure."""
     tr = EnvTrack()
     launch = launch or start
     if launch:
@@ -46,10 +46,10 @@ def env_line(env, label="working desktop", server="njae"):
         rest = sum(x[1] for x in v if x[0] != "moe-cache" and isinstance(x[1], (int, float)))
         g = []
         if mc and isinstance(mc[1], (int, float)):
-            sp, scope = env.get("gpu_spill_gb"), env.get("gpu_spill_scope")      # TOOLS-2041: the line says whose memory the figure is
+            sp, scope = env.get("gpu_shared_over_gb"), env.get("gpu_shared_over_scope")      # TOOLS-2041: the line says whose memory the figure is; never "spilled"
             shr = mc[2] if len(mc) > 2 and isinstance(mc[2], (int, float)) and mc[2] >= 0.05 else None
             num = isinstance(sp, (int, float)) and sp >= 0.05
-            g.append(f"{server} {f(mc[1])}" + (f" ({sp:.1f} GB spilled, its own shared GPU memory)" if num and scope == "own" else
+            g.append(f"{server} {f(mc[1])}" + (f" ({sp:.1f} GB own shared GPU memory, includes pinned buffers)" if num and scope == "own" else
                                                f" ({sp:.1f} GB card-wide shared above idle, other programs included)" if num and scope == "card" else
                                                f" ({shr:.1f} GB shared, no idle figure)" if shr is not None and not isinstance(sp, (int, float)) else ""))
         if len(v) > (1 if mc else 0):
