@@ -89,7 +89,7 @@ This release includes v0.3.10.3 to v0.3.10.6 (v0.3.10.5 was tagged but never pub
 | Inkling 2 Mini UD-IQ4_XS, 64k, long conversation script (46 turns), drafting off | v0.4.1 kit 4748678e | |
 |---|---|---|
 | Prompt reading | 593 tok/s | on our test PC, mean of two runs (605 and 581) <!-- claim:2027-01-01_pc_5f737d --> |
-| Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6) <!-- claim:2027-01-01_pc_5f737d --> |
+| Answering (decode) | 43.0 tok/s | on our test PC, the same two runs (43.4 and 42.6), first token of each answer left out <!-- claim:2027-01-01_pc_5f737d --> |
 | Peak RAM / GPU memory | 9.9 / 13.0 GiB | same runs: process RAM peaks of 10106 and 10099 MiB, GPU memory peaks of 13284 and 13292 MiB (record only, no claim cell) |
 
 These figures are with drafting off: our own speed tests run without it. Where drafting is on for you, it adds more on top. In v0.4.1 it is on by default only for dense, non-recurrent models (prompt n-gram drafting). MTP drafting stays off by default (a wrong-output guard), so a MoE model such as Inkling 2 Mini runs without drafting unless you pass `--ngram` or `--mtp`; neither was measured in these runs. No figure against the release before or against plain llama.cpp is claimed in this table; the [release notes](docs/releases/RELEASE_NOTES_v0.4.1.md) have three more models and two known issues against v0.4.0. Method and quality: [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).

@@ -22,14 +22,14 @@ njae is a llama.cpp plugin and launcher that keeps the experts a model uses in R
 |---|---|
 | 593 tok/s | prompt reading, Inkling 2 Mini UD-IQ4_XS at 64k: mean of two runs (605 and 581 tok/s), 46-turn conversation, v0.4.1 kit 4748678e, on our test PC, drafting off <!-- claim:2027-01-01_pc_5f737d --> |
 | 0 empty | answers: every turn of both runs answered, thinking off |
-| 43.0 tok/s | answering at 64k (same two runs, drafting off) <!-- claim:2027-01-01_pc_5f737d --> |
+| 43.0 tok/s | answering at 64k (same two runs, drafting off, first token of each answer left out) <!-- claim:2027-01-01_pc_5f737d --> |
 
 ### Inkling 2 Mini UD-IQ4_XS at 64k, v0.4.1 kit
 
 | Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs, drafting off | v0.4.1 kit 4748678e |
 |---|---|
 | Prompt reading | 593 tok/s <!-- claim:2027-01-01_pc_5f737d --> |
-| Answering (decode) | 43.0 tok/s <!-- claim:2027-01-01_pc_5f737d --> |
+| Answering (decode, first token left out) | 43.0 tok/s <!-- claim:2027-01-01_pc_5f737d --> |
 | Peak server RAM / GPU memory | 9.8 / 13.0 GiB |
 
 ### Catalogue models (no speed figure claimed in this release)

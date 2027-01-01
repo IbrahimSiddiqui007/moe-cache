@@ -538,8 +538,11 @@ check(_mcc.decode_basis({"runs": [{"decode_tps": 43.0, "decode_basis": "n-1"}]})
 check("(mixed) = the runs of one record differ" in open(_mcc.__file__, encoding="utf-8").read() and 'decode_basis(rec) != "incl-first"' in open(_mcc.__file__, encoding="utf-8").read(),
       "critic-2 N2: the board marks a mixed basis too")
 import glob as _glob
-_stored = [json.load(open(f, encoding="utf-8")) for f in sorted(_glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))]
-check(_stored and all(_mcc.decode_basis(r) == "incl-first" for r in _stored), "TEST-1184: every stored run file so far is on the incl-first basis (the board leaves those unmarked)")
+_files = sorted(_glob.glob(os.path.join(HERE, "..", "benchmarks", "runs", "*.json")))
+_stored = {os.path.basename(f): json.load(open(f, encoding="utf-8")) for f in _files}
+check(_stored and all(_mcc.decode_basis(r) in ("incl-first", "n-1") for r in _stored.values()), "TEST-1184: every stored run file has one decode basis, never mixed (the board marks the n-1 ones)")
+check(all(_mcc.decode_basis(r) == "incl-first" for n, r in _stored.items() if n < "2027"), "TEST-1184: the run files stored before 2027 stay on the incl-first basis")
+check(any(_mcc.decode_basis(r) == "n-1" for r in _stored.values()), "TEST-1184: the v0.4.1 run files are on the n-1 basis")
 
 print("bench-record test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
