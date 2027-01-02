@@ -63,7 +63,7 @@ int main() {
         using mcdev::ho_vk_first_device_line;
         const std::string l = ho_vk_first_device_line("Vulkan1", "Vulkan0", "AMD Radeon(TM) Graphics");
         CHECK(l.find("runs the model on Vulkan1") != std::string::npos && l.find("Vulkan0 (AMD Radeon(TM) Graphics)") != std::string::npos);
-        CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("imports host memory on several") != std::string::npos);
+        CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("does not import host memory on AMD") != std::string::npos);
         CHECK(l.find("check") == std::string::npos && l.find("%") == std::string::npos);                       // a prediction: no check number, no share
         CHECK(l.find("make Vulkan1 the only visible Vulkan device") != std::string::npos && l.find("GGML_VK_VISIBLE_DEVICES") != std::string::npos
               && l.find("--device alone is not enough") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
@@ -72,7 +72,12 @@ int main() {
         const std::string e = ho_vk_first_device_line("Vulkan1", "Vulkan0", "AMD Radeon(TM) Graphics", true);
         CHECK(e.find("ran the model on Vulkan1") != std::string::npos && e.find("hand-over summary line for whether it engaged") != std::string::npos
               && e.find("%") == std::string::npos && e.find("could not") == std::string::npos);
-        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", nullptr).find("device, Vulkan0, which") != std::string::npos);   // no description: the name alone
+        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", "AMD Radeon RX 9070 XT").find("Vulkan0 (AMD Radeon RX 9070 XT)") != std::string::npos);
+        CHECK(!ho_vk_first_device_line("Vulkan1", "Vulkan0", "Radeon Vega 8 Graphics").empty());               // "Radeon" alone is AMD too
+        // main 01-02 condition: a first device that may import host memory (not AMD): no line, whatever the other device is
+        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", "Intel(R) UHD Graphics 770").empty());
+        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", "NVIDIA GeForce RTX 4060 Laptop GPU").empty());
+        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", nullptr).empty() && ho_vk_first_device_line("Vulkan1", "Vulkan0", "").empty());  // vendor not known: no line
         CHECK(ho_vk_first_device_line("Vulkan0", "Vulkan0", "x").empty());         // llama.cpp on device 0: the pinned memory is its own, no line
         CHECK(ho_vk_first_device_line("CUDA0", "Vulkan0", "x").empty());           // not a Vulkan device: not this rule
         CHECK(ho_vk_first_device_line(nullptr, "Vulkan0", "x").empty() && ho_vk_first_device_line("Vulkan1", nullptr, "x").empty()

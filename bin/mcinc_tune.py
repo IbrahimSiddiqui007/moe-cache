@@ -952,7 +952,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
             # ENGINE-2052 (rule 8; n0102ho2052 arm B): the user's own GGML_SCHED_HANDOVER has it ON, so "off" would be wrong; the launcher changes nothing
             a.handover_why = f"on by your own GGML_SCHED_HANDOVER={user_ho}"
             say(f"njae: hand-over: on by your own GGML_SCHED_HANDOVER={user_ho}; the launcher leaves it and the devices as you set them "
-                "(with an integrated GPU visible to llama.cpp it keeps the normal path: the plugin's start line says so)", err=True)
+                "(with another Vulkan device listed before the one llama.cpp runs on it can keep the normal path on every graph: see the plugin's start line and the hand-over summary)", err=True)
             return cmd
         if asked or (kit_has and "no expert layers on the CPU" not in why and "not a Vulkan device" not in why):
             say(f"njae: hand-over off: {why}", err=True)

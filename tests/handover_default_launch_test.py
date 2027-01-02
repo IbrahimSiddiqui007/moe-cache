@@ -140,7 +140,7 @@ try:
     o, c, r = go(Q, ["--ctx", "65536"])
 finally:
     del os.environ["GGML_SCHED_HANDOVER"]
-check("hand-over: on by your own GGML_SCHED_HANDOVER=2" in o and "hand-over off" not in o and "hand-over ON" not in o and "integrated GPU visible" in o,
+check("hand-over: on by your own GGML_SCHED_HANDOVER=2" in o and "hand-over off" not in o and "hand-over ON" not in o and "hand-over summary" in o,
       "ENGINE-2052: your own GGML_SCHED_HANDOVER=2: yours decides and the launcher says it is ON (by yours), not off")
 os.environ["GGML_VK_VISIBLE_DEVICES"] = "1"
 try:
