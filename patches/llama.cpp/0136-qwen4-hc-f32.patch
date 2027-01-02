@@ -1,0 +1,66 @@
+moe-cache patch 0136: the Qwen4 hyper-connection matmuls (hc_attn/hc_ffn/hc_head down, inject and up) read their input and accumulate at F32 (ggml_prec_set_src / ggml_prec_set_acc). A backend's batch kernel may otherwise convert the input to 8 or 16 bits while its one-token kernel keeps F32 (Vulkan: q8_1 or f16 activations in the batch path), so a speculative verify batch and plain decoding computed different values from layer 0 on. On by default; LLAMA_HC_F32_OFF=1 turns it off.
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index f485d91..d27f543 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <cinttypes>
++#include <cstdlib>
+ #include <cstring>
+ 
+ // bad metadata must be catchable: GGML_ASSERT aborts the whole process
+@@ -398,6 +399,21 @@ static ggml_tensor * hc_stream_mean(ggml_context * ctx, ggml_tensor * x) {
+ 
+ // Hyper-connections keep hc parallel residual streams [n_embd, hc, T] in place of layer norms.
+ // build_hc_mix returns the mixed [n_embd, T] stream and the [hc, T] scatter weights.
++// moe-cache patch 0136: the hyper-connection matmuls read their input (src1) and accumulate at F32. A backend's batch kernel may
++// otherwise convert the input to 8 or 16 bits while its one-token kernel keeps F32 (Vulkan: q8_1 or f16 activations in the batch path), so a
++// speculative verify batch and plain decoding computed different values from layer 0 on. LLAMA_HC_F32_OFF=1 turns it off.
++static ggml_tensor * hc_f32(ggml_tensor * t) {
++    static const bool off = [] {
++        const char * e = getenv("LLAMA_HC_F32_OFF");
++        return e != nullptr && *e != '\0' && strcmp(e, "0") != 0;
++    }();
++    if (!off && t != nullptr && t->op == GGML_OP_MUL_MAT) {
++        ggml_prec_set_acc(t, GGML_PREC_F32);
++        ggml_prec_set_src(t, GGML_PREC_F32, 1);
++    }
++    return t;
++}
++
+ llama_model_qwen4exp::graph::hc_mix
+ llama_model_qwen4exp::graph::build_hc_mix(
+         ggml_tensor *  x,
+@@ -425,17 +441,17 @@ llama_model_qwen4exp::graph::build_hc_mix(
+     if (w_down_inject) {
+         // one matmul for both: the hc_down rows, then the hc_inject rows
+         const int64_t n_lo = w_down_inject->ne[1] - hc;
+-        ggml_tensor * lo_inject = build_lora_mm(w_down_inject, xn);
++        ggml_tensor * lo_inject = hc_f32(build_lora_mm(w_down_inject, xn));
+         // scale the combined rows before the split; both lo and inject use 1/hc
+         lo_inject = ggml_scale(ctx0, lo_inject, 1.0f / (float) hc);
+         lo     = ggml_view_2d(ctx0, lo_inject, n_lo, nt, lo_inject->nb[1], 0);
+         inject = ggml_view_2d(ctx0, lo_inject, hc, nt, lo_inject->nb[1], ggml_row_size(lo_inject->type, n_lo));
+         cb(inject, "hc_inject", il);
+     } else {
+-        lo = ggml_scale(ctx0, build_lora_mm(w_down, xn), 1.0f / (float) hc);
++        lo = ggml_scale(ctx0, hc_f32(build_lora_mm(w_down, xn)), 1.0f / (float) hc);
+     }
+     lo = ggml_silu(ctx0, lo);
+-    ggml_tensor * gate = build_lora_mm(w_up, lo);
++    ggml_tensor * gate = hc_f32(build_lora_mm(w_up, lo));
+     cb(gate, "hc_gate", il);
+ 
+     ggml_tensor * mixed = nullptr;
+@@ -464,7 +480,7 @@ llama_model_qwen4exp::graph::build_hc_mix(
+     cb(mixed, "hc_mixed", il);
+ 
+     if (!w_down_inject && w_inject) {
+-        inject = ggml_scale(ctx0, build_lora_mm(w_inject, xn), 1.0f / (float) hc);
++        inject = ggml_scale(ctx0, hc_f32(build_lora_mm(w_inject, xn)), 1.0f / (float) hc);
+         cb(inject, "hc_inject", il);
+     }
+ 

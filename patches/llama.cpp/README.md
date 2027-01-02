@@ -35,7 +35,7 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 Patches that lost a paired run leave the tree and get a row in `docs/reference/archive-index.md` with the commit id that holds them (0090-vulkan-iq3xxs-mmv, archived 2026-12-21 by the owner's word; 0005-tokenize-cache and 0070-decode-reloc: `archive/llama.cpp/` at commit 71b6f292).
 
 1. Small numbered patches: `0001-short-name.patch`, `0002-...`, applied in name order. One idea per patch.
-2. Each patch has its own runtime switch (an environment variable or flag). A speed patch is on by default for users wherever its own check passes (the same-meaning check plus its own fit check; owner 2026-12-21); a patch that would change answers stays off until that check passes. Today 0097, 0108 and 0111 are on in the build and the launcher turns on the hand-over (0099 / 0101 / 0107) where its check holds; the rest are off by default.
+2. Each patch has its own runtime switch (an environment variable or flag). A speed patch is on by default for users wherever its own check passes (the same-meaning check plus its own fit check; owner 2026-12-21); a patch that would change answers stays off until that check passes. Today 0097, 0108, 0111 and 0136 (a fix) are on in the build and the launcher turns on the hand-over (0099 / 0101 / 0107) where its check holds; the rest are off by default.
 3. The plugin must still work on stock llama.cpp. Nothing in `src/` may require a patch.
 4. Patches apply to exactly the pinned commit. Moving the pin means re-checking every patch.
 
@@ -425,4 +425,14 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 **Tests:** `tests/apply_llama_patches_test.sh` takes the header out of the patch, compiles it with `-Wall -Wextra -Werror` and checks the top-5 order (ties keep the lower id first, NaN never ranks), off with the variable unset or empty, the start line, and the line's fields as JSON (a non-finite logit is written as `null`); it also checks that the patch removes no lines and calls no sampler function.
 
 **Measured:** not a speed feature. `--exact` and the default launch never set the variable.
+
+## 0136-qwen4-hc-f32 (on; LLAMA_HC_F32_OFF=1 turns it off)
+
+**What:** Qwen4's hyper-connections mix their parallel residual streams through small matmuls in every layer (the hc_attn, hc_ffn and hc_head down, inject and up weights). This patch asks each of those matmuls to read its input (src1) and to accumulate at F32 (`ggml_prec_set_src`, `ggml_prec_set_acc`). Without it, a backend may run a multi-token batch through a kernel that first converts the input to 8 or 16 bits, while its one-token kernel keeps F32. On Vulkan the batch path uses q8_1 (or f16 on cooperative-matrix devices) activations. So a speculative verify batch and plain one-token decoding computed different values from layer 0 on, and a verify step could pick another token than plain decoding would.
+
+**Soundness:** the patch only adds two precision marks on four matmul nodes of one model's graph; the op, its inputs and the graph's shape are unchanged, and a backend without a lower-precision path runs the same kernel as before. Other models are untouched. `LLAMA_HC_F32_OFF` set to anything other than empty or `0` restores the old graph (diagnosis only; the launcher never sets it).
+
+**Tests:** `tests/apply_llama_patches_test.sh` checks the switch and its default, both precision marks, that all four hyper-connection matmuls go through them and that no other line changes.
+
+**Measured:** on our test PC (one AMD Vulkan device, Qwen4-35B-A3B UD-Q4_K_M, ctx 8192) the layer-0 gate matmuls run alone gave, as a batch of 3, a gap of 0.0187 (median relative) from one-token decoding at the graph's precision, and 0.0 with these two marks; one-token decoding matched a double-precision reference to 1.3e-7 either way. The effect on verify-step flips and on decode and prefill speed: not measured yet.
 
