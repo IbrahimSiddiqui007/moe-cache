@@ -373,18 +373,15 @@ def stored_key(create=False):
 
 
 def loopback_url(url):
-    """True when the URL's host is localhost or a loopback address (127.0.0.0/8, ::1), compared exactly."""
-    import ipaddress
+    """True when the URL's host is localhost or a loopback address (127.0.0.0/8, ::1, ::ffff:127.x), compared exactly."""
     try:
         h = (urllib.parse.urlsplit(url if "://" in url else "http://" + url).hostname or "").lower()
     except ValueError:
         return False
     if h == "localhost":
         return True
-    try:
-        return ipaddress.ip_address(h).is_loopback
-    except ValueError:
-        return False
+    import moe_cache_lan      # critic 79b901ca N2: the launcher's own rules, so ::ffff:127.0.0.1 gives the same answer on every Python
+    return h == h.strip() and moe_cache_lan.classify(h) == "loopback"      # critic 3365c4be N3: classify strips whitespace; a URL host never has it
 
 
 SERVER_DIR = os.path.join(CACHE_DIR, "servers")

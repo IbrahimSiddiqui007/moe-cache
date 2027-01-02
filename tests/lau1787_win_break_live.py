@@ -48,14 +48,20 @@ def health():
         return False
 
 
+import moe_cache_ui as ui      # noqa: E402  LAUNCHER-2066: the launcher's own server lookup (a llama* image below the launcher), and an image-checked alive test
+
+
 def children(ppid):
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"ParentProcessId=%d\" | ForEach-Object { $_.ProcessId }" % ppid],
-                         capture_output=True, text=True).stdout
-    return [int(x) for x in out.split() if x.strip().isdigit()]
+    """The launcher's llama-server (LAUNCHER-2066: every child pid was counted before, so a helper child or a reused pid read as a server left)."""
+    k = ui.child_pid(ppid)
+    return [k] if k else []
 
 
 def running(pid):
-    return str(pid) in subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True).stdout
+    if not ui.win_procs():      # critic 3365c4be N1: an empty process list (the snapshot failed) is a FAIL, never "no server left"; the launcher tree is then killed (taskkill /T), an unverified pid is not
+        check(False, "the Windows process list is empty (Toolhelp snapshot failed): pid %s cannot be judged" % pid)
+        return True
+    return ui.server_running(pid)
 
 
 kids = []
@@ -105,7 +111,8 @@ finally:                                         # cleanup of this test's own pr
     if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
         for k in left:
-            subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
+            if ui.server_running(k):             # LAUNCHER-2066 (Haiku note B): kill a pid only while it is still a llama* process, never a reused pid
+                subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
 if bad:
     print("\n".join(lines[-40:]))
 print(f"lau1787 windows ctrl+break{' (key-press case)' if CONSOLE else ''}: {bad} problem(s)"); sys.exit(1 if bad else 0)
