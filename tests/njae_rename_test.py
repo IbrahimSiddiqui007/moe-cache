@@ -487,10 +487,10 @@ import subprocess as _sp, tempfile as _tf
 with _tf.TemporaryDirectory() as _d:
     _sp.run(["git", "init", "-q", _d], check=True)
     os.makedirs(os.path.join(_d, "bin"))
-    open(os.path.join(_d, "bin", "t.py"), "w", encoding="utf-8", newline="").write(T2SRC)
+    open(os.path.join(_d, "bin", "t.py"), "w", encoding="utf-8", newline="").write(T2SRC.replace('startswith("MOE_CACHE_")', 'startswith(("NJAE_", "MOE_CACHE_"))'))
     open(os.path.join(_d, "bin", "bad.py"), "w", encoding="utf-8").write('x = "MOE_CACHE_Z_X"\n  def(\n')
     _sp.run(["git", "-C", _d, "add", "."], check=True)
-    _ch, _hd, _nm, _fl = nr.env_run(_d, write=True)
+    _ch, _hd, _nm, _fl, _pr = nr.env_run(_d, write=True)
     check(_ch == {"bin/t.py": 5} and "bin/bad.py" in _hd and "does not parse" in _hd["bin/bad.py"][0][1] and os.path.exists(os.path.join(_d, "bin", "bad.py")),
           "env-apply: a file that does not parse is listed and not written; the other file is rewritten (%s)" % _ch)
     check(nr.env_run(_d, write=False)[0] == {}, "env-apply on a tree: a second run finds nothing to change")
@@ -525,30 +525,38 @@ _cat = 'a = os.environ.get("MOE_CACHE_" "SPLIT_ONE")\nb = "MOE_CACHE_" + "PLUS_T
 _cat_new, _cat_n, _cat_hand = nr.env_transform(_cat)
 check(_cat_new == _cat and _cat_n == 0 and [h[0] for h in _cat_hand] == [1, 2, 3], "env-plan: a split literal, a name built with + and a prefix matcher are listed (lines %s) and nothing is rewritten" % [h[0] for h in _cat_hand])
 _prod = 'import re\ndef env_in_line(line):\n    return dict(re.findall(r"(?:MOE_CACHE|GGML)_([A-Z_]+)=(\\S+)", line))\n'
-_cons = 'size = env_in_line(line).get("MOE_CACHE_SIZE_GIB")\nother = os.environ.get("MOE_CACHE_OTHER")\n'
-_c_new, _c_n, _c_hand = nr.env_transform(_cons, frozenset(("env_in_line",)))
-check('env_in_line(line).get("MOE_CACHE_SIZE_GIB")' in _c_new and 'os.environ.get("NJAE_OTHER")' in _c_new and _c_n == 1 and any("coupled" in h[1] for h in _c_hand),
-      "env-apply: a name asked of what a pattern function returns is listed as coupled, not rewritten; an ordinary read next to it is")
-check(nr.env_scan(_prod)[2] == {"env_in_line"}, "env-plan: the function holding the prefix pattern is found as a producer")
-import subprocess as _sp2, tempfile as _tf2
+_prod_ok = 'import re\ndef env_in_line(line):\n    return dict(re.findall(r"(?:NJAE|MOE_CACHE|GGML)_([A-Z_]+)=(\\S+)", line))\n'
+check([x[0] for x in nr.env_scan(_prod)[2]] == [3] and nr.env_scan(_prod_ok)[2] == [] and nr.env_scan('ENV_PREFIX = ("MOE_CACHE_", "GGML_")\n')[2] != [] and nr.env_scan('ENV_PREFIX = ("NJAE_", "MOE_CACHE_")\n')[2] == [],
+      "env-plan: a statement holding the prefix (regex, tuple) is a producer to update until it also names NJAE")
+# every consumer form the critic named (a two-step lookup, a subscript of a wrapped call, `in`, a comprehension, a dict literal compared with the output) is covered by ONE rule: apply is refused while a producer is left
+_forms = {"two-step": 'e = env_in_line(line)\nsize = e.get("MOE_CACHE_SIZE_GIB")\n', "wrapped subscript": 'size = dict(env_in_line(line))["MOE_CACHE_SIZE_GIB"]\n', "in": 'ok = "MOE_CACHE_SIZE_GIB" in env_in_line(line)\n',
+          "comprehension": 'v = [env_in_line(l).get("MOE_CACHE_SIZE_GIB") for l in lines]\n', "dict literal": 'assert env_in_line(line) == {"MOE_CACHE_SIZE_GIB": "auto"}\n'}
 def _mkrepo(d, files, branch="work"):
     _sp2.run(["git", "init", "-q", "-b", branch, d], check=True)
     for nm, tx in files.items():
         os.makedirs(os.path.dirname(os.path.join(d, nm)) or d, exist_ok=True)
         open(os.path.join(d, nm), "w", encoding="utf-8", newline="").write(tx)
-    _sp2.run(["git", "-C", d, "add", "."], check=True)
-    _sp2.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
-with _tf2.TemporaryDirectory() as _d:
-    _mkrepo(_d, {"bin/p.py": _prod, "bin/c.py": _cons})
-    _ch2, _hd2, _nm2, _fl2 = nr.env_run(_d, write=True)
-    _after = open(os.path.join(_d, "bin", "c.py"), encoding="utf-8").read()
-    check('env_in_line(line).get("MOE_CACHE_SIZE_GIB")' in _after and 'NJAE_OTHER' in _after and "bin/p.py" in _hd2, "env-apply on a tree: the producer in one file and its consumer in another stay together (the consumer is listed, not renamed)")
+    _sp2.run(["git", "add", "."], cwd=d, check=True)
+    _sp2.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=d, check=True)
+import subprocess as _sp2, tempfile as _tf2
+for _nm_, _src_ in _forms.items():
+    with _tf2.TemporaryDirectory() as _d:
+        _mkrepo(_d, {"bin/p.py": _prod, "bin/c.py": _src_})
+        _r = nr.env_run(_d, write=True)
+        check(_r[4] != {} and open(os.path.join(_d, "bin", "c.py"), encoding="utf-8").read() == _src_ and open(os.path.join(_d, "bin", "p.py"), encoding="utf-8").read() == _prod,
+              "env-apply: with the producer not updated nothing is written; consumer form '%s' stays as it was" % _nm_)
+        _rc = nr.main(["env-apply", "--root", _d])
+        check(_rc == 1, "env-apply: exit 1 and a 'refused' list while a producer is left (%s)" % _nm_)
+    with _tf2.TemporaryDirectory() as _d:
+        _mkrepo(_d, {"bin/p.py": _prod_ok, "bin/c.py": _src_})
+        _r = nr.env_run(_d, write=True)
+        check(_r[4] == {} and "NJAE_SIZE_GIB" in open(os.path.join(_d, "bin", "c.py"), encoding="utf-8").read(), "env-apply: with the producer updated the consumer form '%s' is renamed" % _nm_)
 with _tf2.TemporaryDirectory() as _d:
     _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n', "bin/b.py": 'y = os.environ.get("MOE_CACHE_B")\n'})
     _real_compile = nr.__dict__.get("compile")
     nr.compile = lambda src, name, mode: (_ for _ in ()).throw(SyntaxError("forced")) if name == "bin/b.py" else compile(src, name, mode)
     try:
-        _ch3, _hd3, _nm3, _fl3 = nr.env_run(_d, write=True)
+        _ch3, _hd3, _nm3, _fl3, _pr3 = nr.env_run(_d, write=True)
     finally:
         del nr.compile
     _ta, _tb = open(os.path.join(_d, "bin", "a.py")).read(), open(os.path.join(_d, "bin", "b.py")).read()

@@ -337,13 +337,14 @@ def _line_starts(b):
     return out
 
 
-PREFIX_HIT = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE(?:_|(?![A-Za-z0-9_]))(?![A-Za-z0-9])")      # the prefix itself ("MOE_CACHE_", "(?:MOE_CACHE|GGML)_"): a matcher or a name built from it
+PREFIX_HIT = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE(?:_(?![A-Za-z0-9])|\|)")      # the prefix itself ("MOE_CACHE_", "(?:MOE_CACHE|GGML)_"): a matcher or a name built from it
 
 
-def env_scan(src, producers=frozenset()):
-    """-> (edits, hand, prod): edits are (start, end, new_bytes) over src's UTF-8 bytes; hand are (lineno, text) of names left for a hand check; prod are the names of the functions
-    that hold a pattern on the prefix (a regex, a startswith, a name built by `+`): the PRODUCERS. A name asked of what such a function returns is coupled to the pattern and is listed,
-    never rewritten on its own (critic eb046177 F1). Raises SyntaxError for a file that does not parse."""
+def env_scan(src):
+    """-> (edits, hand, prod): edits are (start, end, new_bytes) over src's UTF-8 bytes; hand are (lineno, text) of names left for a hand check; prod are (lineno, text) of the PRODUCERS still to
+    update: a statement that holds the prefix itself (a regex, a startswith, a tuple of prefixes, a name built with +) and does not also name NJAE. What a producer hands out carries the old
+    spelling, so any consumer that asks it for a name by its new spelling would silently miss; every producer takes both spellings and hands out the NJAE_ one first (critic 687103ee), and
+    env-apply refuses while one is left, so no consumer form has to be recognised. Raises SyntaxError for a file that does not parse."""
     import ast
     b = src.encode("utf-8")
     tree = ast.parse(src)
@@ -353,27 +354,17 @@ def env_scan(src, producers=frozenset()):
     for n in ast.walk(tree):
         for c in ast.iter_child_nodes(n):
             par[c] = n
-    edits, hand, prod, skip = [], [], set(), set()
+    edits, hand, prod, skip = [], [], [], set()
 
-    def func_of(n):
-        while n is not None:
+    def producer(n):
+        """the prefix itself sits in a statement that does not also name NJAE"""
+        while n is not None and not isinstance(n, ast.stmt):
             n = par.get(n)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return n.name
-        return None
-
-    def coupled(n):
-        """the constant is the name asked of the result of a producer: f(...).get("X") or f(...)["X"]"""
-        p = par.get(n)
-        recv = None
-        if isinstance(p, ast.Call) and p.args and p.args[0] is n and isinstance(p.func, ast.Attribute):
-            recv = p.func.value
-        elif isinstance(p, ast.Subscript) and p.slice is n:
-            recv = p.value
-        if isinstance(recv, ast.Call):
-            f = recv.func
-            return (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) in producers
-        return False
+        if n is None:
+            return
+        seg = b[off(n.lineno, n.col_offset):off(n.end_lineno, n.end_col_offset)].decode("utf-8", "replace")
+        if "NJAE" not in seg:
+            prod.append((n.lineno, seg.split("\n")[0][:90]))
 
     for n in ast.walk(tree):
         if id(n) in skip:
@@ -384,14 +375,15 @@ def env_scan(src, producers=frozenset()):
             seg = b[off(n.lineno, n.col_offset):off(n.end_lineno, n.end_col_offset)].decode("utf-8", "replace")
             if any(not t2_keep(m.group(0)) for m in T2_NAME.finditer(seg)) or PREFIX_HIT.search(seg):
                 hand.append((n.lineno, seg[:90]))
+                if PREFIX_HIT.search(seg):
+                    producer(n)
         elif isinstance(n, ast.Constant) and isinstance(n.value, str):
             has_name = T2_NAME.search(n.value)
             if not has_name:
-                if PREFIX_HIT.search(n.value):
+                bare = n.value == "MOE_CACHE" and isinstance(par.get(n), ast.Call) and getattr(par[n].func, "attr", "") == "startswith"      # k.startswith("MOE_CACHE"): the prefix; "MOE_CACHE" alone is the device name
+                if PREFIX_HIT.search(n.value) or bare:
                     hand.append((n.lineno, n.value[:90].replace("\n", " ")))
-                    fn = func_of(n)
-                    if fn:
-                        prod.add(fn)
+                    producer(n)
                 continue
             s, e = off(n.lineno, n.col_offset), off(n.end_lineno, n.end_col_offset)
             seg = b[s:e].decode("utf-8", "replace")
@@ -402,8 +394,6 @@ def env_scan(src, producers=frozenset()):
             raw = re.match(r"[A-Za-z]*", seg).group(0).lower()
             if len(T2_NAME.findall(seg)) != len(T2_NAME.findall(n.value)):
                 hand.append((n.lineno, "split literal: " + seg[:80].replace("\n", " ")))          # "MOE_CACHE_" "X": the name is not in one piece in the source
-            elif whole and coupled(n):
-                hand.append((n.lineno, "coupled to a pattern: " + n.value))
             elif whole or (re.search(r"\s", n.value) and "r" not in raw and not re.search(r"[$%{]MOE_CACHE_|\$env:MOE_CACHE_", n.value)):
                 new = T2_NAME.sub(lambda m: m.group(0) if t2_keep(m.group(0)) else "NJAE_" + m.group(0)[len("MOE_CACHE_"):], seg)
                 edits.append((s, e, new.encode("utf-8")))
@@ -412,8 +402,8 @@ def env_scan(src, producers=frozenset()):
     return edits, hand, prod
 
 
-def env_transform(src, producers=frozenset()):
-    edits, hand, _prod = env_scan(src, producers)
+def env_transform(src):
+    edits, hand, _prod = env_scan(src)
     b = src.encode("utf-8")
     for s, e, new in sorted(edits, reverse=True):
         b = b[:s] + new + b[e:]
@@ -421,7 +411,7 @@ def env_transform(src, producers=frozenset()):
 
 
 def env_run(root, write):
-    """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set), failed [path: reason]). Two phases: every new text is built and compiled first;
+    """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set), failed [path: reason], prods {path: [(line, text)]}). Two phases: every new text is built and compiled first;
     a file that would not compile stops the whole run before anything is written."""
     texts = {}
     for p in tracked(root):
@@ -429,21 +419,18 @@ def env_run(root, write):
             t = read_text(root, p)
             if t is not None and "MOE_CACHE" in t:
                 texts[p] = t
-    producers = set()
-    for t in texts.values():
-        try:
-            producers |= env_scan(t)[2]
-        except SyntaxError:
-            pass
-    changed, hands, names, failed, news = {}, {}, set(), [], {}
+    changed, hands, names, failed, news, prods = {}, {}, set(), [], {}, {}
     for p, text in texts.items():
         try:
-            new, n, hand = env_transform(text, frozenset(producers))
+            edits_, hand, prod = env_scan(text)
+            new, n, _h = env_transform(text)
         except SyntaxError as e:
             hands[p] = [(e.lineno or 0, "does not parse: %s" % e.msg)]
             continue
         if hand:
             hands[p] = hand
+        if prod:
+            prods[p] = prod
         if new != text:
             changed[p] = n
             news[p] = new
@@ -452,11 +439,11 @@ def env_run(root, write):
                 compile(new, p, "exec")
             except (SyntaxError, ValueError) as e:
                 failed.append("%s: %s" % (p, e))
-    if write and news and not failed:
+    if write and news and not failed and not prods:
         for p, new in news.items():
             with open(os.path.join(root, p), "w", encoding="utf-8", newline="") as f:
                 f.write(new)
-    return changed, hands, names, failed
+    return changed, hands, names, failed, prods
 
 
 def env_main(a):
@@ -467,7 +454,13 @@ def env_main(a):
             raise SystemExit("refused: branch %s is protected" % br)
         if git(root, "status", "--porcelain").strip():
             raise SystemExit("refused: the working tree is not clean")
-    changed, hands, names, failed = env_run(root, write=(a.cmd == "env-apply"))
+    changed, hands, names, failed, prods = env_run(root, write=(a.cmd == "env-apply"))
+    if prods and a.cmd == "env-apply":
+        print("refused: %d producers still hand out the old spelling only (update them to take both and hand out NJAE_ first, then run again); nothing was written:" % sum(len(v) for v in prods.values()))
+        for p_ in sorted(prods):
+            for ln, t in prods[p_][:5]:
+                print("  %s:%d: %s" % (p_, ln, t))
+        return 1
     if failed:
         print("refused: %d rewritten files would not compile, nothing was written:" % len(failed))
         for f_ in failed[:50]:
@@ -481,8 +474,13 @@ def env_main(a):
         return 1 if (changed or bad) else 0
     print("%s: %d files, %d constants, %d distinct names; %d places left for a hand check in %d files" % (
         "changed" if a.cmd == "env-apply" else "would change", len(changed), sum(changed.values()), len(names), sum(len(v) for v in hands.values()), len(hands)))
+    if a.cmd == "env-plan" and prods:
+        print("producers to update before env-apply (%d in %d files): %s" % (sum(len(v) for v in prods.values()), len(prods), " ".join(sorted(prods))))
     if a.report:
         with open(a.report, "w", encoding="utf-8") as f:
+            for p in sorted(prods):
+                for ln, t in prods[p]:
+                    f.write("PRODUCER %s:%d: %s\n" % (p, ln, t))
             for p in sorted(changed):
                 f.write("%s %d constants\n" % (p, changed[p]))
             for p in sorted(hands):
