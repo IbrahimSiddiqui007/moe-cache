@@ -28,10 +28,10 @@ index 0000000..351b055
 +endif()
 diff --git a/tools/batch-compare/batch-compare.cpp b/tools/batch-compare/batch-compare.cpp
 new file mode 100644
-index 0000000..30985ee
+index 0000000..5445043
 --- /dev/null
 +++ b/tools/batch-compare/batch-compare.cpp
-@@ -0,0 +1,992 @@
+@@ -0,0 +1,1311 @@
 +// llama-batch-compare (moe-cache patch 0135): does a multi-token batch compute the same values as one-token steps on the same text?
 +//
 +// A speculative verify step decodes [last token, draft...] as one batch; plain decoding computes the same positions one token at a time.
@@ -77,6 +77,13 @@ index 0000000..30985ee
 +//   absolute difference over the largest absolute one-token value of that row). The onset is the first tensor whose gap is over 1e-6; a jump is
 +//   the first tensor whose gap reaches 1e-2 while every tensor before it in that layer stayed at or under 1e-4 (the op that makes a small gap big).
 +//   A tensor with no token dimension (its batch and one-token shapes do not differ in one dimension only) is listed with a null gap.
++//
++// --opcheck (with --opdiff): in the first of those layers, the layer's first matmuls run again alone, on the input the batch run captured: as one
++//   batch of all positions and as one position at a time, each with the graph's own precision and with F32 asked for (ggml_prec_set_acc and
++//   ggml_prec_set_src), on the device the layer ran on and on the CPU, against a double-precision reference from the file's weights. Chains: with
++//   hyper-connections (hc_norm-L), the hc gate as the graph builds it (hc_attn_down_inject, scale, silu, hc_attn_up; control hc_gate-L); also
++//   hc_attn_up alone on one input shared by every arm; else the MoE router (ffn_gate_inp on ffn_norm-L; control ffn_moe_logits-L). The positive
++//   control: on the layer's device, the chain run alone must give what the model's graph gave (repro_batch, repro_one). Gaps as --opdiff's.
 +
 +#include "arg.h"
 +#include "chat.h"
@@ -85,6 +92,7 @@ index 0000000..30985ee
 +#include "llama.h"
 +#include "ggml.h"
 +#include "ggml-backend.h"
++#include "gguf.h"
 +
 +#include <nlohmann/json.hpp>
 +
@@ -521,6 +529,309 @@ index 0000000..30985ee
 +    return atoi(key.substr(dash + 1, hash - dash - 1).c_str());
 +}
 +
++// --opcheck: one weight of the model file, read from its GGUF split (no_alloc metadata, then the tensor's bytes)
++struct file_w {
++    std::string name;
++    ggml_type type = GGML_TYPE_F32;
++    int64_t ne0 = 0, ne1 = 0;   // ne0: the input size (K), ne1: the outputs
++    std::vector<uint8_t> data;
++    std::vector<float> f;       // the same weight as floats, row by row (the reference)
++};
++
++bool read_one(const std::string & path, const std::string & name, file_w & w, int * split_count) {
++    ggml_context * meta = nullptr;
++    gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ &meta};
++    gguf_context * g = gguf_init_from_file(path.c_str(), gp);
++    if (g == nullptr) {
++        return false;
++    }
++    if (split_count) {
++        const int64_t kid = gguf_find_key(g, "split.count");
++        *split_count = kid >= 0 ? (int) gguf_get_val_u16(g, kid) : 1;
++    }
++    const int64_t tid = gguf_find_tensor(g, name.c_str());
++    bool ok = false;
++    if (tid >= 0) {
++        const ggml_tensor * t = ggml_get_tensor(meta, name.c_str());
++        w.name = name;
++        w.type = t->type;
++        w.ne0 = t->ne[0];
++        w.ne1 = t->ne[1];
++        w.data.resize(ggml_nbytes(t));
++        std::ifstream f(path, std::ios::binary);
++        f.seekg((std::streamoff) (gguf_get_data_offset(g) + gguf_get_tensor_offset(g, tid)));
++        f.read((char *) w.data.data(), (std::streamsize) w.data.size());
++        ok = t->ne[2] == 1 && t->ne[3] == 1 && (bool) f;
++    }
++    gguf_free(g);
++    ggml_free(meta);
++    return ok;
++}
++
++bool read_weight(const std::string & model_path, const std::string & name, file_w & w) {
++    int n_split = 1;
++    if (!read_one(model_path, name, w, &n_split)) {
++        if (n_split <= 1) {
++            return false;
++        }
++        char prefix[4096], p[4096];
++        bool found = false;
++        for (int s = 0; s < n_split && !found; s++) {
++            if (llama_split_prefix(prefix, sizeof(prefix), model_path.c_str(), s, n_split) > 0) {
++                for (int q = 0; q < n_split && !found; q++) {
++                    llama_split_path(p, sizeof(p), prefix, q, n_split);
++                    found = p != model_path && read_one(p, name, w, nullptr);
++                }
++                break;
++            }
++        }
++        if (!found) {
++            return false;
++        }
++    }
++    w.f.resize((size_t) (w.ne0 * w.ne1));
++    const size_t rb = ggml_row_size(w.type, w.ne0);
++    for (int64_t r = 0; r < w.ne1; r++) {
++        const uint8_t * src = w.data.data() + r * rb;
++        float * dst = w.f.data() + r * w.ne0;
++        if (w.type == GGML_TYPE_F32) {
++            memcpy(dst, src, (size_t) w.ne0 * sizeof(float));
++        } else {
++            const ggml_type_traits * tt = ggml_get_type_traits(w.type);
++            if (tt->to_float == nullptr) {
++                return false;
++            }
++            tt->to_float(src, dst, w.ne0);
++        }
++    }
++    return true;
++}
++
++// the op chain of the check, as the model's graph builds it: y = w1 x; with w2 (the hyper-connection gate): y = w2 silu(view(scale(w1 x), n_lo rows))
++// x: [K, n] column-major as ggml holds it; f32: both matmuls ask for F32 accumulation and F32 src1 (ggml_prec_set_acc / _src); else as the graph
++// leaves them. Returns the outputs [M, n], or empty on failure.
++std::vector<float> chain_run(ggml_backend_t be, const file_w & w1, const file_w * w2, int64_t n_lo, float scale, const std::vector<float> & x,
++                             int64_t n, bool f32) {
++    ggml_init_params ip = {/*.mem_size =*/ ggml_tensor_overhead() * 16 + ggml_graph_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true};
++    ggml_context * gc = ggml_init(ip);
++    ggml_tensor * tw1 = ggml_new_tensor_2d(gc, w1.type, w1.ne0, w1.ne1);
++    ggml_tensor * tx = ggml_new_tensor_2d(gc, GGML_TYPE_F32, w1.ne0, n);
++    ggml_tensor * tw2 = w2 ? ggml_new_tensor_2d(gc, w2->type, w2->ne0, w2->ne1) : nullptr;
++    ggml_tensor * y = ggml_mul_mat(gc, tw1, tx);
++    if (f32) {
++        ggml_prec_set_acc(y, GGML_PREC_F32);
++        ggml_prec_set_src(y, GGML_PREC_F32, 1);
++    }
++    if (w2) {
++        y = ggml_scale(gc, y, scale);
++        ggml_tensor * lo = ggml_silu(gc, ggml_view_2d(gc, y, n_lo, n, y->nb[1], 0));
++        y = ggml_mul_mat(gc, tw2, lo);
++        if (f32) {
++            ggml_prec_set_acc(y, GGML_PREC_F32);
++            ggml_prec_set_src(y, GGML_PREC_F32, 1);
++        }
++    }
++    ggml_cgraph * gf = ggml_new_graph(gc);
++    ggml_build_forward_expand(gf, y);
++    std::vector<float> out;
++    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(gc, be);
++    if (buf != nullptr) {
++        ggml_backend_tensor_set(tw1, w1.data.data(), 0, w1.data.size());
++        ggml_backend_tensor_set(tx, x.data(), 0, x.size() * sizeof(float));
++        if (w2) {
++            ggml_backend_tensor_set(tw2, w2->data.data(), 0, w2->data.size());
++        }
++        if (ggml_backend_graph_compute(be, gf) == GGML_STATUS_SUCCESS) {
++            out.resize((size_t) ggml_nelements(y));
++            ggml_backend_tensor_get(y, out.data(), 0, out.size() * sizeof(float));
++        }
++        ggml_backend_buffer_free(buf);
++    }
++    ggml_free(gc);
++    return out;
++}
++
++// the same chain in double on the host, from the file's weights as floats
++std::vector<double> chain_ref(const file_w & w1, const file_w * w2, int64_t n_lo, float scale, const std::vector<float> & x, int64_t n) {
++    const int64_t K = w1.ne0, M1 = w1.ne1;
++    std::vector<double> y((size_t) (M1 * n));
++    for (int64_t j = 0; j < n; j++) {
++        for (int64_t m = 0; m < M1; m++) {
++            double s = 0.0;
++            for (int64_t k = 0; k < K; k++) {
++                s += (double) w1.f[(size_t) (m * K + k)] * (double) x[(size_t) (j * K + k)];
++            }
++            y[(size_t) (j * M1 + m)] = s;
++        }
++    }
++    if (!w2) {
++        return y;
++    }
++    const int64_t M2 = w2->ne1;
++    std::vector<double> g((size_t) (M2 * n));
++    for (int64_t j = 0; j < n; j++) {
++        std::vector<double> lo((size_t) n_lo);
++        for (int64_t m = 0; m < n_lo; m++) {
++            const double v = y[(size_t) (j * M1 + m)] * (double) scale;
++            lo[(size_t) m] = v / (1.0 + std::exp(-v));
++        }
++        for (int64_t o = 0; o < M2; o++) {
++            double s = 0.0;
++            for (int64_t m = 0; m < n_lo; m++) {
++                s += (double) w2->f[(size_t) (o * n_lo + m)] * lo[(size_t) m];
++            }
++            g[(size_t) (j * M2 + o)] = s;
++        }
++    }
++    return g;
++}
++
++// the relative gap of a against b, as --opdiff measures it (per column: the largest absolute difference over the largest absolute b), the largest
++// over the columns; null if either is missing or the sizes differ
++template <typename A, typename B>
++json col_rel(const std::vector<A> & a, const std::vector<B> & b, int64_t n) {
++    if (a.empty() || a.size() != b.size() || n <= 0) {
++        return nullptr;
++    }
++    const size_t M = a.size() / (size_t) n;
++    double worst = 0.0;
++    for (int64_t j = 0; j < n; j++) {
++        double d = 0.0, r = 0.0;
++        for (size_t m = 0; m < M; m++) {
++            const double av = (double) a[(size_t) j * M + m], bv = (double) b[(size_t) j * M + m];
++            if (std::isnan(av) || std::isnan(bv)) {
++                return "nan";
++            }
++            d = std::max(d, std::fabs(av - bv));
++            r = std::max(r, std::fabs(bv));
++        }
++        worst = std::max(worst, d > 0.0 ? d / (r > 0.0 ? r : 1e-30) : 0.0);
++    }
++    return worst;
++}
++
++// --opcheck at the deciding step: the first matmuls of layer L run alone, on the captured input, on the backend the layer ran on and on the CPU.
++// cb: the batch capture of layer L, steps: the one-token captures (one per batch position). Chains: with the hyper-connection input hc_norm-L,
++// the hc gate (w1 = blk.L.hc_attn_down_inject, w2 = blk.L.hc_attn_up, control hc_gate-L); else the MoE router (w1 = blk.L.ffn_gate_inp on
++// ffn_norm-L, control ffn_moe_logits-L).
++json opcheck(const std::string & model_path, int L, const capture & cb, const std::vector<capture> & steps) {
++    const std::string sL = "-" + std::to_string(L) + "#0";
++    const bool hc = cb.nodes.count("hc_norm" + sL) > 0;
++    const std::string in_key = (hc ? "hc_norm" : "ffn_norm") + sL, ctl_key = (hc ? "hc_gate" : "ffn_moe_logits") + sL;
++    json o = {{"layer", L}, {"chain", hc ? "hc_gate" : "moe_router"}, {"input", in_key}, {"control", ctl_key}};
++    if (!cb.nodes.count(in_key) || !cb.nodes.count(ctl_key)) {
++        o["error"] = "the input or the control tensor was not captured";
++        return o;
++    }
++    file_w w1, w2;
++    const std::string n1 = "blk." + std::to_string(L) + (hc ? ".hc_attn_down_inject.weight" : ".ffn_gate_inp.weight");
++    const std::string n2 = "blk." + std::to_string(L) + ".hc_attn_up.weight";
++    if (!read_weight(model_path, n1, w1) || (hc && !read_weight(model_path, n2, w2))) {
++        o["error"] = "a weight was not found in the model file: " + n1 + (hc ? " or " + n2 : "");
++        return o;
++    }
++    const node_rec & xin = cb.nodes.at(in_key);
++    const node_rec & ctl = cb.nodes.at(ctl_key);
++    const int64_t n = xin.ne[1];
++    // hc: w1 outputs the n_lo hc_down rows, then hc inject rows; hc = w1 rows - n_lo, n_lo = w2's input size; the graph scales by 1/hc
++    const int64_t n_lo = hc ? w2.ne0 : 0;
++    const int64_t n_hc = hc ? w1.ne1 - n_lo : 0;
++    const float scale = hc ? 1.0f / (float) n_hc : 1.0f;
++    const file_w * pw2 = hc ? &w2 : nullptr;
++    auto wj = [](const file_w & w) { return json{{"name", w.name}, {"type", ggml_type_name(w.type)}, {"K", w.ne0}, {"M", w.ne1}}; };
++    o["w1"] = wj(w1);
++    o["w2"] = hc ? wj(w2) : json(nullptr);
++    o["n"] = n;
++    o["control_buf"] = ctl.buf;
++    if (xin.ne[0] != w1.ne0 || n < 1 || (int64_t) steps.size() != n || (hc && n_hc < 1)) {
++        o["error"] = "the captured input does not fit the weight";
++        return o;
++    }
++    std::vector<float> ctl_one;   // the one-token runs' control outputs, column by column
++    for (const capture & s : steps) {
++        auto it = s.nodes.find(ctl_key);
++        if (it == s.nodes.end()) {
++            o["error"] = "a one-token run has no control tensor";
++            return o;
++        }
++        ctl_one.insert(ctl_one.end(), it->second.v.begin(), it->second.v.end());
++    }
++    const std::vector<double> ref = chain_ref(w1, pw2, n_lo, scale, xin.v, n);
++    // the gate's matmul alone on one input shared by every arm: the reference's own silu output, as floats
++    std::vector<float> lo_in;
++    std::vector<double> ref2;
++    if (hc) {
++        const std::vector<double> y1 = chain_ref(w1, nullptr, 0, 1.0f, xin.v, n);
++        for (int64_t j = 0; j < n; j++) {
++            for (int64_t m = 0; m < n_lo; m++) {
++                const double v = y1[(size_t) (j * w1.ne1 + m)] * (double) scale;
++                lo_in.push_back((float) (v / (1.0 + std::exp(-v))));
++            }
++        }
++        ref2 = chain_ref(w2, nullptr, 0, 1.0f, lo_in, n);
++    }
++    o["captured_gap"] = col_rel(ctl.v, ctl_one, n);
++    json bes = json::array();
++    std::vector<std::string> devs = {ctl.buf, "CPU"};
++    for (const std::string & dn : devs) {
++        json bo = {{"device", dn}};
++        ggml_backend_dev_t dev = ggml_backend_dev_by_name(dn.c_str());
++        if (dev == nullptr && dn == "CPU") {
++            dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++        }
++        ggml_backend_t be = dev ? ggml_backend_dev_init(dev, nullptr) : nullptr;
++        if (be == nullptr) {
++            bo["error"] = "no such device";
++            bes.push_back(bo);
++            continue;
++        }
++        for (const bool f32 : {false, true}) {
++            const std::vector<float> b = chain_run(be, w1, pw2, n_lo, scale, xin.v, n, f32);
++            std::vector<float> s, b2, s2;
++            bool ok = !b.empty();
++            for (int64_t j = 0; j < n && ok; j++) {
++                const std::vector<float> xj(xin.v.begin() + j * w1.ne0, xin.v.begin() + (j + 1) * w1.ne0);
++                const std::vector<float> sj = chain_run(be, w1, pw2, n_lo, scale, xj, 1, f32);
++                ok = !sj.empty();
++                s.insert(s.end(), sj.begin(), sj.end());
++            }
++            if (ok && hc) {
++                b2 = chain_run(be, w2, nullptr, 0, 1.0f, lo_in, n, f32);
++                for (int64_t j = 0; j < n && ok; j++) {
++                    const std::vector<float> xj(lo_in.begin() + j * n_lo, lo_in.begin() + (j + 1) * n_lo);
++                    const std::vector<float> sj = chain_run(be, w2, nullptr, 0, 1.0f, xj, 1, f32);
++                    ok = !sj.empty();
++                    s2.insert(s2.end(), sj.begin(), sj.end());
++                }
++            }
++            json a;
++            if (!ok) {
++                a = {{"error", "the graph did not compute"}};
++            } else {
++                a = {{"batch_vs_one", col_rel(b, s, n)}, {"batch_vs_ref", col_rel(b, ref, n)}, {"one_vs_ref", col_rel(s, ref, n)}};
++                if (dn == ctl.buf) {
++                    // the positive control: the chain run alone gives what the model's graph gave, batch and one-token
++                    a["repro_batch"] = col_rel(b, ctl.v, n);
++                    a["repro_one"] = col_rel(s, ctl_one, n);
++                }
++                if (hc) {
++                    a["w2_batch_vs_one"] = col_rel(b2, s2, n);
++                    a["w2_batch_vs_ref"] = col_rel(b2, ref2, n);
++                    a["w2_one_vs_ref"] = col_rel(s2, ref2, n);
++                }
++            }
++            bo[f32 ? "f32" : "default"] = a;
++        }
++        ggml_backend_free(be);
++        bes.push_back(bo);
++        if (dn == "CPU") {
++            break;
++        }
++    }
++    o["devices"] = bes;
++    return o;
++}
++
 +} // namespace
 +
 +int main(int argc, char ** argv) {
@@ -528,7 +839,7 @@ index 0000000..30985ee
 +
 +    // this tool's own flags are taken out before llama.cpp's parser sees the rest
 +    std::string cases_path, out_path;
-+    bool nextn = false, replay = false, selfref = false, opdiff = false;
++    bool nextn = false, replay = false, selfref = false, opdiff = false, opcheck = false;
 +    int max_cases = 0, rs = -1;
 +    std::string layer_names;
 +    double big = 1e-3;
@@ -543,12 +854,13 @@ index 0000000..30985ee
 +        else if (a == "--replay") { replay = true; }
 +        else if (a == "--selfref") { selfref = true; }
 +        else if (a == "--opdiff") { opdiff = true; }
++        else if (a == "--opcheck") { opcheck = true; }
 +        else if (a == "--rs" && i + 1 < argc) { rs = atoi(argv[++i]); }
 +        else if (a == "--layer-names" && i + 1 < argc) { layer_names = argv[++i]; }
 +        else { rest.push_back(argv[i]); }
 +    }
 +    if (cases_path.empty() || out_path.empty()) {
-+        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay | --selfref [--opdiff]] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
++        fprintf(stderr, "usage: %s -m MODEL [llama.cpp flags] --cases CASES.jsonl --out OUT.jsonl [--replay | --selfref [--opdiff [--opcheck]]] [--rs N] [--nextn] [--max-cases N] [--big 1e-3] "
 +                        "[--layer-names a,b]\n", argv[0]);
 +        return 2;
 +    }
@@ -602,6 +914,10 @@ index 0000000..30985ee
 +    const int n_layer = llama_model_n_layer(model);
 +    if (opdiff && !selfref) {
 +        fprintf(stderr, "batch-compare: --opdiff needs --selfref\n");
++        return 2;
++    }
++    if (opcheck && !opdiff) {
++        fprintf(stderr, "batch-compare: --opcheck needs --opdiff\n");
 +        return 2;
 +    }
 +    if (replay && selfref) {
@@ -827,6 +1143,9 @@ index 0000000..30985ee
 +                            }
 +                            od[kl.first] = {{"layer", kl.second}, {"n", (int) cb.order.size()}, {"no_dim", no_dim}, {"missing", missing},
 +                                            {"onset", onset}, {"jump", jump}, {"ops", ops}};
++                            if (opcheck && !o.contains("opcheck")) {
++                                o["opcheck"] = ::opcheck(params.model.path, kl.second, cb, So.caps);    // the first of the two layers
++                            }
 +                        }
 +                        if (!dec_ok) {
 +                            break;
