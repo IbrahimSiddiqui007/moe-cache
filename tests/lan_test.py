@@ -23,6 +23,7 @@ for addr, kind in (("127.0.0.1", "loopback"), ("::1", "loopback"), ("192.168.1.2
                    ("2001:4860:4860::8888", "public"), ("localhost", "bad"), ("", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr or '(empty)'} -> {kind}")
 # the same answer on every Python the launcher runs on (3.8+): a scope id and an IPv4-mapped IPv6 address are handled by the launcher itself
+# (critic 79b901ca N3: from 3.8.12 / 3.9.5 on; older patch releases still take a leading-zero IPv4 such as 01.2.3.4, a Python rule the launcher does not override)
 for addr, kind in (("::ffff:127.0.0.1", "loopback"), ("::ffff:0.0.0.0", "any"), ("::ffff:10.0.0.1", "private"), ("::ffff:8.8.8.8", "public"), ("fe80::1%eth0", "private"),
                    ("::1%1", "loopback"), ("fe80::1%", "bad"), ("fe80::1%a%b", "bad"), ("1.2.3.4%x", "bad"), ("[::1]", "loopback"), ("1.2.3.04", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr} -> {kind} (any Python)")
@@ -216,6 +217,12 @@ rc, out = launcher("192.168.1.20", host_env="127.0.0.1,0.0.0.0")
 check(rc != 0 and "LLAMA_ARG_HOST" in out and "not an IP address" in out, "SECURITY-1231: LLAMA_ARG_HOST='127.0.0.1,0.0.0.0' (a list) is refused, never read as loopback (fails closed)")
 rc, out = launcher("192.168.1.20", "--lan", host_env="0.0.0.0")
 check(rc == 0 and "--host 0.0.0.0" in out, "SECURITY-1231: --lan with LLAMA_ARG_HOST set still works (the --host --lan adds wins)")
+
+import moe_cache as mc  # noqa: E402
+for u, want in (("http://127.0.0.1:8080", True), ("http://[::1]:8080/v1", True), ("http://[::ffff:127.0.0.1]:8080", True), ("localhost:8080", True),
+                ("http://127.9.9.9", True), ("http://[::ffff:10.0.0.1]:8080", False), ("http://192.168.1.20:8080", False), ("http://[fe80::1%25eth0]:8080", False),
+                ("http://example.com", False), ("http://[::1", False), ("http:// 127.0.0.1:8080", False)):
+    check(mc.loopback_url(u) is want, f"critic 79b901ca N2: loopback_url({u!r}) is {want} on every Python (the launcher's own address rules)")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("\nFAILED: " + "; ".join(fails) if fails else "\nLAN tests passed")

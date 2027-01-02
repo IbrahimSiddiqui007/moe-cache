@@ -416,6 +416,101 @@ pub fn lan_stage(opt: &LanOpt, extra: &mut Vec<String>, addrs: &[String], env_ho
     Ok(lan_addr)
 }
 
+// ---- the API key stage (bin/mcinc_loads.py api_key_stage, bin/mcinc_net.py take_secret_flag_from_args) ----
+
+/// A dry run's stand-in for a key not made yet (--dry-run, --plan-json write no key file; the plan shows LLAMA_API_KEY hidden and nothing starts with it).
+pub const DRY_RUN_KEY: &str = "(made at start)";
+
+/// take_secret_flag_from_args: remove every `FLAG VALUE` / `FLAG=VALUE` from `extra` and return the last value. `launcher_words`: a next word starting with
+/// "--" is the launcher's next option, not the value (both stay).
+pub fn take_secret_flag_from_args(extra: &mut Vec<String>, flag: &str, launcher_words: bool) -> Option<String> {
+    let pre = format!("{flag}=");
+    let mut key = None;
+    let mut i = 0;
+    while i < extra.len() {
+        if extra[i] == flag && i + 1 < extra.len() && !(launcher_words && extra[i + 1].starts_with("--")) {
+            key = Some(extra[i + 1].clone());
+            extra.drain(i..i + 2);
+        } else if let Some(v) = extra[i].strip_prefix(pre.as_str()) {
+            key = Some(v.to_string());
+            extra.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    key
+}
+
+/// The options api_key_stage reads (`port` as the launcher prints it).
+#[derive(Debug, Clone, Default)]
+pub struct KeyOpt {
+    pub api_key: Option<String>,
+    pub agent: bool,
+    pub project: bool,
+    pub lan: bool,
+    pub port: String,
+}
+
+/// What api_key_stage reads from outside: the key file's path and its key now ("" when none), LLAMA_ARG_HOST, whether LLAMA_ARG_CORS_ORIGINS is set, the dry run.
+#[derive(Debug, Clone)]
+pub struct KeyEnv<'a> {
+    pub key_file: &'a str,
+    pub stored: &'a str,
+    pub env_host: Option<&'a str>,
+    pub cors_env: bool,
+    pub dry: bool,
+}
+
+/// api_key_stage: a key on our command line or after `--` goes to llama-server as LLAMA_API_KEY (taken out of `extra`); agent mode, --project, --lan and any
+/// non-loopback --host get the stored per-user key (`make_key` makes it on a real start when there is none; a dry run uses DRY_RUN_KEY and makes nothing);
+/// without --cors-origins / LLAMA_ARG_CORS_ORIGINS the browser allow-list is localhost. Returns (the key, as Python's value: None, "" or the key; the env).
+pub fn api_key_stage(opt: &KeyOpt, extra: &mut Vec<String>, lan_addr: Option<&str>, env: &KeyEnv, make_key: &mut dyn FnMut() -> String, notes: &mut Notes)
+                     -> (Option<String>, Vec<(String, String)>) {
+    let given = take_secret_flag_from_args(extra, "--api-key", false);
+    let mut api_key = if given.as_deref().is_some_and(|k| !k.is_empty()) { given } else { opt.api_key.clone() };      // Python `a or b`
+    let bh = bind_host(extra, env.env_host);
+    let host_open = !bh.is_empty() && !is_loopback_host(&bh);
+    let mut stored = env.stored.to_string();
+    if api_key.as_deref().map_or(true, str::is_empty) && (opt.agent || opt.project || opt.lan || host_open) {
+        let k = if !stored.is_empty() {
+            stored.clone()
+        } else if env.dry {
+            DRY_RUN_KEY.to_string()
+        } else {
+            stored = make_key();
+            stored.clone()
+        };
+        let later = if k == DRY_RUN_KEY { " when the server starts (a dry run writes no file)" } else { "" };
+        let why = if opt.lan {
+            "--lan: other computers can reach it".to_string()
+        } else if host_open {
+            format!("{} {bh}: other computers can reach it", bind_host_source(extra))
+        } else {
+            "agent mode / projects keep conversations on disk".to_string()
+        };
+        notes.say(&format!("njae: this server needs an API key ({why}); it is {}stored in {}{later} (`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode \
+                            --write` puts it into the agent's config)", if later.is_empty() { "" } else { "made and " }, env.key_file), false);
+        api_key = Some(k);
+    }
+    if opt.lan {
+        let file = (api_key.as_deref() == Some(stored.as_str())).then_some(env.key_file);
+        for line in risk_lines(&format!("http://{}:{}", lan_addr.unwrap_or("None"), opt.port), file) {
+            notes.say(&line, false);
+        }
+    }
+    let mut key_env = Vec::new();
+    if let Some(k) = api_key.as_deref().filter(|k| !k.is_empty()) {
+        key_env.push(("LLAMA_API_KEY".to_string(), k.to_string()));
+    }
+    if !extra.iter().any(|x| x == "--cors-origins") && !env.cors_env {
+        key_env.push(("LLAMA_ARG_CORS_ORIGINS".to_string(), "localhost".to_string()));
+        notes.say("njae: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin \
+                   gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it", false);
+    }
+    (api_key, key_env)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +559,22 @@ mod tests {
         let opt = LanOpt { lan: true, ..Default::default() };
         assert_eq!(lan_stage(&opt, &mut extra, &v(&["192.168.1.20"]), None), Ok(Some("192.168.1.20".to_string())));
         assert_eq!(extra, v(&["--host", "0.0.0.0"]));
+    }
+
+    #[test]
+    fn api_key_rules() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut e = v(&["--api-key", "a", "-c", "8", "--api-key=b", "--api-key"]);
+        assert_eq!(take_secret_flag_from_args(&mut e, "--api-key", false).as_deref(), Some("b"));
+        assert_eq!(e, v(&["-c", "8", "--api-key"]));
+        let mut e = v(&["--api-key", "--port"]);
+        assert_eq!(take_secret_flag_from_args(&mut e, "--api-key", true), None);
+        let opt = KeyOpt { agent: true, port: "8080".into(), ..Default::default() };
+        let env = KeyEnv { key_file: "/k/api.key", stored: "", env_host: None, cors_env: false, dry: true };
+        let (mut n, mut extra) = (Notes::default(), v(&[]));
+        let (k, ke) = api_key_stage(&opt, &mut extra, None, &env, &mut || panic!("a dry run makes no key"), &mut n);
+        assert_eq!(k.as_deref(), Some(DRY_RUN_KEY));
+        assert_eq!(ke[0], ("LLAMA_API_KEY".to_string(), DRY_RUN_KEY.to_string()));
+        assert!(n.0[0].0.contains("made and stored in /k/api.key when the server starts"));
     }
 }

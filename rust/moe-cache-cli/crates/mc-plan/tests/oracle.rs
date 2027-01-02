@@ -787,3 +787,40 @@ fn lan_rules_match_python() {
     assert!(ad.len() >= 2000 && ln.len() >= 1000, "only {} address and {} --lan cases", ad.len(), ln.len());
     eprintln!("lan: {} address and {} --lan fuzz cases equal to Python", ad.len(), ln.len());
 }
+
+#[test]
+fn api_key_stage_matches_python() {
+    // api_key_stage against the same run's Python (the fuzz's "net" keys part; the key store stubbed the same way on both sides)
+    use mc_plan::net;
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let o = fuzz_full(&dir);
+    let strs = |v: &Value| -> Vec<String> { v.as_array().expect("a list").iter().map(|s| s.as_str().expect("text").to_string()).collect() };
+    let ks = o["net"]["keys"].as_array().expect("no api key cases");
+    let mut bad = Vec::new();
+    for (i, c) in ks.iter().enumerate() {
+        let port = match &c["opt"]["port"] {
+            Value::Number(n) => n.to_string(),
+            p => p.as_str().expect("port").to_string(),
+        };
+        let opt = net::KeyOpt { api_key: c["opt"]["api_key"].as_str().map(String::from), agent: c["opt"]["agent"].as_bool().expect("agent"),
+                                project: c["opt"]["project"].as_bool().expect("project"), lan: c["opt"]["lan"].as_bool().expect("lan"), port };
+        let stored = c["stored"].as_str().expect("stored");
+        let env = net::KeyEnv { key_file: "/k/api.key", stored, env_host: c["host_env"].as_str(), cors_env: c["cors_env"].as_bool().expect("cors_env"),
+                                dry: c["dry"].as_bool().expect("dry") };
+        let mut extra = strs(&c["extra"]);
+        let mut made = false;
+        let mut notes = net::Notes::default();
+        let (k, ke) = net::api_key_stage(&opt, &mut extra, c["lan_addr"].as_str(), &env, &mut || { made = true; "made-key-1".to_string() }, &mut notes);
+        let got = json!({"api_key": k, "key_env": ke.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(), "extra": extra, "made": made,
+                         "said": notes.0.iter().map(|(t, e)| json!([t, e])).collect::<Vec<_>>()});
+        if got != c["out"] {
+            bad.push(format!("api key case {i}: rust {got} python {} (opt {}, extra {}, host_env {}, stored {stored:?})", c["out"], c["opt"], c["extra"], c["host_env"]));
+        }
+    }
+    for b in bad.iter().take(40) {
+        eprintln!("  {b}");
+    }
+    assert!(bad.is_empty(), "{} api key answers differ from Python", bad.len());
+    assert!(ks.len() >= 1000, "only {} api key cases", ks.len());
+    eprintln!("api key: {} fuzz cases equal to Python", ks.len());
+}

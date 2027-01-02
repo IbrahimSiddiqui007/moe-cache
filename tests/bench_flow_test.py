@@ -780,6 +780,9 @@ procs = [(10, 1, "python.exe"), (11, 10, "python.exe"), (12, 11, "llama-server.e
 check(ui.pick_descendant(procs, 10) == 12, "item 2: launcher -> python redirector -> python -> llama-server: found at depth 2 (a direct-child match gave None)")
 check(ui.pick_descendant([(10, 1, "python.exe"), (12, 10, "Llama-Server.exe")], 10) == 12, "item 2: a direct child still found, any letter case")
 check(ui.pick_descendant(procs, 20) is None and ui.pick_descendant([], 10) is None, "item 2: none below the pid: None (not a server elsewhere in the table)")
+check(ui.server_running(None) is False and ui.server_running(0) is False, "LAUNCHER-2066: server_running of no pid is False")
+if os.name != "nt":
+    check(ui.server_running(os.getpid()) is True and ui.win_procs() == [], "LAUNCHER-2066: off Windows server_running is alive(pid), and win_procs() is []")
 check(ui.pick_descendant([(10, 11, "python.exe"), (11, 10, "python.exe")], 10) is None, "item 2: a parent-id cycle ends (never loops)")
 
 # ---- item 3: PowerShell env syntax in the plan line
