@@ -497,7 +497,7 @@ check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)"
 # ---- RELEASE-2063 R0g: the test harness can guard the setting names (off by default: the guard is tried in a CHILD interpreter, this suite's own os.environ is never replaced)
 _G_CHILD = r"""
 import os, sys
-sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, os.path.abspath(sys.argv[1])); sys.path.insert(0, os.path.abspath(sys.argv[2]))
 import suite_loader as sl, njae_env
 MOD_NAME = "MOE_CACHE_R0G_MODLEVEL"
 g = sl.env_guard()
@@ -522,7 +522,7 @@ print(os.environ is g and os.environ.get("PATH") is not None)
 print(raised(via_module_constant))      # the known limit: a name held in a module-level constant is not a constant of the calling function
 """
 import subprocess as _sp3
-_r = _sp3.run([sys.executable, "-c", _G_CHILD, os.path.join(HERE, "tests"), os.path.join(HERE, "bin")], capture_output=True, text=True, timeout=120)
+_r = _sp3.run([sys.executable, "-c", _G_CHILD, os.path.join(os.path.abspath(HERE), "tests"), os.path.join(os.path.abspath(HERE), "bin")], capture_output=True, text=True, timeout=120)
 _lines = _r.stdout.strip().splitlines()
 check(_r.returncode == 0 and _lines[:1] == ["[True, True, True, True, True]"], "env guard: a read, a write, a test, a name built from the prefix constant and a name split by the compiler raise (%s %s)" % (_lines[:1], _r.stderr[-200:]))
 check(_lines[1:2] == ["True"], "env guard: dict(os.environ), iteration, copy() and a plain variable stay allowed")

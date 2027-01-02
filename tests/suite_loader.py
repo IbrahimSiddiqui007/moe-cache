@@ -81,10 +81,10 @@ def env_guard():
             if not (isinstance(key, str) and key.startswith(_GUARD_PREFIXES)):
                 return
             f = sys._getframe(1)
-            while f is not None and (f.f_code.co_filename == __file__ or "_collections_abc" in f.f_code.co_filename or f.f_code.co_filename.endswith(("/os.py", "\\os.py"))
+            while f is not None and (os.path.abspath(f.f_code.co_filename) == os.path.abspath(__file__) or "_collections_abc" in f.f_code.co_filename or f.f_code.co_filename.endswith(("/os.py", "\\os.py"))
                                      or f.f_code.co_filename.startswith("<frozen")):
                 f = f.f_back
-            if f is None or f.f_code.co_filename.replace("\\", "/").endswith("/njae_env.py"):
+            if f is None or os.path.abspath(f.f_code.co_filename).replace("\\", "/").endswith("/njae_env.py"):
                 return
             if any(c == key or (c in _GUARD_PREFIXES and key.startswith(c)) for c in _consts(f.f_code)):
                 raise EnvGuardError("%s:%d reads or writes %s by name; use njae_env (getenv / set / pop)" % (f.f_code.co_filename, f.f_lineno, key))
