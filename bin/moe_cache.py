@@ -477,7 +477,7 @@ def win_break_as_ctrl_c(sig=None):
     if not (WINDOWS or sig is not signal) or not hasattr(sig, "SIGBREAK"):
         return False
     try:
-        sig.signal(sig.SIGBREAK, sig.default_int_handler)       # raises KeyboardInterrupt; the spawn hold swaps it with SIGINT's (_sig_int, critic F1)
+        sig.signal(sig.SIGBREAK, _counting_break(sig.default_int_handler))       # raises KeyboardInterrupt, counted (TOOLS-2065); the spawn hold swaps it with SIGINT's (_sig_int, critic F1)
         return True
     except (ValueError, OSError):        # not the main thread (embedded use): leave it
         return False

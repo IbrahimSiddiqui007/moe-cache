@@ -83,10 +83,12 @@ else:
         os.kill(p.pid, signal.CTRL_BREAK_EVENT)          # to the driver's own process group: the launcher and its fake server, never this test
     except OSError as e:
         check(False, "this runner cannot send CTRL_BREAK_EVENT (%r): not a launcher result" % (e,))
+    t_brk = time.time()
     try:
-        p.wait(timeout=60)
+        p.wait(timeout=90)      # TOOLS-2065: a break to the driver's group only reaches the server after the launcher's 30 s fallback (STOP_TERM_S)
     except subprocess.TimeoutExpired:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)      # this test's own process, by PID
+    print("  note group-only break: the driver ended %.1f s after it (the server is reached by the 30 s fallback, TOOLS-2065)" % (time.time() - t_brk))
     rd.join(timeout=30)                                   # critic N2: all output read (the pipe closes when the driver ends)
     out, rc = "".join(buf), p.returncode
 check(os.path.exists(readings), "the spill watch took readings before the stop (fake counters)")

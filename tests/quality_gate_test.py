@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""quality_gate_test suite (5 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""quality_gate_test suite (6 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/quality_gate_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: quality_gate_passthrough_test ====
@@ -755,3 +755,36 @@ check("cache mode counts as active", True, "njae: cache mode, 0.20 GiB, 72 tenso
 check("platform.h frame counts as ours", False, "==9==ERROR: AddressSanitizer: SEGV\n    #0 x in f src/platform.h:12\n", 1)
 sys.exit(1 if fails else 0)
 # ==== end: san_report_test ====
+# ==== case: qg_server_stop_test ====
+#!/usr/bin/env python3
+"""TOOLS-2065: tools/quality_gate.py stops its llama-server cleanly first (Windows: Ctrl+Break to the server's own process group, which llama-server
+b13565 server.cpp:407 shuts down on; elsewhere SIGTERM), so the server's exit lines reach its log; it kills only after the grace time, and says which.
+Limit: a Python stand-in for llama-server on this machine (Linux: the SIGTERM path); the Ctrl+Break path runs only on Windows. The stand-ins sleep in
+0.1 s steps: on Windows only SIGINT interrupts time.sleep, so a SIGBREAK handler would wait for a long sleep to end (llama-server handles the break on a console thread)."""
+import importlib.util, os, subprocess, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("qg", os.path.join(HERE, "tools", "quality_gate.py")); qg = importlib.util.module_from_spec(spec); spec.loader.exec_module(qg)
+fails = 0
+def check(ok, what):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + what); fails += not ok
+CLEAN = ("import signal, sys, time\ndef h(*a):\n    print('at exit', flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM, h)\n"
+         "if hasattr(signal, 'SIGBREAK'):\n    signal.signal(signal.SIGBREAK, h)\nprint('up', flush=True)\nfor _ in range(600):\n    time.sleep(0.1)\n")
+STUBBORN = ("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nif hasattr(signal, 'SIGBREAK'):\n    signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
+            "print('up', flush=True)\nfor _ in range(600):\n    time.sleep(0.1)\n")
+for name, code in (("clean", CLEAN), ("stubborn", STUBBORN)):
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, creationflags=qg.NEW_GROUP)
+    p.stdout.readline()
+    r = qg.stop_server(p, grace=2)
+    out = p.stdout.read(); p.stdout.close()
+    if name == "clean":
+        check(r.startswith("stopped by ") and r.endswith("exit code 0") and "at exit" in out, f"a server that exits on the stop signal runs its exit path and is not killed ({r}; {out.strip()!r})")
+    else:
+        check(r.startswith("killed: no exit 2 s after ") and p.returncode is not None, f"a server that ignores it is killed after the grace time, and the line says its exit lines are missing ({r})")
+p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+check(qg.stop_server(p).startswith("had already exited"), "a server that already exited is only reported")
+src = open(os.path.join(HERE, "tools", "quality_gate.py"), encoding="utf-8").read()
+check("srv.terminate()\n        try:\n            srv.wait(30)" not in src and "stop_server(srv)" in src and "creationflags=NEW_GROUP" in src,
+      "serve_and_run_tasks starts the server in its own group and stops it through stop_server")
+sys.exit(1 if fails else 0)
+# ==== end: qg_server_stop_test ====
