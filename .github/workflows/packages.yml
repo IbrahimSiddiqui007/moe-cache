@@ -57,7 +57,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "moe-cache-$TAG-windows-x64.zip" -p SHA256SUMS-windows
-          sha256sum -c SHA256SUMS-windows
+          sha256sum -c --ignore-missing SHA256SUMS-windows   # the njae twin is listed too (LAUNCHER-1945) but not downloaded here
           # --signer-workflow: only the attestation made by this repository's release workflow counts (AUD-062); to verify on the hosted runner (needs one real release run)
           gh attestation verify "moe-cache-$TAG-windows-x64.zip" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
 

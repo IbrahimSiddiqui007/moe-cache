@@ -112,10 +112,15 @@ in CI so far: `gguf_tensors_v1.json` (the Rust parity test reads Python's file a
 Python stays the truth until the Rust launcher gives Python's answer on every contract item above (C1 to C7). A Python change to the plan shape changes the schema here in the same
 branch (version 2 and a line below).
 
+Scope (owner 2027-01-02): the Rust binary is meant for the launch commands (server, project, launch, check, doctor, connect, key, room, models, on-demand, update,
+`--version`). The GUI and the dev tools (bench, ingest, pick, learn, pack, diffusion, migrate) keep planning through Python, so the Python plan path stays live
+after cut-over, and this contract stays the parity gate for good.
+
 ## Change log
 
 | Version | Date | Change |
 |---|---|---|
+| 1 (net helpers) | 2027-01-02 | the fuzz emit gains a `net` part (bin/mcinc_net.py split_equals_flags, flag_positions, arg_after; LLAMA_VALUE_FLAGS; bin/njae_env.py message_names and PATCH_READ), compared with the Rust `mc-plan` net module in the same run and left out of the FUZZ_SHA hash; plan shape, runs and rules unchanged |
 | 1 (env names) | 2026-12-31 | `env_names.v1.json` recorded again (MOE_CACHE_GPU_OTHERS_MIB added; new uses of six names); a new or dropped name now fails the run, a changed use stays a NOTE |
 | 1 (re-based) | 2026-12-29 | the Rust port's target: the 268 runs at experimental 874184649f18 (4 option sets added on the Python side since 91042e91; plan shape and the rules above unchanged). The count is pinned in `tests/launch_plan_contract_test.py` (EXPECTED_RUNS), which fails on any other. Counts in `_manifest.json`; the GGUF reader fixtures and their oracle (`--emit-gguf`, `tests/gguf_build.py`) added for the reader port |
 | 1 (re-frozen) | 2026-12-30 | the same 268 runs at the v0.4.0 tag (32b7e018), merged in: printed text and environment names in messages changed (the new name prefix), plan shape, run count and the rules above unchanged |
