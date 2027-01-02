@@ -41,7 +41,7 @@ check(t("run moe-cache launch, then moe-cache-server") == "run njae launch, then
 check(t("set MOE_CACHE_SIZE_GIB=8 and $MOE_CACHE_X") == "set NJAE_SIZE_GIB=8 and $NJAE_X", "docs: env names (incl. $VAR) are renamed")
 check(t("moe_cache.py launch --yes") == "njae launch --yes", "docs: moe_cache.py <sub> is the njae command")
 for keep in ("github.com/IbrahimSiddiqui007/moe-cache/releases", "moe-cache-v0.4.0-linux.tar.gz", "ggml-moe-cache-api4.dll", "bin/moe-cache-server", "~/.cache/moe-cache",
-             "--moe-cache-mib 512", "moe_cache_launch.py", "moe-cache.exe", "LLAMA_MOE_CACHE_WARMUP", "MOE_CACHE_WARM_PROFILE=1", "MOE_CACHE_DECODE_STATS=1"):
+             "--moe-cache-mib 512", "moe_cache_launch.py", "moe-cache.exe", "LLAMA_MOE_CACHE_WARMUP", "MOE_CACHE_DECODE_STATS=1"):
     check(t(keep) == keep, "kept: " + keep)
 # ---- the tool: code literals
 L = nr.rewrite_literal
@@ -112,9 +112,15 @@ pnames = set()
 for dp, _d, fs in os.walk(os.path.join(HERE, "patches")):
     for fn in fs:
         if fn.endswith((".patch", ".py", ".cpp", ".tmpl")):
-            pnames |= set(_re.findall(r"MOE_CACHE_([A-Z0-9_]*[A-Z0-9])", open(os.path.join(dp, fn), encoding="utf-8", errors="replace").read()))
+            pnames |= set(_re.findall(r"(?<![A-Za-z0-9_])MOE_CACHE_([A-Z0-9_]*[A-Z0-9])", open(os.path.join(dp, fn), encoding="utf-8", errors="replace").read()))
 hnames = set(_re.findall(r'"([A-Z_]+)"', _re.search(r"names\[\] = \{([^}]*)\}", src("src/njae_getenv.h")).group(1)))
-check(pnames == set(njae_env.PATCH_READ) == set(nr.PATCH_READ) == hnames, "the patch-read names are the MOE_CACHE_ names the patches read, in njae_env.py, the tool and njae_getenv.h (patches: %s)" % sorted(pnames))
+check(pnames == set(njae_env.PATCH_READ) == set(nr.PATCH_READ) == hnames, "the patch-read names are the MOE_CACHE_ names the patches read (left boundary: LLAMA_MOE_CACHE_* is llama.cpp's own), the same in njae_env.py, the tool and njae_getenv.h (patches: %s)" % sorted(pnames))
+# ---- RELEASE-2063 C-bugs: a tool run on its own applies the NJAE_ aliases before it reads anything (the launcher does it at start; these entries never import it)
+qg, gp = src("tools/quality_gate.py"), src("planner/gguf_plan.py")
+i_m = qg.index("def main():")
+check(0 < qg.index("njae_env.apply_aliases()", i_m) < qg.index("ap = argparse.ArgumentParser", i_m), "tools/quality_gate.py: main() applies the NJAE_ aliases before it parses arguments and reads the environment")
+i_g = gp.index('if __name__ == "__main__":')
+check(0 < gp.index("njae_env.apply_aliases()", i_g) < gp.index("fit_n_cpu_moe(p)", i_g), "planner/gguf_plan.py: the debugging CLI applies the NJAE_ aliases before it runs")
 # ---- install.ps1 removes only pwsh 7's PSModulePath entries (S1)
 m = _re.search(r"\$_ -notmatch '([^']*)'", ps)
 check(bool(m), "install.ps1: the PSModulePath filter is there")
@@ -195,11 +201,11 @@ import hashlib
 import tempfile
 import njae_migrate as nm
 OLDW, OLDE = "moe-cache", "MOE_CACHE_"      # bare words: the rename tool leaves them
-sh = "#!/bin/sh\n" + OLDW + " launch m.gguf\ncd x && " + OLDW + "-server m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\nexport " + OLDE + "WARMUP=1\n" + "python3 /opt/" + OLDW + "/bin/moe_cache.py launch m.gguf\nexport " + OLDE + "API_KEY=x\n"
+sh = "#!/bin/sh\n" + OLDW + " launch m.gguf\ncd x && " + OLDW + "-server m.gguf\necho " + OLDW + " is fine\nexport " + OLDE + "SIZE_GIB=8\nexport " + OLDE + "DECODE_STATS=1\n" + "python3 /opt/" + OLDW + "/bin/moe_cache.py launch m.gguf\nexport " + OLDE + "API_KEY=x\n"
 hs = {n: (o, w, c) for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True)}
 check(hs[2] == (OLDW, "njae", "SAFE") and hs[3] == (OLDW + "-server", "njae-server", "SAFE"), "migrate: a command word at the start of a command (and after &&) is SAFE")
 check(hs[4][2] == "CHECK" and hs[5][1] == "NJAE_SIZE_GIB" and hs[5][2] == "CHECK", "migrate: a word inside text and an env name are CHECK (both spellings work, others read the old one)")
-check(hs[6][2] == "STAYS" and hs[6][1] == OLDE + "WARMUP", "migrate: the 5 settings the patched llama-server reads stay")
+check(hs[6][2] == "STAYS" and hs[6][1] == OLDE + "DECODE_STATS", "migrate: the one setting the patched llama-server reads under this prefix stays")
 check([c for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=True) if n == 7][0] == "CHECK" and hs[8][1] == "NJAE_API_KEY" and hs[8][2] == "CHECK", "migrate: a moe_cache.py call and the API key name are CHECK")
 check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(sh, shell=True, njae=False)), "migrate: with no njae command on this machine nothing is SAFE")
 check(all(c != "SAFE" for n, o, w, c, y in nm.scan_text(OLDW + " launch\n", shell=False, njae=True)), "migrate: a compose / yml / Dockerfile word is never SAFE")

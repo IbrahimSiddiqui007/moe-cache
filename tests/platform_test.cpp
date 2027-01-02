@@ -141,7 +141,7 @@ int main(int argc, char ** argv) {
     std::string ev;
     CHECK(plat::env_utf8("MOE_CACHE_PT_PATH", ev) && ev == jose);
     CHECK(!plat::env_utf8("MOE_CACHE_PT_UNSET_VARIABLE", ev));
-    // RELEASE-1853: NJAE_X and MOE_CACHE_X are one setting (NJAE wins); the 13 patch-read names read only the old name
+    // RELEASE-1853: NJAE_X and MOE_CACHE_X are one setting (NJAE wins); the patch-read name (DECODE_STATS) reads only the old name
     {
         auto put = [](const char * k, const char * v) {
 #ifdef _WIN32
@@ -157,8 +157,10 @@ int main(int argc, char ** argv) {
         CHECK(strcmp(njae_getenv("MOE_CACHE_PT_OLDONLY"), "old") == 0);
         put("NJAE_PT_NEWONLY", "new");
         CHECK(strcmp(njae_getenv("MOE_CACHE_PT_NEWONLY"), "new") == 0);
-        put("NJAE_WARMUP", "new"); put("MOE_CACHE_WARMUP", "old");        // a patch-read name: the old one only (one warning on stderr)
-        CHECK(strcmp(njae_getenv("MOE_CACHE_WARMUP"), "old") == 0);
+        put("NJAE_DECODE_STATS", "new"); put("MOE_CACHE_DECODE_STATS", "old");        // the patch-read name: the old one only (one warning on stderr)
+        CHECK(strcmp(njae_getenv("MOE_CACHE_DECODE_STATS"), "old") == 0);
+        put("NJAE_WARMUP", "new"); put("MOE_CACHE_WARMUP", "old");        // llama.cpp reads LLAMA_MOE_CACHE_WARMUP; the launcher-side name MOE_CACHE_WARMUP is an ordinary setting: NJAE wins
+        CHECK(strcmp(njae_getenv("MOE_CACHE_WARMUP"), "new") == 0);
         put("NJAE_HYBRID", "new");                                          // read by the plugin only: the new name works
         CHECK(strcmp(njae_getenv("MOE_CACHE_HYBRID"), "new") == 0);
         CHECK(njae_getenv("MOE_CACHE_PT_NOTSET") == nullptr);
