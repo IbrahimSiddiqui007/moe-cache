@@ -179,3 +179,9 @@ local-ot-followup	open	local copy of claude/ot-followup at the v0.3.10.6 tag
 *draft/njae-rename-prep	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
 *floor-block-slack-bak-e50462e3	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
 *l1710-pre536	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
+claude/winkit-py-1753-p*	in-base	PACKAGING-1753 landed on experimental 12-26 as rebased commits 64819ca0..6961af0a (critic_6961af0ad996.md); these are the pre-rebase branch copies	4fcd14ab4
+origin/claude/winkit-py-1753-p*	in-base	same	4fcd14ab4
+tmp-p0-rebase-trial	in-base	local rebase trial of CLEANUP-1736 P0; the same change is on experimental as eafad200	64d9ad982
+archive/multimodel-010	dropped	desktop app dropped by the owner 2026-11-14 (group_error fix of the dropped two-models page)	8de202234
+archive/next-v0.3.7	dropped	two-models page prototype of the dropped desktop app, recorded in docs/reference/archive-index.md	af0ec4087,99ae3aecc
+archive/wt-planner-smi-test	parked	one never-merged test, recorded in docs/reference/archive-index.md	62457b137
