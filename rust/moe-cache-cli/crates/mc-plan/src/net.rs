@@ -310,7 +310,10 @@ pub fn pick_address(addrs: &[String], want: Option<&str>) -> (Option<String>, Op
     let mut private: Vec<&String> = addrs.iter().filter(|a| classify(a) == "private").collect();
     let home = |a: &str| !(a.starts_with("192.168.") || a.starts_with("10."));
     private.sort_by(|a, b| (home(a), a.as_str()).cmp(&(home(b), b.as_str())));
-    let list = |v: &[&String], none: &str| if v.is_empty() { none.to_string() } else { v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ") };
+    let list = |v: &[&String], none: &str| {
+        let j = v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");      // Python's `", ".join(v) or none`: an empty text too (a list of one "")
+        if j.is_empty() { none.to_string() } else { j }
+    };
     if let Some(w) = want.filter(|w| !w.is_empty()) {
         if classify(w) != "private" {
             return (None, Some(format!("--lan-address {w} is not a private (home network) address of this PC; private ones here: {}", list(&private, "none found"))));
