@@ -101,6 +101,10 @@ int main() {
                   && u.find("<its index alone>") != std::string::npos && u.find("usually") == std::string::npos && u.find("=1,0") == std::string::npos);   // critic e748a1fe: no number without a user list
             CHECK(vk_list_first("0,1", "Vulkan2", 2).first.empty() && vk_list_first("0,1", "Vulkan-1", 2).first.empty()
                   && vk_list_first("0,1", "Vulkan99999999999999999999", 2).first.empty());       // index past the list, negative, overflow
+            // a duplicate list (ggml-vulkan keeps every entry, b13565 ggml-vulkan.cpp:6875-6883, so ggml's Vulkan2 is the same card again): the user's
+            // entries are kept as given, only the named one moves to the front (main 01-02 on critic 08e00a64's nit)
+            CHECK(vk_list_first("0,1,1", "Vulkan1", 3).first == "1,0,1" && vk_list_first("0,1,1", "Vulkan1", 3).only == "1" && vk_list_first("0,1,1", "Vulkan1", 3).exact);
+            CHECK(vk_list_first("0,1,1", "Vulkan2", 3).first == "1,0,1" && vk_list_first("0,1,1", "Vulkan0", 3).first == "0,1,1");
             CHECK(ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, true, "0,1", 2).find("Fix: list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=1,0") != std::string::npos);
         }
         CHECK(ho_vk_first_device_line("Vulkan0", CARD, "Vulkan0", CARD).empty());     // llama.cpp on device 0: the pinned memory is its own, no line
