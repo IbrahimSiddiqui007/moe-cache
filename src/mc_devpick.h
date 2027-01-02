@@ -3,6 +3,7 @@
 // weights into constants when they are uploaded, so every block would be a new compile and a new conversion (backends audit, finding 4): never a block target.
 #pragma once
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -123,14 +124,71 @@ inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sc
 inline bool vk_name_is_amd(const char * desc) {
     return desc && (std::strstr(desc, "AMD") != nullptr || std::strstr(desc, "Radeon") != nullptr);
 }
-inline std::string ho_vk_first_device_line(const char * sched_dev, const char * sched_desc, const char * first_vk_dev, const char * first_vk_desc, bool at_end = false) {
+// ENGINE-2068: the GGML_VK_VISIBLE_DEVICES value that lists sched_dev ("Vulkan<i>", ggml's numbering) first and keeps the others visible (n0102ho2067a:
+// with the card first the hand-over engaged). ggml-vulkan's device i is the i-th entry of the user's list (b13565 ggml-vulkan.cpp:6867); with no list it
+// is every discrete and integrated GPU in Vulkan's own order, with duplicate drivers merged (:6889-), so then no value is known (exact=false; the line prints none).
+// "" when it cannot be worked out. only: the same device alone.
+struct VkListFirst { std::string first, only; bool exact = false; };
+inline VkListFirst vk_list_first(const char * visible, const char * sched_dev, int n_vk) {
+    VkListFirst r;
+    if (!sched_dev || std::strncmp(sched_dev, "Vulkan", 6) != 0 || !std::isdigit((unsigned char) sched_dev[6])) {
+        return r;
+    }
+    char * e = nullptr;
+    const long i = std::strtol(sched_dev + 6, &e, 10);
+    if (*e) {
+        return r;
+    }
+    std::vector<std::string> ids;
+    if (visible && *visible) {
+        std::string cur;
+        for (const char * c = visible;; c++) {
+            if (*c == ',' || *c == ' ' || *c == '\0') {
+                if (!cur.empty()) {
+                    ids.push_back(cur);
+                }
+                cur.clear();
+                if (!*c) {
+                    break;
+                }
+            } else if (std::isdigit((unsigned char) *c)) {
+                cur += *c;
+            } else {
+                return r;             // not a list of numbers: ggml-vulkan's parse stops there (ss >> tmp), so the value is not known
+            }
+        }
+        r.exact = true;
+    } else {
+        for (int k = 0; k < n_vk; k++) {
+            ids.push_back(std::to_string(k));
+        }
+    }
+    if (i < 0 || (size_t) i >= ids.size() || ids.size() < 2) {
+        return VkListFirst{};
+    }
+    r.first = r.only = ids[(size_t) i];
+    for (size_t k = 0; k < ids.size(); k++) {
+        if (k != (size_t) i) {
+            r.first += "," + ids[k];
+        }
+    }
+    return r;
+}
+inline std::string ho_vk_first_device_line(const char * sched_dev, const char * sched_desc, const char * first_vk_dev, const char * first_vk_desc, bool at_end = false,
+                                           const char * visible = nullptr, int n_vk = 0) {
     if (!sched_dev || !first_vk_dev || !*sched_dev || !*first_vk_dev || std::strncmp(sched_dev, "Vulkan", 6) != 0 || std::strcmp(sched_dev, first_vk_dev) == 0) {
         return "";
     }
     const bool certain = vk_name_is_amd(first_vk_desc) || vk_name_is_amd(sched_desc);
     const std::string first = std::string(first_vk_dev) + (first_vk_desc && *first_vk_desc ? std::string(" (") + first_vk_desc + ")" : std::string());
-    const std::string fix = std::string("make ") + sched_dev + " the only visible Vulkan device (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>; "
-                            "the njae launcher does this by itself unless you set GGML_VK_VISIBLE_DEVICES or --device), or turn the hand-over off: "
+    const VkListFirst lf = vk_list_first(visible, sched_dev, n_vk);
+    // ENGINE-2068: the first fix lists the card first and keeps the other devices visible; making it the only visible one is the second
+    // critic e748a1fe: with no user list, ggml's numbering skips devices ggml-vulkan leaves out (:6889-6975), so no number is printed then
+    const std::string list = lf.exact && !lf.first.empty() ? "GGML_VK_VISIBLE_DEVICES=" + lf.first
+                           : std::string("GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>, in the order vulkaninfo --summary lists them");
+    const std::string only = lf.exact && !lf.only.empty() ? "GGML_VK_VISIBLE_DEVICES=" + lf.only : std::string("GGML_VK_VISIBLE_DEVICES=<its index alone>");
+    const std::string fix = std::string("list ") + sched_dev + " first (" + list + "; the other devices stay visible), or make it the only visible Vulkan device (" + only +
+                            "; the njae launcher does this by itself unless you set GGML_VK_VISIBLE_DEVICES or --device), or turn the hand-over off: "
                             "--no-handover (njae), or unset GGML_SCHED_HANDOVER for a direct llama-server run. --device alone is not enough";
     if (at_end) {
         return std::string("njae: hand-over: llama.cpp ran the model on ") + sched_dev + ", while Vulkan made its pinned host memory on " + first +

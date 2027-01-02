@@ -417,9 +417,14 @@ mc.WINDOWS, mc.signal = True, hs
 try:
     hold = lambda n, f: None
     mc._sig_int(hold)
-    check(hs.set.get(2) is hold and hs.set.get(21) is hold, "Windows: the spawn hold counts a Ctrl+Break like a Ctrl-C (same handler on SIGINT and SIGBREAK)")
+    got = []; hold = lambda n, f: got.append(n); mc._sig_int(hold); b0 = mc.BREAKS[0]; hs.set[21](21, None)
+    check(hs.set.get(2) is hold and got == [21] and mc.BREAKS[0] == b0 + 1, "Windows: the spawn hold counts a Ctrl+Break like a Ctrl-C (SIGBREAK calls the same handler), and the break is counted (TOOLS-2065)")
     mc._sig_int(hs.default_int_handler)
-    check(hs.set.get(21) is hs.default_int_handler, "Windows: after the hold both raise again")
+    try:
+        hs.set[21](21, None); r21 = False
+    except KeyboardInterrupt:
+        r21 = True
+    check(r21 and hs.set.get(2) is hs.default_int_handler, "Windows: after the hold both raise again")
     mc.WINDOWS = False; hs.set.clear(); mc._sig_int(hold)
     check(21 not in hs.set and hs.set.get(2) is hold, "off Windows only SIGINT is set")
 finally:
