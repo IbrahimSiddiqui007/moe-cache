@@ -1501,7 +1501,8 @@ NET_TEXTS = [   # {o} is the old setting prefix, filled in by net_fuzz (a litera
 
 
 # addresses for the LAN rules (bin/moe_cache_lan.py): whole ones, then random compositions (hextets, '::', an IPv4 tail, a scope id, brackets, whitespace, case)
-NET_ADDRS = ["127.0.0.1", "::1", "192.168.1.20", "10.0.0.5", "172.16.4.4", "172.32.0.1", "169.254.3.3", "100.101.102.103", "100.128.0.1", "203.0.113.5", "8.8.8.8",
+NET_ADDRS = ["1111:2222:3333:4444:5555:6666:123.123.123.123", "11111:2222:3333:4444:5555:6666:123.123.123.123", "1:2:3:4:5:6::1.2.3.4", "1:2:3:4:5:6:7:1.2.3.4",
+             "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255", "::1.2.3.4%x", "127.0.0.1", "::1", "192.168.1.20", "10.0.0.5", "172.16.4.4", "172.32.0.1", "169.254.3.3", "100.101.102.103", "100.128.0.1", "203.0.113.5", "8.8.8.8",
              "0.0.0.0", "::", "fd00::1", "fe80::1", "febf::1", "fec0::1", "2001:4860:4860::8888", "localhost", "LOCALHOST", "", "1.2.3.04", "1.2.3", "1.2.3.4.5", "256.1.1.1",
              "01.2.3.4", "0.0.0.00", "::ffff:127.0.0.1", "::ffff:0.0.0.0", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "::ffff:7f00:1", "fe80::1%eth0", "fe80::1%", "fe80::1%a%b",
              "1.2.3.4%x", "[::1]", "[[::1]]", "::1]", "1.2.3.4/32", "::1/128", "1::2::3", ":1:2:3:4:5:6:7", "1:2:3:4:5:6:7:", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:9", "::1:2:3:4:5:6:7",
@@ -1587,7 +1588,50 @@ def net_fuzz(seed, n):
             os.environ.pop("LLAMA_ARG_HOST", None)
         else:
             os.environ["LLAMA_ARG_HOST"] = old_host
-    return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out, "addrs": addrs, "lan": lans}
+    keys = []      # A.2e1b2: api_key_stage (bin/mcinc_loads.py) with the key store stubbed: the stored key, the key made on a real start, KEY_FILE
+    key_words = ["--api-key", "--api-key=", "--api-key=k1", "--api-key=", "k2", "--", "--host", "-c", "8192", "--cors-origins", "http://x", "--api-keyx", "--port"]
+    old_env = {v: os.environ.get(v) for v in ("LLAMA_ARG_HOST", "LLAMA_ARG_CORS_ORIGINS")}
+    real_stored, real_file = mc.stored_key, mc.KEY_FILE
+    try:
+        mc.KEY_FILE = "/k/api.key"
+        for _ in range(max(1, n // 10)):
+            store = {"k": rnd.choice(["", "", "stored-key-0"])}
+
+            def fake_stored(create=False, store=store):
+                if create and not store["k"]:
+                    store["k"] = "made-key-1"
+                return store["k"]
+            mc.stored_key = fake_stored
+            opt = {"api_key": rnd.choice([None, None, "", "cli-key"]), "agent": rnd.random() < 0.3, "project": rnd.random() < 0.2, "lan": rnd.random() < 0.3,
+                   "port": rnd.choice([8080, 9, 65535])}
+            extra = [rnd.choice(key_words + [net_addr(rnd)]) for _ in range(rnd.randrange(0, 6))]
+            host_env = rnd.choice([None, None, "", " 10.0.0.5 ", "127.0.0.1", net_addr(rnd)])
+            cors_env = rnd.random() < 0.2
+            dry = rnd.random() < 0.5
+            lan_addr = rnd.choice(["192.168.1.20", "10.0.0.5"]) if opt["lan"] else None
+            for v, val in (("LLAMA_ARG_HOST", host_env), ("LLAMA_ARG_CORS_ORIGINS", "localhost" if cors_env else None)):
+                if val is None:
+                    os.environ.pop(v, None)
+                else:
+                    os.environ[v] = val
+            stored0 = store["k"]
+            ex = list(extra)
+            said = []
+            mc._TL.notes, mc._TL.quiet = [said], 1
+            try:
+                k, env = mc.api_key_stage(type("A", (), opt)(), ex, lan_addr, dry=dry)
+            finally:
+                mc._TL.notes, mc._TL.quiet = (), 0
+            keys.append({"opt": opt, "extra": extra, "host_env": host_env, "cors_env": cors_env, "dry": dry, "lan_addr": lan_addr, "stored": stored0,
+                         "out": {"api_key": k, "key_env": [list(e) for e in env], "extra": ex, "made": store["k"] != stored0, "said": [list(x) for x in said]}})
+    finally:
+        mc.stored_key, mc.KEY_FILE = real_stored, real_file
+        for v, val in old_env.items():
+            if val is None:
+                os.environ.pop(v, None)
+            else:
+                os.environ[v] = val
+    return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out, "addrs": addrs, "lan": lans, "keys": keys}
 
 
 def net_coverage(net, n):
@@ -1599,10 +1643,14 @@ def net_coverage(net, n):
               ("a value flag hid a flag", sum(len(c["pos"]) < len(c["split"]) for c in cs), 580), ("arg_after answered", sum(c["after"] is not None for c in cs), 235),   # 723, 296
               ("arg_after split vs raw differ", sum(c["after"] != c["after_raw"] for c in cs), 45), ("text rewritten", sum(c["said"] != c["text"] for c in cs), 335)]    # 59, 419
     ad, ln = net["addrs"], net["lan"]
-    for kind, need in (("loopback", 90), ("private", 220), ("public", 185), ("any", 35), ("bad", 1050)):      # local 3.14 emit: 114, 279, 234, 47, 1326
+    for kind, need in (("loopback", 60), ("private", 240), ("public", 230), ("any", 35), ("bad", 1030)):      # local 3.14 emit: 78, 302, 288, 45, 1287
         floors.append((f"addresses classed {kind}", sum(c["classify"] == kind for c in ad), need))
     floors += [("picks answered", sum(c["pick"][0] is not None for c in ad), 150), ("binds refused", sum(c["bind"] is not None for c in ad), 1200),    # 185, 1511
                ("--lan plans", sum("ok" in c["out"] for c in ln), 280), ("--lan refusals", sum("exit" in c["out"] for c in ln), 520)]                  # 350, 650
+    ks = net["keys"]
+    floors += [("api keys set", sum(bool(c["out"]["api_key"]) for c in ks), 680), ("api keys made", sum(c["out"]["made"] for c in ks), 130),
+               ("dry-run stand-in keys", sum(c["out"]["api_key"] == "(made at start)" for c in ks), 120), ("keys taken from the words", sum(c["out"]["extra"] != c["extra"] for c in ks), 360),
+               ("CORS line added", sum(any(e[0] == "LLAMA_ARG_CORS_ORIGINS" for e in c["out"]["key_env"]) for c in ks), 540)]      # 859, 163, 150, 456, 673
     print("  fuzz: net coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors))
     return [f"net {what}: {got} (floor {need})" for what, got, need in floors if got < need]
 

@@ -23,6 +23,7 @@ for addr, kind in (("127.0.0.1", "loopback"), ("::1", "loopback"), ("192.168.1.2
                    ("2001:4860:4860::8888", "public"), ("localhost", "bad"), ("", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr or '(empty)'} -> {kind}")
 # the same answer on every Python the launcher runs on (3.8+): a scope id and an IPv4-mapped IPv6 address are handled by the launcher itself
+# (critic 79b901ca N3: from 3.8.12 / 3.9.5 on; older patch releases still take a leading-zero IPv4 such as 01.2.3.4, a Python rule the launcher does not override)
 for addr, kind in (("::ffff:127.0.0.1", "loopback"), ("::ffff:0.0.0.0", "any"), ("::ffff:10.0.0.1", "private"), ("::ffff:8.8.8.8", "public"), ("fe80::1%eth0", "private"),
                    ("::1%1", "loopback"), ("fe80::1%", "bad"), ("fe80::1%a%b", "bad"), ("1.2.3.4%x", "bad"), ("[::1]", "loopback"), ("1.2.3.04", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr} -> {kind} (any Python)")
