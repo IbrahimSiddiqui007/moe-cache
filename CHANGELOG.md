@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 (2027-01-02)
 
 | Area | Change |
 |---|---|

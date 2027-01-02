@@ -2,7 +2,7 @@
 <p align="center"><b>Run Mixture-of-Experts models bigger than your RAM with llama.cpp.</b><br>The experts you use stay in RAM; the rest is read from your SSD.</p>
 <p align="center"><sub>njae was called moe-cache before v0.4.0: the <code>moe-cache</code> command and every <code>MOE_CACHE_*</code> setting still work.</sub></p>
 <p align="center">
-<img alt="status" src="https://img.shields.io/badge/status-v0.4.1-blue">
+<img alt="status" src="https://img.shields.io/badge/status-v0.4.2-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20checked-green">
