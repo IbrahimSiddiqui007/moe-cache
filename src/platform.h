@@ -109,13 +109,17 @@ inline bool env_utf8_one(const char * name, std::string & out) {
 #endif
 }
 
-// NJAE_X first, then the old MOE_CACHE_X (njae_getenv.h)
+// NJAE_X first, then the old MOE_CACHE_X (njae_getenv.h); asked as either spelling
 inline bool env_utf8(const char * name, std::string & out) {
     const std::string a = njae_alias_of(name);
-    if (!a.empty() && env_utf8_one(a.c_str(), out)) {
+    if (!a.empty()) {
+        return env_utf8_one(a.c_str(), out) || env_utf8_one(name, out);
+    }
+    if (env_utf8_one(name, out)) {
         return true;
     }
-    return env_utf8_one(name, out);
+    const std::string o = njae_old_of(name);
+    return !o.empty() && env_utf8_one(o.c_str(), out);
 }
 
 // this process's command line (UTF-8 words): Linux /proc/self/cmdline; Windows GetCommandLineW split at blanks, double quotes group (as the C runtime

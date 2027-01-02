@@ -164,6 +164,15 @@ int main(int argc, char ** argv) {
         put("NJAE_HYBRID", "new");                                          // read by the plugin only: the new name works
         CHECK(strcmp(njae_getenv("MOE_CACHE_HYBRID"), "new") == 0);
         CHECK(njae_getenv("MOE_CACHE_PT_NOTSET") == nullptr);
+        // RELEASE-2063 R1-C: asked as NJAE_X the answer is the same (NJAE wins, else the old name); the patch-read name still reads only the old one
+        CHECK(strcmp(njae_getenv("NJAE_PT_BOTH"), "new") == 0);
+        CHECK(strcmp(njae_getenv("NJAE_PT_OLDONLY"), "old") == 0);
+        CHECK(strcmp(njae_getenv("NJAE_PT_NEWONLY"), "new") == 0);
+        CHECK(strcmp(njae_getenv("NJAE_DECODE_STATS"), "old") == 0);
+        CHECK(njae_getenv("NJAE_PT_NOTSET") == nullptr && njae_getenv("PT_PLAIN_UNSET") == nullptr);
+        std::string b2; CHECK(plat::env_utf8("NJAE_PT_BOTH", b2) && b2 == "new");
+        std::string b3; CHECK(plat::env_utf8("NJAE_PT_OLDONLY", b3) && b3 == "old");
+        std::string b4; CHECK(!plat::env_utf8("NJAE_PT_NOTSET", b4));
     }
     plat::make_dir(ev.c_str());
     const std::string jf = ev + "/p", jt = ev + "/p.tmp";
