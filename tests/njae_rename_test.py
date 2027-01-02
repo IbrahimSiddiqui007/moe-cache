@@ -459,5 +459,126 @@ with tempfile.TemporaryDirectory() as lk:
         returncode = 0; stdout = ""; stderr = ""
     nm.make_link(real, lambda x: None, windows=True, run=lambda cmd, **k: calls.append(cmd) or _R())
     check(calls and calls[0][0].replace("\\", "/").lower().endswith("system32/cmd.exe") and calls[0][1:5] == ["/d", "/c", "mklink", "/J"] and calls[0][5] == os.path.join(base, "njae") and calls[0][6] == real, "link on Windows: mklink /J through cmd.exe by full path, link name then the real folder")
+# ---- RELEASE-2063 R0a: the Tier-2 tool works on the syntax tree: whole names and messages are rewritten, the rest is listed, nothing else moves
+T2SRC = '''import os
+a = os.environ.get("MOE_CACHE_A_ONE", "")
+b = os.environ["MOE_CACHE_B_TWO"]
+TABLE = (("MOE_CACHE_C_THREE", "1"), {"MOE_CACHE_D_FOUR": 2})
+print("njae: set MOE_CACHE_E_FIVE to 1 or MOE_CACHE_DECODE_STATS=1")
+KEEP = ("MOE_CACHE_DECODE_STATS", "MOE_CACHE_CXXFLAGS", "MOE_CACHE_TEST_MUTANT_X", "LLAMA_MOE_CACHE_WARMUP", "XMOE_CACHE_GLUED")
+f1 = f"{a} MOE_CACHE_F_SIX={b}"
+rx = r"MOE_CACHE_G_(\\d+)"
+sh = "echo $MOE_CACHE_H_EIGHT done"
+pre = [k for k in os.environ if k.startswith("MOE_CACHE_")]
+'''
+new_src, n_edits, hand_sites = nr.env_transform(T2SRC)
+check(n_edits == 5 and 'os.environ.get("NJAE_A_ONE", "")' in new_src and 'os.environ["NJAE_B_TWO"]' in new_src and '(("NJAE_C_THREE", "1"), {"NJAE_D_FOUR": 2})' in new_src,
+      "env-apply: whole-string names (a read, a subscript, a table, a dict key) become NJAE_ (%d edits)" % n_edits)
+check('"njae: set NJAE_E_FIVE to 1 or MOE_CACHE_DECODE_STATS=1"' in new_src, "env-apply: a message gets the new words and keeps the one name the patched llama-server reads")
+check('KEEP = ("MOE_CACHE_DECODE_STATS", "MOE_CACHE_CXXFLAGS", "MOE_CACHE_TEST_MUTANT_X", "LLAMA_MOE_CACHE_WARMUP", "XMOE_CACHE_GLUED")' in new_src,
+      "env-apply: build names, test macros, llama.cpp's LLAMA_MOE_CACHE_* and a glued name stay")
+check('f"{a} MOE_CACHE_F_SIX={b}"' in new_src and 'r"MOE_CACHE_G_(\\d+)"' in new_src and "$MOE_CACHE_H_EIGHT" in new_src and 'startswith("MOE_CACHE_")' in new_src,
+      "env-apply: an f-string, a raw regex, a shell variable and a prefix matcher are left as they are")
+check(sorted(t for _l, t in hand_sites if "F_SIX" in t or "G_" in t or "H_EIGHT" in t) != [] and len(hand_sites) == 4, "env-plan: exactly the f-string, the raw regex, the shell variable and the prefix matcher are listed for a hand check (%d)" % len(hand_sites))
+check(nr.env_transform(new_src)[1] == 0 and compile(new_src, "t2.py", "exec") is not None, "env-apply: a second run changes nothing and the result compiles")
+u_src = 'x = os.environ.get("MOE_CACHE_ÄÖ_X", "é")  # ünï\ny = "MOE_CACHE_U_SEVEN"\n'
+check(nr.env_transform(u_src)[0] == 'x = os.environ.get("MOE_CACHE_ÄÖ_X", "é")  # ünï\ny = "NJAE_U_SEVEN"\n', "env-apply: non-ASCII text on the same lines is not shifted (byte offsets)")
+import subprocess as _sp, tempfile as _tf
+with _tf.TemporaryDirectory() as _d:
+    _sp.run(["git", "init", "-q", _d], check=True)
+    os.makedirs(os.path.join(_d, "bin"))
+    open(os.path.join(_d, "bin", "t.py"), "w", encoding="utf-8", newline="").write(T2SRC.replace('startswith("MOE_CACHE_")', 'startswith(("NJAE_", "MOE_CACHE_"))'))
+    open(os.path.join(_d, "bin", "bad.py"), "w", encoding="utf-8").write('x = "MOE_CACHE_Z_X"\n  def(\n')
+    _sp.run(["git", "-C", _d, "add", "."], check=True)
+    _ch, _hd, _nm, _fl, _pr, _up = nr.env_run(_d, write=True)
+    check(_ch == {"bin/t.py": 5} and _up == ["bin/bad.py"] and "does not parse" in _hd["bin/bad.py"][0][1] and "MOE_CACHE_" in open(os.path.join(_d, "bin", "t.py"), encoding="utf-8").read(),
+          "env-apply: a file that does not parse is listed and NOTHING is written, not even the other file (%s)" % _ch)
+check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)")
+# ---- RELEASE-2063 R0a, critic eb046177: a name built from the prefix or split in the source is listed; a name coupled to a pattern is not rewritten alone; two-phase write; refusals; env-verify
+_cat = 'a = os.environ.get("MOE_CACHE_" "SPLIT_ONE")\nb = "MOE_CACHE_" + "PLUS_TWO"\nc = [k for k in os.environ if k.startswith("MOE_CACHE_")]\n'
+_cat_new, _cat_n, _cat_hand = nr.env_transform(_cat)
+check(_cat_new == _cat and _cat_n == 0 and [h[0] for h in _cat_hand] == [1, 2, 3], "env-plan: a split literal, a name built with + and a prefix matcher are listed (lines %s) and nothing is rewritten" % [h[0] for h in _cat_hand])
+_prod = 'import re\ndef env_in_line(line):\n    return dict(re.findall(r"(?:MOE_CACHE|GGML)_([A-Z_]+)=(\\S+)", line))\n'
+_prod_ok = 'import re\ndef env_in_line(line):\n    return dict(re.findall(r"(?:NJAE|MOE_CACHE|GGML)_([A-Z_]+)=(\\S+)", line))\n'
+check([x[0] for x in nr.env_scan(_prod)[2]] == [3] and nr.env_scan(_prod_ok)[2] == [] and nr.env_scan('ENV_PREFIX = ("MOE_CACHE_", "GGML_")\n')[2] != [] and nr.env_scan('ENV_PREFIX = ("NJAE_", "MOE_CACHE_")\n')[2] == [],
+      "env-plan: a statement holding the prefix (regex, tuple) is a producer to update until it also names NJAE")
+# every consumer form the critic named (a two-step lookup, a subscript of a wrapped call, `in`, a comprehension, a dict literal compared with the output) is covered by ONE rule: apply is refused while a producer is left
+_forms = {"two-step": 'e = env_in_line(line)\nsize = e.get("MOE_CACHE_SIZE_GIB")\n', "wrapped subscript": 'size = dict(env_in_line(line))["MOE_CACHE_SIZE_GIB"]\n', "in": 'ok = "MOE_CACHE_SIZE_GIB" in env_in_line(line)\n',
+          "comprehension": 'v = [env_in_line(l).get("MOE_CACHE_SIZE_GIB") for l in lines]\n', "dict literal": 'assert env_in_line(line) == {"MOE_CACHE_SIZE_GIB": "auto"}\n'}
+def _mkrepo(d, files, branch="work"):
+    _sp2.run(["git", "init", "-q", "-b", branch, d], check=True)
+    for nm, tx in files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, nm)) or d, exist_ok=True)
+        open(os.path.join(d, nm), "w", encoding="utf-8", newline="").write(tx)
+    _sp2.run(["git", "add", "."], cwd=d, check=True)
+    _sp2.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=d, check=True)
+import subprocess as _sp2, tempfile as _tf2
+for _nm_, _src_ in _forms.items():
+    with _tf2.TemporaryDirectory() as _d:
+        _mkrepo(_d, {"bin/p.py": _prod, "bin/c.py": _src_})
+        _r = nr.env_run(_d, write=True)
+        check(_r[4] != {} and open(os.path.join(_d, "bin", "c.py"), encoding="utf-8").read() == _src_ and open(os.path.join(_d, "bin", "p.py"), encoding="utf-8").read() == _prod,
+              "env-apply: with the producer not updated nothing is written; consumer form '%s' stays as it was" % _nm_)
+        _rc = nr.main(["env-apply", "--root", _d])
+        check(_rc == 1, "env-apply: exit 1 and a 'refused' list while a producer is left (%s)" % _nm_)
+    with _tf2.TemporaryDirectory() as _d:
+        _mkrepo(_d, {"bin/p.py": _prod_ok, "bin/c.py": _src_})
+        _r = nr.env_run(_d, write=True)
+        check(_r[4] == {} and "NJAE_SIZE_GIB" in open(os.path.join(_d, "bin", "c.py"), encoding="utf-8").read(), "env-apply: with the producer updated the consumer form '%s' is renamed" % _nm_)
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n', "bin/b.py": 'y = os.environ.get("MOE_CACHE_B")\n'})
+    _real_compile = nr.__dict__.get("compile")
+    nr.compile = lambda src, name, mode: (_ for _ in ()).throw(SyntaxError("forced")) if name == "bin/b.py" else compile(src, name, mode)
+    try:
+        _ch3, _hd3, _nm3, _fl3, _pr3, _up3 = nr.env_run(_d, write=True)
+    finally:
+        del nr.compile
+    _ta, _tb = open(os.path.join(_d, "bin", "a.py")).read(), open(os.path.join(_d, "bin", "b.py")).read()
+    check(len(_fl3) == 1 and "MOE_CACHE_A" in _ta and "MOE_CACHE_B" in _tb, "env-apply: one file that would not compile stops the run before ANY file is written (%s)" % _fl3)
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n'}, branch="main")
+    try:
+        nr.main(["env-apply", "--root", _d]); _msg = ""
+    except SystemExit as e:
+        _msg = str(e)
+    check("protected" in _msg and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: refused on a protected branch, nothing written")
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n'})
+    open(os.path.join(_d, "bin", "a.py"), "a").write("# dirty\n")
+    try:
+        nr.main(["env-apply", "--root", _d]); _msg = ""
+    except SystemExit as e:
+        _msg = str(e)
+    check("not clean" in _msg, "env-apply: refused on a dirty working tree")
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n'})
+    _rc_before = nr.main(["env-verify", "--root", _d])
+    _rc_apply = nr.main(["env-apply", "--root", _d])
+    _sp2.run(["git", "-C", _d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "applied"], check=True)
+    _rc_after = nr.main(["env-verify", "--root", _d])
+    check((_rc_before, _rc_apply, _rc_after) == (1, 0, 0), "env-verify: fails before the apply (a run would still change files), passes after it (%s)" % ((_rc_before, _rc_apply, _rc_after),))
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n', "bin/bad.py": "def (:\n"})
+    _rc = nr.main(["env-apply", "--root", _d])
+    check(_rc == 1 and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: an unparseable tracked .py makes it refuse (exit 1), nothing written")
+    check(nr.main(["env-plan", "--root", _d]) == 0, "env-plan: still lists and exits 0 with an unparseable file")
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n'})
+    open(os.path.join(_d, "bin", "latin.py"), "wb").write(b'# caf\xe9\nx = 1\n')
+    _sp2.run(["git", "add", "."], cwd=_d, check=True)
+    _sp2.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd=_d, check=True)
+    _rc = nr.main(["env-apply", "--root", _d])
+    check(_rc == 1 and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: a tracked .py that is not UTF-8 counts as unparsed: refused, nothing written")
+for _frag in ("MOE", "MOE_", "_CACHE", "CACHE_", "MOE_CA"):
+    _fs = 'k = "%s" + "X"\n' % _frag
+    check([x[0] for x in nr.env_scan(_fs)[2]] == [1], "env-plan: a string that is a piece of the prefix (%r) is listed and a producer, so env-apply refuses" % _frag)
+check(nr.env_scan('d = "MOE_CACHE"\ne = "NJAE_"\nf = "CACHED"\n')[2] == [], "env-plan: the bare device name, NJAE_ and CACHED are not pieces")
+_sp_src = 'k = "MOE_CACHE" + "_SPLIT_US"\nq = "MOE_CACHE" + suffix\n'
+_sp_new, _sp_n, _sp_hand = nr.env_transform(_sp_src)
+check(_sp_new == _sp_src and [h[0] for h in _sp_hand] == [1] and [x[0] for x in nr.env_scan(_sp_src)[2]] == [1], "env-plan: \"MOE_CACHE\" + \"_X\" (split at the underscore) is listed and a producer; nothing rewritten")
+# the installers map every NJAE_X to MOE_CACHE_X before they read any setting (the attestation refusal depends on the order: critic eb046177 item 2, checked at the source)
+_ips, _ish = src("install.ps1"), src("install.sh")
+check(0 < _ips.index("Set-Item -Path ('Env:MOE_CACHE_'") < _ips.index("$env:MOE_CACHE_REQUIRE_ATTESTATION -eq"), "install.ps1: the NJAE_ -> MOE_CACHE_ mapping comes before the attestation check")
+check(0 < _ish.index("s/^NJAE_") < _ish.index("${MOE_CACHE_REQUIRE_ATTESTATION"), "install.sh: the NJAE_ -> MOE_CACHE_ mapping comes before the attestation check")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
