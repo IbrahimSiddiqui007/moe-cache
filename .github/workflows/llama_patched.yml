@@ -463,6 +463,8 @@ jobs:
           set -o pipefail
           cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON 2>&1 | tee cmake_configure.log
           T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split test-alloc test-moe-cache-ops"; fi
+          # diag_tools: the Linux patched build also has llama-batch-compare (patch 0135), in the llama-patched-linux-x64 artifact only (not the tgz)
+          if [ '${{ matrix.variant }}' = patched ] && [ '${{ inputs.diag_tools }}' = true ]; then T="$T llama-batch-compare"; fi
           cmake --build build --config Release --target $T -j $(nproc) 2>&1 | tee cmake_build.log
           # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
           grep "UI: " cmake_configure.log cmake_build.log || true
@@ -527,6 +529,7 @@ jobs:
           path: |
             llama.cpp/build/bin/llama-server
             llama.cpp/build/bin/llama-fit-params
+            llama.cpp/build/bin/llama-batch-compare
             llama.cpp/build/bin/*.so
             llama.cpp/build/bin/LICENSE-shaderc.txt
             llama.cpp/build/bin/PATCHES-applied.txt
