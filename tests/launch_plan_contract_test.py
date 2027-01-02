@@ -1511,7 +1511,8 @@ def net_fuzz(seed, n):
     out = []
     for _ in range(max(1, n // 10)):
         extra = [rnd.choice(NET_WORDS if rnd.random() < 0.8 else flags) for _ in range(rnd.randrange(0, 9))]
-        names = rnd.choice(NET_NAMES + [(rnd.choice(flags),)])
+        heads = [x.split("=", 1)[0] for x in extra if x.startswith("-")]
+        names = (rnd.choice(heads),) if heads and rnd.random() < 0.5 else rnd.choice(NET_NAMES + [(rnd.choice(flags),)])      # half of them ask for a flag the list holds
         split = mc.split_equals_flags(extra)
         text = rnd.choice(NET_TEXTS).format(x=rnd.choice(suffix), y=rnd.choice(suffix))
         out.append({"extra": extra, "names": list(names), "split": split, "pos": sorted(mc.flag_positions(split)), "pos_raw": sorted(mc.flag_positions(extra)),
@@ -1524,9 +1525,9 @@ def net_coverage(net, n):
     if n < 10000:
         return []
     cs = net["cases"]
-    floors = [("cases", len(cs), 1000), ("split changed the list", sum(c["split"] != c["extra"] for c in cs), 280),
-              ("a value flag hid a flag", sum(len(c["pos"]) < len(c["split"]) for c in cs), 480), ("arg_after answered", sum(c["after"] is not None for c in cs), 230),
-              ("arg_after split vs raw differ", sum(c["after"] != c["after_raw"] for c in cs), 20), ("text rewritten", sum(c["said"] != c["text"] for c in cs), 380)]
+    floors = [("cases", len(cs), 1000), ("split changed the list", sum(c["split"] != c["extra"] for c in cs), 320),              # local 3.14 emit: 407
+              ("a value flag hid a flag", sum(len(c["pos"]) < len(c["split"]) for c in cs), 580), ("arg_after answered", sum(c["after"] is not None for c in cs), 235),   # 723, 296
+              ("arg_after split vs raw differ", sum(c["after"] != c["after_raw"] for c in cs), 45), ("text rewritten", sum(c["said"] != c["text"] for c in cs), 335)]    # 59, 419
     print("  fuzz: net coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors))
     return [f"net {what}: {got} (floor {need})" for what, got, need in floors if got < need]
 
