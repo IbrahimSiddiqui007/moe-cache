@@ -388,6 +388,8 @@ jobs:
           $env:GGUF = "$env:GITHUB_WORKSPACE\granite.gguf"; $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
           python tests\lau1787_win_break_live.py
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1787 live Ctrl+Break test failed ($LASTEXITCODE)" }
+          python tests\lau1787_win_break_live.py --console-parent
+          if ($LASTEXITCODE -ne 0) { throw "TOOLS-2065 live key-press Ctrl+Break test failed ($LASTEXITCODE)" }
 
       - name: "LAUNCHER-1744: the GPU spill watch's exit summary line after one real CTRL_BREAK_EVENT (fake server, fake counters)"
         run: |
@@ -471,6 +473,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "model_parts test failed" }
           python tests/windows_run_test.py --case multigpu_test
           if ($LASTEXITCODE -ne 0) { throw "multigpu test failed" }
+          python tests/quality_gate_test.py --case qg_server_stop_test   # TOOLS-2065: Ctrl+Break to the server's own group, a clean exit before any kill
+          if ($LASTEXITCODE -ne 0) { throw "qg_server_stop test failed" }
           python tests/planner_win_test.py --case commit_guard_test       # LAUNCHER-991: commit estimate, refusal, run-time guard (fake commit numbers)
           if ($LASTEXITCODE -ne 0) { throw "commit_guard test failed" }
           python tests/planner_win_test.py --case hw_win_test             # R15-02: PDH GPU Engine / Adapter Memory, DXGI adapters and budget, commit: parsers on recorded names, the real readers must not raise
