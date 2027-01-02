@@ -14,6 +14,9 @@ and src/njae_getenv.h; file, module, folder, arm, provider and marker names are 
 KNOWN LIMIT (critic-3 / main 12-29): names inside raw regexes and other pattern strings are not followed (a positive pattern breaks CI and is fixed by hand; a NEGATIVE
 check on printed text that names MOE_CACHE_X would pass without testing anything, so such checks name both spellings: tests/ grep `not in` + `MOE_CACHE_`).
 Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, CHANGELOG, benchmarks/, archive/, installers (hand edits), the one MOE_CACHE_ name the patched llama-server reads (DECODE_STATS).
+Tier 2 (env-*) skips the files in EXCLUDE_FILES, each for a reason that stays true: bin/njae_env.py is the library that defines both spellings (its own MOE_CACHE_/NJAE_ text is the mapping, a rewrite
+would remove the fallback); bin/moe_cache_ingest_calib.py carries calibration and released-notes TEXT that is data (a changed word changes what the imatrix corpus and the notes say; decided in the
+Tier-1 critic round); the tool and its test hold the names as fixtures. Whatever they read by name is the library's or their own business, not the tool's.
 Standard library only (python 3.12+: f-string tokens)."""
 import argparse
 import io
@@ -369,6 +372,10 @@ def env_scan(src):
     for n in ast.walk(tree):
         if id(n) in skip:
             continue
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) and isinstance(n.left, ast.Constant) and isinstance(n.right, ast.Constant) \
+                and isinstance(n.left.value, str) and isinstance(n.right.value, str) and n.left.value.endswith("MOE_CACHE") and n.right.value.startswith("_"):
+            hand.append((n.lineno, "split at the underscore: %s + %s" % (n.left.value[-20:], n.right.value[:20])))      # "MOE_CACHE" + "_X"
+            producer(n)
         if isinstance(n, ast.JoinedStr):
             for c in ast.walk(n):
                 skip.add(id(c))
@@ -411,21 +418,29 @@ def env_transform(src):
 
 
 def env_run(root, write):
-    """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set), failed [path: reason], prods {path: [(line, text)]}). Two phases: every new text is built and compiled first;
+    """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set), failed [path: reason], prods {path: [(line, text)]}, unparsed [path]). Two phases: every new text is built and compiled first;
     a file that would not compile stops the whole run before anything is written."""
     texts = {}
     for p in tracked(root):
         if p.endswith(PY_EXT):
             t = read_text(root, p)
-            if t is not None and "MOE_CACHE" in t:
+            if t is None:
+                continue
+            if "MOE_CACHE" in t:
                 texts[p] = t
-    changed, hands, names, failed, news, prods = {}, {}, set(), [], {}, {}
+            else:
+                try:
+                    compile(t, p, "exec")
+                except (SyntaxError, ValueError) as e_:
+                    texts[p] = t      # a file we cannot read must stop the apply even when it names nothing: the scan below lists it as unparsed
+    changed, hands, names, failed, news, prods, unparsed = {}, {}, set(), [], {}, {}, []
     for p, text in texts.items():
         try:
             edits_, hand, prod = env_scan(text)
             new, n, _h = env_transform(text)
         except SyntaxError as e:
             hands[p] = [(e.lineno or 0, "does not parse: %s" % e.msg)]
+            unparsed.append(p)
             continue
         if hand:
             hands[p] = hand
@@ -439,11 +454,11 @@ def env_run(root, write):
                 compile(new, p, "exec")
             except (SyntaxError, ValueError) as e:
                 failed.append("%s: %s" % (p, e))
-    if write and news and not failed and not prods:
+    if write and news and not failed and not prods and not unparsed:
         for p, new in news.items():
             with open(os.path.join(root, p), "w", encoding="utf-8", newline="") as f:
                 f.write(new)
-    return changed, hands, names, failed, prods
+    return changed, hands, names, failed, prods, unparsed
 
 
 def env_main(a):
@@ -454,7 +469,12 @@ def env_main(a):
             raise SystemExit("refused: branch %s is protected" % br)
         if git(root, "status", "--porcelain").strip():
             raise SystemExit("refused: the working tree is not clean")
-    changed, hands, names, failed, prods = env_run(root, write=(a.cmd == "env-apply"))
+    changed, hands, names, failed, prods, unparsed = env_run(root, write=(a.cmd == "env-apply"))
+    if unparsed and a.cmd == "env-apply":
+        print("refused: %d tracked python files do not parse (a tool that cannot read a file cannot promise it left it alone); nothing was written:" % len(unparsed))
+        for p_ in unparsed[:50]:
+            print("  " + p_)
+        return 1
     if prods and a.cmd == "env-apply":
         print("refused: %d producers still hand out the old spelling only (update them to take both and hand out NJAE_ first, then run again); nothing was written:" % sum(len(v) for v in prods.values()))
         for p_ in sorted(prods):

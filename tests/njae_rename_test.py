@@ -490,10 +490,9 @@ with _tf.TemporaryDirectory() as _d:
     open(os.path.join(_d, "bin", "t.py"), "w", encoding="utf-8", newline="").write(T2SRC.replace('startswith("MOE_CACHE_")', 'startswith(("NJAE_", "MOE_CACHE_"))'))
     open(os.path.join(_d, "bin", "bad.py"), "w", encoding="utf-8").write('x = "MOE_CACHE_Z_X"\n  def(\n')
     _sp.run(["git", "-C", _d, "add", "."], check=True)
-    _ch, _hd, _nm, _fl, _pr = nr.env_run(_d, write=True)
-    check(_ch == {"bin/t.py": 5} and "bin/bad.py" in _hd and "does not parse" in _hd["bin/bad.py"][0][1] and os.path.exists(os.path.join(_d, "bin", "bad.py")),
-          "env-apply: a file that does not parse is listed and not written; the other file is rewritten (%s)" % _ch)
-    check(nr.env_run(_d, write=False)[0] == {}, "env-apply on a tree: a second run finds nothing to change")
+    _ch, _hd, _nm, _fl, _pr, _up = nr.env_run(_d, write=True)
+    check(_ch == {"bin/t.py": 5} and _up == ["bin/bad.py"] and "does not parse" in _hd["bin/bad.py"][0][1] and "MOE_CACHE_" in open(os.path.join(_d, "bin", "t.py"), encoding="utf-8").read(),
+          "env-apply: a file that does not parse is listed and NOTHING is written, not even the other file (%s)" % _ch)
 check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)")
 # ---- RELEASE-2063 R0a, critic eb046177: a name built from the prefix or split in the source is listed; a name coupled to a pattern is not rewritten alone; two-phase write; refusals; env-verify
 _cat = 'a = os.environ.get("MOE_CACHE_" "SPLIT_ONE")\nb = "MOE_CACHE_" + "PLUS_TWO"\nc = [k for k in os.environ if k.startswith("MOE_CACHE_")]\n'
@@ -531,7 +530,7 @@ with _tf2.TemporaryDirectory() as _d:
     _real_compile = nr.__dict__.get("compile")
     nr.compile = lambda src, name, mode: (_ for _ in ()).throw(SyntaxError("forced")) if name == "bin/b.py" else compile(src, name, mode)
     try:
-        _ch3, _hd3, _nm3, _fl3, _pr3 = nr.env_run(_d, write=True)
+        _ch3, _hd3, _nm3, _fl3, _pr3, _up3 = nr.env_run(_d, write=True)
     finally:
         del nr.compile
     _ta, _tb = open(os.path.join(_d, "bin", "a.py")).read(), open(os.path.join(_d, "bin", "b.py")).read()
@@ -558,6 +557,14 @@ with _tf2.TemporaryDirectory() as _d:
     _sp2.run(["git", "-C", _d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "applied"], check=True)
     _rc_after = nr.main(["env-verify", "--root", _d])
     check((_rc_before, _rc_apply, _rc_after) == (1, 0, 0), "env-verify: fails before the apply (a run would still change files), passes after it (%s)" % ((_rc_before, _rc_apply, _rc_after),))
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n', "bin/bad.py": "def (:\n"})
+    _rc = nr.main(["env-apply", "--root", _d])
+    check(_rc == 1 and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: an unparseable tracked .py makes it refuse (exit 1), nothing written")
+    check(nr.main(["env-plan", "--root", _d]) == 0, "env-plan: still lists and exits 0 with an unparseable file")
+_sp_src = 'k = "MOE_CACHE" + "_SPLIT_US"\nq = "MOE_CACHE" + suffix\n'
+_sp_new, _sp_n, _sp_hand = nr.env_transform(_sp_src)
+check(_sp_new == _sp_src and [h[0] for h in _sp_hand] == [1] and [x[0] for x in nr.env_scan(_sp_src)[2]] == [1], "env-plan: \"MOE_CACHE\" + \"_X\" (split at the underscore) is listed and a producer; nothing rewritten")
 # the installers map every NJAE_X to MOE_CACHE_X before they read any setting (the attestation refusal depends on the order: critic eb046177 item 2, checked at the source)
 _ips, _ish = src("install.ps1"), src("install.sh")
 check(0 < _ips.index("Set-Item -Path ('Env:MOE_CACHE_'") < _ips.index("$env:MOE_CACHE_REQUIRE_ATTESTATION -eq"), "install.ps1: the NJAE_ -> MOE_CACHE_ mapping comes before the attestation check")
