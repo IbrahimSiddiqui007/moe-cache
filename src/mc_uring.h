@@ -244,7 +244,7 @@ struct ring_t {
                             if (waited >= 120.0) {                  // the cap: reads the kernel still owns cannot be given back to a reader that would
                                                                     // write the same memory, so stop with a clear line instead of a silent race
                                 fprintf(stderr, "njae: NJAE_IO_URING=1: %d reads did not complete within 120 s of an io_uring error; stopping, because "
-                                                "their buffers still belong to the kernel (unset NJAE_IO_URING to use the standard reader)\n", accepted - reaped);
+                                                "their buffers still belong to the kernel (unset NJAE_IO_URING to use the standard reader, and please report this with the server log)\n", accepted - reaped);
                                 fflush(stderr);
                                 abort();
                             }

@@ -632,6 +632,7 @@ ALLOWED = {
     "mc_exec.inl": (2, "memory-safety invariants of the expert executor (column count, output bounds): stop before memory is overwritten. A bad expert id is a failed request, not a stop (CACHE-693)"),
     "mc_compute.inl": (1, "ids tensor computed inside the same split: an unsupported graph shape, stops with the reason"),
     "mc_backend.inl": (1, "no CPU backend is loaded"),
+    "mc_uring.h": (1, "opt-in NJAE_IO_URING only: reads the kernel still owns 120 s after an io_uring error; their buffers cannot be handed back to a reader that writes the same memory (ENGINE-2062)"),
     "mc_retry.h": (1, "comment text only (the word abort() in a comment)"),
     "mc_readfail.h": (1, "comment text only"),
 }
