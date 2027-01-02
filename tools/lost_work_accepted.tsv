@@ -29,8 +29,8 @@ archive/wt-win-defaults	archived	same (tag)
 *claude/room-all-paths	open	GPU room for every planning path (LAUNCHER-1152): merges after critic + PC check
 *claude/dense-resident-trim	open	dense resident trim: merges after v0.3.8
 *claude/hard-tasks-1141	open	hard task set (MODELS-1141): merges after v0.3.8
-archive/multimodel-010	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43
-archive/next-v0.3.7	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43
+archive/multimodel-010	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43,8de202234
+archive/next-v0.3.7	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43,af0ec4087,99ae3aecc
 # 2026-12-04 (v0.3.9.2 tag, main38 decision): open branches that are reviewed after the tag, and laptop-local archive tags
 *claude/decode-host	open	DECODE host-read batching patch: open work at the v0.3.9.2 tag (main38 decision 2026-12-04): reviewed, then merged or dropped after it	c50e18ba2,b3d06be1b
 *claude/decode-stats	open	DECODE-830 decode time split: waits for v0.3.9.3	80cc6908c,c281c8b4b,b651fb6ac
@@ -179,3 +179,7 @@ local-ot-followup	open	local copy of claude/ot-followup at the v0.3.10.6 tag
 *draft/njae-rename-prep	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
 *floor-block-slack-bak-e50462e3	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
 *l1710-pre536	open	open work at the v0.4.0 tag: reviewed after the tag, merged into experimental or archived
+claude/winkit-py-1753-p*	in-base	PACKAGING-1753 landed on experimental 12-26 as rebased commits 64819ca0..6961af0a (critic_6961af0ad996.md); these are the pre-rebase branch copies	4fcd14ab4
+origin/claude/winkit-py-1753-p*	in-base	same	4fcd14ab4
+tmp-p0-rebase-trial	in-base	local rebase trial of CLEANUP-1736 P0; the same change is on experimental as eafad200	64d9ad982
+archive/wt-planner-smi-test	in-base	cherry-picked to experimental as 5b4c60ce, later folded into tests/plan_inputs_test.py by 71d56a57 (CLEANUP-1882 P4)	62457b137
