@@ -17,6 +17,30 @@ def check(ok, what):
     if not ok:
         fails.append(what)
 
+# ---- ENGINE-2062 critic F4: a missing nvidia-smi is looked for again after _SMI_RETRY_S, not never ----
+def _f4():
+    import subprocess as _sp
+    calls = []
+    real_run, real_mono, real_glob = ui.subprocess.run, ui.time.monotonic, ui.glob.glob
+    t = [1000.0]
+    def fake_run(*a, **k):
+        calls.append(1)
+        raise FileNotFoundError("nvidia-smi")
+    try:
+        ui.subprocess.run, ui.time.monotonic, ui.glob.glob = fake_run, (lambda: t[0]), (lambda pat: [])
+        ui._VRAM_CACHE.update(ts=0.0, val=None, has_smi=None, smi_miss=0.0)
+        ui.vram_now(ttl=0); ui.vram_now(ttl=0)
+        check(len(calls) == 1, "F4: a missing nvidia-smi is not run again at once")
+        t[0] += ui._SMI_RETRY_S + 1
+        ui.vram_now(ttl=0)
+        check(len(calls) == 2, "F4: after _SMI_RETRY_S it is looked for again")
+        t[0] += 0.5
+        check(ui.vram_now(ttl=2.0) is None and len(calls) == 2, "F4: within the TTL the shared sample answers, no new run")
+    finally:
+        ui.subprocess.run, ui.time.monotonic, ui.glob.glob = real_run, real_mono, real_glob
+        ui._VRAM_CACHE.update(ts=0.0, val=None, has_smi=None, smi_miss=0.0)
+_f4()
+
 # ---- fake models ----
 models = os.path.join(TMP, "models")
 os.makedirs(os.path.join(models, "sub")); os.makedirs(os.path.join(models, ".hidden"))

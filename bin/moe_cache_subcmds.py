@@ -235,7 +235,10 @@ def check(argv, machine=None):
             _kp = _kfd.amd_runtime_plan()
             if _kp["gpus"]:
                 _desc = ", ".join(f"{g['target']} ({g['family'] or 'vulkan-only'})" for g in _kp["gpus"])
-                ok("amd kfd", _desc + ("" if _kp["kfd_ok"] else f" — {_kp['fallback_reason']}"))
+                if _kp["kfd_ok"]:
+                    ok("amd kfd", _desc)
+                else:                   # ENGINE-2062 critic F6: no /dev/kfd access is a warning, not an OK line
+                    warn("amd kfd", f"{_desc} — {_kp['fallback_reason']}")
                 facts["amd kfd"] = _desc
             for _kn in _kp["notes"]:
                 warn("amd runtime", _kn)

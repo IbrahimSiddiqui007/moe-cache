@@ -237,6 +237,49 @@ static void run(bool view) {
         s.budget = NB2 * 12;
         s.begin_graph();
     }
+    // 7. ENGINE-2062 critic F1: prepare_group with the decode path's touched list (the agy merge: only the listed experts are visited) loads exactly the
+    // picked experts, and a list entry that is out of range or not picked is skipped, never read
+    {
+        std::vector<int> c(NEXP, 0);
+        const int32_t tl[3] = { 2, 9, 14 };
+        for (int32_t e : tl) { c[(size_t) e] = 1; }
+        s.prepare_group({ up1 }, c, false, tl, 3);
+        for (int32_t e : tl) { CHECK(s.nodes[node(up1, e)].resident); }
+        { std::lock_guard<std::mutex> lk(s.mu); CHECK(audit(s, !view) == 0); }
+        std::vector<int> c2(NEXP, 0); c2[5] = 1;
+        const int32_t junk[4] = { -1, 5, 6, NEXP + 3 };       // 6 is listed but not picked
+        const bool was6 = s.nodes[node(up1, 6)].resident;
+        s.prepare_group({ up1 }, c2, false, junk, 4);
+        CHECK(s.nodes[node(up1, 5)].resident);
+        CHECK(s.nodes[node(up1, 6)].resident == was6);
+        { std::lock_guard<std::mutex> lk(s.mu); CHECK(audit(s, !view) == 0); }
+        std::vector<int32_t> many(70); std::vector<int> c3(NEXP, 0); c3[11] = 1;      // over 64 listed: the full scan of cnt, the same result
+        for (size_t i = 0; i < many.size(); i++) { many[i] = (int32_t) (i % NEXP); }
+        s.prepare_group({ up1 }, c3, false, many.data(), (int) many.size());
+        CHECK(s.nodes[node(up1, 11)].resident);
+        { std::lock_guard<std::mutex> lk(s.mu); CHECK(audit(s, !view) == 0); }
+    }
+    // 8. ENGINE-2062 critic F1: run_parallel(fn, cap) runs fn on exactly min(cap, helpers) helpers plus the caller, every time (to_claim), and a
+    // helper never runs a round twice or carries over a claim into the next round
+    {
+        for (int i = 0; i < 3; i++) { s.workers.emplace_back([&s, i] { s.worker_main(i + 1); }); }
+        for (int round = 0; round < 200; round++) {
+            const int cap = round % 6 - 1;                    // -1 (all), 0 .. 4
+            const int want = 1 + (cap < 0 || cap > 3 ? 3 : cap);
+            std::atomic<int> calls{0};
+            std::mutex m;
+            std::vector<int> ids;
+            s.run_parallel([&](int id) { calls++; std::lock_guard<std::mutex> lk(m); ids.push_back(id); }, cap);
+            std::sort(ids.begin(), ids.end());
+            CHECK(calls.load() == want);
+            CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+        }
+        { std::lock_guard<std::mutex> lk(s.wmu); s.stop = true; }
+        s.wcv.notify_all();
+        for (auto & t : s.workers) { t.join(); }
+        s.workers.clear();
+        { std::lock_guard<std::mutex> lk(s.wmu); s.stop = false; }
+    }
     std::atomic<int> bad{0};
     std::atomic<bool> stop{false};
     std::thread ta([&] { std::mt19937 ga(view ? 11 : 1); for (int it = 0; it < 3000; it++) { s.prepare_group({ up0 }, picks(ga, 3), true); wait_loaded(s); } });

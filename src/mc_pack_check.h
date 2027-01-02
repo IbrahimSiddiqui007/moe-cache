@@ -1,4 +1,4 @@
-// moe-cache plugin part: overflow-safe size checks for the layer table of a .moepack file (AUD-019). The numbers come from the file, so a damaged or
+// moe-cache plugin part: overflow-safe size checks for the layer table of a pack file (.njaepack, or an older .moepack) (AUD-019). The numbers come from the file, so a damaged or
 // hostile one must not wrap a 64-bit sum around into a value that passes. Plain C++, tested by tests/pack_check_test.cpp.
 #pragma once
 #include <atomic>

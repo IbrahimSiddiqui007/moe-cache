@@ -146,7 +146,7 @@ def amd_runtime_plan(kfd_root=DEFAULT_KFD_ROOT, dev_path=DEFAULT_KFD_DEV, env=No
     env = os.environ if env is None else env
     notes = []
     if env.get("HSA_OVERRIDE_GFX_VERSION"):
-        notes.append(f"njae: note: HSA_OVERRIDE_GFX_VERSION={env['HSA_OVERRIDE_GFX_VERSION']} is set by the user (njae never sets it)")
+        notes.append(f"HSA_OVERRIDE_GFX_VERSION={env['HSA_OVERRIDE_GFX_VERSION']} is set by the user (njae never sets it)")      # critic F6: the check line adds its own prefix
     gpus = read_kfd_gpus(kfd_root=kfd_root)
     kfd_ok, kfd_reason = check_kfd_access(dev_path=dev_path, access_fn=access_fn, exists_fn=exists_fn)
     if not gpus:

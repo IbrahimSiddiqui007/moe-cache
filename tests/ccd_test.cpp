@@ -698,7 +698,7 @@ int main() {
 #endif
     // v0.4.3: hugepage mode parsing and allocation, datacenter GPU L2 detection and XCD tile swizzle
     {
-        // 1. Hugepage mode parsing & allocation/fallback round-trip
+        // 1. Hugepage mode parsing
         CHECK(plat::parse_hugepage_mode("off", true) == plat::hugepage_mode_t::OFF);
         CHECK(plat::parse_hugepage_mode("thp", false) == plat::hugepage_mode_t::THP);
         CHECK(plat::parse_hugepage_mode("2m", false) == plat::hugepage_mode_t::HUGETLB_2M);
@@ -706,12 +706,6 @@ int main() {
         CHECK(plat::parse_hugepage_mode("auto", false) == plat::hugepage_mode_t::AUTO);
         CHECK(plat::parse_hugepage_mode(nullptr, true) == plat::hugepage_mode_t::THP);
         CHECK(plat::parse_hugepage_mode(nullptr, false) == plat::hugepage_mode_t::OFF);
-        plat::huge_alloc_t ha = plat::mem_alloc_huge(4u << 20, plat::hugepage_mode_t::AUTO);
-        CHECK(ha.ptr != nullptr && ha.alloc_bytes >= (4u << 20));
-        std::memset(ha.ptr, 0x5A, 4096);
-        CHECK(((const uint8_t *) ha.ptr)[0] == 0x5A && ((const uint8_t *) ha.ptr)[4095] == 0x5A);
-        plat::mem_free_huge(ha);
-        CHECK(ha.ptr == nullptr);
 
         // 4. Datacenter GPU L2/MALL detection & AMD CDNA 3/4 XCD swizzle bijectivity
         const auto mi300 = mcgpucache::detect_gpu_l2("AMD Instinct MI300X (gfx942)");

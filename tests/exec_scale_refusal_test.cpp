@@ -144,6 +144,18 @@ int main() {
     s.by_tensor.clear();
     CHECK(graph_scale_refusal(s, cg) == nullptr, "an op whose weights the plugin does not hold is skipped");
 
+    // ENGINE-2062 critic F1: the fused gate/up activation share (idea D03 and its v0.4.2 widening to mixed-quant pairs)
+    //                         share_in has_base same_act act_is_vdt same_wt raw_q  pbuf   same_vdt
+    CHECK(exec_share_in_ok(true,  true,  true,  false, true,  false, false, false), "D03: same weight type shares (the old rule)");
+    CHECK(exec_share_in_ok(true,  true,  true,  false, false, true,  false, true),  "widening: Q4_K gate + Q5_K up, both plain Q8_K columns, share");
+    CHECK(!exec_share_in_ok(true, true,  true,  false, false, true,  true,  true),  "widening: not when this op needs a permuted / column-sum copy");
+    CHECK(!exec_share_in_ok(true, true,  true,  false, false, false, false, true),  "widening: not when the first op's columns are not plain from_float output");
+    CHECK(!exec_share_in_ok(true, true,  true,  false, false, true,  false, false), "widening: not across different dot types (e.g. Q8_K vs Q8_0)");
+    CHECK(!exec_share_in_ok(false, true, true,  false, true,  true,  false, true),  "NJAE_EXEC_SHARE_IN=0: never");
+    CHECK(!exec_share_in_ok(true, false, true,  false, true,  true,  false, true),  "no prepared columns: never");
+    CHECK(!exec_share_in_ok(true, true,  false, false, true,  true,  false, true),  "another activation: never");
+    CHECK(!exec_share_in_ok(true, true,  true,  true,  true,  true,  false, true),  "activation already in the dot type: read directly, no share");
+
     printf("exec_scale_refusal_test: %s\n", fails ? "FAILED" : "PASS");
     return fails ? 1 : 0;
 }

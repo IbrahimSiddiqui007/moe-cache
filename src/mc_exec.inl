@@ -303,6 +303,13 @@ bool multi_col_q6k_enabled() {
     }();
     return on;
 }
+// idea D03 + the v0.4.2 widening (ENGINE-2062 critic F1): may the second op of a fused gate/up pair take the first op's quantised activation columns?
+// The same activation (same source tensor and data), not already in the dot type, and either the same weight type (then the same kernel too) or
+// both plain from_float(vdt) output of the same vdt (a mixed-quant pair such as Q4_K gate with Q5_K up, both dotted against Q8_K) and this op does
+// not need a permuted or column-sum copy of them
+inline bool exec_share_in_ok(bool share_in, bool has_base, bool same_act, bool act_is_vdt, bool same_wt, bool share_raw_q, bool uses_pbuf, bool same_vdt) {
+    return share_in && has_base && same_act && !act_is_vdt && (same_wt || (share_raw_q && !uses_pbuf && same_vdt));
+}
 void q2_0_ys_multi(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
     fastk::multi_q2_0_ys_avx2(n, ncol, s, vx, vy);
 }
@@ -739,8 +746,8 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     const bool uses_pbuf = false;
 #endif
     const bool same_wt = share && share->w && share->w->type == w->type;
-    const bool same_vdt_raw = share && share->raw_q && !uses_pbuf && share->vdt == vdt;
-    if (share_in && share && share->base && share->nd->src[1] == a && a->type != vdt && share->nd->src[1]->data == a->data && (same_wt || same_vdt_raw)) {
+    if (share && exec_share_in_ok(share_in, share->base != nullptr, share->nd->src[1] == a && share->nd->src[1]->data == a->data, a->type == vdt,
+                                  same_wt, share->raw_q, uses_pbuf, share->vdt == vdt)) {
         base = share->base;
         stride_i11 = share->stride_i11;
         stride_tok = share->stride_tok;

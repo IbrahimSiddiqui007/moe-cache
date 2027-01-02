@@ -1,11 +1,11 @@
 // moe-cache plugin part: state_t (continued, included inside the class body by mc_state.inl): the expert pack file.
-// bin/moe_cache_pack.py writes MODEL.moepack: for every (layer, expert) one 4 KiB-aligned block with that expert's slices of all its tensors (gate, up, down).
+// bin/moe_cache_pack.py writes MODEL.njaepack (an older MODEL.moepack is still read): for every (layer, expert) one 4 KiB-aligned block with that expert's slices of all its tensors (gate, up, down).
 // A missing expert is then ONE large unbuffered read (the PC's SSD reads 2688 KiB at 3.47 GB/s but 896 KiB at 1.90 GB/s, RESULTS 73) followed by a copy of each
 // slice to the place the per-tensor read would have written: the same bytes, so the output cannot change. Format: see the docstring of bin/moe_cache_pack.py.
 
     // ---- opening and checking the pack (constructor, after the model files are open) ----
     void pack_try_open() {
-        // opt-in while experimental (2026-10-30): MOE_CACHE_PACK=1 (MODEL.moepack next to the model) or =PATH. A pack found next to the model is
+        // opt-in while experimental (2026-10-30): MOE_CACHE_PACK=1 (MODEL.njaepack, or an older MODEL.moepack, next to the model) or =PATH. A pack found next to the model is
         // not used on its own: in CI a leftover pack silently replaced the file-view cache in a later step (tokens stayed identical, 4/4), so a user
         // who did not ask for the pack gets the tested default path
         const char * env = njae_getenv("MOE_CACHE_PACK");

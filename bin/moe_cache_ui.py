@@ -163,17 +163,21 @@ def ram_now():
 
 
 _VRAM_CACHE_LOCK = threading.Lock()
-_VRAM_CACHE = {"ts": 0.0, "val": None, "has_smi": None}
+_VRAM_CACHE = {"ts": 0.0, "val": None, "has_smi": None, "smi_miss": 0.0}
+_SMI_RETRY_S = 60.0       # ENGINE-2062 critic F4: a missing nvidia-smi is looked for again after this long (a driver installed while the page is open)
 
 
 def vram_now(ttl=2.0):
     """{name, used, total} bytes of the GPU (NVIDIA: nvidia-smi; AMD on Linux: sysfs); None when neither answers.
-    Codex #36: shares one timestamped sample across status/monitor endpoints (default 2s TTL) and skips missing nvidia-smi."""
+    Codex #36: shares one timestamped sample across status/monitor endpoints (default 2s TTL: the page shows a reading at most 2 s old) and skips a missing
+    nvidia-smi for _SMI_RETRY_S, then looks again."""
     now = time.monotonic()
     with _VRAM_CACHE_LOCK:
         if ttl > 0 and _VRAM_CACHE["ts"] > 0.0 and (now - _VRAM_CACHE["ts"]) < ttl:
             return dict(_VRAM_CACHE["val"]) if _VRAM_CACHE["val"] is not None else None
         has_smi = _VRAM_CACHE["has_smi"]
+        if has_smi is False and now - _VRAM_CACHE["smi_miss"] >= _SMI_RETRY_S:
+            has_smi = None
     val = None
     if has_smi is not False:
         try:
@@ -185,6 +189,8 @@ def vram_now(ttl=2.0):
                 has_smi = True
         except FileNotFoundError:
             has_smi = False
+            with _VRAM_CACHE_LOCK:
+                _VRAM_CACHE["smi_miss"] = now
         except Exception:
             pass
     if val is None:

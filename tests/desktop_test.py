@@ -947,6 +947,7 @@ with tempfile.TemporaryDirectory() as td:
                               env={"HSA_OVERRIDE_GFX_VERSION": "10.3.0"})
     check(not plan["kfd_ok"] and "Vulkan" in plan["fallback_reason"], "missing /dev/kfd falls back to Vulkan")
     check(len(plan["notes"]) == 1 and "HSA_OVERRIDE_GFX_VERSION" in plan["notes"][0], "HSA_OVERRIDE note reported")
+    check(not plan["notes"][0].startswith("njae:"), "HSA_OVERRIDE note carries no prefix of its own (the njae check line adds one; critic F6)")
     p_empty = A.amd_runtime_plan(kfd_root="/nonexistent/kfd_nodes", dev_path="/nonexistent/kfd", env={}, which_fn=lambda _: None)
     check(p_empty["gpus"] == [] and "Vulkan" in p_empty["fallback_reason"], "missing KFD sysfs falls back to Vulkan")
 

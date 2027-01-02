@@ -308,9 +308,8 @@ inline ptrdiff_t file_pread(const file_t & f, void * buf, size_t len, uint64_t o
 // ---- memory ----
 // ENGINE-1873 P6b (MOE_CACHE_LARGE_PAGES=1, opt-in, default off) + v0.4.3 NJAE_HUGEPAGES=off|thp|2m|1g|auto:
 // - mem_reserve() supports per-expert MADV_DONTNEED eviction, so on Linux it uses THP (madvise MADV_HUGEPAGE).
-// - mem_alloc_huge() allocates fixed/pinned arenas (hot-expert slabs, repacked caches, NUMA replicas, KV pools) using
-//   explicit 1 GiB / 2 MiB hugetlbfs pages (MAP_HUGETLB | MAP_HUGE_1GB / MAP_HUGE_2MB) on Linux with automatic fallback
-//   to THP (MADV_HUGEPAGE), and MEM_LARGE_PAGES on Windows with automatic fallback to standard VirtualAlloc.
+// - every mode other than off uses THP in the plugin today (ENGINE-2062 critic F2: the unused hugetlbfs / MEM_LARGE_PAGES arena allocator was removed;
+//   nothing allocated fixed arenas with it)
 enum class hugepage_mode_t { OFF = 0, THP = 1, HUGETLB_2M = 2, HUGETLB_1G = 3, AUTO = 4 };
 
 inline hugepage_mode_t parse_hugepage_mode(const char * v, bool legacy_large_pages, bool * bad_val = nullptr) {
@@ -364,106 +363,6 @@ inline size_t read_linux_free_hugepages(size_t kb) {
     return ok ? (size_t) n : 0;
 }
 #endif
-
-struct huge_alloc_t {
-    void * ptr = nullptr;
-    size_t req_bytes = 0;
-    size_t alloc_bytes = 0;
-    size_t page_bytes = 4096;
-    bool   is_hugetlb = false;
-    bool   is_thp = false;
-};
-
-inline huge_alloc_t mem_alloc_huge(size_t size, hugepage_mode_t mode = hugepage_mode()) {
-    huge_alloc_t out;
-    out.req_bytes = size;
-    if (size == 0) { return out; }
-#ifdef _WIN32
-    if (mode != hugepage_mode_t::OFF) {
-        const SIZE_T lp = GetLargePageMinimum();
-        if (lp > 0) {
-            const size_t aligned = ((size + lp - 1) / lp) * lp;
-            if (void * p = VirtualAlloc(nullptr, aligned, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE)) {
-                out.ptr = p;
-                out.alloc_bytes = aligned;
-                out.page_bytes = (size_t) lp;
-                out.is_hugetlb = true;
-                return out;
-            }
-        }
-    }
-    const size_t aligned = ((size + 4095) / 4096) * 4096;
-    if (void * p = VirtualAlloc(nullptr, aligned, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
-        out.ptr = p;
-        out.alloc_bytes = aligned;
-        out.page_bytes = 4096;
-    }
-    return out;
-#else
-    auto align_up = [](size_t n, size_t a) { return ((n + a - 1) / a) * a; };
-#ifdef MAP_HUGETLB
-    const bool try_1g = (mode == hugepage_mode_t::HUGETLB_1G) ||
-                        (mode == hugepage_mode_t::AUTO && size >= (512ull << 20));
-    const bool try_2m = (mode == hugepage_mode_t::HUGETLB_2M || mode == hugepage_mode_t::HUGETLB_1G ||
-                         mode == hugepage_mode_t::AUTO) && size >= (2ull << 20);
-#ifdef MAP_HUGE_1GB
-    if (try_1g) {
-        const size_t a1g = align_up(size, 1ull << 30);
-        void * p = mmap(nullptr, a1g, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
-        if (p != MAP_FAILED) {
-            out.ptr = p;
-            out.alloc_bytes = a1g;
-            out.page_bytes = 1ull << 30;
-            out.is_hugetlb = true;
-            return out;
-        }
-    }
-#else
-    (void) try_1g;
-#endif
-#ifdef MAP_HUGE_2MB
-    if (try_2m) {
-        const size_t a2m = align_up(size, 2ull << 20);
-        void * p = mmap(nullptr, a2m, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);
-        if (p != MAP_FAILED) {
-            out.ptr = p;
-            out.alloc_bytes = a2m;
-            out.page_bytes = 2ull << 20;
-            out.is_hugetlb = true;
-            return out;
-        }
-    }
-#else
-    (void) try_2m;
-#endif
-#endif
-    const size_t a4k = align_up(size, 4096);
-    void * p = mmap(nullptr, a4k, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p != MAP_FAILED) {
-        out.ptr = p;
-        out.alloc_bytes = a4k;
-        out.page_bytes = 4096;
-#ifdef MADV_HUGEPAGE
-        if (mode != hugepage_mode_t::OFF && madvise(p, a4k, MADV_HUGEPAGE) == 0) {
-            out.is_thp = true;
-        }
-#endif
-    }
-    return out;
-#endif
-}
-
-inline void mem_free_huge(huge_alloc_t & a) {
-    if (!a.ptr) { return; }
-#ifdef _WIN32
-    VirtualFree(a.ptr, 0, MEM_RELEASE);
-#else
-    munmap(a.ptr, a.alloc_bytes);
-#endif
-    a = huge_alloc_t{};
-}
 
 inline void * mem_reserve(size_t size) {
 #ifdef _WIN32
