@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include "fast_iq3.h"
+#include "fast_q5_k.h"     // ENGINE-2062 (critic-3 / main): the opt-in multi-column Q5_K / Q6_K kernels, checked against ggml's own dot below
+#include "fast_q6_k.h"
 using block_iq2_xxs = fastk::block_iq2_xxs;
 using block_iq3_xxs = fastk::block_iq3_xxs;
 using block_q8_K = fastk::block_q8_K;
@@ -410,6 +412,68 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
     return bad_total;
 }
 
+// ENGINE-2062 (rule 8, critic-3 / main): NJAE_MULTI_COL_Q5K / Q6K compute 2-8 activation columns per weight row; every column must match ggml's own
+// one-column Q5_K / Q6_K x Q8_K dot from this llama.cpp's CPU library (the executor's reference), not only the plugin's own kernels. Bits are
+// reported; a relative error over 1e-4 is a failure (NO).
+static int multicol_k_section(const traits_cpu * (*traits)(int), void (*q_init)(int), size_t (*row_size)(int, int64_t),
+                              size_t (*q_chunk)(int, const float *, void *, int64_t, int64_t, int64_t, const float *)) {
+    typedef void (*multi_fn)(int, int, float * const *, const void *, const void * const *);
+    struct V { const char * name; multi_fn fn; bool ok; };
+    const bool vnni = __builtin_cpu_supports("avxvnni"), v512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+                      __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni");
+    struct T { const char * name; int type; std::vector<V> v; };
+    std::vector<T> types = {
+        { "q5_k", 13, { { "multi avx2", fastk5::multi_q5_k_avx2, true }, { "multi avx-vnni", fastk5::multi_q5_k_vnni, vnni }, { "multi avx512-vnni", fastk5::multi_q5_k_avx512, v512 } } },
+        { "q6_k", 14, { { "multi avx2", fastk6::multi_q6_k_avx2, true }, { "multi avx-vnni", fastk6::multi_q6_k_vnni, vnni }, { "multi avx512-vnni", fastk6::multi_q6_k_avx512, v512 } } },
+    };
+    const int n = 4096, nrows = 8, Q8K = 15;
+    const traits_cpu * tq = traits(Q8K);
+    if (!tq || !tq->from_float || !__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) {
+        printf("multi-column q5_k / q6_k: skipped (no Q8_K quantiser in this library or no AVX2/FMA/F16C)\n");
+        return 0;
+    }
+    std::mt19937 g(2062);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    int bad = 0;
+    for (auto & ty : types) {
+        const traits_cpu * tt = traits(ty.type);
+        if (!tt || !tt->vec_dot || tt->vec_dot_type != Q8K) { printf("multi-column %s: no ggml dot against Q8_K in this library: NO\n", ty.name); bad++; continue; }
+        if (q_init) q_init(ty.type);
+        const size_t rs = row_size(ty.type, n), ra = row_size(Q8K, n);
+        std::vector<float> src((size_t) n * nrows), ones((size_t) n, 1.0f);
+        for (auto & x : src) x = nd(g) * 0.05f;
+        std::vector<uint8_t> w(rs * nrows);
+        if (q_chunk(ty.type, src.data(), w.data(), 0, nrows, n, ones.data()) != rs * nrows) { printf("multi-column %s: quantiser failed: NO\n", ty.name); bad++; continue; }
+        std::vector<std::vector<uint8_t>> acts(8, std::vector<uint8_t>(ra));
+        for (auto & a : acts) { std::vector<float> f((size_t) n); for (auto & x : f) x = nd(g); tq->from_float(f.data(), a.data(), n); }
+        for (const auto & v : ty.v) {
+            if (!v.ok) { printf("multi-column %-5s %-18s skipped (CPU lacks it)\n", ty.name, v.name); continue; }
+            int same_bits = 0, total = 0, over = 0;
+            double worst = 0;
+            for (int ncol = 1; ncol <= 8; ncol++) {
+                for (int r = 0; r < nrows; r++) {
+                    float got[8], ref[8];
+                    float * sp[8]; const void * yp[8];
+                    for (int k = 0; k < ncol; k++) { sp[k] = &got[k]; yp[k] = acts[(size_t) k].data(); }
+                    v.fn(n, ncol, sp, w.data() + (size_t) r * rs, yp);
+                    for (int k = 0; k < ncol; k++) {
+                        tt->vec_dot(n, &ref[k], 0, w.data() + (size_t) r * rs, 0, acts[(size_t) k].data(), 0, 1);
+                        total++;
+                        if (memcmp(&got[k], &ref[k], 4) == 0) { same_bits++; continue; }
+                        const double rel = std::fabs((double) got[k] - ref[k]) / std::max(1.0, std::fabs((double) ref[k]));
+                        worst = std::max(worst, rel);
+                        if (!(rel <= 1e-4)) over++;
+                    }
+                }
+            }
+            printf("multi-column %-5s %-18s vs ggml's own dot: %d/%d columns bit-identical, worst relative error %.3g: %s\n",
+                   ty.name, v.name, same_bits, total, worst, over ? "NO" : "ok");
+            bad += over ? 1 : 0;
+        }
+    }
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);   // a crash still shows how far it got (pipes are fully buffered otherwise)
     std::string dir = argc > 1 ? argv[1] : ".";
@@ -570,5 +634,6 @@ int main(int argc, char ** argv) {
         }
     }
     bad_total += k512_section(cpu_path, hc, row_size, q_init, q_chunk, check_only);
+    bad_total += multicol_k_section(traits, q_init, row_size, q_chunk);
     return bad_total ? 1 : 0;
 }

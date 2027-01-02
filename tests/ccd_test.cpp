@@ -677,15 +677,18 @@ int main() {
             if (uring_ok) {
                 int pfd[2];
                 CHECK(pipe(pfd) == 0);
-                static int submits, reap_fails;
-                submits = 0; reap_fails = 0;
+                static int submits, reap_fails, nowait_enters;
+                submits = 0; reap_fails = 0; nowait_enters = 0;
                 mcuring::ring_t r2;
                 CHECK(r2.init(8));
                 r2.enter_hook = [](int fd_, unsigned to_submit, unsigned min_complete, unsigned flags) -> int {
-                    (void) min_complete;
                     if (to_submit > 0) {            // submit without waiting, so the reap loop is reached with the read still in flight
                         submits++;
                         return (int) syscall(__NR_io_uring_enter, fd_, to_submit, 0u, flags, nullptr, 0);
+                    }
+                    if (min_complete == 0) {        // the poll's no-wait enter: run it for real (it returns at once)
+                        nowait_enters++;
+                        return (int) syscall(__NR_io_uring_enter, fd_, 0u, 0u, flags, nullptr, 0);
                     }
                     reap_fails++;
                     errno = EIO;
@@ -704,7 +707,8 @@ int main() {
                 const int okn = r2.read_batch(pfd[0], &preq, 1);
                 const bool after_write = written.load();
                 wr.join();
-                CHECK(submits == 1 && reap_fails == 1);          // the failing reap enter happened once, then the CQ ring was polled
+                CHECK(submits == 1 && reap_fails >= 1);          // the reap enter failed (injected), then the CQ ring was polled with enter(0, 0) calls
+                CHECK(nowait_enters >= 1);                       // critic-3 re-check: the poll enters the kernel (task_work completions), not only sched_yield
                 CHECK(after_write);                              // read_batch did not return before the read could complete
                 CHECK(okn == 1 && preq.res == 64 && pb[0] == 1 && pb[63] == (uint8_t) (63 * 5 + 1));
                 CHECK(!r2.ready());                              // the ring is closed after the error, once nothing is in flight

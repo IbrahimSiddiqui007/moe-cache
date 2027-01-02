@@ -11,7 +11,9 @@
 #include <errno.h>
 #include <linux/io_uring.h>
 #include <sched.h>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -214,7 +216,8 @@ struct ring_t {
                 int reaped = 0;
                 const uint32_t cmask = *cq_mask;
                 bool poll_cq = false;
-                unsigned polls = 0;
+                std::chrono::steady_clock::time_point poll_t0{};
+                int poll_said = 0;
                 while (reaped < accepted) {
                     const uint32_t chead = __atomic_load_n(cq_head, __ATOMIC_RELAXED);
                     const uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
@@ -226,8 +229,24 @@ struct ring_t {
                                 poll_cq = true;
                             }
                         } else {
-                            if (++polls == 20000) {     // a long wait: say once per batch why the reader waits (it must not hand the buffers back early)
-                                fprintf(stderr, "njae: NJAE_IO_URING=1: waiting for %d accepted reads to complete after an io_uring error\n", accepted - reaped);
+                            // critic-3 re-check on be4d6556: some completions are posted as task_work, which runs only when this task enters the
+                            // kernel, so a CQ poll with sched_yield alone could wait for ever: enter with nothing to submit and no wait (it returns at
+                            // once, running the task_work), then look at the CQ again
+                            (void) enter(0u, 0u, IORING_ENTER_GETEVENTS);
+                            const auto now = std::chrono::steady_clock::now();
+                            if (poll_said == 0) { poll_t0 = now; poll_said = 1; }
+                            const double waited = std::chrono::duration<double>(now - poll_t0).count();
+                            if (waited >= 10.0 * poll_said) {       // a line every 10 s: why the reader waits (it must not hand the buffers back early)
+                                fprintf(stderr, "njae: NJAE_IO_URING=1: waiting %.0f s for %d accepted reads to complete after an io_uring error\n",
+                                        waited, accepted - reaped);
+                                poll_said++;
+                            }
+                            if (waited >= 120.0) {                  // the cap: reads the kernel still owns cannot be given back to a reader that would
+                                                                    // write the same memory, so stop with a clear line instead of a silent race
+                                fprintf(stderr, "njae: NJAE_IO_URING=1: %d reads did not complete within 120 s of an io_uring error; stopping, because "
+                                                "their buffers still belong to the kernel (unset NJAE_IO_URING to use the standard reader)\n", accepted - reaped);
+                                fflush(stderr);
+                                abort();
                             }
                             sched_yield();
                         }
