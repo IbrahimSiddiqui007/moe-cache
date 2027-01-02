@@ -43,6 +43,7 @@ def children(ppid):
 
 
 def running(pid):
+    assert ui.win_procs(), "the process list is empty (Toolhelp snapshot failed): a left server could not be seen"      # critic 3365c4be N1: never fail-open
     return ui.server_running(pid)
 
 

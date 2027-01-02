@@ -381,7 +381,7 @@ def loopback_url(url):
     if h == "localhost":
         return True
     import moe_cache_lan      # critic 79b901ca N2: the launcher's own rules, so ::ffff:127.0.0.1 gives the same answer on every Python
-    return moe_cache_lan.classify(h) == "loopback"
+    return h == h.strip() and moe_cache_lan.classify(h) == "loopback"      # critic 3365c4be N3: classify strips whitespace; a URL host never has it
 
 
 SERVER_DIR = os.path.join(CACHE_DIR, "servers")

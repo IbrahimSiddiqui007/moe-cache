@@ -220,7 +220,7 @@ check(rc == 0 and "--host 0.0.0.0" in out, "SECURITY-1231: --lan with LLAMA_ARG_
 import moe_cache as mc  # noqa: E402
 for u, want in (("http://127.0.0.1:8080", True), ("http://[::1]:8080/v1", True), ("http://[::ffff:127.0.0.1]:8080", True), ("localhost:8080", True),
                 ("http://127.9.9.9", True), ("http://[::ffff:10.0.0.1]:8080", False), ("http://192.168.1.20:8080", False), ("http://[fe80::1%25eth0]:8080", False),
-                ("http://example.com", False), ("http://[::1", False)):
+                ("http://example.com", False), ("http://[::1", False), ("http:// 127.0.0.1:8080", False)):
     check(mc.loopback_url(u) is want, f"critic 79b901ca N2: loopback_url({u!r}) is {want} on every Python (the launcher's own address rules)")
 
 shutil.rmtree(TMP, ignore_errors=True)
