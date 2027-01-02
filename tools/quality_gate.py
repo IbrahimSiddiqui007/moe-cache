@@ -8,7 +8,7 @@ Replaces token identity for the approximate levels. Standard library only (Linux
                   [--env K=V ...] [--args "..."] [--common-args=ARGS] [--ram-env K=V ...]     (extra plugin environment / llama.cpp arguments for the candidate only, on top of the level)
 Exit status: 0 = pass, 1 = a limit missed, 2 = the plugin was not active or a run failed.
 """
-import argparse, array, atexit, hashlib, json, math, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, array, atexit, hashlib, json, math, os, re, shutil, signal, struct, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -468,6 +468,34 @@ def task_cache_ram(args, env=None):
     return [] if own or (env or {}).get("LLAMA_ARG_CACHE_RAM") not in (None, "") else ["--cache-ram", "0"]
 
 
+NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)       # Windows only (0 elsewhere)
+
+
+def stop_server(srv, grace=30):
+    """TOOLS-2065: a clean stop first, so llama-server runs its exit path (llama.cpp's hand-over "at exit" summary, the plugin's exit lines): on Windows
+    Ctrl+Break to its own process group (llama-server b13565 server.cpp:407 shuts down on CTRL_BREAK_EVENT; terminate() there is TerminateProcess, which
+    skips all of it), elsewhere SIGTERM. Killed only when it has not exited after grace seconds. Returns how it stopped, for the log."""
+    rc = srv.poll()
+    if rc is not None:
+        return f"had already exited (exit code {rc})"
+    how = "Ctrl+Break" if os.name == "nt" else "SIGTERM"
+    try:
+        if os.name == "nt":
+            os.kill(srv.pid, signal.CTRL_BREAK_EVENT)
+        else:
+            srv.terminate()
+    except OSError as e:
+        how = f"TerminateProcess (Ctrl+Break failed: {e})"
+        srv.terminate()
+    try:
+        rc = srv.wait(grace)
+        return f"stopped by {how}, exit code {rc}"
+    except subprocess.TimeoutExpired:
+        srv.kill()
+        srv.wait()
+        return f"killed: no exit {grace} s after {how} (its exit lines are missing from the log)"
+
+
 def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
@@ -475,7 +503,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     logf = open(os.path.join(a.out, f"server_{tag}.log"), "w", encoding="utf-8")
     e = child_env(dict({"MOE_CACHE_STATS": "1"}, **env), drop)
     cmd += task_cache_ram(cmd, e)          # after the env is built: a LLAMA_ARG_CACHE_RAM there is the caller's own size
-    srv = subprocess.Popen(cmd, env=e, stdout=logf, stderr=subprocess.STDOUT)
+    srv = subprocess.Popen(cmd, env=e, stdout=logf, stderr=subprocess.STDOUT, creationflags=NEW_GROUP)     # TOOLS-2065: its own group, so stop_server can send it Ctrl+Break
     try:
         for _ in range(300):
             if srv.poll() is not None:
@@ -494,11 +522,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
         if r.returncode != 0:
             print("FAIL: yardstick run failed:", r.stdout[-500:]); sys.exit(2)
     finally:
-        srv.terminate()
-        try:
-            srv.wait(30)
-        except subprocess.TimeoutExpired:
-            srv.kill()
+        print("  server " + stop_server(srv))
         logf.close()
     log = open(logf.name, errors="replace", encoding="utf-8").read()
     # the usual name in --out gets a copy, swapped in by rename (never written in place: a reader may hold a pin of the old one); the base's name in the cache dir
