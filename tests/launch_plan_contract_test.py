@@ -1495,8 +1495,9 @@ NET_WORDS = ["-c", "--ctx-size", "-ub", "--ubatch-size", "--host", "--port", "--
              "--override_tensor", "--override-tensor", "-ot", "--cache_ram", "--lan", "-c=1", "--host=0.0.0.0", "--ctx_size=8192", "--api-key=k=v", "--x", "--x=",
              "--=a", "---a=b", "--9a=b", "--a b=c", "--host\n", "--host=a\nb", "--é=1", "-", "--", "", "8192", "0.0.0.0", "::1", "x=y", "--ctx-size\n=3", "--Host"]
 NET_NAMES = [("-c", "--ctx-size"), ("-ub", "--ubatch-size"), ("--host",), ("--port",), ("--alias",), ("--api-key",), ("--override-tensor", "-ot"), ("--x",), ("-c",), ("--Host",), ()]
-NET_TEXTS = ["njae: set MOE_CACHE_{x}=1", "  njae: MOE_CACHE_{x} and MOE_CACHE_{y}", "\x1c\x85njae: MOE_CACHE_{x}", "　njae: aMOE_CACHE_{x} _MOE_CACHE_{x} 9MOE_CACHE_{x}",
-             "moe-cache: MOE_CACHE_{x}", "njae:MOE_CACHE_{x}", "njae MOE_CACHE_{x}", "njae: LLAMA_MOE_CACHE_{x} MOE_CACHE_{x}Z MOE_CACHE_{x}_B", "njae: MOE_CACHE_", "", "njae: é MOE_CACHE_{x}"]
+NET_TEXTS = [   # {o} is the old setting prefix, filled in by net_fuzz (a literal one would be renamed by tools/njae_rename.py as printed text)
+             "njae: set {o}{x}=1", "  njae: {o}{x} and {o}{y}", "\x1c\x85njae: {o}{x}", "　njae: a{o}{x} _{o}{x} 9{o}{x}",
+             "other: {o}{x}", "njae:{o}{x}", "njae {o}{x}", "njae: LLAMA_{o}{x} {o}{x}Z {o}{x}_B", "njae: {o}", "", "njae: é {o}{x}"]
 
 
 def net_fuzz(seed, n):
@@ -1514,7 +1515,7 @@ def net_fuzz(seed, n):
         heads = [x.split("=", 1)[0] for x in extra if x.startswith("-")]
         names = (rnd.choice(heads),) if heads and rnd.random() < 0.5 else rnd.choice(NET_NAMES + [(rnd.choice(flags),)])      # half of them ask for a flag the list holds
         split = mc.split_equals_flags(extra)
-        text = rnd.choice(NET_TEXTS).format(x=rnd.choice(suffix), y=rnd.choice(suffix))
+        text = rnd.choice(NET_TEXTS).format(o=mc.njae_env.OLD, x=rnd.choice(suffix), y=rnd.choice(suffix))
         out.append({"extra": extra, "names": list(names), "split": split, "pos": sorted(mc.flag_positions(split)), "pos_raw": sorted(mc.flag_positions(extra)),
                     "after": mc.arg_after(split, *names), "after_raw": mc.arg_after(extra, *names), "text": text, "said": mc.njae_env.message_names(text)})
     return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out}
