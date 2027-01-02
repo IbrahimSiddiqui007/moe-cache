@@ -377,9 +377,7 @@ def probe_check(out_dir):
     import builtins, importlib.util
     base = os.path.join(out_dir, "probe")
     os.makedirs(base, exist_ok=True)
-    spec = importlib.util.spec_from_file_location("moe_cache_probe_copy", os.path.join(HERE, "bin", "moe_cache.py"))
-    mc = importlib.util.module_from_spec(spec)          # a copy of the launcher of its own: launch_plan_test replaces some probes of the imported one
-    spec.loader.exec_module(mc)
+    mc = _launcher_copy("probe")
     m = mc.Machine.__new__(mc.Machine)
     res = []
     for name, files, args in probe_cases():
@@ -663,9 +661,7 @@ def listing_probe_check(out_dir):
     import importlib.util, stat
     base = os.path.join(out_dir, "listing")
     os.makedirs(base, exist_ok=True)
-    spec = importlib.util.spec_from_file_location("moe_cache_listing_copy", os.path.join(HERE, "bin", "moe_cache.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
+    m = _launcher_copy("listing")
     m.WINDOWS = False
     corpus = json.load(open(os.path.join(CONTRACT, "llama_texts", "corpus.v1.json"), encoding="utf-8"))
     texts = [(x["id"], x["text"]) for x in corpus["list_devices"]] + list(LISTING_EXTRA.items())
@@ -1000,9 +996,7 @@ def win_check(out_dir):
     import importlib.util
     base = os.path.join(out_dir, "win")
     os.makedirs(base, exist_ok=True)
-    spec = importlib.util.spec_from_file_location("moe_cache_win_copy", os.path.join(HERE, "bin", "moe_cache.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
+    m = _launcher_copy("win")
     res = []
     for name, buf in core_cases():
         groups = set()
@@ -1486,6 +1480,57 @@ def lookup_coverage(lk, n):
     return short
 
 
+def _launcher_copy(tag):
+    """A copy of bin/moe_cache.py of its own (launch_plan_test replaces some probes of the imported one): the oracles that call launcher helpers use one each."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"moe_cache_{tag}_copy", os.path.join(HERE, "bin", "moe_cache.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+# the words the net fuzz builds argument lists from (A.2e1a): short and long flags, value and non-value, the two forms of a long flag with its value, words that look
+# like flags, underscores (llama.cpp reads --override_tensor as --override-tensor), a trailing newline (Python's `$` matches before it), non-ASCII and empty text
+NET_WORDS = ["-c", "--ctx-size", "-ub", "--ubatch-size", "--host", "--port", "--alias", "--api-key", "--jinja", "--no-jinja", "-fa", "--flash-attn", "-ngl", "--n-gpu-layers",
+             "--override_tensor", "--override-tensor", "-ot", "--cache_ram", "--lan", "-c=1", "--host=0.0.0.0", "--ctx_size=8192", "--api-key=k=v", "--x", "--x=",
+             "--=a", "---a=b", "--9a=b", "--a b=c", "--host\n", "--host=a\nb", "--é=1", "-", "--", "", "8192", "0.0.0.0", "::1", "x=y", "--ctx-size\n=3", "--Host"]
+NET_NAMES = [("-c", "--ctx-size"), ("-ub", "--ubatch-size"), ("--host",), ("--port",), ("--alias",), ("--api-key",), ("--override-tensor", "-ot"), ("--x",), ("-c",), ("--Host",), ()]
+NET_TEXTS = ["njae: set MOE_CACHE_{x}=1", "  njae: MOE_CACHE_{x} and MOE_CACHE_{y}", "\x1c\x85njae: MOE_CACHE_{x}", "　njae: aMOE_CACHE_{x} _MOE_CACHE_{x} 9MOE_CACHE_{x}",
+             "moe-cache: MOE_CACHE_{x}", "njae:MOE_CACHE_{x}", "njae MOE_CACHE_{x}", "njae: LLAMA_MOE_CACHE_{x} MOE_CACHE_{x}Z MOE_CACHE_{x}_B", "njae: MOE_CACHE_", "", "njae: é MOE_CACHE_{x}"]
+
+
+def net_fuzz(seed, n):
+    """A.2e1a: the launcher's argument helpers (bin/mcinc_net.py split_equals_flags, flag_positions, arg_after; the LLAMA_VALUE_FLAGS table) and say()'s name
+    rewrite (bin/njae_env.py message_names; its PATCH_READ table) on n // 10 random argument lists and texts: the oracle of the Rust net module. Its own
+    random stream (seed, "net"), so the planner cases stay as they were."""
+    import random
+    mc = _launcher_copy("net")
+    rnd = random.Random(f"{seed}-net")
+    flags = sorted(mc.LLAMA_VALUE_FLAGS)
+    suffix = list(mc.njae_env.PATCH_READ) + ["DEBUG", "GGUF", "PLAN_RULE", "X", "WARMUPS", "DECODE_STATS_B"]
+    out = []
+    for _ in range(max(1, n // 10)):
+        extra = [rnd.choice(NET_WORDS if rnd.random() < 0.8 else flags) for _ in range(rnd.randrange(0, 9))]
+        names = rnd.choice(NET_NAMES + [(rnd.choice(flags),)])
+        split = mc.split_equals_flags(extra)
+        text = rnd.choice(NET_TEXTS).format(x=rnd.choice(suffix), y=rnd.choice(suffix))
+        out.append({"extra": extra, "names": list(names), "split": split, "pos": sorted(mc.flag_positions(split)), "pos_raw": sorted(mc.flag_positions(extra)),
+                    "after": mc.arg_after(split, *names), "after_raw": mc.arg_after(extra, *names), "text": text, "said": mc.njae_env.message_names(text)})
+    return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out}
+
+
+def net_coverage(net, n):
+    """The net fuzz's floors (about 80 % of what seed 20261230 with 10000 cases gives): each branch of the helpers stays reached. -> the shortfalls."""
+    if n < 10000:
+        return []
+    cs = net["cases"]
+    floors = [("cases", len(cs), 1000), ("split changed the list", sum(c["split"] != c["extra"] for c in cs), 280),
+              ("a value flag hid a flag", sum(len(c["pos"]) < len(c["split"]) for c in cs), 480), ("arg_after answered", sum(c["after"] is not None for c in cs), 230),
+              ("arg_after split vs raw differ", sum(c["after"] != c["after_raw"] for c in cs), 20), ("text rewritten", sum(c["said"] != c["text"] for c in cs), 380)]
+    print("  fuzz: net coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors))
+    return [f"net {what}: {got} (floor {need})" for what, got, need in floors if got < need]
+
+
 # Fake amdgpu sysfs cards for the machine fuzz: (vendor, mem_info_vram_total, mem_info_vram_used or None for a missing file)
 FUZZ_CARDS = [("0x1002", 16 << 30, 1 << 30), ("0x1002", 512 << 20, 0), ("0x10de", 24 << 30, 0), ("0x1002", 8 << 30, (15 << 29)), ("0x1002", 3 << 30, None),
               ("0x1002", 16 << 30, 4 << 30)]
@@ -1693,6 +1738,7 @@ def fuzz_check(out_dir, seed, n):
                           "kv": gguf_build.enc(ki), "kv_out": {"kv_bytes": run(lambda: gp.kv_bytes(p, **ki)),
                                                                "kv_or_flat": run(lambda: gp._kv_or_flat(p, ki["ctx"], ki["kv_q8"]))}})
         lk = lookup_fuzz(d, seed, n, gp, models, run)          # inside the cleaned environment: MOE_CACHE_OTHER_BUILD_FIT is set per query only
+        net = net_fuzz(seed, n)                                # A.2e1a: inside the cleaned environment too
     finally:
         for k in ("MOE_CACHE_GGUF_CACHE", "MOE_PLAN_MINI", "HOME", "XDG_CACHE_HOME", "USERPROFILE", "LOCALAPPDATA"):
             os.environ.pop(k, None)
@@ -1701,7 +1747,7 @@ def fuzz_check(out_dir, seed, n):
     with open(os.path.join(d, "oracle.json"), "w", encoding="utf-8") as f:
         json.dump({"reader": "planner/gguf_plan.py", "python": sys.version.split()[0], "fixtures": fixtures}, f, indent=0, ensure_ascii=True)
     with open(os.path.join(d, "cases.json"), "w", encoding="utf-8") as f:
-        json.dump({"seed": seed, "n": n, "os": os.name, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases, "lookup": lk},
+        json.dump({"seed": seed, "n": n, "os": os.name, "models": len(models), "planner": "planner/gguf_plan.py tune, planner/plan.py plan_info", "tables": fuzz_tables(gp), "cases": cases, "lookup": lk, "net": net},
                   f, indent=0, ensure_ascii=True)
     ok = sum("ok" in c["tune_out"] for c in cases)
     errs = sorted({c["tune_out"]["err"] for c in cases if "err" in c["tune_out"]} | {c["plan_info_out"]["err"] for c in cases if "err" in c["plan_info_out"]})
@@ -1711,7 +1757,7 @@ def fuzz_check(out_dir, seed, n):
     if want and sha != want and sys.version_info[:2] == (3, 15):     # the recorded hash is the shipped interpreter's; other Pythons are compared by --compare-fuzz
         print("  fuzz: FAIL: the oracle differs from the recorded one: another OS or Python answers otherwise, or the generator changed (then record the new hash)")
         return 1
-    short = fuzz_coverage(cases, models, n, seed) + lookup_coverage(lk, n)
+    short = fuzz_coverage(cases, models, n, seed) + lookup_coverage(lk, n) + net_coverage(net, n)
     return 0 if len(cases) == n and ok > n // 2 and not short else 1
 
 
@@ -1784,7 +1830,7 @@ FUZZ_SHA = {(20261230, 10000, "posix"): "1c3aa3316d0177db33a53a5b415fe5fa58b0170
 
 
 def fuzz_sha(d):
-    """sha256 of the fuzz's oracle.json and cases.json with the interpreter version dropped and the path separators of the masked folder's paths
+    """sha256 of the fuzz's oracle.json and cases.json with the interpreter version and the net cases dropped and the path separators of the masked folder's paths
     written as / (only inside a "<DIR>..." path: a backslash anywhere else, as in a message, still counts)."""
     import hashlib
     h = hashlib.sha256()
@@ -1792,6 +1838,7 @@ def fuzz_sha(d):
         with open(os.path.join(d, f), encoding="utf-8") as fh:
             o = json.load(fh)
         o.pop("python", None)
+        o.pop("net", None)        # A.2e1a: the net helpers' cases are compared with Rust in the same run and not pinned (they follow LLAMA_VALUE_FLAGS, which moves with the llama.cpp pin)
         h.update(_dir_slashes(json.dumps(o, sort_keys=True)).encode())
     return h.hexdigest()
 
