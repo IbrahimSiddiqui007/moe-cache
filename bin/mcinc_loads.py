@@ -101,7 +101,7 @@ def api_key_stage(a, extra, lan_addr=None, dry=False):
         say(f"njae: this server needs an API key ({'--lan: other computers can reach it' if a.lan else bind_host_source(extra) + ' ' + bind_host(extra) + ': other computers can reach it' if host_open else 'agent mode / projects keep conversations on disk'}); it is {'made and ' if later else ''}stored in {KEY_FILE}{later} "
             "(`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode --write` puts it into the agent's config)")
     if a.lan:
-        for line in lan.risk_lines(f"http://{lan_addr}:{a.port}", KEY_FILE if api_key in (stored_key(), DRY_RUN_KEY) else None):
+        for line in lan.risk_lines(f"http://{lan_addr}:{a.port}", KEY_FILE if api_key == stored_key() else None):      # critic N1: a dry run's stand-in key is not stored; the line above says it is made at start
             say(line)
     key_env = [("LLAMA_API_KEY", api_key)] if api_key else []
     if "--cors-origins" not in extra and "LLAMA_ARG_CORS_ORIGINS" not in os.environ:

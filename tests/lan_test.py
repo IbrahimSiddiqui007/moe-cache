@@ -49,6 +49,7 @@ def launcher(addrs, *args, host_env=None):
 KEY = os.path.join(TMP, "cache", "moe-cache", "api.key")
 rc, out = launcher("192.168.1.20", "--lan")
 check(rc == 0 and not os.path.exists(KEY) and "when the server starts (a dry run writes no file)" in out, "launcher --lan dry run with no key yet: no key file, and says it is made at start (LAUNCHER-2064)")
+check("LAN: the API key is stored in" not in out, "launcher --lan dry run with no key yet: the LAN lines do not say a key is stored (critic N1)")
 os.makedirs(os.path.dirname(KEY), exist_ok=True)
 with open(KEY, "w", encoding="utf-8") as f:
     f.write("lan-test-key-0123456789abcdef\n")      # a stored key, as the first real start leaves it
