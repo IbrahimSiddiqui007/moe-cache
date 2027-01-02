@@ -952,7 +952,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
             # ENGINE-2052 (rule 8; n0102ho2052 arm B): the user's own GGML_SCHED_HANDOVER has it ON, so "off" would be wrong; the launcher keeps it (critic 978be53d F1: and says whether it hid a device itself)
             if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip() or arg_after(user_argv, "--device", "-dev"):
                 devs = ("the launcher leaves it and the devices as you set them (your own GGML_VK_VISIBLE_DEVICES or --device); when llama.cpp runs on a Vulkan device "
-                        "other than Vulkan0 (the first one, which holds all of Vulkan's pinned memory unless both import it) it can keep the normal path on every graph (engaged on 0 % of decode graphs in our test PC runs, RX 9070 XT behind its iGPU): "
+                        "other than Vulkan0 (the first one, which holds all of Vulkan's pinned memory unless both import it) it can keep the normal path on every graph (it did on our test PC, an RX 9070 XT behind its integrated GPU): "
                         "see the plugin's start line and the hand-over summary")
             elif getattr(a, "vk_visible", None):
                 devs = f"the launcher leaves it as you set it and shows llama.cpp only the picked card (GGML_VK_VISIBLE_DEVICES={a.vk_visible}, the line above)"

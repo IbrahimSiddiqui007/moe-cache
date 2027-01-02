@@ -148,7 +148,7 @@ try:
     o, c, r = go(Q, ["--ctx", "65536"])
 finally:
     del os.environ["GGML_SCHED_HANDOVER"], os.environ["GGML_VK_VISIBLE_DEVICES"]
-check("hand-over: on by your own GGML_SCHED_HANDOVER=1" in o and "as you set them" in o and "engaged on 0 % of decode graphs in our test PC runs" in o and "hand-over off" not in o,
+check("hand-over: on by your own GGML_SCHED_HANDOVER=1" in o and "as you set them" in o and "it did on our test PC" in o and "hand-over off" not in o,
       "ENGINE-2052: your own GGML_SCHED_HANDOVER=1 + GGML_VK_VISIBLE_DEVICES: on by yours, the devices are yours, the 0 % caveat is said (n0102ho2052 arm B)")
 os.environ["GGML_VK_VISIBLE_DEVICES"] = "1"
 try:
