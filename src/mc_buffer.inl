@@ -327,8 +327,9 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
                 ggml_backend_dev_t v0 = ho_first_vk_dev();
                 const char * sdn = sd ? ggml_backend_dev_name(sd) : nullptr;
                 // ENGINE-2052: on Vulkan the pinned memory is on the first Vulkan device whatever d is, so that line replaces the ENGINE-2051 device pair
-                std::string line = mcdev::ho_vk_first_device_line(sdn, v0 ? ggml_backend_dev_name(v0) : nullptr, v0 ? ggml_backend_dev_description(v0) : nullptr);
-                std::string end_line = line.empty() ? "" : mcdev::ho_vk_first_device_line(sdn, ggml_backend_dev_name(v0), ggml_backend_dev_description(v0), true);
+                const char * sdd = sd ? ggml_backend_dev_description(sd) : nullptr;
+                std::string line = mcdev::ho_vk_first_device_line(sdn, sdd, v0 ? ggml_backend_dev_name(v0) : nullptr, v0 ? ggml_backend_dev_description(v0) : nullptr);
+                std::string end_line = line.empty() ? "" : mcdev::ho_vk_first_device_line(sdn, sdd, ggml_backend_dev_name(v0), ggml_backend_dev_description(v0), true);
                 if (line.empty() && !(sdn && std::strncmp(sdn, "Vulkan", 6) == 0)) {
                     line = mcdev::ho_device_mismatch_line(d ? ggml_backend_dev_name(d) : nullptr, sdn);
                     end_line = line.empty() ? "" : mcdev::ho_device_mismatch_line(ggml_backend_dev_name(d), sdn, true);
