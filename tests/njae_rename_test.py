@@ -495,5 +495,30 @@ with _tf.TemporaryDirectory() as _d:
           "env-apply: a file that does not parse is listed and not written; the other file is rewritten (%s)" % _ch)
     check(nr.env_run(_d, write=False)[0] == {}, "env-apply on a tree: a second run finds nothing to change")
 check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)")
+# ---- RELEASE-2063 R0g: the test harness can guard the setting names: a by-name read or write outside bin/njae_env.py raises, copies and iteration do not
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import suite_loader as _sl  # noqa: E402
+_real_environ = os.environ
+try:
+    _g = _sl.env_guard()
+    def _lit_get(): return os.environ.get("MOE_CACHE_R0G_X")
+    def _lit_set(): os.environ["NJAE_R0G_Y"] = "1"
+    def _lit_in(): return "MOE_CACHE_R0G_Z" in os.environ
+    def _built():
+        _p = "MOE_CACHE_"
+        return os.environ.get(_p + "R0G_W")
+    def _copy(): return bool(dict(os.environ)) and bool(list(os.environ)) and os.environ.copy() is not None and os.environ.get("PATH") is not None
+    raised = []
+    for _f in (_lit_get, _lit_set, _lit_in, _built):
+        try:
+            _f(); raised.append(False)
+        except _sl.EnvGuardError:
+            raised.append(True)
+    check(raised == [True, True, True, True], "env guard: a read, a write, a test and a name built from the prefix constant raise (%s)" % raised)
+    check(_copy(), "env guard: dict(os.environ), iteration, copy() and a plain variable stay allowed")
+    check(njae_env.getenv("MOE_CACHE_R0G_X", "d") == "d" and njae_env.getenv("NJAE_R0G_X", "d") == "d", "env guard: bin/njae_env.py itself may read either spelling")
+    check(os.environ is _g and os.environ.get("PATH") == _real_environ.get("PATH"), "env guard: it is a copy of the real environment installed as os.environ")
+finally:
+    os.environ = _real_environ
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
