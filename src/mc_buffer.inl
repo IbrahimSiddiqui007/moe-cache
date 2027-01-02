@@ -334,9 +334,14 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
             if (!said_dev) {
                 said_dev = true;
                 ggml_backend_dev_t sd = ho_sched_dev();
-                ggml_backend_dev_t v0 = ho_first_vk_dev();
+                // ENGINE-2067: the device the pinned memory is really on, from its buffer type: device 0 on upstream ggml-vulkan (or GGML_VK_HOST_DEV0=1),
+                // the model's own device with patch 0135, which makes the line below empty
+                ggml_backend_dev_t v0 = ggml_backend_buft_get_device(hb);
+                if (!v0) {
+                    v0 = ho_first_vk_dev();
+                }
                 const char * sdn = sd ? ggml_backend_dev_name(sd) : nullptr;
-                // ENGINE-2052: on Vulkan the pinned memory is on the first Vulkan device whatever d is, so that line replaces the ENGINE-2051 device pair
+                // ENGINE-2052: on upstream Vulkan the pinned memory is on the first Vulkan device whatever d is, so that line replaces the ENGINE-2051 device pair
                 const char * sdd = sd ? ggml_backend_dev_description(sd) : nullptr;
                 const char * vis = njae_getenv("GGML_VK_VISIBLE_DEVICES");     // ENGINE-2068: the reorder value is exact only from the user's own list
                 const int nvk = ho_vk_count();

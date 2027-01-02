@@ -1,0 +1,195 @@
+moe-cache patch 0135: pinned host memory on the device that uses it. Upstream makes every pinned host buffer on Vulkan device 0 and returns device 0's host buffer type for every device; without multi-device host import (AMD never imports) another device cannot use it, so with an iGPU as device 0 and the model on device 1, llama.cpp's pinned buffers were useless to the model's GPU and the plugin's hand-over never engaged. Now each Vulkan device has its own host buffer type (device 0's is the public one, same name), and its pinned buffers are made on that device. The multi-device import path is unchanged. GGML_VK_HOST_DEV0=1 restores the device-0 placement.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+index 28075eb..e696173 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -300,8 +300,15 @@ static size_t ggml_vk_host_allocation_find(const void * ptr) {
+     return SIZE_MAX;
+ }
+ 
++// moe-cache 0135: pinned host memory on device idx (the device whose host buffer type asked for it). Without multi_device a pinned
++// buffer is usable only by the device it was made on (ggml_vk_host_get gives no view to another device unless it imports host memory,
++// which AMD never does), so making it on device 0 left a model on device 1 with no pinned memory when device 0 is an iGPU.
+ void * ggml_vk_host_malloc(size_t size) {
+-    VK_LOG_MEMORY("ggml_vk_host_malloc(" << size << ")");
++    return ggml_vk_host_malloc_dev(size, 0);
++}
++
++void * ggml_vk_host_malloc_dev(size_t size, size_t idx) {
++    VK_LOG_MEMORY("ggml_vk_host_malloc_dev(" << size << ", " << idx << ")");
+ 
+     ggml_vk_instance_init();
+ 
+@@ -322,7 +329,7 @@ void * ggml_vk_host_malloc(size_t size) {
+         return ptr;
+     }
+ 
+-    vk_device dev0 = ggml_vk_get_device(0);
++    vk_device dev0 = ggml_vk_get_device(idx);
+     vk_buffer buf;
+     try {
+         buf = ggml_vk_create_buffer(dev0, size,
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index d1a032a..d349761 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -55,6 +55,7 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size);
+ vk_buffer ggml_vk_create_buffer_device_local_only(vk_device& device, size_t size);
+ void ggml_vk_destroy_buffer(vk_buffer& buf);
+ void * ggml_vk_host_malloc(size_t size);
++void * ggml_vk_host_malloc_dev(size_t size, size_t idx);   // moe-cache 0135
+ void ggml_vk_host_free(void * ptr);
+ void ggml_vk_host_get(const vk_device& device, const void * ptr, vk_buffer& buf, size_t& buf_offset);
+ void ggml_vk_ensure_sync_staging_buffer(vk_device& device, size_t size);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index db1253b..00bdd2d 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1,6 +1,7 @@
+ #include "ggml-vulkan-common.h"
+ 
+ #include <numeric>
++#include <array>   // moe-cache 0135
+ 
+ #define GGML_COMMON_DECL_CPP
+ #define GGML_COMMON_IMPL_CPP
+@@ -17697,10 +17698,21 @@ ggml_backend_buffer_type_t ggml_backend_vk_buffer_type(size_t dev_num) {
+     return &dev->buffer_type;
+ }
+ 
+-static const char * ggml_backend_vk_host_buffer_type_name(ggml_backend_buffer_type_t buft) {
+-    return GGML_VK_NAME "_Host";
++// moe-cache 0135: the device index of a Vulkan host buffer type (its context); 0 for the public one
++static size_t ggml_backend_vk_host_buft_idx(ggml_backend_buffer_type_t buft) {
++    return (size_t) (uintptr_t) buft->context;
++}
+ 
+-    UNUSED(buft);
++static const char * ggml_backend_vk_host_buffer_type_name(ggml_backend_buffer_type_t buft) {
++    // device 0 keeps the upstream name (the launcher and logs read "Vulkan_Host"); another device says which it is
++    static const std::array<std::string, GGML_VK_MAX_DEVICES> names = [] {
++        std::array<std::string, GGML_VK_MAX_DEVICES> n;
++        for (size_t i = 0; i < n.size(); i++) {
++            n[i] = i == 0 ? std::string(GGML_VK_NAME "_Host") : GGML_VK_NAME + std::to_string(i) + "_Host";
++        }
++        return n;
++    }();
++    return names[ggml_backend_vk_host_buft_idx(buft)].c_str();
+ }
+ 
+ static void ggml_backend_vk_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+@@ -17712,7 +17724,14 @@ static ggml_backend_buffer_t ggml_backend_vk_host_buffer_type_alloc_buffer(ggml_
+     VK_LOG_MEMORY("ggml_backend_vk_host_buffer_type_alloc_buffer(" << size << ")");
+ 
+     size += 32;  // Behave like the CPU buffer type
+-    void * ptr = ggml_vk_host_malloc(size);
++    const size_t idx = ggml_backend_vk_host_buft_idx(buft);
++    void * ptr = ggml_vk_host_malloc_dev(size, idx);
++    if (ptr != nullptr && idx != 0) {            // moe-cache 0135: said once, so a log shows where the pinned memory is
++        static std::atomic<bool> said{false};
++        if (!said.exchange(true)) {
++            GGML_LOG_INFO("ggml_vulkan: pinned host memory is made on " GGML_VK_NAME "%zu, the device that uses it (moe-cache 0135; GGML_VK_HOST_DEV0=1 for the old device-0 placement)\n", idx);
++        }
++    }
+     if (ptr == nullptr) {
+         GGML_LOG_WARN("ggml_vulkan: Failed to allocate pinned memory\n");
+         // fallback to cpu buffer
+@@ -17729,20 +17748,24 @@ static ggml_backend_buffer_t ggml_backend_vk_host_buffer_type_alloc_buffer(ggml_
+ }
+ 
+ static size_t ggml_backend_vk_host_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
+-    return vk_instance.devices[0]->properties.limits.minMemoryMapAlignment;
+-
+-    UNUSED(buft);
++    return ggml_vk_get_device(ggml_backend_vk_host_buft_idx(buft))->properties.limits.minMemoryMapAlignment;
+ }
+ 
+ static size_t ggml_backend_vk_host_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
+-    return vk_instance.devices[0]->suballocation_block_size;
+-
+-    UNUSED(buft);
++    return ggml_vk_get_device(ggml_backend_vk_host_buft_idx(buft))->suballocation_block_size;
+ }
+ 
+-ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type() {
+-    static struct ggml_backend_buffer_type ggml_backend_vk_buffer_type_host = {
+-        /* .iface    = */ {
++// moe-cache 0135: the host buffer type of device idx, made on first use (under a mutex: backends of several devices may start at once)
++static ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type_dev(size_t idx) {
++    static std::array<struct ggml_backend_buffer_type, GGML_VK_MAX_DEVICES> types;
++    static std::array<bool, GGML_VK_MAX_DEVICES> made{};
++    static std::mutex mtx;
++    GGML_ASSERT(idx < GGML_VK_MAX_DEVICES);
++    ggml_vk_instance_init();
++    std::lock_guard<std::mutex> lock(mtx);
++    if (!made[idx]) {
++        types[idx] = {
++            /* .iface    = */ {
+             /* .get_name            = */ ggml_backend_vk_host_buffer_type_name,
+             /* .alloc_buffer        = */ ggml_backend_vk_host_buffer_type_alloc_buffer,
+             /* .alloc_buffer_n      = */ nullptr,
+@@ -17751,16 +17774,24 @@ ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type() {
+             /* .get_alloc_size      = */ ggml_backend_cpu_buffer_type()->iface.get_alloc_size,
+             /* .get_alloc_size_n    = */ NULL,
+             /* .is_host             = */ ggml_backend_cpu_buffer_type()->iface.is_host,
+-        },
+-        /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_vk_reg(), 0),
+-        /* .context  = */ nullptr,
+-    };
++            },
++            /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_vk_reg(), idx),
++            /* .context  = */ (void *) (uintptr_t) idx,
++        };
++        made[idx] = true;
++    }
++    // Make sure the device is initialized
++    ggml_vk_get_device(idx);
++    return &types[idx];
++}
+ 
+-    // Make sure device 0 is initialized
+-    ggml_vk_instance_init();
+-    ggml_vk_get_device(0);
++ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type() {
++    return ggml_backend_vk_host_buffer_type_dev(0);
++}
+ 
+-    return &ggml_backend_vk_buffer_type_host;
++// moe-cache 0135: any device's Vulkan host buffer type (the asserts below used == the device-0 one)
++static bool ggml_backend_vk_buft_is_vk_host(ggml_backend_buffer_type_t buft) {
++    return buft && buft->iface.get_name == ggml_backend_vk_host_buffer_type_name;
+ }
+ 
+ static const char * ggml_backend_vk_name(ggml_backend_t backend) {
+@@ -17796,7 +17827,7 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || ggml_backend_vk_buft_is_vk_host(tensor->buffer->buft)) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17859,7 +17890,7 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_get_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_buft_is_device(backend, tensor->buffer->buft) || ggml_backend_vk_buft_is_vk_host(tensor->buffer->buft)) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -20618,8 +20649,10 @@ static bool ggml_backend_vk_buffer_memory_flags(ggml_backend_buffer_t buffer, ui
+ }
+ 
+ static ggml_backend_buffer_type_t ggml_backend_vk_device_get_host_buffer_type(ggml_backend_dev_t dev) {
+-    UNUSED(dev);
+-    return ggml_backend_vk_host_buffer_type();
++    // moe-cache 0135: the host buffer type of this device (upstream returned device 0's for every device). GGML_VK_HOST_DEV0=1: the old placement.
++    static const bool dev0 = [] { const char * e = getenv("GGML_VK_HOST_DEV0"); return e && *e && strcmp(e, "0") != 0; }();
++    ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *) dev->context;
++    return ggml_backend_vk_host_buffer_type_dev(dev0 || ctx == nullptr ? 0 : ctx->device);
+ }
+ 
+ static enum ggml_backend_dev_type ggml_backend_vk_device_get_type(ggml_backend_dev_t dev) {
