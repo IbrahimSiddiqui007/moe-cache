@@ -901,7 +901,7 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     if ag is None and int(getattr(a, "ho_n_vulkan", 0) or 0) != 1:
         return "more than one Vulkan device is visible and the launcher picked none (the patch refuses every graph then, n1213ho7)"
     if os.environ.get("GGML_SCHED_HANDOVER", "").strip() or os.environ.get("GGML_VK_VISIBLE_DEVICES", "").strip():
-        return "your own GGML_SCHED_HANDOVER / GGML_VK_VISIBLE_DEVICES decides"
+        return HANDOVER_USER_ENV_WHY
     # your own GGML_SCHED_HANDOVER_MAX_NODES is not a reason to stay off: it is kept below (handover_stage)
     # DEFAULTS-1613: Windows, the AMD 16 GB class, the 8k/64k/128k bands, --agent / --project and MTP were 'not measured' limits, not correctness ones: dropped (HANDOVER_MEASURED says what was run)
     if any(str(x) in HANDOVER_USER_FLAGS or str(x).startswith(("--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=")) for x in user_argv):
@@ -944,6 +944,8 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     if why:
         a.handover_why = why
         kit_has = not handover_kit_why(ls) if ls else False        # DEFAULTS-1613: said where it could have run (our kit), not on every stock llama-server or all-GPU plan
+        if why == HANDOVER_USER_ENV_WHY and handover_user_on_said(a, user_argv):   # ENGINE-2052 (rule 8; n0102ho2052 arm B): your own GGML_SCHED_HANDOVER has it ON, so "off" would be wrong
+            return cmd
         if asked or (kit_has and "no expert layers on the CPU" not in why and "not a Vulkan device" not in why):
             say(f"njae: hand-over off: {why}", err=True)
         return cmd
