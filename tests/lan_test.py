@@ -46,8 +46,14 @@ def launcher(addrs, *args, host_env=None):
     r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", model, "--dry-run", "--llama-server", sys.executable, "--stock", *args],
                        capture_output=True, text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
     return r.returncode, r.stdout + r.stderr
+KEY = os.path.join(TMP, "cache", "moe-cache", "api.key")
 rc, out = launcher("192.168.1.20", "--lan")
-key = open(os.path.join(TMP, "cache", "moe-cache", "api.key")).read().strip() if os.path.exists(os.path.join(TMP, "cache", "moe-cache", "api.key")) else "?"
+check(rc == 0 and not os.path.exists(KEY) and "when the server starts (a dry run writes no file)" in out, "launcher --lan dry run with no key yet: no key file, and says it is made at start (LAUNCHER-2064)")
+os.makedirs(os.path.dirname(KEY), exist_ok=True)
+with open(KEY, "w", encoding="utf-8") as f:
+    f.write("lan-test-key-0123456789abcdef\n")      # a stored key, as the first real start leaves it
+rc, out = launcher("192.168.1.20", "--lan")
+key = open(KEY).read().strip()
 check(rc == 0 and "--host 0.0.0.0" in out and "LLAMA_API_KEY=(hidden)" in out, "launcher --lan: listens on every card, key on")
 check("http://192.168.1.20:8080" in out and "plain http" in out and "api.key" in out, "launcher --lan: prints the exact address, the key file and the plain-words risk")
 check(key != "?" and key not in out, "launcher --lan: the key itself is never printed")
