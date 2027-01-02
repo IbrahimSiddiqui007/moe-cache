@@ -72,7 +72,8 @@ def env_guard():
     """os.environ replaced by a copy of itself that raises EnvGuardError when code OTHER than bin/njae_env.py reads, sets, deletes or tests a setting of this project
     (a name starting MOE_CACHE_ or NJAE_) BY NAME: the name, or a prefix such as "MOE_CACHE_" it is built from, is a string constant of the calling code. Iterating, copying
     (dict(os.environ), os.environ.copy()) and every other variable stay allowed. Off unless a case is run with --guard-env: it is the tool that finds a reader that sees one
-    spelling only, once the library reads both. Child processes are not guarded. -> the guarded mapping (also installed as os.environ)."""
+    spelling only, once the library reads both. Child processes are not guarded. KNOWN LIMIT: a name held in a MODULE-LEVEL constant and read through it is not caught (the constant is not in the calling function's code
+    object); what it does catch is a literal, a prefix the name is built from, and two literals the compiler joins. -> the guarded mapping (also installed as os.environ)."""
     base = os.environ
 
     class Guarded(type(base)):
