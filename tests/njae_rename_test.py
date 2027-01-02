@@ -616,5 +616,25 @@ check(_sp_new == _sp_src and [h[0] for h in _sp_hand] == [1] and [x[0] for x in 
 _ips, _ish = src("install.ps1"), src("install.sh")
 check(0 < _ips.index("Set-Item -Path ('Env:MOE_CACHE_'") < _ips.index("$env:MOE_CACHE_REQUIRE_ATTESTATION -eq"), "install.ps1: the NJAE_ -> MOE_CACHE_ mapping comes before the attestation check")
 check(0 < _ish.index("s/^NJAE_") < _ish.index("${MOE_CACHE_REQUIRE_ATTESTATION"), "install.sh: the NJAE_ -> MOE_CACHE_ mapping comes before the attestation check")
+# ---- RELEASE-2063 R1-P1: the library for the flip: canonical=NEW, setenv / pop / child_env / items (nothing calls canonical=NEW yet; R1-P2 switches the launcher)
+_O, _A = njae_env.OLD, njae_env.NEW
+_e = {_O + "A_ONE": "old", _A + "A_ONE": "new", _O + "B_TWO": "oldonly", _A + "C_THREE": "newonly", _O + "DECODE_STATS": "p", _A + "DECODE_STATS": "pn"}
+_d = dict(_e); _mv = njae_env.apply_aliases(_d, canonical=_A)
+check(_d == {_A + "A_ONE": "new", _A + "B_TWO": "oldonly", _A + "C_THREE": "newonly", _O + "DECODE_STATS": "pn"} and _mv == [_O + "A_ONE", _O + "B_TWO", _A + "DECODE_STATS"],
+      "R1-P1 apply_aliases(canonical=NEW): every setting under NJAE_ (NJAE wins), the patch-read name under the old spelling only (%s)" % sorted(_d.items()))
+_d = dict(_e); njae_env.apply_aliases(_d)
+check(_d == {_O + "A_ONE": "new", _O + "B_TWO": "oldonly", _O + "C_THREE": "newonly", _O + "DECODE_STATS": "pn"}, "R1-P1 apply_aliases(default): today's direction is unchanged")
+_c = njae_env.child_env({_A + "A_ONE": "n", _O + "B_TWO": "o", _O + "DECODE_STATS": "p", _A + "DECODE_STATS": "pn", "PATH": "/x"})
+check(_c == {_A + "A_ONE": "n", _O + "A_ONE": "n", _A + "B_TWO": "o", _O + "B_TWO": "o", _O + "DECODE_STATS": "pn", "PATH": "/x"}, "R1-P1 child_env: every setting under both spellings, the patch-read name old-only, other variables untouched (%s)" % sorted(_c))
+_d = {_A + "A_ONE": "n", _O + "A_ONE": "o"}
+check(njae_env.pop(_O + "A_ONE", "dflt", _d) == "n" and _d == {} and njae_env.pop(_A + "A_ONE", "dflt", _d) == "dflt", "R1-P1 pop: removes both spellings, returns NJAE's value first")
+_d = {_O + "A_ONE": "o"}; njae_env.setenv(_O + "A_ONE", "v", _d, canonical=_A)
+check(_d == {_A + "A_ONE": "v"}, "R1-P1 setenv(canonical=NEW): one spelling left, the canonical one")
+_d = {_A + "A_ONE": "o"}; njae_env.setenv(_A + "A_ONE", "v", _d)
+check(_d == {_O + "A_ONE": "v"}, "R1-P1 setenv (default direction): the old spelling is the one kept")
+_d = {_A + "DECODE_STATS": "x"}; njae_env.setenv(_A + "DECODE_STATS", "v", _d, canonical=_A)
+check(_d == {_O + "DECODE_STATS": "v"}, "R1-P1 setenv: a patch-read name is always written old-only")
+check(njae_env.items({_O + "A_ONE": "o", _A + "A_ONE": "n", _O + "B_TWO": "t", _O + "DECODE_STATS": "p", "PATH": "x"}) == {_A + "A_ONE": "n", _A + "B_TWO": "t", _O + "DECODE_STATS": "p"}, "R1-P1 items: each setting once, under the NJAE_ name (the patch-read one under its only name)")
+check(njae_env.is_patch_read(_A + "DECODE_STATS") and njae_env.is_patch_read(_O + "DECODE_STATS") and not njae_env.is_patch_read(_O + "WARMUP"), "R1-P1 is_patch_read: either spelling, only the listed names")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)
