@@ -33,7 +33,7 @@ The table claims no figure against plain llama.cpp. Two known issues below compa
 - When matching plain llama.cpp's placement left the plugin's long-prompt GPU block under its 128 MiB minimum, the block was switched off and long prompts read much slower. Now the planner gives back the fewest GPU expert layers that leave the block its room, and a start line says how many. On our test PC (Inkling-2-Mini UD-IQ4_XS, 64k, the long conversation script, drafting off, two runs each) prompt reading went from 368 to 593 tokens per second. `NJAE_FLOOR_KEEPS_BLOCK=0` keeps the old rule.
 
 **The hand-over says when it cannot engage because of the GPU (clearer message).**
-- When the plugin's pinned buffers are on another GPU than the one llama.cpp runs the model on, a start line says the hand-over cannot engage and how to fix it (`--device`, a single visible card, or the hand-over off); the line is repeated at exit.
+- When the plugin's pinned buffers are on another GPU than the one llama.cpp runs the model on, a start line says the hand-over cannot engage and how to fix it (a single visible card with `GGML_VK_VISIBLE_DEVICES`, or the hand-over off; `--device` alone is not enough while an integrated GPU is visible, on our test PC); the line is repeated at exit.
 
 **Dense models on Windows: a plan far over the GPU room is no longer only warned about (bug fix).**
 - Before, a dense model's default plan could stay more than 2.0 GiB over the card's room with only a warning. 2.0 GiB is the most that ran without a crash on our test PC.
