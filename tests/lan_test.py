@@ -22,6 +22,11 @@ for addr, kind in (("127.0.0.1", "loopback"), ("::1", "loopback"), ("192.168.1.2
                    ("169.254.3.3", "private"), ("100.101.102.103", "private"), ("203.0.113.5", "public"), ("8.8.8.8", "public"), ("0.0.0.0", "any"), ("::", "any"), ("fd00::1", "private"),
                    ("2001:4860:4860::8888", "public"), ("localhost", "bad"), ("", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr or '(empty)'} -> {kind}")
+# the same answer on every Python the launcher runs on (3.8+): a scope id and an IPv4-mapped IPv6 address are handled by the launcher itself
+for addr, kind in (("::ffff:127.0.0.1", "loopback"), ("::ffff:0.0.0.0", "any"), ("::ffff:10.0.0.1", "private"), ("::ffff:8.8.8.8", "public"), ("fe80::1%eth0", "private"),
+                   ("::1%1", "loopback"), ("fe80::1%", "bad"), ("fe80::1%a%b", "bad"), ("1.2.3.4%x", "bad"), ("[::1]", "loopback"), ("1.2.3.04", "bad")):
+    check(lan.classify(addr) == kind, f"classify {addr} -> {kind} (any Python)")
+check("IPv6 ones" in (lan.check_bind("::ffff:0.0.0.0", ["203.0.113.5"]) or ""), "bind: ::ffff:0.0.0.0 is an IPv6 every-card address: refused as '::' is")
 check(lan.pick_address(["203.0.113.5", "172.16.4.4", "192.168.1.20"]) == ("192.168.1.20", None), "pick: a home address first, never the public one")
 check(lan.pick_address(["203.0.113.5"])[0] is None and "no private" in lan.pick_address(["203.0.113.5"])[1], "pick: only a public address: nothing to listen on, says so")
 check(lan.pick_address(["192.168.1.20", "10.0.0.5"], "10.0.0.5") == ("10.0.0.5", None), "pick: the address the user names")

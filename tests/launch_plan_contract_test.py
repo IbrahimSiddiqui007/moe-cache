@@ -1493,11 +1493,44 @@ def _launcher_copy(tag):
 # like flags, underscores (llama.cpp reads --override_tensor as --override-tensor), a trailing newline (Python's `$` matches before it), non-ASCII and empty text
 NET_WORDS = ["-c", "--ctx-size", "-ub", "--ubatch-size", "--host", "--port", "--alias", "--api-key", "--jinja", "--no-jinja", "-fa", "--flash-attn", "-ngl", "--n-gpu-layers",
              "--override_tensor", "--override-tensor", "-ot", "--cache_ram", "--lan", "-c=1", "--host=0.0.0.0", "--ctx_size=8192", "--api-key=k=v", "--x", "--x=",
-             "--=a", "---a=b", "--9a=b", "--a b=c", "--host\n", "--host=a\nb", "--é=1", "-", "--", "", "8192", "0.0.0.0", "::1", "x=y", "--ctx-size\n=3", "--Host"]
+             "--=a", "---a=b", "--9a=b", "--a b=c", "--host\n", "--host=a\nb", "--é=1", "-", "--", "", "8192", "0.0.0.0", "::1", "x=y", "--ctx-size\n=3", "--Host", "--host\n\n", "--host\r\n", "--host=\n"]
 NET_NAMES = [("-c", "--ctx-size"), ("-ub", "--ubatch-size"), ("--host",), ("--port",), ("--alias",), ("--api-key",), ("--override-tensor", "-ot"), ("--x",), ("-c",), ("--Host",), ()]
 NET_TEXTS = [   # {o} is the old setting prefix, filled in by net_fuzz (a literal one would be renamed by tools/njae_rename.py as printed text)
              "njae: set {o}{x}=1", "  njae: {o}{x} and {o}{y}", "\x1c\x85njae: {o}{x}", "　njae: a{o}{x} _{o}{x} 9{o}{x}",
-             "other: {o}{x}", "njae:{o}{x}", "njae {o}{x}", "njae: LLAMA_{o}{x} {o}{x}Z {o}{x}_B", "njae: {o}", "", "njae: é {o}{x}"]
+             "other: {o}{x}", "njae:{o}{x}", "njae {o}{x}", "njae: LLAMA_{o}{x} {o}{x}Z {o}{x}_B", "njae: {o}", "", "njae: é {o}{x}", "\xa0\u2028njae: {o}{x}", "njae: {o}{o}{x} x{o}{o}{x}"]
+
+
+# addresses for the LAN rules (bin/moe_cache_lan.py): whole ones, then random compositions (hextets, '::', an IPv4 tail, a scope id, brackets, whitespace, case)
+NET_ADDRS = ["127.0.0.1", "::1", "192.168.1.20", "10.0.0.5", "172.16.4.4", "172.32.0.1", "169.254.3.3", "100.101.102.103", "100.128.0.1", "203.0.113.5", "8.8.8.8",
+             "0.0.0.0", "::", "fd00::1", "fe80::1", "febf::1", "fec0::1", "2001:4860:4860::8888", "localhost", "LOCALHOST", "", "1.2.3.04", "1.2.3", "1.2.3.4.5", "256.1.1.1",
+             "01.2.3.4", "0.0.0.00", "::ffff:127.0.0.1", "::ffff:0.0.0.0", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "::ffff:7f00:1", "fe80::1%eth0", "fe80::1%", "fe80::1%a%b",
+             "1.2.3.4%x", "[::1]", "[[::1]]", "::1]", "1.2.3.4/32", "::1/128", "1::2::3", ":1:2:3:4:5:6:7", "1:2:3:4:5:6:7:", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:9", "::1:2:3:4:5:6:7",
+             "1:2:3:4:5:6:7::", "1:2:3:4:5:6::7", "12345::1", "g::1", "::1.2.3.4", "1:2:3:4:5:6:1.2.3.4", "::1.2.3.4.5", "١٢٣.1.1.1", "１.1.1.1", "0x1.1.1.1", " 10.0.0.5",
+             "10.0.0.5\n", "\u300010.0.0.5", "\x1c::1\x1f", "nonsense", "10.0.0.9", "10.0.0.10", "192.168.1.9", "192.168.1.10", "172.16.0.1", "100.64.0.0"]
+NET_HEXTETS = ["0", "1", "ffff", "FFFF", "7f00", "0001", "00000", "g", "", "fe80", "fc00", "a"]
+
+
+def net_addr(rnd):
+    """One address text for the LAN rules: a listed one, or a random composition."""
+    if rnd.random() < 0.5:
+        a = rnd.choice(NET_ADDRS)
+    else:
+        k = rnd.randrange(1, 10)
+        parts = [rnd.choice(NET_HEXTETS) for _ in range(k)]
+        if rnd.random() < 0.3:
+            parts[rnd.randrange(k)] = ""
+        a = ":".join(parts)
+        if rnd.random() < 0.25:
+            a += ":" + ".".join(str(rnd.choice([0, 1, 10, 127, 192, 255, 256, 7])) for _ in range(rnd.choice([3, 4, 4, 4, 5])))
+        if rnd.random() < 0.15:
+            a += "%" + rnd.choice(["eth0", "1", "", "a%b"])
+    if rnd.random() < 0.15:
+        a = "[" + a + "]"
+    if rnd.random() < 0.15:
+        a = rnd.choice([" ", "\t", "\xa0", "\u2028", "\x1c", "\u3000"]) + a + rnd.choice(["", " ", "\n", "\x1f"])
+    if rnd.random() < 0.1:
+        a = a.upper()
+    return a
 
 
 def net_fuzz(seed, n):
@@ -1518,7 +1551,43 @@ def net_fuzz(seed, n):
         text = rnd.choice(NET_TEXTS).format(o=mc.njae_env.OLD, x=rnd.choice(suffix), y=rnd.choice(suffix))
         out.append({"extra": extra, "names": list(names), "split": split, "pos": sorted(mc.flag_positions(split)), "pos_raw": sorted(mc.flag_positions(extra)),
                     "after": mc.arg_after(split, *names), "after_raw": mc.arg_after(extra, *names), "text": text, "said": mc.njae_env.message_names(text)})
-    return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out}
+    import moe_cache_lan as lan
+    addrs = []
+    for _ in range(max(1, n // 5)):
+        a = net_addr(rnd)
+        book = [net_addr(rnd) for _ in range(rnd.randrange(0, 4))]
+        want = rnd.choice([None, "", a, net_addr(rnd)])
+        addrs.append({"addr": a, "classify": lan.classify(a), "loopback_host": lan.is_loopback_host(a), "addrs": book, "want": want,
+                      "pick": list(lan.pick_address(book, want)), "bind": lan.check_bind(a, book), "bind_public": lan.check_bind(a, book, True)})
+    lans = []
+    old_host = os.environ.get("LLAMA_ARG_HOST")
+    try:
+        for _ in range(max(1, n // 10)):
+            opt = {"lan": rnd.random() < 0.5, "lan_address": rnd.choice([None, "", net_addr(rnd), "192.168.1.20", "10.0.0.5"]), "allow_public": rnd.random() < 0.3}
+            extra = [rnd.choice(["--host", "--host=" + net_addr(rnd), "-c", "8192", "--alias", net_addr(rnd), "--port", "9"]) for _ in range(rnd.randrange(0, 4))]
+            if rnd.random() < 0.4:
+                extra += ["--host", net_addr(rnd)]
+            host_env = rnd.choice([None, None, "", " ", net_addr(rnd), "0.0.0.0"])
+            book = rnd.choice(["", "192.168.1.20", "192.168.1.20,203.0.113.5", " 10.0.0.5 ,, 172.16.4.4", "203.0.113.5", ",".join(net_addr(rnd) for _ in range(3))])
+            os.environ["MOE_CACHE_LAN_ADDRS"] = book              # the launcher's own test hook (local_addresses reads it first)
+            if host_env is None:
+                os.environ.pop("LLAMA_ARG_HOST", None)
+            else:
+                os.environ["LLAMA_ARG_HOST"] = host_env
+            ex = list(extra)
+            a = type("A", (), opt)()
+            try:
+                got = {"ok": mc.lan_stage(a, ex), "extra": ex}
+            except SystemExit as e:
+                got = {"exit": str(e.code), "extra": ex}
+            lans.append({"opt": opt, "extra": extra, "host_env": host_env, "lan_addrs": book, "out": got})
+    finally:
+        os.environ.pop("MOE_CACHE_LAN_ADDRS", None)
+        if old_host is None:
+            os.environ.pop("LLAMA_ARG_HOST", None)
+        else:
+            os.environ["LLAMA_ARG_HOST"] = old_host
+    return {"tables": {"llama_value_flags": flags, "patch_read": list(mc.njae_env.PATCH_READ)}, "cases": out, "addrs": addrs, "lan": lans}
 
 
 def net_coverage(net, n):
@@ -1529,6 +1598,11 @@ def net_coverage(net, n):
     floors = [("cases", len(cs), 1000), ("split changed the list", sum(c["split"] != c["extra"] for c in cs), 320),              # local 3.14 emit: 407
               ("a value flag hid a flag", sum(len(c["pos"]) < len(c["split"]) for c in cs), 580), ("arg_after answered", sum(c["after"] is not None for c in cs), 235),   # 723, 296
               ("arg_after split vs raw differ", sum(c["after"] != c["after_raw"] for c in cs), 45), ("text rewritten", sum(c["said"] != c["text"] for c in cs), 335)]    # 59, 419
+    ad, ln = net["addrs"], net["lan"]
+    for kind, need in (("loopback", 90), ("private", 220), ("public", 185), ("any", 35), ("bad", 1050)):      # local 3.14 emit: 114, 279, 234, 47, 1326
+        floors.append((f"addresses classed {kind}", sum(c["classify"] == kind for c in ad), need))
+    floors += [("picks answered", sum(c["pick"][0] is not None for c in ad), 150), ("binds refused", sum(c["bind"] is not None for c in ad), 1200),    # 185, 1511
+               ("--lan plans", sum("ok" in c["out"] for c in ln), 280), ("--lan refusals", sum("exit" in c["out"] for c in ln), 520)]                  # 350, 650
     print("  fuzz: net coverage " + "; ".join(f"{what} {got}" for what, got, _ in floors))
     return [f"net {what}: {got} (floor {need})" for what, got, need in floors if got < need]
 

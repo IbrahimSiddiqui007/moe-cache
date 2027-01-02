@@ -744,3 +744,46 @@ fn net_matches_python() {
     assert!(cases.len() >= 1000, "only {} net cases", cases.len());
     eprintln!("net: {} fuzz cases equal to Python", cases.len());
 }
+
+#[test]
+fn lan_rules_match_python() {
+    // the LAN address rules and the --lan stage against the same run's Python (the fuzz's "net" addrs and lan parts)
+    use mc_plan::net;
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let o = fuzz_full(&dir);
+    let strs = |v: &Value| -> Vec<String> { v.as_array().expect("a list").iter().map(|s| s.as_str().expect("text").to_string()).collect() };
+    let opt_s = |v: &Value| v.as_str().map(String::from);
+    let mut bad = Vec::new();
+    let ad = o["net"]["addrs"].as_array().expect("no address cases");
+    for (i, c) in ad.iter().enumerate() {
+        let a = c["addr"].as_str().expect("addr");
+        let book = strs(&c["addrs"]);
+        let (p, e) = net::pick_address(&book, c["want"].as_str());
+        let mine = json!({"classify": net::classify(a), "loopback_host": net::is_loopback_host(a), "pick": [p, e],
+                          "bind": net::check_bind(a, &book, false), "bind_public": net::check_bind(a, &book, true)});
+        for k in ["classify", "loopback_host", "pick", "bind", "bind_public"] {
+            if mine[k] != c[k] {
+                bad.push(format!("address case {i} {k}: rust {} python {} (addr {:?})", mine[k], c[k], a));
+            }
+        }
+    }
+    let ln = o["net"]["lan"].as_array().expect("no --lan cases");
+    for (i, c) in ln.iter().enumerate() {
+        let opt = net::LanOpt { lan: c["opt"]["lan"].as_bool().expect("lan"), lan_address: opt_s(&c["opt"]["lan_address"]), allow_public: c["opt"]["allow_public"].as_bool().expect("allow_public") };
+        let mut extra = strs(&c["extra"]);
+        let addrs = net::lan_addrs_hook(c["lan_addrs"].as_str().expect("lan_addrs"));
+        let got = match net::lan_stage(&opt, &mut extra, &addrs, c["host_env"].as_str()) {
+            Ok(a) => json!({"ok": a, "extra": extra}),
+            Err(e) => json!({"exit": e, "extra": extra}),
+        };
+        if got != c["out"] {
+            bad.push(format!("--lan case {i}: rust {got} python {} (opt {}, extra {}, host_env {}, lan_addrs {})", c["out"], c["opt"], c["extra"], c["host_env"], c["lan_addrs"]));
+        }
+    }
+    for b in &bad {
+        eprintln!("  {b}");
+    }
+    assert!(bad.is_empty(), "{} LAN answers differ from Python", bad.len());
+    assert!(ad.len() >= 2000 && ln.len() >= 1000, "only {} address and {} --lan cases", ad.len(), ln.len());
+    eprintln!("lan: {} address and {} --lan fuzz cases equal to Python", ad.len(), ln.len());
+}

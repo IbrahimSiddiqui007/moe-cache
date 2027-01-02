@@ -17,6 +17,9 @@ Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, C
 Tier 2 (env-*) skips the files in EXCLUDE_FILES, each for a reason that stays true: bin/njae_env.py is the library that defines both spellings (its own MOE_CACHE_/NJAE_ text is the mapping, a rewrite
 would remove the fallback); bin/moe_cache_ingest_calib.py carries calibration and released-notes TEXT that is data (a changed word changes what the imatrix corpus and the notes say; decided in the
 Tier-1 critic round); the tool and its test hold the names as fixtures. Whatever they read by name is the library's or their own business, not the tool's.
+A refusal of env-apply has four causes, all listed by env-plan first: a producer still holding the old prefix alone, an unparseable or non-UTF-8 tracked .py, a piece of the prefix, a rewrite that would not compile.
+Pieces are any string equal to a part of MOE_CACHE_ of four or more characters, or MOE: a plain "CACHE" (or "MOE_") string in a scanned file refuses the apply even when it has nothing to do with the setting names;
+read the listed line, then either spell it differently or change the tool's fragment list on purpose (critic 4fba6daa).
 Standard library only (python 3.12+: f-string tokens)."""
 import argparse
 import io
