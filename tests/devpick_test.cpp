@@ -67,7 +67,8 @@ int main() {
         CHECK(l.find("runs the model on Vulkan1") != std::string::npos && l.find("Vulkan0 (AMD Radeon(TM) Graphics)") != std::string::npos);
         CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("does not import host memory on AMD") != std::string::npos);
         CHECK(l.find("check") == std::string::npos && l.find("%") == std::string::npos);                       // a prediction: no check number, no share
-        CHECK(l.find("make Vulkan1 the only visible Vulkan device") != std::string::npos && l.find("GGML_VK_VISIBLE_DEVICES") != std::string::npos
+        CHECK(l.find("list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>, in the order vulkaninfo --summary lists them; the other devices stay visible)") != std::string::npos
+              && l.find("or make it the only visible Vulkan device") != std::string::npos && l.find("list Vulkan1 first") < l.find("only visible")
               && l.find("--device alone is not enough") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
               && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);
         CHECK(l.find("run with --device") == std::string::npos);                                                // the ENGINE-2051 fix that ho2052 arm B / ho2052d D refuted
@@ -82,6 +83,30 @@ int main() {
         CHECK(n.find("cannot see") != std::string::npos && n.find("on every graph") == std::string::npos && n.find("if llama.cpp's hand-over summary") != std::string::npos);
         CHECK(ho_vk_first_device_line("Vulkan1", "NVIDIA GeForce RTX 4060", "Vulkan0", "Intel(R) UHD Graphics 770", true).find("if it did not") != std::string::npos);
         CHECK(ho_vk_first_device_line("Vulkan1", nullptr, "Vulkan0", nullptr).find("cannot see") != std::string::npos);   // names not known: not known
+        // ENGINE-2068: the first fix lists the card first (n0102ho2067a: GGML_VK_VISIBLE_DEVICES=1,0 engaged 100 %), exact from the user's own list
+        {
+            using mcdev::vk_list_first;
+            CHECK(vk_list_first("0,1", "Vulkan1", 2).first == "1,0" && vk_list_first("0,1", "Vulkan1", 2).only == "1" && vk_list_first("0,1", "Vulkan1", 2).exact);
+            CHECK(vk_list_first("2, 0,1", "Vulkan2", 3).first == "1,2,0" && vk_list_first("2, 0,1", "Vulkan2", 3).only == "1");   // ggml's device i = the i-th entry
+            CHECK(vk_list_first(nullptr, "Vulkan1", 2).first == "1,0" && !vk_list_first(nullptr, "Vulkan1", 2).exact);          // no list: the usual value only
+            CHECK(vk_list_first("", "Vulkan1", 2).first == "1,0" && !vk_list_first("", "Vulkan1", 2).exact);
+            CHECK(vk_list_first("0,x", "Vulkan1", 2).first.empty() && vk_list_first("0", "Vulkan1", 2).first.empty());        // not numbers / index past the list
+            CHECK(vk_list_first(nullptr, "Vulkan1", 1).first.empty() && vk_list_first(nullptr, "CUDA1", 2).first.empty() && vk_list_first(nullptr, "Vulkan", 2).first.empty()
+                  && vk_list_first(nullptr, "Vulkan1x", 2).first.empty());
+            const std::string x = ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, false, "0,1", 2);
+            CHECK(x.find("list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=1,0; the other devices stay visible)") != std::string::npos
+                  && x.find("(GGML_VK_VISIBLE_DEVICES=1; the njae launcher") != std::string::npos);
+            const std::string u = ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, false, nullptr, 2);
+            CHECK(u.find("<the other indices>, in the order vulkaninfo --summary lists them; the other devices stay visible") != std::string::npos
+                  && u.find("<its index alone>") != std::string::npos && u.find("usually") == std::string::npos && u.find("=1,0") == std::string::npos);   // critic e748a1fe: no number without a user list
+            CHECK(vk_list_first("0,1", "Vulkan2", 2).first.empty() && vk_list_first("0,1", "Vulkan-1", 2).first.empty()
+                  && vk_list_first("0,1", "Vulkan99999999999999999999", 2).first.empty());       // index past the list, negative, overflow
+            // a duplicate list (ggml-vulkan keeps every entry, b13565 ggml-vulkan.cpp:6875-6883, so ggml's Vulkan2 is the same card again): the user's
+            // entries are kept as given, only the named one moves to the front (main 01-02 on critic 08e00a64's nit)
+            CHECK(vk_list_first("0,1,1", "Vulkan1", 3).first == "1,0,1" && vk_list_first("0,1,1", "Vulkan1", 3).only == "1" && vk_list_first("0,1,1", "Vulkan1", 3).exact);
+            CHECK(vk_list_first("0,1,1", "Vulkan2", 3).first == "1,0,1" && vk_list_first("0,1,1", "Vulkan0", 3).first == "0,1,1");
+            CHECK(ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, true, "0,1", 2).find("Fix: list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=1,0") != std::string::npos);
+        }
         CHECK(ho_vk_first_device_line("Vulkan0", CARD, "Vulkan0", CARD).empty());     // llama.cpp on device 0: the pinned memory is its own, no line
         CHECK(ho_vk_first_device_line("CUDA0", "x", "Vulkan0", IGPU).empty());       // not a Vulkan device: not this rule
         CHECK(ho_vk_first_device_line(nullptr, CARD, "Vulkan0", IGPU).empty() && ho_vk_first_device_line("Vulkan1", CARD, nullptr, IGPU).empty()
