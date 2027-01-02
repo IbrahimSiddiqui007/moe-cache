@@ -11,10 +11,8 @@
 #include <cstring>
 #include <string>
 
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__linux__) || defined(__APPLE__)
-#include <dlfcn.h>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>      // _mm_prefetch (ENGINE-2062 critic-3 note 2); the windows.h / dlfcn.h includes went with the removed CUDA pin
 #endif
 
 namespace mcgpucache {
@@ -99,10 +97,12 @@ inline gpu_l2_info_t detect_gpu_l2(const char * dev_desc, size_t override_mib = 
     } else if (d.find("4070") != std::string::npos || d.find("5070") != std::string::npos) {
         if (l2 == 0) { l2 = 36; }
         nt_cold = true;
+    } else if (d.find("4060 ti") != std::string::npos) {       // critic-3 note 3: the Ti has 32 MiB, the plain 4060 24 MiB
+        if (l2 == 0) { l2 = 32; }
     } else if (d.find("4060") != std::string::npos) {
         if (l2 == 0) { l2 = 24; }
     }
-    // Legacy / small-L2 GPUs (V100, MI50, Radeon VII, RTX 3090, P40)
+    // Legacy / small-L2 GPUs (V100, MI50 / MI60, Radeon VII, RTX 3080 / 3090)
     else if (d.find("3090") != std::string::npos || d.find("3080") != std::string::npos || d.find("v100") != std::string::npos) {
         if (l2 == 0) { l2 = 6; }
     } else if (d.find("mi50") != std::string::npos || d.find("mi60") != std::string::npos || d.find("radeon vii") != std::string::npos || d.find("gfx906") != std::string::npos) {

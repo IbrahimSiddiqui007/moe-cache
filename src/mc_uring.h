@@ -10,6 +10,8 @@
 #if defined(__linux__) && __has_include(<linux/io_uring.h>)
 #include <errno.h>
 #include <linux/io_uring.h>
+#include <sched.h>
+#include <cstdio>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -57,6 +59,12 @@ struct ring_t {
     uint32_t * cq_mask = nullptr;
     struct io_uring_cqe * cqes = nullptr;
     uint32_t sq_entries = 0;
+    // test hook (ENGINE-2062 critic-3 finding 1): replaces the io_uring_enter syscall when set; tests inject a failing enter with it
+    int (*enter_hook)(int fd, unsigned to_submit, unsigned min_complete, unsigned flags) = nullptr;
+    int enter(unsigned to_submit, unsigned min_complete, unsigned flags) {
+        return enter_hook ? enter_hook(fd, to_submit, min_complete, flags)
+                          : (int) syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, nullptr, 0);
+    }
 #endif
 
     ring_t() = default;
@@ -187,7 +195,7 @@ struct ring_t {
                 int accepted = 0;
                 while (accepted < batch) {
                     const unsigned rem = (unsigned) (batch - accepted);
-                    const int r = (int) syscall(__NR_io_uring_enter, fd, rem, rem, IORING_ENTER_GETEVENTS, nullptr, 0);
+                    const int r = enter(rem, rem, IORING_ENTER_GETEVENTS);
                     if (r < 0) {
                         if (errno == EINTR) { continue; }
                         ring_err = true;
@@ -200,17 +208,28 @@ struct ring_t {
                     accepted += r;
                 }
                 // Reap every accepted completion before returning (never leave accepted buffers in-flight).
+                // ENGINE-2062 critic-3 finding 1 (rule 8): an accepted read is still owned by the kernel until its completion is reaped; the caller reads
+                // a failed job again into the same buffer, so returning (or closing the ring) with one in flight would let two writers race on it. So a
+                // failing io_uring_enter here never ends the reap: the kernel still posts each completion to the shared CQ ring, which is then polled.
                 int reaped = 0;
                 const uint32_t cmask = *cq_mask;
+                bool poll_cq = false;
+                unsigned polls = 0;
                 while (reaped < accepted) {
                     const uint32_t chead = __atomic_load_n(cq_head, __ATOMIC_RELAXED);
                     const uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
                     if (chead == ctail) {
-                        const int r = (int) syscall(__NR_io_uring_enter, fd, 0u, (unsigned) (accepted - reaped),
-                                                    IORING_ENTER_GETEVENTS, nullptr, 0);
-                        if (r < 0 && errno != EINTR) {
-                            ring_err = true;
-                            break;
+                        if (!poll_cq) {
+                            const int r = enter(0u, (unsigned) (accepted - reaped), IORING_ENTER_GETEVENTS);
+                            if (r < 0 && errno != EINTR) {
+                                ring_err = true;        // the ring is closed after this batch, once every accepted read is reaped
+                                poll_cq = true;
+                            }
+                        } else {
+                            if (++polls == 20000) {     // a long wait: say once per batch why the reader waits (it must not hand the buffers back early)
+                                fprintf(stderr, "njae: NJAE_IO_URING=1: waiting for %d accepted reads to complete after an io_uring error\n", accepted - reaped);
+                            }
+                            sched_yield();
                         }
                         continue;
                     }
@@ -223,7 +242,7 @@ struct ring_t {
                     __atomic_store_n(cq_head, chead + 1u, __ATOMIC_RELEASE);
                     reaped++;
                 }
-                if (accepted < batch || reaped < accepted) {
+                if (accepted < batch) {
                     ring_err = true;
                 }
                 pos += accepted;

@@ -4,9 +4,11 @@
 // graph_scale_refusal name it, that exec_eligible keeps the graph on llama.cpp's path with its once-per-reason line, and that a scale in a
 // host buffer or in the plugin's own buffer is no refusal. No model, no GPU: the plugin is included whole, as in tests/result_type_guard_test.cpp;
 // the few ggml-base calls these paths make are defined below over the vendored structs.
-//   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v4/include -Ithird_party/ggml-v4/src -Isrc tests/exec_scale_refusal_test.cpp -o /tmp/exec_scale_refusal_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/exec_scale_refusal_test
+//   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v4/include -Ithird_party/ggml-v4/src -Isrc tests/exec_scale_refusal_test.cpp -o /tmp/exec_scale_refusal_test -lpthread -ldl -no-pie -rdynamic -Wl,--unresolved-symbols=ignore-all && /tmp/exec_scale_refusal_test
 #include "../src/moe_cache_plugin.cpp"
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,34 @@ static int fails = 0;
 extern "C" const char * ggml_version(void) { return "test"; }
 extern "C" const char * ggml_commit(void) { return "test"; }
 extern "C" const char * ggml_op_name(enum ggml_op) { return "test"; }
+
+// ENGINE-2062 (main / critic-2 N1): fake CPU type traits, so exec_prep_op runs on two real MUL_MAT_ID ops of different weight types. Off (nullptr, as
+// with no ggml-cpu loaded) until the share test turns them on. Layout of the fakes: a "quantised" column is k floats (x * 3 + 0.5), weights are floats.
+static bool g_traits_on = false;
+static void fake_from_float(const float * x, void * y, int64_t k) { for (int64_t i = 0; i < k; i++) ((float *) y)[i] = x[i] * 3.0f + 0.5f; }
+static void fake_from_float_b(const float * x, void * y, int64_t k) { for (int64_t i = 0; i < k; i++) ((float *) y)[i] = x[i] * 7.0f - 1.0f; }
+static void dot_a(int n, float * s, size_t, const void * vx, size_t, const void * vy, size_t, int) {
+    float r = 0; for (int i = 0; i < n; i++) r += ((const float *) vx)[i] * ((const float *) vy)[i]; *s = r;
+}
+static void dot_b(int n, float * s, size_t, const void * vx, size_t, const void * vy, size_t, int) {
+    float r = 0; for (int i = 0; i < n; i++) r += ((const float *) vx)[i] * ((const float *) vy)[i] * 2.0f; *s = r + 1.0f;
+}
+extern "C" __attribute__((visibility("default"))) const struct ggml_type_traits_cpu * ggml_get_type_traits_cpu(enum ggml_type t) {
+    static const ggml_type_traits_cpu q4k = { nullptr, dot_a, GGML_TYPE_Q8_K, 1 }, q5k = { nullptr, dot_b, GGML_TYPE_Q8_K, 1 },
+                                      q6k = { nullptr, dot_b, GGML_TYPE_Q8_0, 1 }, q8k = { fake_from_float, nullptr, GGML_TYPE_Q8_K, 1 },
+                                      q80 = { fake_from_float_b, nullptr, GGML_TYPE_Q8_0, 1 };
+    if (!g_traits_on) return nullptr;
+    switch (t) {
+        case GGML_TYPE_Q4_K: return &q4k;
+        case GGML_TYPE_Q5_K: return &q5k;
+        case GGML_TYPE_Q6_K: return &q6k;
+        case GGML_TYPE_Q8_K: return &q8k;
+        case GGML_TYPE_Q8_0: return &q80;
+        default: return nullptr;
+    }
+}
+extern "C" size_t ggml_row_size(enum ggml_type, int64_t ne) { return (size_t) ne * sizeof(float); }
+extern "C" size_t ggml_nbytes(const struct ggml_tensor * t) { return t->nb[3] * (size_t) t->ne[3]; }
 
 // a graph is only read through these two calls: a plain list of nodes stands in for it
 struct fake_graph_t { std::vector<ggml_tensor *> nodes; };
@@ -155,6 +185,91 @@ int main() {
     CHECK(!exec_share_in_ok(true, false, true,  false, true,  true,  false, true),  "no prepared columns: never");
     CHECK(!exec_share_in_ok(true, true,  false, false, true,  true,  false, true),  "another activation: never");
     CHECK(!exec_share_in_ok(true, true,  true,  true,  true,  true,  false, true),  "activation already in the dot type: read directly, no share");
+
+    // ENGINE-2062 (main / critic-2 N1): the widened share on two real ops. Q4_K gate then Q5_K up, both dotted against Q8_K: the up op takes the
+    // gate op's quantised columns (no second quantisation) and keeps its OWN dot kernel, and every result equals the up op prepared alone.
+    // Q6_K up (dotted against Q8_0 in the fakes) must not share.
+    {
+        puts("fused gate/up activation share on two real ops (fake CPU traits):");
+        g_traits_on = true;
+        const int K = 64, R = 4, E = 4, NID = 2, NT = 2;
+        s.tensors.clear(); s.by_tensor.clear();
+        s.nodes.resize(64);
+        s.route_mode = false; s.fewer = 0; s.test_skip_pct = -1; s.exec_check = false;
+        std::vector<float> wg((size_t) K * R * E), wu((size_t) K * R * E), av((size_t) K * NT), og((size_t) R * NID * NT), ou((size_t) R * NID * NT), ou2((size_t) R * NID * NT);
+        for (size_t i = 0; i < wg.size(); i++) { wg[i] = (float) ((i * 37) % 11) - 5.0f; wu[i] = (float) ((i * 53) % 13) - 6.0f; }
+        for (size_t i = 0; i < av.size(); i++) { av[i] = (float) ((i * 29) % 7) * 0.25f - 0.5f; }
+        int32_t idv[NID * NT] = { 1, 3, 2, 1 };
+        auto mkw = [&](ggml_type ty, std::vector<float> & d, const char * nm) {
+            ggml_tensor t = make(GGML_OP_NONE, ty, K, R, E, nm);
+            t.nb[1] = (size_t) K * sizeof(float); t.nb[2] = t.nb[1] * R; t.nb[3] = t.nb[2] * E; t.data = d.data();
+            return t;
+        };
+        ggml_tensor wgt = mkw(GGML_TYPE_Q4_K, wg, "blk.0.ffn_gate_exps.weight"), wut = mkw(GGML_TYPE_Q5_K, wu, "blk.0.ffn_up_exps.weight"),
+                    w6t = mkw(GGML_TYPE_Q6_K, wu, "blk.0.ffn_up_exps.weight.q6");
+        ggml_tensor a2 = make(GGML_OP_NONE, GGML_TYPE_F32, K, 1, NT, "act2");
+        a2.nb[1] = (size_t) K * sizeof(float); a2.nb[2] = a2.nb[1]; a2.nb[3] = a2.nb[2] * NT; a2.data = av.data();
+        ggml_tensor id2 = make(GGML_OP_NONE, GGML_TYPE_I32, NID, NT, 1, "ids2");
+        id2.nb[0] = sizeof(int32_t); id2.nb[1] = NID * sizeof(int32_t); id2.nb[2] = id2.nb[1] * NT; id2.nb[3] = id2.nb[2]; id2.data = idv;
+        auto mkop = [&](ggml_tensor * w_, std::vector<float> & out, const char * nm) {
+            ggml_tensor t = make(GGML_OP_MUL_MAT_ID, GGML_TYPE_F32, R, NID, NT, nm);
+            t.nb[1] = (size_t) R * sizeof(float); t.nb[2] = t.nb[1] * NID; t.nb[3] = t.nb[2] * NT; t.data = out.data();
+            t.src[0] = w_; t.src[1] = &a2; t.src[2] = &id2;
+            return t;
+        };
+        ggml_tensor opg = mkop(&wgt, og, "gate"), opu = mkop(&wut, ou, "up"), opu2 = mkop(&wut, ou2, "up-alone"), op6 = mkop(&w6t, ou2, "up-q6");
+        for (ggml_tensor * w_ : { &wgt, &wut, &w6t }) {
+            auto t_ = std::make_unique<tinfo_t>(); t_->name = w_->name; t_->repack = false; t_->node0 = 0;
+            s.tensors.push_back(std::move(t_)); s.by_tensor[w_] = (int) s.tensors.size() - 1;
+        }
+        exec_prep_t pg, pu, pu_alone, p6;
+        exec_prep_op(s, &opg, nullptr, 0, pg);
+        exec_prep_op(s, &opu, nullptr, 1, pu, &pg);
+        CHECK(pu.base == pg.base && pu.raw_q, "Q4_K gate + Q5_K up: the up op reads the gate op's quantised columns");
+        bool own_dot = !pu.tasks.empty();
+        for (const auto & t : pu.tasks) { own_dot = own_dot && t.dot == dot_b; }
+        CHECK(own_dot, "the shared up op keeps its own (Q5_K) dot kernel, not the gate op's");
+        // the same op prepared alone (no share): its own quantisation into its own buffer; every dot the same
+        std::vector<float> snap((size_t) K * NT);
+        memcpy(snap.data(), pg.base, snap.size() * sizeof(float));       // the shared columns, before slot 1's buffer is reused
+        exec_prep_op(s, &opu2, nullptr, 1, pu_alone);
+        CHECK(pu_alone.base != pg.base, "prepared alone, the up op quantises into its own buffer");
+        auto results = [&](const exec_prep_t & p, const float * colbase_override) {
+            std::vector<float> r;
+            for (const auto & t : p.tasks) {
+                for (int c = 0; c < t.ncol; c++) {
+                    const char * col = t.cols[c];
+                    if (colbase_override) { col = (const char *) colbase_override + (col - p.base); }
+                    for (int64_t row = 0; row < t.rows; row++) {
+                        float v; t.dot(K, &v, 0, t.w + (size_t) row * t.nb01, 0, col, 0, 1); r.push_back(v);
+                    }
+                }
+            }
+            return r;
+        };
+        const std::vector<float> rs = results(pu, snap.data()), ra = results(pu_alone, nullptr);
+        CHECK(!rs.empty() && rs == ra, "shared and unshared up op give the same result for every expert row and token (exact)");
+        bool hand = !ra.empty();
+        {   // and the value is the hand-computed one: token t, pick k, expert e = ids[t][k], row r: 2 * sum(w * (3x + 0.5)) + 1
+            size_t i = 0;
+            for (const auto & t : pu_alone.tasks) {
+                const int64_t e = (t.w - (const char *) wu.data()) / (ptrdiff_t) wut.nb[2];
+                for (int c = 0; c < t.ncol; c++) {
+                    const int64_t tok = (t.cols[c] - pu_alone.base) / (ptrdiff_t) pu_alone.stride_tok;
+                    for (int64_t row = 0; row < t.rows; row++, i++) {
+                        float r = 0;
+                        for (int k = 0; k < K; k++) { r += wu[(size_t) ((e * R + row) * K + k)] * (av[(size_t) (tok * K + k)] * 3.0f + 0.5f) * 2.0f; }
+                        hand = hand && std::fabs(ra[i] - (r + 1.0f)) <= 1e-3f * (1.0f + std::fabs(r));
+                    }
+                }
+            }
+        }
+        CHECK(hand, "the result is the up kernel on the gate-quantised columns (hand-computed)");
+        exec_prep_op(s, &opg, nullptr, 0, pg);
+        exec_prep_op(s, &op6, nullptr, 1, p6, &pg);
+        CHECK(p6.base != pg.base && p6.vdt == GGML_TYPE_Q8_0, "Q6_K up with another dot type (Q8_0 in the fakes): no share");
+        g_traits_on = false;
+    }
 
     printf("exec_scale_refusal_test: %s\n", fails ? "FAILED" : "PASS");
     return fails ? 1 : 0;

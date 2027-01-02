@@ -13,6 +13,10 @@
 #endif
 #include "mc_args.h"
 #include <numeric>
+#if defined(__linux__)
+#include <thread>
+#include <chrono>
+#endif
 #include <random>
 
 static int fails = 0;
@@ -666,6 +670,48 @@ int main() {
             CHECK(mcuring::ring_t::read_batch_pread(tfd, fbreqs, 2) == 2);
             CHECK(memcmp(fb0.data(), ref.data() + 4096u * 5u, 4096) == 0);
             CHECK(memcmp(fb1.data(), ref.data() + 4096u * 19u, 4096) == 0);
+#if MCURING_LINUX
+            // ENGINE-2062 critic-3 finding 1: an io_uring_enter error while reaping must not return with an accepted read still in flight (the caller
+            // reads a failed job again into the same buffer). A pipe read stays in flight until a writer thread feeds it 80 ms later; the reap enter
+            // fails (injected): read_batch must still wait for that completion, hand back its result, and only then close the ring.
+            if (uring_ok) {
+                int pfd[2];
+                CHECK(pipe(pfd) == 0);
+                static int submits, reap_fails;
+                submits = 0; reap_fails = 0;
+                mcuring::ring_t r2;
+                CHECK(r2.init(8));
+                r2.enter_hook = [](int fd_, unsigned to_submit, unsigned min_complete, unsigned flags) -> int {
+                    (void) min_complete;
+                    if (to_submit > 0) {            // submit without waiting, so the reap loop is reached with the read still in flight
+                        submits++;
+                        return (int) syscall(__NR_io_uring_enter, fd_, to_submit, 0u, flags, nullptr, 0);
+                    }
+                    reap_fails++;
+                    errno = EIO;
+                    return -1;
+                };
+                std::vector<uint8_t> pb(4096, 0);
+                mcuring::req_t preq = { pb.data(), 64, 0, -1 };
+                std::atomic<bool> written{false};
+                std::thread wr([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                    uint8_t msg[64];
+                    for (int i = 0; i < 64; i++) { msg[i] = (uint8_t) (i * 5 + 1); }
+                    written = true;
+                    CHECK(write(pfd[1], msg, sizeof(msg)) == (ssize_t) sizeof(msg));
+                });
+                const int okn = r2.read_batch(pfd[0], &preq, 1);
+                const bool after_write = written.load();
+                wr.join();
+                CHECK(submits == 1 && reap_fails == 1);          // the failing reap enter happened once, then the CQ ring was polled
+                CHECK(after_write);                              // read_batch did not return before the read could complete
+                CHECK(okn == 1 && preq.res == 64 && pb[0] == 1 && pb[63] == (uint8_t) (63 * 5 + 1));
+                CHECK(!r2.ready());                              // the ring is closed after the error, once nothing is in flight
+                close(pfd[0]); close(pfd[1]);
+                printf("mc_uring reap error: PASS (in-flight read waited for, then the ring closed)\n");
+            }
+#endif
             printf("mc_uring read_batch: PASS (backend=%s, pages=%d, wrap+fallback verified)\n",
                    uring_ok ? "io_uring" : "pread-fallback", n_pages);
             close(tfd);
