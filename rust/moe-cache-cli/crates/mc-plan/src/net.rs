@@ -161,6 +161,261 @@ impl Notes {
     }
 }
 
+// ---- the LAN address rules (bin/moe_cache_lan.py) and the --lan stage (bin/mcinc_loads.py lan_stage, bin/mcinc_net.py bind_host) ----
+
+/// Python's str.strip(): Unicode whitespace and the separators \x1c-\x1f.
+fn py_strip(s: &str) -> &str {
+    s.trim_matches(py_isspace)
+}
+
+/// An address as Python's ipaddress holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ip {
+    V4(u32),
+    V6(u128),
+}
+
+/// ipaddress.IPv4Address(text): four dot-separated ASCII decimal parts of 1-3 digits, no leading zero, each at most 255; no "/".
+fn py_ipv4(s: &str) -> Option<u32> {
+    if s.is_empty() || s.contains('/') {
+        return None;
+    }
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut v = 0u32;
+    for p in parts {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.len() > 3 || (p != "0" && p.starts_with('0')) {
+            return None;
+        }
+        let n: u32 = p.parse().ok()?;
+        if n > 255 {
+            return None;
+        }
+        v = (v << 8) | n;
+    }
+    Some(v)
+}
+
+/// ipaddress.IPv6Address(text) of a text with no scope id: Python's _ip_int_from_string, rule by rule (at most 45 characters, at most 9 colon parts, an
+/// IPv4 tail, one "::", hextets of 1-4 ASCII hex digits). Every valid address is 45 characters or less, so the length rule refuses nothing an older Python takes.
+fn py_ipv6(s: &str) -> Option<u128> {
+    if s.is_empty() || s.contains('/') || s.chars().count() > 45 {
+        return None;
+    }
+    let mut parts: Vec<String> = s.splitn(10, ':').map(String::from).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    if parts.last().is_some_and(|p| p.contains('.')) {
+        let v4 = py_ipv4(&parts.pop()?)?;
+        parts.push(format!("{:x}", v4 >> 16));
+        parts.push(format!("{:x}", v4 & 0xffff));
+    }
+    if parts.len() > 9 {
+        return None;
+    }
+    let mut skip = None;
+    for (i, p) in parts.iter().enumerate().take(parts.len() - 1).skip(1) {
+        if p.is_empty() {
+            if skip.is_some() {
+                return None;
+            }
+            skip = Some(i);
+        }
+    }
+    let n = parts.len();
+    let (hi, lo, skipped) = match skip {
+        Some(k) => {
+            let (mut hi, mut lo) = (k, n - k - 1);
+            if parts[0].is_empty() {
+                hi -= 1;
+                if hi != 0 {
+                    return None;
+                }
+            }
+            if parts[n - 1].is_empty() {
+                lo -= 1;
+                if lo != 0 {
+                    return None;
+                }
+            }
+            if hi + lo > 7 {
+                return None;
+            }
+            (hi, lo, 8 - (hi + lo))
+        }
+        None => {
+            if n != 8 || parts[0].is_empty() || parts[n - 1].is_empty() {
+                return None;
+            }
+            (8, 0, 0)
+        }
+    };
+    let hextet = |h: &str| -> Option<u128> {
+        if h.is_empty() || h.len() > 4 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u128::from_str_radix(h, 16).ok()
+    };
+    let mut ip = 0u128;
+    for p in &parts[..hi] {
+        ip = (ip << 16) | hextet(p)?;
+    }
+    ip = ip.checked_shl(16 * skipped as u32).unwrap_or(0);
+    for p in &parts[n - lo..] {
+        ip = (ip << 16) | hextet(p)?;
+    }
+    Some(ip)
+}
+
+/// moe_cache_lan._parse: strip whitespace and brackets; a scope id (`fe80::1%eth0`: not empty, no second '%') is split off and the rest must be IPv6;
+/// else IPv4, then IPv6 (ipaddress.ip_address).
+fn parse_addr(addr: &str) -> Option<Ip> {
+    let s = py_strip(addr).trim_matches(['[', ']']);
+    match s.split_once('%') {
+        Some((a, scope)) => (!scope.is_empty() && !scope.contains('%')).then(|| py_ipv6(a).map(Ip::V6)).flatten(),
+        None => py_ipv4(s).map(Ip::V4).or_else(|| py_ipv6(s).map(Ip::V6)),
+    }
+}
+
+/// classify: "loopback" | "private" | "public" | "any" (0.0.0.0 / ::) | "bad"; ::ffff:a.b.c.d is judged as a.b.c.d. Private: 10/8, 172.16/12, 192.168/16,
+/// 169.254/16, 100.64/10, fc00::/7, fe80::/10.
+pub fn classify(addr: &str) -> &'static str {
+    let ip = match parse_addr(addr) {
+        None => return "bad",
+        Some(Ip::V6(x)) if x >> 32 == 0xffff => Ip::V4(x as u32),
+        Some(ip) => ip,
+    };
+    match ip {
+        Ip::V4(0) | Ip::V6(0) => "any",
+        Ip::V4(x) if x >> 24 == 127 => "loopback",
+        Ip::V6(1) => "loopback",
+        Ip::V4(x) if x >> 24 == 10 || x >> 20 == 0xac1 || x >> 16 == 0xc0a8 || x >> 16 == 0xa9fe || x >> 22 == 0x191 => "private",
+        Ip::V6(x) if x >> 121 == 0x7e || x >> 118 == 0x3fa => "private",
+        _ => "public",
+    }
+}
+
+/// is_loopback_host: a --host value that keeps llama-server on this PC (empty: llama-server's own 127.0.0.1; "localhost" in any case).
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = py_strip(host).trim_matches(['[', ']']).to_lowercase();
+    h.is_empty() || h == "localhost" || classify(&h) == "loopback"
+}
+
+/// pick_address: (the private address --lan tells the user, None) or (None, the refusal sentence). `want` (when not empty) must be a private address of this
+/// PC; else the first private one, 192.168.* and 10.* first, then by text.
+pub fn pick_address(addrs: &[String], want: Option<&str>) -> (Option<String>, Option<String>) {
+    let mut private: Vec<&String> = addrs.iter().filter(|a| classify(a) == "private").collect();
+    let home = |a: &str| !(a.starts_with("192.168.") || a.starts_with("10."));
+    private.sort_by(|a, b| (home(a), a.as_str()).cmp(&(home(b), b.as_str())));
+    let list = |v: &[&String], none: &str| {
+        let j = v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");      // Python's `", ".join(v) or none`: an empty text too (a list of one "")
+        if j.is_empty() { none.to_string() } else { j }
+    };
+    if let Some(w) = want.filter(|w| !w.is_empty()) {
+        if classify(w) != "private" {
+            return (None, Some(format!("--lan-address {w} is not a private (home network) address of this PC; private ones here: {}", list(&private, "none found"))));
+        }
+        if !addrs.iter().any(|a| a == w) {
+            return (None, Some(format!("{w} is not an address of this PC (found: {})", list(&addrs.iter().collect::<Vec<_>>(), "none"))));
+        }
+        return (Some(w.to_string()), None);
+    }
+    match private.first() {
+        Some(a) => (Some(a.to_string()), None),
+        None => (None, Some("no private (home network) address found on this PC, so --lan has nothing safe to listen on. Connect to the network, or give the address \
+                               yourself with --lan-address ADDR".to_string())),
+    }
+}
+
+/// check_bind: None when a server may listen on `host`, else the refusal sentence. Loopback and private: yes; a public address, or every card (0.0.0.0 / ::)
+/// on a PC with a public address (always for ::, whose IPv6 cards this check cannot see): only with allow_public.
+pub fn check_bind(host: &str, addrs: &[String], allow_public: bool) -> Option<String> {
+    if is_loopback_host(host) {
+        return None;
+    }
+    let kind = classify(host);
+    if kind == "bad" {
+        return Some(format!("'{host}' is not an IP address"));
+    }
+    if kind == "loopback" || kind == "private" || allow_public {
+        return None;
+    }
+    if kind == "any" && matches!(parse_addr(host), Some(Ip::V6(_))) {
+        return Some(format!("{host} would listen on every network card, including IPv6 ones this check cannot see: refused. Use --lan (one home-network address) or add --allow-public"));
+    }
+    if kind == "public" {
+        return Some(format!("{host} is a public (internet) address: refused. Use a home-network address, a VPN address, or add --allow-public if you really mean it"));
+    }
+    addrs.iter().find(|a| classify(a) == "public").map(|p| {
+        format!("{host} would listen on every network card, and this PC has a public address ({p}): refused. Use --lan (one home-network address) or add --allow-public")
+    })
+}
+
+/// risk_lines: what the launcher says when it opens a network address (the key itself is never printed).
+pub fn risk_lines(url: &str, key_file: Option<&str>) -> Vec<String> {
+    let mut out = vec![format!("njae: LAN: listening on {url}")];
+    if let Some(k) = key_file.filter(|k| !k.is_empty()) {
+        out.push(format!("njae: LAN: the API key is stored in {k} (`python3 bin/moe_cache.py key` prints it); every request needs it"));
+    }
+    out.push("njae: LAN: this is plain http: anyone who can watch your network can read the key and your chats. Use it on a network you trust \
+              (or over a VPN); do not forward this port on your router (docs/guides/lan-access.md)".to_string());
+    out
+}
+
+/// bind_host: the address llama-server will listen on: --host in `extra` (llama-server's command line wins), else LLAMA_ARG_HOST (`env_host`, stripped), else "".
+pub fn bind_host(extra: &[String], env_host: Option<&str>) -> String {
+    match arg_after(extra, &["--host"]) {
+        Some(v) if !v.is_empty() => v.to_string(),
+        _ => py_strip(env_host.unwrap_or("")).to_string(),
+    }
+}
+
+/// bind_host_source: where bind_host took its value from, for the messages.
+pub fn bind_host_source(extra: &[String]) -> &'static str {
+    if arg_after(extra, &["--host"]).is_some_and(|v| !v.is_empty()) { "--host" } else { "LLAMA_ARG_HOST" }
+}
+
+/// The test hook of local_addresses (NJAE_LAN_ADDRS, read before MOE_CACHE_LAN_ADDRS): comma-separated, each stripped, empty ones dropped. The system probe
+/// itself (sockets, the host name) is not ported.
+pub fn lan_addrs_hook(text: &str) -> Vec<String> {
+    text.split(',').map(py_strip).filter(|a| !a.is_empty()).map(String::from).collect()
+}
+
+/// The --lan options lan_stage reads.
+#[derive(Debug, Clone, Default)]
+pub struct LanOpt {
+    pub lan: bool,
+    pub lan_address: Option<String>,
+    pub allow_public: bool,
+}
+
+/// lan_stage: --lan picks the home-network address to tell the user and adds `--host 0.0.0.0` to `extra`; any --host (or LLAMA_ARG_HOST) is checked.
+/// Ok(the address to tell, None without --lan) or Err(the SystemExit text). `addrs`: this PC's addresses (local_addresses).
+pub fn lan_stage(opt: &LanOpt, extra: &mut Vec<String>, addrs: &[String], env_host: Option<&str>) -> Result<Option<String>, String> {
+    let mut lan_addr = None;
+    if opt.lan || !bind_host(extra, env_host).is_empty() {
+        if opt.lan {
+            if arg_after(extra, &["--host"]).is_some_and(|v| !v.is_empty()) {
+                return Err("--lan chooses the address itself: remove --host (or name the address with --lan-address ADDR)".to_string());
+            }
+            let (a, err) = pick_address(addrs, opt.lan_address.as_deref());
+            if let Some(e) = err {
+                return Err(format!("--lan: {e}"));
+            }
+            lan_addr = a;
+            extra.extend(["--host".to_string(), "0.0.0.0".to_string()]);
+        }
+        let bh = bind_host(extra, env_host);
+        if let Some(e) = (!bh.is_empty()).then(|| check_bind(&bh, addrs, opt.allow_public)).flatten() {
+            return Err(if opt.lan { format!("--lan: {e}") } else { format!("{}: {e}", bind_host_source(extra)) });
+        }
+    }
+    Ok(lan_addr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +446,23 @@ mod tests {
         let mut n = Notes::default();
         n.say("njae: MOE_CACHE_X", true);
         assert_eq!(n.0, vec![("njae: NJAE_X".to_string(), true)]);
+    }
+
+    #[test]
+    fn address_rules() {
+        for (a, k) in [("127.0.0.1", "loopback"), ("::1", "loopback"), ("[::1]", "loopback"), ("::ffff:127.0.0.1", "loopback"), ("fe80::1%eth0", "private"), ("::ffff:10.0.0.1", "private"),
+                       ("100.64.0.0", "private"), ("100.128.0.1", "public"), ("fd00::1", "private"), ("febf::1", "private"), ("fec0::1", "public"), ("::", "any"), ("::ffff:0.0.0.0", "any"),
+                       ("1.2.3.04", "bad"), ("fe80::1%", "bad"), ("1.2.3.4%x", "bad"), ("1::2::3", "bad"), ("1:2:3:4:5:6:7:8", "public"), ("1:2:3:4:5:6:7:8:9", "bad"), ("::1.2.3.4", "public"),
+                       ("12345::1", "bad"), ("localhost", "bad"), ("", "bad")] {
+            assert_eq!(classify(a), k, "{a}");
+        }
+        assert!(is_loopback_host(" LOCALHOST ") && is_loopback_host("") && !is_loopback_host("0.0.0.0"));
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pick_address(&v(&["203.0.113.5", "172.16.4.4", "10.0.0.10", "10.0.0.9"]), None).0.as_deref(), Some("10.0.0.10"));
+        assert!(check_bind("0.0.0.0", &v(&["192.168.1.20", "203.0.113.5"]), false).unwrap().contains("(203.0.113.5)"));
+        let mut extra = v(&[]);
+        let opt = LanOpt { lan: true, ..Default::default() };
+        assert_eq!(lan_stage(&opt, &mut extra, &v(&["192.168.1.20"]), None), Ok(Some("192.168.1.20".to_string())));
+        assert_eq!(extra, v(&["--host", "0.0.0.0"]));
     }
 }

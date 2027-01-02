@@ -18,11 +18,25 @@ def is_loopback_host(host):
     return h == "" or h == "localhost" or classify(h) == "loopback"
 
 
+def _parse(addr):
+    """ipaddress.ip_address of the text, the same on every Python the launcher runs on (3.8+): a scope id (`fe80::1%eth0`) is split off here as Python 3.9+ does
+    (not empty, no second '%', IPv6 only), since 3.8 refuses it. Raises ValueError."""
+    s = str(addr).strip().strip("[]")
+    a, sep, scope = s.partition("%")
+    if sep:
+        if not scope or "%" in scope:
+            raise ValueError(f"{s!r} has a bad scope id")
+        return ipaddress.IPv6Address(a)
+    return ipaddress.ip_address(s)
+
+
 def classify(addr):
     try:
-        ip = ipaddress.ip_address(str(addr).strip().strip("[]"))
+        ip = _parse(addr)
     except ValueError:
         return "bad"
+    if ip.version == 6 and ip.ipv4_mapped is not None:      # ::ffff:a.b.c.d is judged as a.b.c.d on every Python (3.13 started doing it for some checks only)
+        ip = ip.ipv4_mapped
     if ip.is_unspecified:
         return "any"
     if ip.is_loopback:
@@ -81,7 +95,7 @@ def check_bind(host, addrs, allow_public=False):
         return None
     if allow_public:
         return None
-    if kind == "any" and ipaddress.ip_address(str(host).strip().strip("[]")).version == 6:
+    if kind == "any" and _parse(host).version == 6:
         # "::" listens on every IPv6 card (and, on most systems, every IPv4 one too); local_addresses() only knows IPv4 addresses, so a global IPv6 address
         # of this PC cannot be seen: treat it as public
         return f"{host} would listen on every network card, including IPv6 ones this check cannot see: refused. Use --lan (one home-network address) or add --allow-public"
