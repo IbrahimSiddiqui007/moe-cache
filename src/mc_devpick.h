@@ -126,7 +126,7 @@ inline bool vk_name_is_amd(const char * desc) {
 }
 // ENGINE-2068: the GGML_VK_VISIBLE_DEVICES value that lists sched_dev ("Vulkan<i>", ggml's numbering) first and keeps the others visible (n0102ho2067a:
 // with the card first the hand-over engaged). ggml-vulkan's device i is the i-th entry of the user's list (b13565 ggml-vulkan.cpp:6867); with no list it
-// is every discrete and integrated GPU in Vulkan's own order, with duplicate drivers merged (:6889-), so then the value is only the usual one (exact=false).
+// is every discrete and integrated GPU in Vulkan's own order, with duplicate drivers merged (:6889-), so then no value is known (exact=false; the line prints none).
 // "" when it cannot be worked out. only: the same device alone.
 struct VkListFirst { std::string first, only; bool exact = false; };
 inline VkListFirst vk_list_first(const char * visible, const char * sched_dev, int n_vk) {
@@ -154,7 +154,7 @@ inline VkListFirst vk_list_first(const char * visible, const char * sched_dev, i
             } else if (std::isdigit((unsigned char) *c)) {
                 cur += *c;
             } else {
-                return r;             // not a list of numbers: ggml-vulkan would refuse it anyway
+                return r;             // not a list of numbers: ggml-vulkan's parse stops there (ss >> tmp), so the value is not known
             }
         }
         r.exact = true;
@@ -183,9 +183,9 @@ inline std::string ho_vk_first_device_line(const char * sched_dev, const char * 
     const std::string first = std::string(first_vk_dev) + (first_vk_desc && *first_vk_desc ? std::string(" (") + first_vk_desc + ")" : std::string());
     const VkListFirst lf = vk_list_first(visible, sched_dev, n_vk);
     // ENGINE-2068: the first fix lists the card first and keeps the other devices visible; making it the only visible one is the second
-    const std::string list = lf.first.empty() ? std::string("GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>")
-                           : lf.exact ? "GGML_VK_VISIBLE_DEVICES=" + lf.first
-                           : "GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>, usually " + lf.first + " here, in the order vulkaninfo --summary lists";
+    // critic e748a1fe: with no user list, ggml's numbering skips devices ggml-vulkan leaves out (:6889-6975), so no number is printed then
+    const std::string list = lf.exact && !lf.first.empty() ? "GGML_VK_VISIBLE_DEVICES=" + lf.first
+                           : std::string("GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>, in the order vulkaninfo --summary lists them");
     const std::string only = lf.exact && !lf.only.empty() ? "GGML_VK_VISIBLE_DEVICES=" + lf.only : std::string("GGML_VK_VISIBLE_DEVICES=<its index alone>");
     const std::string fix = std::string("list ") + sched_dev + " first (" + list + "; the other devices stay visible), or make it the only visible Vulkan device (" + only +
                             "; the njae launcher does this by itself unless you set GGML_VK_VISIBLE_DEVICES or --device), or turn the hand-over off: "

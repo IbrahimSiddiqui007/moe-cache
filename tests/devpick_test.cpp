@@ -67,7 +67,7 @@ int main() {
         CHECK(l.find("runs the model on Vulkan1") != std::string::npos && l.find("Vulkan0 (AMD Radeon(TM) Graphics)") != std::string::npos);
         CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("does not import host memory on AMD") != std::string::npos);
         CHECK(l.find("check") == std::string::npos && l.find("%") == std::string::npos);                       // a prediction: no check number, no share
-        CHECK(l.find("list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>; the other devices stay visible)") != std::string::npos
+        CHECK(l.find("list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>,<the other indices>, in the order vulkaninfo --summary lists them; the other devices stay visible)") != std::string::npos
               && l.find("or make it the only visible Vulkan device") != std::string::npos && l.find("list Vulkan1 first") < l.find("only visible")
               && l.find("--device alone is not enough") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
               && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);
@@ -97,7 +97,10 @@ int main() {
             CHECK(x.find("list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=1,0; the other devices stay visible)") != std::string::npos
                   && x.find("(GGML_VK_VISIBLE_DEVICES=1; the njae launcher") != std::string::npos);
             const std::string u = ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, false, nullptr, 2);
-            CHECK(u.find("<the other indices>, usually 1,0 here, in the order vulkaninfo --summary lists") != std::string::npos && u.find("<its index alone>") != std::string::npos);
+            CHECK(u.find("<the other indices>, in the order vulkaninfo --summary lists them; the other devices stay visible") != std::string::npos
+                  && u.find("<its index alone>") != std::string::npos && u.find("usually") == std::string::npos && u.find("=1,0") == std::string::npos);   // critic e748a1fe: no number without a user list
+            CHECK(vk_list_first("0,1", "Vulkan2", 2).first.empty() && vk_list_first("0,1", "Vulkan-1", 2).first.empty()
+                  && vk_list_first("0,1", "Vulkan99999999999999999999", 2).first.empty());       // index past the list, negative, overflow
             CHECK(ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, true, "0,1", 2).find("Fix: list Vulkan1 first (GGML_VK_VISIBLE_DEVICES=1,0") != std::string::npos);
         }
         CHECK(ho_vk_first_device_line("Vulkan0", CARD, "Vulkan0", CARD).empty());     // llama.cpp on device 0: the pinned memory is its own, no line
