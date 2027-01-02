@@ -419,19 +419,8 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     fprintf(stderr, "njae: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile (approximate: not token-identical with stock)\n",
             n_exp, chosen.size(), used / 1048576.0);
     if (l2_slab_on && l2_info.hot_slab_mib > 0) {
-        fprintf(stderr, "njae: hybrid: GPU L2/Infinity-Cache hot slab ordered first (~%zu MiB target of %zu MiB detected, tier=%s)\n",
+        fprintf(stderr, "njae: hybrid: NJAE_GPU_L2_SLAB=1: the hottest layers are placed first in the GPU bank (~%zu MiB of the %zu MiB L2 detected, tier=%s); nothing is pinned in the cache\n",
                 l2_info.hot_slab_mib, l2_info.l2_mib, l2_info.tier);
-        const char * dev_name = s.gpu_dev ? ggml_backend_dev_name(s.gpu_dev) : nullptr;
-        if (dev_name && std::strncmp(dev_name, "CUDA", 4) == 0) {
-            const int cuda_ord = (dev_name[4] >= '0' && dev_name[4] <= '9') ? atoi(dev_name + 4) : 0;
-            void * base_ptr = ggml_backend_buffer_get_base(c->hb_buf);
-            const size_t pin_want = std::min<size_t>(l2_info.hot_slab_mib << 20, ggml_backend_buffer_get_size(c->hb_buf));
-            const auto pin_res = mcgpucache::try_cuda_l2_pin(base_ptr, pin_want, cuda_ord);
-            if (pin_res.pinned) {
-                fprintf(stderr, "njae: hybrid: pinned %.1f MiB of hot-expert slab in CUDA%d L2 via cudaAccessPolicyWindow\n",
-                        pin_res.pinned_bytes / 1048576.0, cuda_ord);
-            }
-        }
     }
     return true;
     }

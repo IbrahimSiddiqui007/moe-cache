@@ -319,12 +319,13 @@
                 hi = std::max(hi, L.in_off[k] + L.nb2[k]);
                 useful += L.nb2[k];
             }
-            lo = lo / PAGE * PAGE;
-            hi = round_up(hi);
-            // Codex #26: do not read a large intervening gap between nonadjacent slices (> 2x useful bytes)
+            // Codex #26: do not read a large intervening gap between nonadjacent slices (> 2x useful bytes). ENGINE-2062 (review 1.4): judged on the
+            // slices' own span, before the page rounding, so small slices that sit next to each other are not sent to the model file for the rounding alone
             if (hi - lo > 2 * useful) {
                 continue;
             }
+            lo = lo / PAGE * PAGE;
+            hi = round_up(hi);
             auto * pj = new pack_job_t();
             for (int k = 0; k < 4; k++) {
                 if (g.idx[k] < 0) {

@@ -1522,10 +1522,39 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                         auto lt = s.layer_tensors.find(target_l);
                         if (lt == s.layer_tensors.end() || lt->second.empty()) { continue; }
                         // Find host-resident contiguous F32 router gate tensor (blk.<target_l>.ffn_gate_inp.weight)
+                        // ENGINE-2062 B14: the router weight of a layer is a model weight, the same tensor for the model's life: look it up once and keep it,
+                        // instead of scanning the rest of the graph on every layer of every token; a miss is remembered only for this graph (a split graph may
+                        // hold the layer in a later part)
+                        static thread_local const void * la_state = nullptr;
+                        static thread_local uint64_t la_fp = 0;
+                        static thread_local std::unordered_map<int, const ggml_tensor *> la_found;
+                        static thread_local const ggml_cgraph * la_miss_graph = nullptr;
+                        static thread_local int la_miss_nodes = -1;
+                        static thread_local std::unordered_map<int, int> la_miss;      // layer -> last_j the scan started after
+                        if (la_state != (const void *) &s || la_fp != s.fingerprint) {
+                            la_state = (const void *) &s;
+                            la_fp = s.fingerprint;
+                            la_found.clear();
+                            la_miss.clear();
+                            la_miss_graph = nullptr;
+                        }
+                        if (la_miss_graph != cg || la_miss_nodes != n_nodes) {
+                            la_miss.clear();
+                            la_miss_graph = cg;
+                            la_miss_nodes = n_nodes;
+                        }
                         const ggml_tensor * rw = nullptr;
                         char pat[48];
                         snprintf(pat, sizeof(pat), "blk.%d.ffn_gate_inp", target_l);
-                        for (int gi = last_j + 1; gi < n_nodes; ++gi) {
+                        auto la_hit = la_found.find(target_l);
+                        if (la_hit != la_found.end()) {
+                            rw = la_hit->second;
+                            if (rw->ne[0] != d_model || !rw->data) { rw = nullptr; }
+                        } else {
+                            auto la_m = la_miss.find(target_l);
+                            if (la_m != la_miss.end() && la_m->second == last_j) { continue; }
+                        }
+                        for (int gi = last_j + 1; !rw && la_found.find(target_l) == la_found.end() && gi < n_nodes; ++gi) {
                             const ggml_tensor * gnode = ggml_graph_node(cg, gi);
                             if (gnode->op == GGML_OP_MUL_MAT && gnode->src[0] && gnode->src[0]->type == GGML_TYPE_F32 &&
                                 gnode->src[0]->data && gnode->src[0]->ne[0] == d_model &&
@@ -1534,9 +1563,11 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                                 (!gnode->src[0]->buffer || ggml_backend_buffer_is_host(gnode->src[0]->buffer)) &&
                                 std::strstr(gnode->src[0]->name, pat) != nullptr) {
                                 rw = gnode->src[0];
+                                la_found[target_l] = rw;
                                 break;
                             }
                         }
+                        if (!rw && la_found.find(target_l) == la_found.end()) { la_miss[target_l] = last_j; }
                         if (!rw || rw->ne[1] <= 0 || rw->ne[1] > 1024) { continue; }
                         const int n_rexp = (int) rw->ne[1];
                         const tinfo_t & t_ref = *s.tensors[(size_t) lt->second[0]];

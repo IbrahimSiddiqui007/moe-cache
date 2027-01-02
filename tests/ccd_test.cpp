@@ -587,12 +587,6 @@ int main() {
         CHECK(g_v100.l2_mib == 6 && g_v100.hot_slab_mib == 0);
         const auto g_ov = mcgpucache::detect_gpu_l2("Unknown GPU", 128);
         CHECK(g_ov.l2_mib == 128 && g_ov.hot_slab_mib == 96);
-        // Zero-link CUDA L2 pin hook safely no-ops when cudart is not loaded (CPU/AMD/Vulkan)
-        const auto p_noop = mcgpucache::try_cuda_l2_pin(nullptr, 0);
-        CHECK(!p_noop.pinned && p_noop.pinned_bytes == 0);
-        uint8_t dummy_buf[64] = {};
-        const auto p_nocuda = mcgpucache::try_cuda_l2_pin(dummy_buf, 16u << 20);
-        CHECK(!p_nocuda.pinned);
 
         // v0.4.3 confidence-gated top-K pruning + self-speculative draft_k hook
         {

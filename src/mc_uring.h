@@ -13,8 +13,14 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#define MCURING_LINUX 1
 #define MCURING_POSIX 1
+// ENGINE-2062 B4: IORING_OP_READ (an enum, so not testable here) came with the Linux 5.6 headers, the same ones that added the
+// IORING_FEAT_RW_CUR_POS macro; older headers, or a libc without the syscall numbers, build the pread() fallback only
+#if defined(IORING_FEAT_RW_CUR_POS) && defined(IORING_FEAT_SINGLE_MMAP) && defined(__NR_io_uring_setup) && defined(__NR_io_uring_enter)
+#define MCURING_LINUX 1
+#else
+#define MCURING_LINUX 0
+#endif
 #elif defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
 #define MCURING_LINUX 0

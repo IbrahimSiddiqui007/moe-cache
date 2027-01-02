@@ -952,8 +952,15 @@
                                 if (reqs[r].res == (int64_t) jobs[idxs[r]].nb2) {
                                     done_mask[idxs[r]] = 1;
                                     uring_done++;
+                                    direct_jobs++;          // ENGINE-2062 B6: a ring read lands straight in place; count it like the other reads
                                     bytes += jobs[idxs[r]].nb2;
                                 }
+                            }
+                            if (!tls_ring.ready()) {        // ENGINE-2062 B6: a ring error closed this thread's ring; say so once (its jobs are read again below)
+                                static std::once_flag uring_off_note;
+                                std::call_once(uring_off_note, [] {
+                                    fprintf(stderr, "njae: NJAE_IO_URING=1: an io_uring error turned it off on a reader thread; those reads use the standard reader\n");
+                                });
                             }
                         }
                     }
