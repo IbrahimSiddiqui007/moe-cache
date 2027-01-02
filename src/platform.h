@@ -342,6 +342,7 @@ inline const char * hugepage_mode_name(hugepage_mode_t m) {
 inline hugepage_mode_t hugepage_mode() {
     static const hugepage_mode_t m = [] {
         if (mcenv::env_on("MOE_CACHE_GUARD")) { return hugepage_mode_t::OFF; }
+        // NJAE_HUGEPAGES was born with the new name and has no MOE_CACHE_ spelling: a plain read on purpose (njae_getenv maps MOE_CACHE_ names only)
         return parse_hugepage_mode(njae_getenv("NJAE_HUGEPAGES"), mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false));
     }();
     return m;

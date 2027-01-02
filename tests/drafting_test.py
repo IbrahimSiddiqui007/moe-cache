@@ -290,6 +290,13 @@ try:
 except SystemExit as e:
     check("no MTP head" in str(e), "--mtp with no head stops with the reason")
 
+# ---- 1b. NJAE_MTP_KV_Q8 is read through the shared alias reader (ENGINE-2062, njae-rename-1): NJAE_ wins even when set empty ----
+import moe_cache_draft as _mcd                     # noqa: E402
+check(not _mcd.mtp_kv_q8_on({"NJAE_MTP_KV_Q8": "", "MOE_CACHE_MTP_KV_Q8": "1"}), "MTP_KV_Q8: NJAE_ set empty wins over the old spelling: off")
+check(_mcd.mtp_kv_q8_on({"MOE_CACHE_MTP_KV_Q8": "1"}), "MTP_KV_Q8: only the old spelling set: on")
+check(_mcd.mtp_kv_q8_on({"NJAE_MTP_KV_Q8": "1"}), "MTP_KV_Q8: NJAE_=1: on")
+check(_mcd.mtp_kv_q8_on({"NJAE_MTP_KV_Q8": "Yes"}) and not _mcd.mtp_kv_q8_on({"NJAE_MTP_KV_Q8": "0"}) and not _mcd.mtp_kv_q8_on({}), "MTP_KV_Q8: on words; 0 and unset are off")
+
 # ---- 2. mtp_args: the default, the flags, --exact, --stock ----
 real_ml, real_help, real_say, real_dense = gguf_plan.mtp_layers, mc.ls_help, mc.say, mc.is_dense_model
 said = []

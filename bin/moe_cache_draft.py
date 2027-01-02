@@ -667,6 +667,12 @@ def draft_n_max_env():
     return v if v.isdigit() and int(v) > 0 else None
 
 
+def mtp_kv_q8_on(environ=None):
+    """NJAE_MTP_KV_Q8 (old spelling MOE_CACHE_MTP_KV_Q8) asks for q8_0 draft KV: read through the shared alias reader (NJAE_ wins, even when set empty),
+    with the plugin's on words (ENGINE-2062 B12)."""
+    return (_mc.njae_env.getenv("MOE_CACHE_MTP_KV_Q8", "", environ) or "").strip().lower() in ("1", "on", "true", "yes")
+
+
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False, stock=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help. stock: --stock (the comparison arm) keeps the default off; --mtp still turns it on (DEFAULTS-1613)."""
@@ -699,8 +705,7 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False,
     dub = _mc.mtp_draft_ub_args(ls, extra) if on else []
     # DECODE-1520 (opt-in NJAE_MTP_KV_Q8=1): quantize MTP draft KV to q8_0 when user did not set -ctkd/-ctvd
     dkv = []
-    _q8 = (os.environ.get("NJAE_MTP_KV_Q8") or os.environ.get("MOE_CACHE_MTP_KV_Q8") or "").strip().lower()
-    if on and _q8 in ("1", "on", "true", "yes"):       # ENGINE-2062 B12: the same on words as the plugin's flags
+    if on and mtp_kv_q8_on():
         _dk, _dv = _mc.kv_given(extra, draft=True)
         if not _dk and not _dv:
             try:
