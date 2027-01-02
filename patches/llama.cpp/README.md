@@ -454,3 +454,13 @@ graph gave (its positive control), so a gap it shows is the op's own and not the
 
 **Measured:** not a speed feature; a PC diagnosis of why greedy answers with MTP drafting can differ from those without it reads it.
 
+## 0136-qwen4-hc-f32 (on; LLAMA_HC_F32_OFF=1 turns it off)
+
+**What:** Qwen4's hyper-connections mix their parallel residual streams through small matmuls in every layer (the hc_attn, hc_ffn and hc_head down, inject and up weights). This patch asks each of those matmuls to read its input (src1) and to accumulate at F32 (`ggml_prec_set_src`, `ggml_prec_set_acc`). Without it, a backend may run a multi-token batch through a kernel that first converts the input to 8 or 16 bits, while its one-token kernel keeps F32. On Vulkan the batch path uses q8_1 (or f16 on cooperative-matrix devices) activations. So a speculative verify batch and plain one-token decoding computed different values from layer 0 on, and a verify step could pick another token than plain decoding would.
+
+**Soundness:** the patch only adds two precision marks on four matmul nodes of one model's graph; the op, its inputs and the graph's shape are unchanged, and a backend without a lower-precision path runs the same kernel as before. Other models are untouched. `LLAMA_HC_F32_OFF` set to anything other than empty or `0` restores the old graph (diagnosis only; the launcher never sets it).
+
+**Tests:** `tests/apply_llama_patches_test.sh` checks the switch and its default, both precision marks, that all four hyper-connection matmuls go through them and that no other line changes.
+
+**Measured:** on our test PC (one AMD Vulkan device, Qwen4-35B-A3B UD-Q4_K_M, ctx 8192) the layer-0 gate matmuls run alone gave, as a batch of 3, a gap of 0.0187 (median relative) from one-token decoding at the graph's precision, and 0.0 with these two marks; one-token decoding matched a double-precision reference to 1.3e-7 either way. The effect on verify-step flips and on decode and prefill speed: not measured yet.
+

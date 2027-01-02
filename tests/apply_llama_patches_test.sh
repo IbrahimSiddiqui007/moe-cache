@@ -285,4 +285,14 @@ assert p2["emitted"] == -1 and p2["argmax_is_emitted"] is False and p2["draft_lo
 assert p2["top"][1][1] is None, p2          # a non-finite logit is written as null, so the line stays valid JSON
 EOF
 rm -rf "$T134"
+
+# 0136: the Qwen4 hyper-connection matmuls read src1 and accumulate at F32, on unless LLAMA_HC_F32_OFF is set to something other than 0
+P136="$HERE/patches/llama.cpp/0136-qwen4-hc-f32.patch"
+[ -f "$P136" ] || fail "0136 patch missing"
+grep -q 'getenv("LLAMA_HC_F32_OFF")' "$P136" || fail "0136: the switch must be LLAMA_HC_F32_OFF"
+grep -q 'return e != nullptr && \*e != .\\0. && strcmp(e, "0") != 0;' "$P136" || fail "0136: on when LLAMA_HC_F32_OFF is unset, empty or 0"
+grep -q '^+        ggml_prec_set_acc(t, GGML_PREC_F32);' "$P136" || fail "0136: the accumulator must be asked at F32"
+grep -q '^+        ggml_prec_set_src(t, GGML_PREC_F32, 1);' "$P136" || fail "0136: src1 must be asked at F32"
+[ "$(grep -c '^+.*hc_f32(build_lora_mm(' "$P136" | tr -d ' ')" = 4 ] || fail "0136: all four hyper-connection matmuls (down_inject, down, up, inject) must go through hc_f32"
+[ "$(grep -c '^-.*build_lora_mm(w_' "$P136" | tr -d ' ')" = 4 ] || fail "0136: it changes only the four hyper-connection matmul lines"
 echo "apply_llama_patches_test: PASS"
