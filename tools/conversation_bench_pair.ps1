@@ -22,6 +22,16 @@ function Log([string]$m) {
 }
 function Stop-Tree($p) {
   if (-not $p) { return }
+  # TOOLS-2065: the launcher's own stop first (its named event Local\moe-cache-stop-<pid>, bin/moe_cache_stopevent.py): it passes a Ctrl+Break on to its
+  # llama-server, which then runs its exit path (llama.cpp's hand-over summary, the plugin's exit lines). The stock arm is a bare llama-server with no
+  # event: killed as before. The kill below runs only when the launcher has not ended 60 s after the event.
+  $ev = $null
+  try { $ev = [System.Threading.EventWaitHandle]::OpenExisting("Local\moe-cache-stop-$($p.Id)") } catch { $ev = $null }
+  if ($ev) {
+    try { [void]$ev.Set() } finally { $ev.Dispose() }
+    if ($p.WaitForExit(60000)) { Log "stop: the launcher ended by its stop event (exit code $($p.ExitCode))"; return }
+    Log "stop: the launcher did not end 60 s after its stop event: stopped by PID"
+  }
   foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)")) {
     foreach ($g in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($c.ProcessId)")) { Stop-Process -Id $g.ProcessId -Force -ErrorAction SilentlyContinue }
     Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue

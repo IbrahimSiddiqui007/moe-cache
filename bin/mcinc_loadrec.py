@@ -389,6 +389,19 @@ def stop_child_safely(p, grace=10.0):
             return
 
 
+def soft_stop(p):
+    """TOOLS-2065: the clean stop of llama-server. Windows: Ctrl+Break to its own process group (llama-server b13565 server.cpp:407 shuts down on it and runs
+    its exit path: llama.cpp's hand-over summary, the plugin's exit lines); terminate() there is TerminateProcess, used only when the break cannot be sent
+    (no console shared with the server). Elsewhere SIGTERM, as before."""
+    if WINDOWS:
+        try:
+            os.kill(p.pid, signal.CTRL_BREAK_EVENT)
+            return
+        except (OSError, AttributeError):
+            pass
+    p.terminate()
+
+
 def _sig_int(h):
     """Set the Ctrl-C handler, and on Windows the Ctrl+Break one with it (LAUNCHER-1787, critic c18560aa F1): the spawn hold (LAUNCHER-1431) then
     counts a Ctrl+Break exactly as a Ctrl-C, so a break inside Popen never leaves an unnamed llama-server behind."""
@@ -577,8 +590,8 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
     sysd_group = own_group and systemd_kills_group()      # read before the server starts: the SIGTERM handler below must be in place at once
     if own_group:
         kw["preexec_fn"] = (lambda: _own_group_linux(low))
-    elif low and WINDOWS:
-        kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
+    elif WINDOWS:     # TOOLS-2065: its own process group (as Linux's own session), so a stop is Ctrl+Break and llama-server runs its exit path, never TerminateProcess first
+        kw["creationflags"] = 0x00000200 | (0x00004000 if low else 0)      # CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS with --leave-room
     held = [0]                         # LAUNCHER-1431: a Ctrl-C between the spawn and the wait loop below is only counted here and handled in the loop, or the launcher would leave the server behind
     hold = threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGINT) is signal.default_int_handler
     if hold:
@@ -621,7 +634,7 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
             if term["at"] is not None and term["sent"] is None and time.monotonic() >= term["at"]:
                 term["sent"] = time.monotonic()
                 if p.poll() is None:
-                    p.terminate()
+                    soft_stop(p)
             elif term["sent"] is not None and p.poll() is None and (term["kill"] or time.monotonic() - term["sent"] > STOP_KILL_S):
                 term["why"] = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
                 p.kill()
@@ -674,11 +687,12 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
         import moe_cache_stopevent
         moe_cache_stopevent.listen(win_stop)
     def fwd_int():
-        """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
-        if own_group:
+        """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on.
+        TOOLS-2065: on Windows its own process group ignores the console's Ctrl-C, so each one is passed on as Ctrl+Break (llama-server treats both alike)."""
+        if own_group or WINDOWS:
             try:
                 if p.poll() is None:
-                    p.send_signal(signal.SIGINT)
+                    soft_stop(p) if WINDOWS else p.send_signal(signal.SIGINT)
             except OSError:
                 pass
     if env.get("MOE_CACHE_GPU_MEM_LOG", "") not in ("", "0"):         # R2-06, default off: dedicated / shared GPU memory of llama-server, once a second

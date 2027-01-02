@@ -71,6 +71,7 @@ try:
     check(p.returncode is not None and (p.returncode & 0xFFFFFFFF) != 0xC000013A, "not the hard Ctrl+Break exit 0xC000013A (rc %s): the launcher ran its exit work" % p.returncode)
     time.sleep(2)
     check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
+    check(any("cleaning up before exit" in l for l in lines), "llama-server ran its own exit path ('cleaning up before exit'): the launcher passed the break on to its own group (TOOLS-2065)")
 finally:                                         # cleanup of this test's own processes always runs (critic F2: port 8512, the next step)
     left = [k for k in kids if running(k)]
     check(not left, "no llama-server left (%s)" % left)
