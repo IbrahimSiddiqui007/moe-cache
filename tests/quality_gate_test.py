@@ -759,7 +759,8 @@ sys.exit(1 if fails else 0)
 #!/usr/bin/env python3
 """TOOLS-2065: tools/quality_gate.py stops its llama-server cleanly first (Windows: Ctrl+Break to the server's own process group, which llama-server
 b13565 server.cpp:407 shuts down on; elsewhere SIGTERM), so the server's exit lines reach its log; it kills only after the grace time, and says which.
-Limit: a Python stand-in for llama-server on this machine (Linux: the SIGTERM path); the Ctrl+Break path runs only on Windows."""
+Limit: a Python stand-in for llama-server on this machine (Linux: the SIGTERM path); the Ctrl+Break path runs only on Windows. The stand-ins sleep in
+0.1 s steps: on Windows only SIGINT interrupts time.sleep, so a SIGBREAK handler would wait for a long sleep to end (llama-server handles the break on a console thread)."""
 import importlib.util, os, subprocess, sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("qg", os.path.join(HERE, "tools", "quality_gate.py")); qg = importlib.util.module_from_spec(spec); spec.loader.exec_module(qg)
@@ -768,9 +769,9 @@ def check(ok, what):
     global fails
     print(("  ok   " if ok else "  FAIL ") + what); fails += not ok
 CLEAN = ("import signal, sys, time\ndef h(*a):\n    print('at exit', flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM, h)\n"
-         "if hasattr(signal, 'SIGBREAK'):\n    signal.signal(signal.SIGBREAK, h)\nprint('up', flush=True)\ntime.sleep(60)\n")
+         "if hasattr(signal, 'SIGBREAK'):\n    signal.signal(signal.SIGBREAK, h)\nprint('up', flush=True)\nfor _ in range(600):\n    time.sleep(0.1)\n")
 STUBBORN = ("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nif hasattr(signal, 'SIGBREAK'):\n    signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
-            "print('up', flush=True)\ntime.sleep(60)\n")
+            "print('up', flush=True)\nfor _ in range(600):\n    time.sleep(0.1)\n")
 for name, code in (("clean", CLEAN), ("stubborn", STUBBORN)):
     p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, creationflags=qg.NEW_GROUP)
     p.stdout.readline()
