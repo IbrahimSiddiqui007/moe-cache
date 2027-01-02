@@ -83,7 +83,8 @@ finally:                                         # cleanup of this test's own pr
     if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
         for k in left:
-            subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
+            if ui.server_running(k):             # LAUNCHER-2066 (Haiku note B): kill a pid only while it is still a llama* process, never a reused pid
+                subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
 if bad:
     print("\n".join(lines[-40:]))
 print(f"lau1787 windows ctrl+break: {bad} problem(s)"); sys.exit(1 if bad else 0)

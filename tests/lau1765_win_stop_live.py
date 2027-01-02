@@ -49,36 +49,40 @@ def running(pid):
     return ui.server_running(pid)
 
 
-t0 = time.time()
-while time.time() - t0 < 240 and p.poll() is None and not health():
-    time.sleep(1)
-check(health(), "the server came up (%.0f s)" % (time.time() - t0))
-plan = next((m.group(1).strip() for l in lines for m in [re.search(r"(?:moe-cache|njae): plan file: (.+)$", l)] if m), None)
-check(bool(plan) and os.path.isfile(plan), "the launcher wrote its plan file (%s)" % plan)
-kids = children(p.pid)
-check(bool(kids), "llama-server runs as the launcher's child (%s)" % kids)
-t1 = time.time()
-ended = se.request_stop(p.pid, timeout=90, proc=p)
-check(ended, "the stop event ended the launcher by itself (%.1f s, rc %s)" % (time.time() - t1, p.returncode))
-time.sleep(2)
-text = "\n".join(lines)
-check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
-check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
-rm = [l for l in lines if l.startswith("njae: plan file removed")]
-print("  diagnosis (every run, main 12-26): atexit removal line: %s" % (rm[0] if rm else "NONE (atexit did not run, or the file was not this launcher's)"))
-check(not rm or "no longer matched" not in rm[0], "the plan record still matched the file at exit (else a record bug: the line names the keys)")
-if plan and os.path.exists(plan):                  # diagnosis for the CI log: whose file is it, and was it rewritten after the start
-    try:
-        cur = json.load(open(plan, encoding="utf-8"))
-        print("  plan file left: launcher_pid %s (launcher was %d), keys %s, mtime %.1f s after the start" % (cur.get("launcher_pid"), p.pid, sorted(cur)[:12], os.path.getmtime(plan) - t0))
-    except Exception as e:
-        print("  plan file left, unreadable: %r" % e)
-left = [k for k in kids if running(k)]
-check(not left, "no llama-server left (%s)" % left)
-if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
-    for k in left:
-        subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
+kids = []
+try:                                             # LAUNCHER-2066 (Haiku note A): an error before the end still cleans up this test's own processes
+    t0 = time.time()
+    while time.time() - t0 < 240 and p.poll() is None and not health():
+        time.sleep(1)
+    check(health(), "the server came up (%.0f s)" % (time.time() - t0))
+    plan = next((m.group(1).strip() for l in lines for m in [re.search(r"(?:moe-cache|njae): plan file: (.+)$", l)] if m), None)
+    check(bool(plan) and os.path.isfile(plan), "the launcher wrote its plan file (%s)" % plan)
+    kids = children(p.pid)
+    check(bool(kids), "llama-server runs as the launcher's child (%s)" % kids)
+    t1 = time.time()
+    ended = se.request_stop(p.pid, timeout=90, proc=p)
+    check(ended, "the stop event ended the launcher by itself (%.1f s, rc %s)" % (time.time() - t1, p.returncode))
+    time.sleep(2)
+    text = "\n".join(lines)
+    check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
+    check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
+    rm = [l for l in lines if l.startswith("njae: plan file removed")]
+    print("  diagnosis (every run, main 12-26): atexit removal line: %s" % (rm[0] if rm else "NONE (atexit did not run, or the file was not this launcher's)"))
+    check(not rm or "no longer matched" not in rm[0], "the plan record still matched the file at exit (else a record bug: the line names the keys)")
+    if plan and os.path.exists(plan):                  # diagnosis for the CI log: whose file is it, and was it rewritten after the start
+        try:
+            cur = json.load(open(plan, encoding="utf-8"))
+            print("  plan file left: launcher_pid %s (launcher was %d), keys %s, mtime %.1f s after the start" % (cur.get("launcher_pid"), p.pid, sorted(cur)[:12], os.path.getmtime(plan) - t0))
+        except Exception as e:
+            print("  plan file left, unreadable: %r" % e)
+finally:
+    left = [k for k in kids if running(k)]
+    check(not left, "no llama-server left (%s)" % left)
+    if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        for k in left:
+            if ui.server_running(k):             # LAUNCHER-2066 (Haiku note B): kill a pid only while it is still a llama* process, never a reused pid
+                subprocess.run(["taskkill", "/F", "/PID", str(k)], capture_output=True)
 if bad:
     print("\n".join(lines[-40:]))
 print(f"lau1765 windows stop: {bad} problem(s)"); sys.exit(1 if bad else 0)
