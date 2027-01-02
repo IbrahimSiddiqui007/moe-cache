@@ -459,5 +459,41 @@ with tempfile.TemporaryDirectory() as lk:
         returncode = 0; stdout = ""; stderr = ""
     nm.make_link(real, lambda x: None, windows=True, run=lambda cmd, **k: calls.append(cmd) or _R())
     check(calls and calls[0][0].replace("\\", "/").lower().endswith("system32/cmd.exe") and calls[0][1:5] == ["/d", "/c", "mklink", "/J"] and calls[0][5] == os.path.join(base, "njae") and calls[0][6] == real, "link on Windows: mklink /J through cmd.exe by full path, link name then the real folder")
+# ---- RELEASE-2063 R0a: the Tier-2 tool works on the syntax tree: whole names and messages are rewritten, the rest is listed, nothing else moves
+T2SRC = '''import os
+a = os.environ.get("MOE_CACHE_A_ONE", "")
+b = os.environ["MOE_CACHE_B_TWO"]
+TABLE = (("MOE_CACHE_C_THREE", "1"), {"MOE_CACHE_D_FOUR": 2})
+print("njae: set MOE_CACHE_E_FIVE to 1 or MOE_CACHE_DECODE_STATS=1")
+KEEP = ("MOE_CACHE_DECODE_STATS", "MOE_CACHE_CXXFLAGS", "MOE_CACHE_TEST_MUTANT_X", "LLAMA_MOE_CACHE_WARMUP", "XMOE_CACHE_GLUED")
+f1 = f"{a} MOE_CACHE_F_SIX={b}"
+rx = r"MOE_CACHE_G_(\\d+)"
+sh = "echo $MOE_CACHE_H_EIGHT done"
+pre = [k for k in os.environ if k.startswith("MOE_CACHE_")]
+'''
+new_src, n_edits, hand_sites = nr.env_transform(T2SRC)
+check(n_edits == 5 and 'os.environ.get("NJAE_A_ONE", "")' in new_src and 'os.environ["NJAE_B_TWO"]' in new_src and '(("NJAE_C_THREE", "1"), {"NJAE_D_FOUR": 2})' in new_src,
+      "env-apply: whole-string names (a read, a subscript, a table, a dict key) become NJAE_ (%d edits)" % n_edits)
+check('"njae: set NJAE_E_FIVE to 1 or MOE_CACHE_DECODE_STATS=1"' in new_src, "env-apply: a message gets the new words and keeps the one name the patched llama-server reads")
+check('KEEP = ("MOE_CACHE_DECODE_STATS", "MOE_CACHE_CXXFLAGS", "MOE_CACHE_TEST_MUTANT_X", "LLAMA_MOE_CACHE_WARMUP", "XMOE_CACHE_GLUED")' in new_src,
+      "env-apply: build names, test macros, llama.cpp's LLAMA_MOE_CACHE_* and a glued name stay")
+check('f"{a} MOE_CACHE_F_SIX={b}"' in new_src and 'r"MOE_CACHE_G_(\\d+)"' in new_src and "$MOE_CACHE_H_EIGHT" in new_src and 'startswith("MOE_CACHE_")' in new_src,
+      "env-apply: an f-string, a raw regex, a shell variable and a prefix matcher are left as they are")
+check(sorted(t for _l, t in hand_sites if "F_SIX" in t or "G_" in t or "H_EIGHT" in t) != [] and len(hand_sites) == 3, "env-plan: exactly the f-string, the raw regex and the shell variable are listed for a hand check (%d)" % len(hand_sites))
+check(nr.env_transform(new_src)[1] == 0 and compile(new_src, "t2.py", "exec") is not None, "env-apply: a second run changes nothing and the result compiles")
+u_src = 'x = os.environ.get("MOE_CACHE_ÄÖ_X", "é")  # ünï\ny = "MOE_CACHE_U_SEVEN"\n'
+check(nr.env_transform(u_src)[0] == 'x = os.environ.get("MOE_CACHE_ÄÖ_X", "é")  # ünï\ny = "NJAE_U_SEVEN"\n', "env-apply: non-ASCII text on the same lines is not shifted (byte offsets)")
+import subprocess as _sp, tempfile as _tf
+with _tf.TemporaryDirectory() as _d:
+    _sp.run(["git", "init", "-q", _d], check=True)
+    os.makedirs(os.path.join(_d, "bin"))
+    open(os.path.join(_d, "bin", "t.py"), "w", encoding="utf-8", newline="").write(T2SRC)
+    open(os.path.join(_d, "bin", "bad.py"), "w", encoding="utf-8").write('x = "MOE_CACHE_Z_X"\n  def(\n')
+    _sp.run(["git", "-C", _d, "add", "."], check=True)
+    _ch, _hd, _nm = nr.env_run(_d, write=True)
+    check(_ch == {"bin/t.py": 5} and "bin/bad.py" in _hd and "does not parse" in _hd["bin/bad.py"][0][1] and os.path.exists(os.path.join(_d, "bin", "bad.py")),
+          "env-apply: a file that does not parse is listed and not written; the other file is rewritten (%s)" % _ch)
+    check(nr.env_run(_d, write=False)[0] == {}, "env-apply on a tree: a second run finds nothing to change")
+check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)")
 print("FAIL: %d" % len(fails) if fails else "all ok")
 sys.exit(1 if fails else 0)

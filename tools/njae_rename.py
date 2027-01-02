@@ -4,6 +4,7 @@
   python3 tools/njae_rename.py plan  [--report FILE]    what would change (files, hits); nothing is written
   python3 tools/njae_rename.py apply                    rewrite the tree in place; refuses on main / master / experimental (--allow-protected for the final PR) and on a dirty tree
   python3 tools/njae_rename.py verify                   after apply: a second run changes nothing; every Python file still compiles
+  python3 tools/njae_rename.py env-plan|env-apply|env-verify   Tier 2 (RELEASE-2063): the setting names inside Python code (syntax tree; see the section before main())
 
 Design (plan review 2026-12-29): INTERNAL names stay (MOE_CACHE_* is the in-process name, mirrored both ways by bin/njae_env.py
 and src/njae_getenv.h; file, module, folder, arm, provider and marker names are data). Only PRINTED text changes:
@@ -314,14 +315,140 @@ def run(root, write):
     return changed
 
 
+# ---------------------------------------------------------------- Tier 2 (RELEASE-2063 R0a): the setting names INSIDE Python code
+# `env-plan` / `env-apply` / `env-verify` work on the syntax tree, never on raw text: a string constant that is exactly a setting name (environ.get("MOE_CACHE_X"), an env dict key, a table of
+# names) becomes "NJAE_X"; a message that mentions names changes its words; everything else that holds a name (an f-string, a raw regex, a prefix matcher, a name glued to other characters,
+# a `$MOE_CACHE_X` shell variable) is LISTED for a hand check and never rewritten. Names that are not settings stay (build flags, test macros, the one setting the patched llama-server reads
+# under this prefix, llama.cpp's own LLAMA_*MOE_CACHE_* names, which the left boundary never matches). Reading both spellings is the LIBRARY's job (bin/njae_env.py), run before this tool.
+T2_NAME = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_[A-Z0-9_]*[A-Z0-9]")
+T2_KEEP_PREFIX = ("MOE_CACHE_TEST_", "MOE_CACHE_TESTED_")
+T2_KEEP_NAMES = frozenset(("MOE_CACHE_CXXFLAGS", "MOE_CACHE_O3", "MOE_CACHE_VERSION", "MOE_CACHE_EXPORT", "MOE_CACHE_NODE_PAD", "MOE_CACHE_REF")) | frozenset("MOE_CACHE_" + n for n in PATCH_READ)
+
+
+def t2_keep(name):
+    return name in T2_KEEP_NAMES or name.startswith(T2_KEEP_PREFIX)
+
+
+def _line_starts(b):
+    out, pos = [], 0
+    for ln in io.BytesIO(b).readlines():
+        out.append(pos)
+        pos += len(ln)
+    return out
+
+
+def env_scan(src):
+    """-> (edits, hand): edits are (start, end, new_bytes) over src's UTF-8 bytes; hand are (lineno, text) of names left for a hand check. Raises SyntaxError for a file that does not parse."""
+    import ast
+    b = src.encode("utf-8")
+    tree = ast.parse(src)
+    ls = _line_starts(b)
+    off = lambda line, col: ls[line - 1] + col
+    edits, hand, skip = [], [], set()
+    for n in ast.walk(tree):
+        if id(n) in skip:
+            continue
+        if isinstance(n, ast.JoinedStr):
+            for c in ast.walk(n):
+                skip.add(id(c))
+            seg = b[off(n.lineno, n.col_offset):off(n.end_lineno, n.end_col_offset)].decode("utf-8", "replace")
+            if any(not t2_keep(m.group(0)) for m in T2_NAME.finditer(seg)):
+                hand.append((n.lineno, seg[:90]))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and T2_NAME.search(n.value):
+            s, e = off(n.lineno, n.col_offset), off(n.end_lineno, n.end_col_offset)
+            seg = b[s:e].decode("utf-8", "replace")
+            names = [m.group(0) for m in T2_NAME.finditer(n.value) if not t2_keep(m.group(0))]
+            if not names:
+                continue
+            whole = T2_NAME.fullmatch(n.value) is not None
+            raw = re.match(r"[A-Za-z]*", seg).group(0).lower()
+            if whole or (re.search(r"\s", n.value) and "r" not in raw and not re.search(r"[$%{]MOE_CACHE_|\$env:MOE_CACHE_", n.value)):
+                new = T2_NAME.sub(lambda m: m.group(0) if t2_keep(m.group(0)) else "NJAE_" + m.group(0)[len("MOE_CACHE_"):], seg)
+                edits.append((s, e, new.encode("utf-8")))
+            else:
+                hand.append((n.lineno, n.value[:90].replace("\n", " ")))
+    return edits, hand
+
+
+def env_transform(src):
+    edits, hand = env_scan(src)
+    b = src.encode("utf-8")
+    for s, e, new in sorted(edits, reverse=True):
+        b = b[:s] + new + b[e:]
+    return b.decode("utf-8"), len(edits), hand
+
+
+def env_run(root, write):
+    """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set))"""
+    changed, hands, names = {}, {}, set()
+    for p in tracked(root):
+        if not p.endswith(PY_EXT):
+            continue
+        text = read_text(root, p)
+        if text is None or "MOE_CACHE_" not in text:
+            continue
+        try:
+            new, n, hand = env_transform(text)
+        except SyntaxError as e:
+            hands[p] = [(e.lineno or 0, "does not parse: %s" % e.msg)]
+            continue
+        if hand:
+            hands[p] = hand
+        if new != text:
+            changed[p] = n
+            names |= {m for m in T2_NAME.findall(text) if not t2_keep(m)}
+            if write:
+                compile(new, p, "exec")          # a rewrite that no longer compiles stops here, nothing half-written for this file
+                with open(os.path.join(root, p), "w", encoding="utf-8", newline="") as f:
+                    f.write(new)
+    return changed, hands, names
+
+
+def env_main(a):
+    root = a.root
+    if a.cmd == "env-apply":
+        br = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if br in PROTECTED and not a.allow_protected:
+            raise SystemExit("refused: branch %s is protected" % br)
+        if git(root, "status", "--porcelain").strip():
+            raise SystemExit("refused: the working tree is not clean")
+    changed, hands, names = env_run(root, write=(a.cmd == "env-apply"))
+    if a.cmd == "env-verify":
+        bad = [p for p in tracked(root) if p.endswith(PY_EXT) and _no_compile(root, p)]
+        print("env-verify: a second run changes %d files; %d python files fail to compile" % (len(changed), len(bad)))
+        for b_ in bad[:50]:
+            print("  " + b_)
+        return 1 if (changed or bad) else 0
+    print("%s: %d files, %d constants, %d distinct names; %d places left for a hand check in %d files" % (
+        "changed" if a.cmd == "env-apply" else "would change", len(changed), sum(changed.values()), len(names), sum(len(v) for v in hands.values()), len(hands)))
+    if a.report:
+        with open(a.report, "w", encoding="utf-8") as f:
+            for p in sorted(changed):
+                f.write("%s %d constants\n" % (p, changed[p]))
+            for p in sorted(hands):
+                for ln, t in hands[p]:
+                    f.write("HAND %s:%d: %s\n" % (p, ln, t))
+    return 0
+
+
+def _no_compile(root, p):
+    try:
+        compile(open(os.path.join(root, p), encoding="utf-8").read(), p, "exec")
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return True
+    return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("plan", "apply", "verify"))
+    ap.add_argument("cmd", choices=("plan", "apply", "verify", "env-plan", "env-apply", "env-verify"))
     ap.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ap.add_argument("--report")
     ap.add_argument("--allow-protected", action="store_true")
     a = ap.parse_args(argv)
     root = a.root
+    if a.cmd.startswith("env-"):
+        return env_main(a)
     if a.cmd == "apply":
         br = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
         if br in PROTECTED and not a.allow_protected:
