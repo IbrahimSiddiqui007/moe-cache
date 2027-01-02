@@ -340,6 +340,8 @@ def _line_starts(b):
     return out
 
 
+_PFX = "MOE_CACHE_"
+PREFIX_FRAGMENTS = frozenset({_PFX[i:j] for i in range(len(_PFX)) for j in range(i + 1, len(_PFX) + 1) if len(_PFX[i:j]) >= 4} - {"MOE_CACHE", _PFX}) | {"MOE"}      # "MOE_", "_CACHE", "CACHE_", "MOE_CA" ... "MOE": a prefix cut into pieces
 PREFIX_HIT = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE(?:_(?![A-Za-z0-9])|\|)")      # the prefix itself ("MOE_CACHE_", "(?:MOE_CACHE|GGML)_"): a matcher or a name built from it
 
 
@@ -376,6 +378,9 @@ def env_scan(src):
                 and isinstance(n.left.value, str) and isinstance(n.right.value, str) and n.left.value.endswith("MOE_CACHE") and n.right.value.startswith("_"):
             hand.append((n.lineno, "split at the underscore: %s + %s" % (n.left.value[-20:], n.right.value[:20])))      # "MOE_CACHE" + "_X"
             producer(n)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in PREFIX_FRAGMENTS:
+            hand.append((n.lineno, "a piece of the prefix: %r" % n.value))      # backstop (critic bb268916): a name built from pieces is not followed; apply stops
+            prod.append((n.lineno, "a piece of the prefix: %r" % n.value))
         if isinstance(n, ast.JoinedStr):
             for c in ast.walk(n):
                 skip.add(id(c))
@@ -420,11 +425,13 @@ def env_transform(src):
 def env_run(root, write):
     """-> (changed {path: constants rewritten}, hand {path: [(line, text)]}, names rewritten (set), failed [path: reason], prods {path: [(line, text)]}, unparsed [path]). Two phases: every new text is built and compiled first;
     a file that would not compile stops the whole run before anything is written."""
-    texts = {}
+    texts, hands, unparsed = {}, {}, []
     for p in tracked(root):
         if p.endswith(PY_EXT):
             t = read_text(root, p)
             if t is None:
+                hands[p] = [(0, "not readable as UTF-8")]
+                unparsed.append(p)
                 continue
             if "MOE_CACHE" in t:
                 texts[p] = t
@@ -433,7 +440,7 @@ def env_run(root, write):
                     compile(t, p, "exec")
                 except (SyntaxError, ValueError) as e_:
                     texts[p] = t      # a file we cannot read must stop the apply even when it names nothing: the scan below lists it as unparsed
-    changed, hands, names, failed, news, prods, unparsed = {}, {}, set(), [], {}, {}, []
+    changed, names, failed, news, prods = {}, set(), [], {}, {}
     for p, text in texts.items():
         try:
             edits_, hand, prod = env_scan(text)
