@@ -388,6 +388,8 @@ jobs:
           $env:GGUF = "$env:GITHUB_WORKSPACE\granite.gguf"; $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
           python tests\lau1787_win_break_live.py
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1787 live Ctrl+Break test failed ($LASTEXITCODE)" }
+          python tests\lau1787_win_break_live.py --console-parent
+          if ($LASTEXITCODE -ne 0) { throw "TOOLS-2065 live key-press Ctrl+Break test failed ($LASTEXITCODE)" }
 
       - name: "LAUNCHER-1744: the GPU spill watch's exit summary line after one real CTRL_BREAK_EVENT (fake server, fake counters)"
         run: |
