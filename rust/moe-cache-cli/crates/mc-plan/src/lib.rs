@@ -28,6 +28,7 @@
 mod kv;
 pub use kv::{KvOne, KvType, kv_bytes, kv_elems, kv_or_flat, py_sum_floats};
 pub mod lookup;
+pub mod net;
 pub mod pyjson;
 mod pyjson_printable;
 pub mod tables;

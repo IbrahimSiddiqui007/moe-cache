@@ -140,7 +140,16 @@ try:
     o, c, r = go(Q, ["--ctx", "65536"])
 finally:
     del os.environ["GGML_SCHED_HANDOVER"]
-check("hand-over off: your own GGML_SCHED_HANDOVER" in o and "hand-over ON" not in o, "your own GGML_SCHED_HANDOVER: yours decides, our default is off and says so")
+check("hand-over: on by your own GGML_SCHED_HANDOVER=2" in o and "hand-over off" not in o and "hand-over ON" not in o and "as you set them" not in o,
+      "ENGINE-2052: your own GGML_SCHED_HANDOVER=2: yours decides and the launcher says it is ON (by yours), not off, and does not claim the devices are yours (critic 978be53d F1)")
+os.environ["GGML_SCHED_HANDOVER"] = "1"
+os.environ["GGML_VK_VISIBLE_DEVICES"] = "0,1"
+try:
+    o, c, r = go(Q, ["--ctx", "65536"])
+finally:
+    del os.environ["GGML_SCHED_HANDOVER"], os.environ["GGML_VK_VISIBLE_DEVICES"]
+check("hand-over: on by your own GGML_SCHED_HANDOVER=1" in o and "as you set them" in o and "it did on our test PC" in o and "hand-over off" not in o,
+      "ENGINE-2052: your own GGML_SCHED_HANDOVER=1 + GGML_VK_VISIBLE_DEVICES: on by yours, the devices are yours, the 0 % caveat is said (n0102ho2052 arm B)")
 os.environ["GGML_VK_VISIBLE_DEVICES"] = "1"
 try:
     o, c, r = go(Q, ["--ctx", "65536"])

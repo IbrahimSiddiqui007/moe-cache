@@ -611,7 +611,7 @@ def _launch_plan(a, extra, argv, machine):
     # (LLAMA_API_KEY), not its argument list; agent mode and --project always get the stable per-user key. Plain chat servers get none, but a CORS
     # allow-list so a normal web page cannot read their answers.
     lan_addr = lan_stage(a, extra)
-    api_key, key_env = api_key_stage(a, extra, lan_addr)
+    api_key, key_env = api_key_stage(a, extra, lan_addr, dry=dry)
     extra += amd_windows_checkpoint_args(gpu, model, extra, agent=a.agent)
     deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail)      # SERVER-1743: before agent_stage, which keeps a -ctxcp already there
     alias, slotdir = agent_stage(a, extra, model)

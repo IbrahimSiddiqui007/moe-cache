@@ -3278,6 +3278,9 @@ def kv_pool_problem(p, pool_gib):
 
 if __name__ == "__main__":
     import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+    import njae_env
+    njae_env.apply_aliases()          # the debugging CLI runs on its own: NJAE_X is read as MOE_CACHE_X, as in the launcher (RELEASE-2063 C-bugs)
     for p in sys.argv[1:]:
         n, lay, free = fit_n_cpu_moe(p)
         t = tune(p)

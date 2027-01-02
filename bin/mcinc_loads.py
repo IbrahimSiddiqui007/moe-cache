@@ -87,17 +87,21 @@ def lan_stage(a, extra):
     return lan_addr
 
 
-def api_key_stage(a, extra, lan_addr=None):
+DRY_RUN_KEY = "(made at start)"      # LAUNCHER-2064: a dry run's stand-in for a key not made yet (the plan shows LLAMA_API_KEY hidden; nothing starts with it)
+
+
+def api_key_stage(a, extra, lan_addr=None, dry=False):
     """ENGINE-029, stage "API key": a key given on our command line or after `--` goes to llama-server through the environment (LLAMA_API_KEY), never its argument list; agent mode, --project, --lan and any other non-loopback --host always get the stable per-user key; plain chat servers get none, but a CORS allow-list. Returns (api_key or None, the environment settings for it)."""
     api_key = take_api_key_from_args(extra) or a.api_key
     import moe_cache_lan as lan
     host_open = bool(bind_host(extra)) and not lan.is_loopback_host(bind_host(extra))        # ANY non-loopback bind gets a key, --lan or not
     if not api_key and (a.agent or a.project or a.lan or host_open):
-        api_key = stored_key(create=True)
-        say(f"njae: this server needs an API key ({'--lan: other computers can reach it' if a.lan else bind_host_source(extra) + ' ' + bind_host(extra) + ': other computers can reach it' if host_open else 'agent mode / projects keep conversations on disk'}); it is stored in {KEY_FILE} "
+        api_key = (stored_key() or DRY_RUN_KEY) if dry else stored_key(create=True)      # LAUNCHER-2064 (rule 8): a dry run (--dry-run, --plan-json) writes no key file
+        later = " when the server starts (a dry run writes no file)" if api_key == DRY_RUN_KEY else ""
+        say(f"njae: this server needs an API key ({'--lan: other computers can reach it' if a.lan else bind_host_source(extra) + ' ' + bind_host(extra) + ': other computers can reach it' if host_open else 'agent mode / projects keep conversations on disk'}); it is {'made and ' if later else ''}stored in {KEY_FILE}{later} "
             "(`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode --write` puts it into the agent's config)")
     if a.lan:
-        for line in lan.risk_lines(f"http://{lan_addr}:{a.port}", KEY_FILE if api_key == stored_key() else None):
+        for line in lan.risk_lines(f"http://{lan_addr}:{a.port}", KEY_FILE if api_key == stored_key() else None):      # critic N1: a dry run's stand-in key is not stored; the line above says it is made at start
             say(line)
     key_env = [("LLAMA_API_KEY", api_key)] if api_key else []
     if "--cors-origins" not in extra and "LLAMA_ARG_CORS_ORIGINS" not in os.environ:

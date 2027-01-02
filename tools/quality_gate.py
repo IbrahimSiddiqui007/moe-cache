@@ -535,6 +535,12 @@ def arm_check(what, text, want_plugin):
 
 
 def main():
+    sys.path.insert(0, os.path.join(ROOT, "bin"))
+    try:
+        import njae_env
+    finally:
+        sys.path.pop(0)
+    njae_env.apply_aliases()          # a tool run on its own: NJAE_X is read as MOE_CACHE_X, as in the launcher (RELEASE-2063 C-bugs)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llama-server", required=True); ap.add_argument("--perplexity", required=True); ap.add_argument("--model", required=True)
     ap.add_argument("--lib", default="", help="the plugin library (libggml-moe-cache.so / ggml-moe-cache.dll); not needed with --no-plugin")

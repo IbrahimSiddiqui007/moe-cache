@@ -109,4 +109,40 @@ inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sc
            ": the hand-over will not be able to engage (every graph will keep the normal path). Fix: " + fix;
 }
 
+// ENGINE-2052 (rule 8, main 01-02; n0102ho2052 / ho2052d on our PC): ggml-vulkan has ONE host buffer type for all its devices, and unless it imports
+// host memory on several devices (its multi_device mode) every pinned host buffer is made on Vulkan device 0, the first visible one, and only that device
+// can reach it (llama.cpp b13565, our base: ggml-vulkan-buffers.cpp:281-326 ggml_vk_host_malloc, :355-384 ggml_vk_host_get; patches 0099 and 0131 leave both). So when llama.cpp runs the model on any other Vulkan device, patch
+// 0099 keeps every graph on the normal path (check 12), whichever device the plugin asked to pin on: on our PC, the RX 9070 XT behind a visible iGPU
+// (Vulkan0) gave 0 % in all three such runs and 100 % with the iGPU hidden. The line names the device llama.cpp runs on and the first Vulkan device;
+// "" when llama.cpp runs on Vulkan0, is not on Vulkan, or either is not known. Import (main 01-02 condition; critic 9dc86eaa): another device gets its own
+// view only when multi_device (import usable on two or more devices AND on device 0, ggml-vulkan.cpp:7045) and import is usable on that device too
+// (ggml-vulkan-buffers.cpp:368); ggml_vk_host_buffer_import_usable (ggml-vulkan.cpp:5370) refuses every AMD device. So if device 0 OR the device
+// llama.cpp runs on is AMD (its name holds "AMD" or "Radeon"), the hand-over certainly keeps the normal path: the certain line. With neither AMD
+// the plugin cannot see the drivers' import support: the "not known" line says so and points at the summary. A prediction (the start line runs before
+// any graph): it names no check. at_end: the same fact beside llama.cpp's hand-over summary.
+inline bool vk_name_is_amd(const char * desc) {
+    return desc && (std::strstr(desc, "AMD") != nullptr || std::strstr(desc, "Radeon") != nullptr);
+}
+inline std::string ho_vk_first_device_line(const char * sched_dev, const char * sched_desc, const char * first_vk_dev, const char * first_vk_desc, bool at_end = false) {
+    if (!sched_dev || !first_vk_dev || !*sched_dev || !*first_vk_dev || std::strncmp(sched_dev, "Vulkan", 6) != 0 || std::strcmp(sched_dev, first_vk_dev) == 0) {
+        return "";
+    }
+    const bool certain = vk_name_is_amd(first_vk_desc) || vk_name_is_amd(sched_desc);
+    const std::string first = std::string(first_vk_dev) + (first_vk_desc && *first_vk_desc ? std::string(" (") + first_vk_desc + ")" : std::string());
+    const std::string fix = std::string("make ") + sched_dev + " the only visible Vulkan device (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>; "
+                            "the njae launcher does this by itself unless you set GGML_VK_VISIBLE_DEVICES or --device), or turn the hand-over off: "
+                            "--no-handover (njae), or unset GGML_SCHED_HANDOVER for a direct llama-server run. --device alone is not enough";
+    if (at_end) {
+        return std::string("njae: hand-over: llama.cpp ran the model on ") + sched_dev + ", while Vulkan made its pinned host memory on " + first +
+               "; see llama.cpp's hand-over summary line for whether it engaged. Fix" + (certain ? "" : ", if it did not") + ": " + fix;
+    }
+    if (!certain) {
+        return std::string("njae: hand-over: llama.cpp runs the model on ") + sched_dev + ", but Vulkan makes its pinned host memory on the first visible device, " + first +
+               "; " + sched_dev + " can use it only if the Vulkan drivers import host memory on both devices, which the plugin cannot see: if llama.cpp's hand-over "
+               "summary line shows it did not engage, fix: " + fix;
+    }
+    return std::string("njae: hand-over: llama.cpp runs the model on ") + sched_dev + ", but Vulkan makes its pinned host memory on the first visible device, " + first +
+           ", which " + sched_dev + " cannot use directly (Vulkan does not import host memory on AMD devices): the hand-over will keep the normal path on every graph. Fix: " + fix;
+}
+
 }  // namespace mcdev

@@ -1,5 +1,5 @@
 // NJAE_X and MOE_CACHE_X are the same setting (RELEASE-1853: the project is called njae for users; the in-process names stay MOE_CACHE_*).
-// njae_getenv("MOE_CACHE_X") returns NJAE_X when it is set (NJAE wins), else MOE_CACHE_X; the 5 patch-read names read only MOE_CACHE_X. Any other name is a plain getenv. The launcher mirrors the same
+// njae_getenv("MOE_CACHE_X") returns NJAE_X when it is set (NJAE wins), else MOE_CACHE_X; the patch-read name (DECODE_STATS) reads only MOE_CACHE_X. Any other name is a plain getenv. The launcher mirrors the same
 // way (bin/njae_env.py), so a patched llama-server reads one value; this header covers a llama-server started without the launcher.
 #pragma once
 #include <cstdio>
@@ -7,11 +7,11 @@
 #include <cstring>
 #include <string>
 
-// The 5 settings the patched llama-server reads itself (grep patches/: no other MOE_CACHE_ name) (patches/ keep the old name; the same list is PATCH_READ in bin/njae_env.py). The plugin reads
-// only the old name for these, so the plugin and the patch never disagree; a set NJAE_<name> is not used and says so once (S1, critic-3).
+// The one setting the patched llama-server reads under a MOE_CACHE_ name (grep patches/ with a left boundary: the patches' other switches are LLAMA_MOE_CACHE_*) (patches/ keep the old name; the same list is PATCH_READ in bin/njae_env.py). The plugin reads
+// only the old name for it, so the plugin and the patch never disagree; a set NJAE_<name> is not used and says so once (S1, critic-3).
 inline const char * njae_patch_read_suffix(const char * name) {
     static const char old_prefix[] = "MOE_CACHE_";
-    static const char * const names[] = {"BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP"};
+    static const char * const names[] = {"DECODE_STATS"};
     if (!name || std::strncmp(name, old_prefix, sizeof(old_prefix) - 1) != 0) {
         return nullptr;
     }

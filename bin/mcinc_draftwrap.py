@@ -669,6 +669,29 @@ def _handover_on(v):
     return bool(m) and int(m.group(1)) >= 1
 
 
+HANDOVER_USER_ENV_WHY = "your own GGML_SCHED_HANDOVER / GGML_VK_VISIBLE_DEVICES decides"   # ENGINE-2052: handover_scope_why's reason; handover_stage says "on" instead when yours turns it on
+
+
+def handover_user_on_said(a, user_argv):
+    """ENGINE-2052: when the user's own GGML_SCHED_HANDOVER has the hand-over ON, says so (never "off") and whether the launcher hid a device itself (critic 978be53d F1);
+    the plan file's reason carries the same text (F2). Returns False when theirs is unset or off."""
+    user_ho = (os.environ.get("GGML_SCHED_HANDOVER") or "").strip()
+    if not (user_ho and _handover_on(user_ho)):
+        return False
+    if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip() or arg_after(user_argv, "--device", "-dev"):
+        devs = ("the launcher leaves it and the devices as you set them (your own GGML_VK_VISIBLE_DEVICES or --device); when llama.cpp runs on a Vulkan device "
+                "other than Vulkan0 (the first one, which holds all of Vulkan's pinned memory unless both import it) it can keep the normal path on every graph (it did on our test PC, an RX 9070 XT behind its integrated GPU): "
+                "see the plugin's start line and the hand-over summary")
+    elif getattr(a, "vk_visible", None):
+        devs = f"the launcher leaves it as you set it and shows llama.cpp only the picked card (GGML_VK_VISIBLE_DEVICES={a.vk_visible}, the line above)"
+    else:
+        devs = ("the launcher leaves it as you set it; it found no other Vulkan device to hide, or could not read the device order: "
+                "see the plugin's start line and the hand-over summary for whether it engaged")
+    a.handover_why = f"on by your own GGML_SCHED_HANDOVER={user_ho}; " + devs
+    say(f"njae: hand-over: {a.handover_why}", err=True)
+    return True
+
+
 VK_RAW_MAX_AGE_S = 7 * 86400
 
 

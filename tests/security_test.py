@@ -49,6 +49,27 @@ os.unlink(mc.KEY_FILE); open(mc.KEY_FILE, "w").close()
 k = mc.stored_key(create=True)
 check(k and open(mc.KEY_FILE).read().strip() == k, "a stale empty key file is replaced by a complete one")
 
+# ---- 1b. LAUNCHER-2064: a dry run (--dry-run, --plan-json, the control page's plan) writes no key file ----
+ka = lambda **kw: type("A", (), {"api_key": None, "agent": False, "project": False, "lan": False, "port": 8080, **kw})()
+os.unlink(mc.KEY_FILE)
+said = []
+real_say, mc.say = mc.say, lambda m, err=False: said.append(m)
+try:
+    key, env = mc.api_key_stage(ka(agent=True), [], dry=True)
+    check(not os.path.exists(mc.KEY_FILE), "dry run in agent mode with no key yet: no key file is written")
+    check(key == mc.DRY_RUN_KEY and env[:1] == [("LLAMA_API_KEY", mc.DRY_RUN_KEY)], "dry run with no key yet: a stand-in key, so the plan still shows LLAMA_API_KEY (hidden)")
+    check(said and "when the server starts (a dry run writes no file)" in said[0], "dry run with no key yet: the line says the key is made at start")
+    key, _ = mc.api_key_stage(ka(), ["--host", "0.0.0.0"], dry=True)
+    check(key == mc.DRY_RUN_KEY and not os.path.exists(mc.KEY_FILE), "dry run on an open --host: no key file either")
+    said.clear()
+    key, _ = mc.api_key_stage(ka(project=True), [], dry=False)
+    check(key and os.path.exists(mc.KEY_FILE) and key == mc.stored_key() and "dry run" not in said[0], "a real start still makes and stores the key")
+    said.clear()
+    key, _ = mc.api_key_stage(ka(agent=True), [], dry=True)
+    check(key == mc.stored_key() and "dry run" not in said[0], "dry run with a stored key: that key, and the usual line")
+finally:
+    mc.say = real_say
+
 # ---- 2. the stored key goes only to this machine ----
 class H(BaseHTTPRequestHandler):
     def do_GET(self):

@@ -90,6 +90,18 @@ ggml_backend_dev_t ho_sched_dev() {
     return (d && ggml_backend_dev_backend_reg(d) && std::string(ggml_backend_reg_name(ggml_backend_dev_backend_reg(d))) != "RPC") ? d : nullptr;
 }
 
+// ENGINE-2052: the first device of the Vulkan backend (its device 0, where ggml-vulkan makes every pinned host buffer); nullptr when there is none
+ggml_backend_dev_t ho_first_vk_dev() {
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+        if (r && ggml_backend_reg_name(r) && std::string(ggml_backend_reg_name(r)) == "Vulkan") {
+            return d;
+        }
+    }
+    return nullptr;
+}
+
 // In cache mode the buffer is reserved address space only. On Linux untouched pages appear zero-filled on first touch; on Windows a reserved page
 // faults on any access until it is committed. Expert tensors get their pages from the reads; every other tensor in the buffer (the scheduler's
 // compute buffer: node outputs that ggml's kernels write through tensor->data, with no buffer call) is committed here, once per 64 KiB chunk.
@@ -312,10 +324,19 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
             if (!said_dev) {
                 said_dev = true;
                 ggml_backend_dev_t sd = ho_sched_dev();
-                const std::string line = mcdev::ho_device_mismatch_line(d ? ggml_backend_dev_name(d) : nullptr, sd ? ggml_backend_dev_name(sd) : nullptr);
+                ggml_backend_dev_t v0 = ho_first_vk_dev();
+                const char * sdn = sd ? ggml_backend_dev_name(sd) : nullptr;
+                // ENGINE-2052: on Vulkan the pinned memory is on the first Vulkan device whatever d is, so that line replaces the ENGINE-2051 device pair
+                const char * sdd = sd ? ggml_backend_dev_description(sd) : nullptr;
+                std::string line = mcdev::ho_vk_first_device_line(sdn, sdd, v0 ? ggml_backend_dev_name(v0) : nullptr, v0 ? ggml_backend_dev_description(v0) : nullptr);
+                std::string end_line = line.empty() ? "" : mcdev::ho_vk_first_device_line(sdn, sdd, ggml_backend_dev_name(v0), ggml_backend_dev_description(v0), true);
+                if (line.empty() && !(sdn && std::strncmp(sdn, "Vulkan", 6) == 0)) {
+                    line = mcdev::ho_device_mismatch_line(d ? ggml_backend_dev_name(d) : nullptr, sdn);
+                    end_line = line.empty() ? "" : mcdev::ho_device_mismatch_line(ggml_backend_dev_name(d), sdn, true);
+                }
                 if (!line.empty()) {
                     fprintf(stderr, "%s\n", line.c_str());
-                    S().ho_mismatch = mcdev::ho_device_mismatch_line(ggml_backend_dev_name(d), ggml_backend_dev_name(sd), true);     // the finish() wording
+                    S().ho_mismatch = end_line;     // the finish() wording
                 }
             }
         }

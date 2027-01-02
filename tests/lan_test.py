@@ -22,6 +22,11 @@ for addr, kind in (("127.0.0.1", "loopback"), ("::1", "loopback"), ("192.168.1.2
                    ("169.254.3.3", "private"), ("100.101.102.103", "private"), ("203.0.113.5", "public"), ("8.8.8.8", "public"), ("0.0.0.0", "any"), ("::", "any"), ("fd00::1", "private"),
                    ("2001:4860:4860::8888", "public"), ("localhost", "bad"), ("", "bad")):
     check(lan.classify(addr) == kind, f"classify {addr or '(empty)'} -> {kind}")
+# the same answer on every Python the launcher runs on (3.8+): a scope id and an IPv4-mapped IPv6 address are handled by the launcher itself
+for addr, kind in (("::ffff:127.0.0.1", "loopback"), ("::ffff:0.0.0.0", "any"), ("::ffff:10.0.0.1", "private"), ("::ffff:8.8.8.8", "public"), ("fe80::1%eth0", "private"),
+                   ("::1%1", "loopback"), ("fe80::1%", "bad"), ("fe80::1%a%b", "bad"), ("1.2.3.4%x", "bad"), ("[::1]", "loopback"), ("1.2.3.04", "bad")):
+    check(lan.classify(addr) == kind, f"classify {addr} -> {kind} (any Python)")
+check("IPv6 ones" in (lan.check_bind("::ffff:0.0.0.0", ["203.0.113.5"]) or ""), "bind: ::ffff:0.0.0.0 is an IPv6 every-card address: refused as '::' is")
 check(lan.pick_address(["203.0.113.5", "172.16.4.4", "192.168.1.20"]) == ("192.168.1.20", None), "pick: a home address first, never the public one")
 check(lan.pick_address(["203.0.113.5"])[0] is None and "no private" in lan.pick_address(["203.0.113.5"])[1], "pick: only a public address: nothing to listen on, says so")
 check(lan.pick_address(["192.168.1.20", "10.0.0.5"], "10.0.0.5") == ("10.0.0.5", None), "pick: the address the user names")
@@ -46,8 +51,15 @@ def launcher(addrs, *args, host_env=None):
     r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", model, "--dry-run", "--llama-server", sys.executable, "--stock", *args],
                        capture_output=True, text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
     return r.returncode, r.stdout + r.stderr
+KEY = os.path.join(TMP, "cache", "moe-cache", "api.key")
 rc, out = launcher("192.168.1.20", "--lan")
-key = open(os.path.join(TMP, "cache", "moe-cache", "api.key")).read().strip() if os.path.exists(os.path.join(TMP, "cache", "moe-cache", "api.key")) else "?"
+check(rc == 0 and not os.path.exists(KEY) and "when the server starts (a dry run writes no file)" in out, "launcher --lan dry run with no key yet: no key file, and says it is made at start (LAUNCHER-2064)")
+check("LAN: the API key is stored in" not in out, "launcher --lan dry run with no key yet: the LAN lines do not say a key is stored (critic N1)")
+os.makedirs(os.path.dirname(KEY), exist_ok=True)
+with open(KEY, "w", encoding="utf-8") as f:
+    f.write("lan-test-key-0123456789abcdef\n")      # a stored key, as the first real start leaves it
+rc, out = launcher("192.168.1.20", "--lan")
+key = open(KEY).read().strip()
 check(rc == 0 and "--host 0.0.0.0" in out and "LLAMA_API_KEY=(hidden)" in out, "launcher --lan: listens on every card, key on")
 check("http://192.168.1.20:8080" in out and "plain http" in out and "api.key" in out, "launcher --lan: prints the exact address, the key file and the plain-words risk")
 check(key != "?" and key not in out, "launcher --lan: the key itself is never printed")

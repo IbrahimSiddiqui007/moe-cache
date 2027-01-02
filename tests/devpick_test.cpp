@@ -59,6 +59,34 @@ int main() {
         CHECK(mcdev::ho_device_mismatch_line(nullptr, "Vulkan0").empty() && mcdev::ho_device_mismatch_line("Vulkan0", nullptr).empty()
               && mcdev::ho_device_mismatch_line("", "Vulkan0").empty());         // not known: no line (nothing claimed that was not read)
     }
+    {   // ENGINE-2052: ggml-vulkan makes every pinned host buffer on its device 0 (n0102ho2052 / ho2052d: 0 % at check 12 behind a visible iGPU)
+        using mcdev::ho_vk_first_device_line;
+        const char * IGPU = "AMD Radeon(TM) Graphics";
+        const char * CARD = "AMD Radeon RX 9070 XT";
+        const std::string l = ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU);       // our PC: both AMD
+        CHECK(l.find("runs the model on Vulkan1") != std::string::npos && l.find("Vulkan0 (AMD Radeon(TM) Graphics)") != std::string::npos);
+        CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("does not import host memory on AMD") != std::string::npos);
+        CHECK(l.find("check") == std::string::npos && l.find("%") == std::string::npos);                       // a prediction: no check number, no share
+        CHECK(l.find("make Vulkan1 the only visible Vulkan device") != std::string::npos && l.find("GGML_VK_VISIBLE_DEVICES") != std::string::npos
+              && l.find("--device alone is not enough") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
+              && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);
+        CHECK(l.find("run with --device") == std::string::npos);                                                // the ENGINE-2051 fix that ho2052 arm B / ho2052d D refuted
+        const std::string e = ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", IGPU, true);
+        CHECK(e.find("ran the model on Vulkan1") != std::string::npos && e.find("hand-over summary line for whether it engaged") != std::string::npos
+              && e.find("%") == std::string::npos && e.find("could not") == std::string::npos && e.find("if it did not") == std::string::npos);
+        // critic 9dc86eaa: the certain line when EITHER device is AMD (AMD never imports, ggml-vulkan.cpp:5370)
+        CHECK(ho_vk_first_device_line("Vulkan1", CARD, "Vulkan0", "Intel(R) UHD Graphics 770").find("on every graph") != std::string::npos);   // AMD card behind an Intel iGPU
+        CHECK(ho_vk_first_device_line("Vulkan1", "NVIDIA GeForce RTX 4060", "Vulkan0", "Radeon Vega 8 Graphics").find("on every graph") != std::string::npos);  // "Radeon" alone
+        // neither AMD: import may work, so the "not known" line, never the certain one
+        const std::string n = ho_vk_first_device_line("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU", "Vulkan0", "Intel(R) UHD Graphics 770");
+        CHECK(n.find("cannot see") != std::string::npos && n.find("on every graph") == std::string::npos && n.find("if llama.cpp's hand-over summary") != std::string::npos);
+        CHECK(ho_vk_first_device_line("Vulkan1", "NVIDIA GeForce RTX 4060", "Vulkan0", "Intel(R) UHD Graphics 770", true).find("if it did not") != std::string::npos);
+        CHECK(ho_vk_first_device_line("Vulkan1", nullptr, "Vulkan0", nullptr).find("cannot see") != std::string::npos);   // names not known: not known
+        CHECK(ho_vk_first_device_line("Vulkan0", CARD, "Vulkan0", CARD).empty());     // llama.cpp on device 0: the pinned memory is its own, no line
+        CHECK(ho_vk_first_device_line("CUDA0", "x", "Vulkan0", IGPU).empty());       // not a Vulkan device: not this rule
+        CHECK(ho_vk_first_device_line(nullptr, CARD, "Vulkan0", IGPU).empty() && ho_vk_first_device_line("Vulkan1", CARD, nullptr, IGPU).empty()
+              && ho_vk_first_device_line("", CARD, "Vulkan0", IGPU).empty());        // device names not known: no line
+    }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("devpick checks passed\n");
     return 0;

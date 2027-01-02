@@ -12,7 +12,7 @@ and src/njae_getenv.h; file, module, folder, arm, provider and marker names are 
   * Python raw strings (regexes that parse printed lines) only learn the new prefix: `moe-cache:` -> `(?:moe-cache|njae):`
 KNOWN LIMIT (critic-3 / main 12-29): names inside raw regexes and other pattern strings are not followed (a positive pattern breaks CI and is fixed by hand; a NEGATIVE
 check on printed text that names MOE_CACHE_X would pass without testing anything, so such checks name both spellings: tests/ grep `not in` + `MOE_CACHE_`).
-Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, CHANGELOG, benchmarks/, archive/, installers (hand edits), the 13 names the patched llama-server reads.
+Not touched: paths, URLs, identifiers, comments, json, patches/, third_party/, CHANGELOG, benchmarks/, archive/, installers (hand edits), the one MOE_CACHE_ name the patched llama-server reads (DECODE_STATS).
 Standard library only (python 3.12+: f-string tokens)."""
 import argparse
 import io
@@ -30,8 +30,8 @@ EXCLUDE_FILES = ("bin/moe_cache_ingest_calib.py", "docs/reference/models.md", "C
 DOC_EXT = (".md",)
 PY_EXT = (".py",)
 LIT_EXT = (".h", ".inl", ".cpp", ".cc", ".c", ".hpp", ".sh", ".ps1", ".js", ".html")      # quoted literals only
-# the names the patched llama-server reads itself (patches/ are out of scope): their MOE_CACHE_ spelling stays in printed text
-PATCH_READ = ("BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP")
+# the MOE_CACHE_ names the patched llama-server reads itself (patches/ are out of scope): their MOE_CACHE_ spelling stays in printed text (the patches' other switches are LLAMA_MOE_CACHE_*)
+PATCH_READ = ("DECODE_STATS",)
 
 ENV_RE = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_(?!(?:%s)(?![A-Z0-9_]))" % "|".join(PATCH_READ))
 WORD_RE = re.compile(r"(?<![\w/\\.~@:$-])moe-cache(?![\w/\\-]|\.(?:py|sh|bat|exe|cmd|ps1|zip|json|md|yml|yaml|toml|txt|log|cfg|lock|tar|gz|ico|html|js|csv)\b)")
