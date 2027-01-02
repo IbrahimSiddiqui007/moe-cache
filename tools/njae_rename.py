@@ -432,11 +432,12 @@ def env_main(a):
 
 
 def _no_compile(root, p):
+    text = read_text(root, p)          # the tool's own reader (a BOM stays in the text, as in the rest of the tool)
     try:
-        compile(open(os.path.join(root, p), encoding="utf-8").read(), p, "exec")
-    except (SyntaxError, UnicodeDecodeError, ValueError):
+        compile("" if text is None else text, p, "exec")
+    except (SyntaxError, ValueError):
         return True
-    return False
+    return text is None
 
 
 def main(argv=None):
