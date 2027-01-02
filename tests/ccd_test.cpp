@@ -753,6 +753,23 @@ int main() {
                 CHECK(untouched);                                             // the late read did not write the caller's memory
                 CHECK(std::memcmp(r3->bounce, msg, 64) == 0);                 // it landed in the abandoned ring's own buffer
                 mcuring::uring_off().store(false);                            // the later checks in this file use io_uring again
+                {   // the bounce buffers of all rings together stay under kBounceTotal: a ring that would go over reads with pread (same bytes)
+                    const size_t before = mcuring::bounce_total().load();
+                    mcuring::bounce_total().fetch_add(mcuring::kBounceTotal);     // as if other threads held the whole cap
+                    mcuring::ring_t r5;
+                    CHECK(r5.init(8) && r5.ready());
+                    std::vector<uint8_t> src(4096), got(4096, 0);
+                    for (size_t i = 0; i < src.size(); i++) { src[i] = (uint8_t) (i * 3 + 1); }
+                    char ft[] = "/tmp/mc_uring_capXXXXXX";
+                    const int cfd = mkstemp(ft);
+                    CHECK(cfd >= 0 && write(cfd, src.data(), src.size()) == (ssize_t) src.size());
+                    mcuring::req_t cq = { got.data(), 4096, 0, -1 };
+                    CHECK(r5.read_batch(cfd, &cq, 1) == 1 && cq.res == 4096 && got == src);
+                    CHECK(r5.bounce == nullptr && r5.bounce_cap == 0);            // it read with pread, no buffer was taken
+                    mcuring::bounce_total().fetch_sub(mcuring::kBounceTotal);
+                    CHECK(mcuring::bounce_total().load() == before);
+                    close(cfd); unlink(ft);
+                }
                 close(pfd[1]);
                 printf("mc_uring stall after an error: PASS (ring abandoned in %.2f s, no stop, caller memory untouched)\n", took);
             }

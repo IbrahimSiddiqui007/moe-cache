@@ -44,6 +44,13 @@ inline std::atomic<bool> & uring_off() {
     static std::atomic<bool> off{false};
     return off;
 }
+// ENGINE-2062 (critic-commit-1 on 5e7b9f39): every thread that reads has its own ring and bounce buffer; their sum is capped here, so the RAM the
+// plan does not count stays at most kBounceTotal. A ring that would go over reads that call with pread instead.
+constexpr size_t kBounceTotal = (size_t) 256 << 20;
+inline std::atomic<size_t> & bounce_total() {
+    static std::atomic<size_t> t{0};
+    return t;
+}
 
 struct req_t {
     void *   dst = nullptr;
@@ -93,7 +100,10 @@ struct ring_t {
     ~ring_t() {
         close_ring();
 #if MCURING_LINUX
-        if (!abandoned) { free(bounce); }
+        if (!abandoned && bounce) {
+            free(bounce);
+            bounce_total().fetch_sub(bounce_cap);
+        }
         bounce = nullptr;
         bounce_cap = 0;
 #endif
@@ -211,7 +221,15 @@ struct ring_t {
             if (want > bounce_cap) {                   // nothing is in flight between calls, so the old buffer may go
                 void * nb = nullptr;
                 const size_t cap = (want + 4095) / 4096 * 4096;
-                if (posix_memalign(&nb, 4096, cap) != 0) { return read_batch_pread(file_fd, reqs, n); }
+                const size_t grow = cap - bounce_cap;
+                if (bounce_total().fetch_add(grow) + grow > kBounceTotal) {     // over the cap across threads: this call reads with pread
+                    bounce_total().fetch_sub(grow);
+                    return read_batch_pread(file_fd, reqs, n);
+                }
+                if (posix_memalign(&nb, 4096, cap) != 0) {
+                    bounce_total().fetch_sub(grow);
+                    return read_batch_pread(file_fd, reqs, n);
+                }
                 free(bounce);
                 bounce = (char *) nb;
                 bounce_cap = cap;
