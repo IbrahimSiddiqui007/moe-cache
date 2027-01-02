@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""launch_flow_test suite (39 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""launch_flow_test suite (40 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/launch_flow_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: launch_stage_test ====
@@ -2637,6 +2637,39 @@ check("mcwin::backend_async(njae_getenv(\"GGML_VK_DISABLE_ASYNC\")" in b and ", 
 check("static const bool async_be" not in b, "the Vulkan async answer is asked per device, not cached from the first card (NJAE_GPU_DEV2)")
 print(f"window wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
 # ==== end: window_wiring_test ====
+# ==== case: route_prune_weights_wiring_test ====
+#!/usr/bin/env python3
+"""ENGINE-2062 (the owner's 65931bc4 fix, rule 8): NJAE_ROUTE_PRUNE_* reads the router weights of a MoE group from the MUL that scales THAT group's
+down-projection output (or its one bias step), in a host buffer; never from any F32 MUL of the right shape nearby. Source level, model-free; proved able to fail."""
+import os, sys
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+src = open(os.path.join(R, "src", "mc_compute.inl"), encoding="utf-8").read()
+def problems(t):
+    p = []
+    i = t.find("const ggml_tensor * w_tens = nullptr;")
+    blk = t[i:i + 2600] if i >= 0 else ""
+    if not blk:
+        p.append("the router-weight search (w_tens) is gone")
+        return p
+    if "const ggml_tensor * grp_out = ggml_graph_node(cg, last_j);" not in blk:
+        p.append("the search does not know the group's own down-projection output")
+    if "nk->op == GGML_OP_MUL && from_group(nk->src[0])" not in blk:
+        p.append("a MUL is taken without checking that it scales this group's output")
+    if "x->src[0] == grp_out" not in blk:
+        p.append("the one bias step (ADD / ADD_ID of the down output) is not followed")
+    if "ggml_backend_buffer_is_host(nk->src[1]->buffer)" not in blk:
+        p.append("a weight tensor outside a host buffer could be read on the CPU")
+    return p
+bad = 0
+def expect(name, got, want_ok):
+    global bad
+    ok = (not got) if want_ok else bool(got)
+    print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f" (got {got})")); bad += (not ok)
+expect("route-prune weights come from this group's own MUL (host buffer)", problems(src), True)
+expect("a MUL taken without the group check is reported", problems(src.replace("nk->op == GGML_OP_MUL && from_group(nk->src[0])", "nk->op == GGML_OP_MUL")), False)
+expect("a lost bias step is reported", problems(src.replace("x->src[0] == grp_out", "false")), False)
+print(f"route-prune weights wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
+# ==== end: route_prune_weights_wiring_test ====
 # ==== case: registry_env_test ====
 #!/usr/bin/env python3
 """DOCS-031 (bugrows, 2026-12-13): moe_cache.win_registry_env, the registry lookup of LLAMA_SERVER on Windows (user environment first, then the machine's, REG_EXPAND_SZ

@@ -1341,10 +1341,17 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 const ggml_tensor * w_tens = nullptr;
                 if (prune_cfg.min_w > 0.0f || prune_cfg.cold_w > 0.0f) {
                     const int scan_end = std::min<int>(n_nodes, last_j + 8);
+                    // ENGINE-2062 (the owner's 65931bc4 fix): only the MUL that scales THIS group's down-projection output holds its router weights; any
+                    // other F32 MUL of the same shape in the next nodes would gate the pruning on the wrong numbers. One bias step (ADD / ADD_ID of the
+                    // down output) may sit between them; without a match the pruning runs without the weights, as before
+                    const ggml_tensor * grp_out = ggml_graph_node(cg, last_j);
+                    auto from_group = [grp_out](const ggml_tensor * x) {
+                        return x == grp_out || (x && (x->op == GGML_OP_ADD || x->op == GGML_OP_ADD_ID) && x->src[0] == grp_out);
+                    };
                     for (int k = last_j + 1; k < scan_end; k++) {
                         const ggml_tensor * nk = ggml_graph_node(cg, k);
                         // ENGINE-2062 B9: the weights are read on the CPU below, so only a host buffer counts (a GPU copy would be a device pointer)
-                        if (nk->op == GGML_OP_MUL && nk->src[1] && nk->src[1]->type == GGML_TYPE_F32 && nk->src[1]->data &&
+                        if (nk->op == GGML_OP_MUL && from_group(nk->src[0]) && nk->src[1] && nk->src[1]->type == GGML_TYPE_F32 && nk->src[1]->data &&
                             (!nk->src[1]->buffer || ggml_backend_buffer_is_host(nk->src[1]->buffer))) {
                             const ggml_tensor * wt = nk->src[1];
                             if ((wt->ne[0] == 1 && wt->ne[1] == n_used && wt->ne[2] == n_tok) ||
