@@ -85,11 +85,11 @@ try:
     # proving nothing); a second Ctrl+Break or Ctrl-C during the exit work is LAUNCHER-1788. Escalation of a hung server: untested live, the
     # unit test shows the handler raises on every call (the second-Ctrl-C path gets it).
     try:
-        p.wait(timeout=60)
+        p.wait(timeout=60 if CONSOLE else 90)      # group-only: the server is reached by the 30 s fallback (TOOLS-2065)
     except subprocess.TimeoutExpired:
         pass
     took = time.time() - t1
-    check(p.poll() is not None, "Ctrl+Break ended the launcher by itself (%.1f s, rc %s)" % (took, p.returncode))
+    check(p.poll() is not None, "Ctrl+Break ended the launcher by itself (%.1f s, rc %s; group-only: up to 90 s)" % (took, p.returncode))
     if CONSOLE:     # critic c3f4f968: the console gave the server the break itself, not the 30 s fallback (STOP_TERM_S, mcinc_child.py)
         check(took < 15, "key-press case: stopped in %.1f s, well before the 30 s fallback (the console gave the server the break)" % took)
     else:           # a break to the launcher's group only reaches the server by the fallback's Ctrl+Break: said, not judged

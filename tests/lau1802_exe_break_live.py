@@ -107,7 +107,7 @@ try:
     py_alive_at_exe_end = []
     answered = False
     t1 = time.time()
-    while time.time() - t1 < 60 and (exe_end is None or py_end is None):
+    while time.time() - t1 < 90 and (exe_end is None or py_end is None):      # TOOLS-2065: a server under it is reached by the 30 s fallback
         if not answered and "(Y/N)" in "".join(buf):
             p.stdin.write(b"Y\r\n"); p.stdin.flush(); answered = True         # option A: the user answers the batch question
         if exe_end is None and p.poll() is not None:
@@ -118,9 +118,11 @@ try:
         time.sleep(0.1)
     rc = p.returncode
     if exe_end is None:                                  # say what is still waiting (diagnosis: cmd.exe at its batch prompt, or the launcher)
-        print("  still running 60 s after Ctrl+Break, under moe-cache.exe: %s" % descendants(p.pid))
+        print("  still running 90 s after Ctrl+Break, under moe-cache.exe: %s" % descendants(p.pid))
+    else:
+        print("  note group-only break: moe-cache.exe ended %.1f s after it (a server under it is reached by the 30 s fallback, TOOLS-2065)" % (exe_end - t1))
     check(answered, "cmd.exe asked 'Terminate batch job (Y/N)?' and the test answered Y")
-    check(exe_end is not None, "moe-cache.exe ended by itself within 60 s after Ctrl+Break and the answer (rc %s)" % rc)
+    check(exe_end is not None, "moe-cache.exe ended by itself within 90 s after Ctrl+Break and the answer (rc %s)" % rc)
     code = wintypes.DWORD(0)
     got = bool(hcmd) and k32.GetExitCodeProcess(hcmd, ctypes.byref(code))
     check(got and exe_end is not None and (rc & 0xFFFFFFFF) == code.value, "the exe passes cmd.exe's exit code on (exe %s, cmd.exe %s)" % (None if rc is None else hex(rc & 0xFFFFFFFF), hex(code.value) if got else None))

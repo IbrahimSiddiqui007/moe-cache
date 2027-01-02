@@ -700,7 +700,7 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
         """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on.
         TOOLS-2065: on Windows its own process group ignores the console's Ctrl-C, so each one is passed on as Ctrl+Break (llama-server treats both alike)."""
         if WINDOWS and BREAKS[0] != brk_seen[0]:
-            brk_seen[0] = BREAKS[0]          # a Ctrl+Break: llama-server got it from the console itself (a break sent to our group only: the escalation's soft stop)
+            brk_seen[0] = BREAKS[0]          # a Ctrl+Break: the console gave it to llama-server too; one sent to our group only reaches it after STOP_TERM_S (escalate)
             return
         if own_group or WINDOWS:
             try:
