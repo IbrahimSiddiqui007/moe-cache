@@ -494,6 +494,42 @@ with _tf.TemporaryDirectory() as _d:
     check(_ch == {"bin/t.py": 5} and _up == ["bin/bad.py"] and "does not parse" in _hd["bin/bad.py"][0][1] and "MOE_CACHE_" in open(os.path.join(_d, "bin", "t.py"), encoding="utf-8").read(),
           "env-apply: a file that does not parse is listed and NOTHING is written, not even the other file (%s)" % _ch)
 check(nr.main(["env-plan"]) == 0, "env-plan runs on this tree (nothing written)")
+# ---- RELEASE-2063 R0g: the test harness can guard the setting names (off by default: the guard is tried in a CHILD interpreter, this suite's own os.environ is never replaced)
+_G_CHILD = r"""
+import os, sys
+sys.path.insert(0, os.path.abspath(sys.argv[1])); sys.path.insert(0, os.path.abspath(sys.argv[2]))
+import suite_loader as sl, njae_env
+MOD_NAME = "MOE_CACHE_R0G_MODLEVEL"
+g = sl.env_guard()
+def lit_get(): return os.environ.get("MOE_CACHE_R0G_X")
+def lit_set(): os.environ["NJAE_R0G_Y"] = "1"
+def lit_in(): return "MOE_CACHE_R0G_Z" in os.environ
+def built():
+    p = "MOE_CACHE_"
+    return os.environ.get(p + "R0G_W")
+def split(): return os.environ.get("MOE_" "CACHE_R0G_V")
+def via_module_constant(): return os.environ.get(MOD_NAME)
+def copy(): return bool(dict(os.environ)) and bool(list(os.environ)) and os.environ.copy() is not None and os.environ.get("PATH") is not None
+def raised(f):
+    try:
+        f(); return False
+    except sl.EnvGuardError:
+        return True
+print([raised(f) for f in (lit_get, lit_set, lit_in, built, split)])
+print(copy())
+print(njae_env.getenv("MOE_CACHE_R0G_X", "d") == "d" and njae_env.getenv("NJAE_R0G_X", "d") == "d")
+print(os.environ is g and os.environ.get("PATH") is not None)
+print(raised(via_module_constant))      # the known limit: a name held in a module-level constant is not a constant of the calling function
+"""
+import subprocess as _sp3
+_r = _sp3.run([sys.executable, "-c", _G_CHILD, os.path.join(os.path.abspath(HERE), "tests"), os.path.join(os.path.abspath(HERE), "bin")], capture_output=True, text=True, timeout=120)
+_lines = _r.stdout.strip().splitlines()
+check(_r.returncode == 0 and _lines[:1] == ["[True, True, True, True, True]"], "env guard: a read, a write, a test, a name built from the prefix constant and a name split by the compiler raise (%s %s)" % (_lines[:1], _r.stderr[-200:]))
+check(_lines[1:2] == ["True"], "env guard: dict(os.environ), iteration, copy() and a plain variable stay allowed")
+check(_lines[2:3] == ["True"], "env guard: bin/njae_env.py itself may read either spelling")
+check(_lines[3:4] == ["True"], "env guard: it is a copy of the real environment installed as os.environ")
+check(_lines[4:5] == ["False"], "env guard: the known limit holds (a name read through a module-level constant is NOT caught); if this turns True the docstring and the notes change")
+check(not hasattr(os.environ, "_check"), "env guard: this suite's own os.environ is the real one (the guard is off unless a case asks for it)")
 # ---- RELEASE-2063 R0a, critic eb046177: a name built from the prefix or split in the source is listed; a name coupled to a pattern is not rewritten alone; two-phase write; refusals; env-verify
 _cat = 'a = os.environ.get("MOE_CACHE_" "SPLIT_ONE")\nb = "MOE_CACHE_" + "PLUS_TWO"\nc = [k for k in os.environ if k.startswith("MOE_CACHE_")]\n'
 _cat_new, _cat_n, _cat_hand = nr.env_transform(_cat)
