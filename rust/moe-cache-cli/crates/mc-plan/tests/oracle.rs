@@ -712,3 +712,35 @@ fn measured_loads_match_python() {
     assert!(tuned >= cases.len() / 10, "only {tuned} end-to-end tune cases");
     eprintln!("measured_loads: {} fuzz cases equal to Python, {tuned} of them planned by tune end to end", cases.len());
 }
+
+#[test]
+fn net_matches_python() {
+    // the argument helpers, the value-flag and patch-read tables and message_names against the same run's Python (the fuzz's "net" part, not pinned)
+    use mc_plan::net;
+    let dir = oracle_dir("MC_FUZZ", Some("fuzz"));
+    let o = fuzz_full(&dir);
+    let t = &o["net"]["tables"];
+    assert_eq!(t["llama_value_flags"], json!(net::LLAMA_VALUE_FLAGS), "LLAMA_VALUE_FLAGS differs from bin/moe_cache_llama_flags.py's (a llama.cpp pin bump: regenerate net.rs's copy)");
+    assert_eq!(t["patch_read"], json!(net::PATCH_READ), "PATCH_READ differs from bin/njae_env.py's");
+    let cases = o["net"]["cases"].as_array().expect("no net cases");
+    let strs = |v: &Value| -> Vec<String> { v.as_array().expect("a list").iter().map(|s| s.as_str().expect("text").to_string()).collect() };
+    let mut bad = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        let (extra, names) = (strs(&c["extra"]), strs(&c["names"]));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let split = net::split_equals_flags(&extra);
+        let mine = json!({"split": split, "pos": net::flag_positions(&split), "pos_raw": net::flag_positions(&extra), "after": net::arg_after(&split, &names),
+                          "after_raw": net::arg_after(&extra, &names), "said": net::message_names(c["text"].as_str().expect("text"))});
+        for k in ["split", "pos", "pos_raw", "after", "after_raw", "said"] {
+            if mine[k] != c[k] {
+                bad.push(format!("case {i} {k}: rust {} python {} (extra {})", mine[k], c[k], c["extra"]));
+            }
+        }
+    }
+    for b in bad.iter().take(20) {
+        eprintln!("  {b}");
+    }
+    assert!(bad.is_empty(), "{} net answers differ from Python", bad.len());
+    assert!(cases.len() >= 1000, "only {} net cases", cases.len());
+    eprintln!("net: {} fuzz cases equal to Python", cases.len());
+}
