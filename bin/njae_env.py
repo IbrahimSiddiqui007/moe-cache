@@ -41,7 +41,7 @@ def getenv(name, default=None, environ=None):
 
 
 # the MOE_CACHE_ names the patched llama-server reads itself (patches/ keep the old spelling): a message that tells the user to set one of these says the old name.
-# Only MOE_CACHE_DECODE_STATS (patches/llama.cpp/0098): the other patch switches are LLAMA_MOE_CACHE_* (llama.cpp's own names, never renamed) (RELEASE-2063 C-bugs)
+# Only DECODE_STATS (patches/llama.cpp/0098): the other patch switches are LLAMA_MOE_CACHE_* (llama.cpp's own names, never renamed) (RELEASE-2063 C-bugs)
 PATCH_READ = ("DECODE_STATS",)
 _MSG_NAME = re.compile(r"(?<![A-Za-z0-9_])MOE_CACHE_(?!(?:%s)(?![A-Z0-9_]))" % "|".join(PATCH_READ))
 
