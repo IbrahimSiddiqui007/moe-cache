@@ -59,6 +59,25 @@ int main() {
         CHECK(mcdev::ho_device_mismatch_line(nullptr, "Vulkan0").empty() && mcdev::ho_device_mismatch_line("Vulkan0", nullptr).empty()
               && mcdev::ho_device_mismatch_line("", "Vulkan0").empty());         // not known: no line (nothing claimed that was not read)
     }
+    {   // ENGINE-2052: ggml-vulkan makes every pinned host buffer on its device 0 (n0102ho2052 / ho2052d: 0 % at check 12 behind a visible iGPU)
+        using mcdev::ho_vk_first_device_line;
+        const std::string l = ho_vk_first_device_line("Vulkan1", "Vulkan0", "AMD Radeon(TM) Graphics");
+        CHECK(l.find("runs the model on Vulkan1") != std::string::npos && l.find("Vulkan0 (AMD Radeon(TM) Graphics)") != std::string::npos);
+        CHECK(l.find("keep the normal path on every graph") != std::string::npos && l.find("imports host memory on several") != std::string::npos);
+        CHECK(l.find("check") == std::string::npos && l.find("%") == std::string::npos);                       // a prediction: no check number, no share
+        CHECK(l.find("make Vulkan1 the only visible Vulkan device") != std::string::npos && l.find("GGML_VK_VISIBLE_DEVICES") != std::string::npos
+              && l.find("--device alone is not enough") != std::string::npos && l.find("--no-handover (njae)") != std::string::npos
+              && l.find("unset GGML_SCHED_HANDOVER") != std::string::npos);
+        CHECK(l.find("run with --device") == std::string::npos);                                                // the ENGINE-2051 fix that ho2052 arm B / ho2052d D refuted
+        const std::string e = ho_vk_first_device_line("Vulkan1", "Vulkan0", "AMD Radeon(TM) Graphics", true);
+        CHECK(e.find("ran the model on Vulkan1") != std::string::npos && e.find("hand-over summary line for whether it engaged") != std::string::npos
+              && e.find("%") == std::string::npos && e.find("could not") == std::string::npos);
+        CHECK(ho_vk_first_device_line("Vulkan1", "Vulkan0", nullptr).find("device, Vulkan0, which") != std::string::npos);   // no description: the name alone
+        CHECK(ho_vk_first_device_line("Vulkan0", "Vulkan0", "x").empty());         // llama.cpp on device 0: the pinned memory is its own, no line
+        CHECK(ho_vk_first_device_line("CUDA0", "Vulkan0", "x").empty());           // not a Vulkan device: not this rule
+        CHECK(ho_vk_first_device_line(nullptr, "Vulkan0", "x").empty() && ho_vk_first_device_line("Vulkan1", nullptr, "x").empty()
+              && ho_vk_first_device_line("", "Vulkan0", "x").empty());            // not known: no line
+    }
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("devpick checks passed\n");
     return 0;

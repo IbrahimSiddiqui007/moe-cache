@@ -109,4 +109,28 @@ inline std::string ho_device_mismatch_line(const char * pin_dev, const char * sc
            ": the hand-over will not be able to engage (every graph will keep the normal path). Fix: " + fix;
 }
 
+// ENGINE-2052 (rule 8, main 01-02; n0102ho2052 / ho2052d on our PC): ggml-vulkan has ONE host buffer type for all its devices, and unless it imports
+// host memory on several devices (its multi_device mode) every pinned host buffer is made on Vulkan device 0, the first visible one, and only that device
+// can reach it (ggml_vk_host_malloc / ggml_vk_host_get; read in llama.cpp b12651). So when llama.cpp runs the model on any other Vulkan device, patch
+// 0099 keeps every graph on the normal path (check 12), whichever device the plugin asked to pin on: on our PC, the RX 9070 XT behind a visible iGPU
+// (Vulkan0) gave 0 % in all three such runs and 100 % with the iGPU hidden. The line names the device llama.cpp runs on and the first Vulkan device;
+// "" when llama.cpp runs on Vulkan0, is not on Vulkan, or either is not known. A prediction (the start line runs before any graph): it names no check
+// and says the one case it cannot see (import on several devices). at_end: the same fact beside llama.cpp's hand-over summary.
+inline std::string ho_vk_first_device_line(const char * sched_dev, const char * first_vk_dev, const char * first_vk_desc, bool at_end = false) {
+    if (!sched_dev || !first_vk_dev || !*sched_dev || !*first_vk_dev || std::strncmp(sched_dev, "Vulkan", 6) != 0 || std::strcmp(sched_dev, first_vk_dev) == 0) {
+        return "";
+    }
+    const std::string first = std::string(first_vk_dev) + (first_vk_desc && *first_vk_desc ? std::string(" (") + first_vk_desc + ")" : std::string());
+    const std::string fix = std::string("make ") + sched_dev + " the only visible Vulkan device (GGML_VK_VISIBLE_DEVICES=<its index in Vulkan's own device order>; "
+                            "the njae launcher does this by itself unless you set GGML_VK_VISIBLE_DEVICES or --device), or turn the hand-over off: "
+                            "--no-handover (njae), or unset GGML_SCHED_HANDOVER for a direct llama-server run. --device alone is not enough";
+    if (at_end) {
+        return std::string("njae: hand-over: llama.cpp ran the model on ") + sched_dev + ", while Vulkan kept its pinned host memory on " + first +
+               "; see llama.cpp's hand-over summary line for whether it engaged. Fix: " + fix;
+    }
+    return std::string("njae: hand-over: llama.cpp runs the model on ") + sched_dev + ", but Vulkan makes its pinned host memory on the first visible device, " + first +
+           ", which " + sched_dev + " cannot use directly: the hand-over will keep the normal path on every graph (unless the Vulkan driver imports host memory on several "
+           "devices). Fix: " + fix;
+}
+
 }  // namespace mcdev
