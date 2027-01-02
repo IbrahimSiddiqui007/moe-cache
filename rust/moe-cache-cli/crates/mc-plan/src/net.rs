@@ -58,7 +58,7 @@ pub const LLAMA_VALUE_FLAGS: &[&str] = &[
 ];
 
 /// The settings the patched llama-server reads under the old name: a message naming one keeps MOE_CACHE_ (bin/njae_env.py PATCH_READ; a copy, checked by the oracle).
-pub const PATCH_READ: &[&str] = &["BORROW_LIMITED", "DECODE_STATS", "DYN_CPU_SHARE", "SCALE_COUNT", "WARM_PROFILE", "WARMUP"];
+pub const PATCH_READ: &[&str] = &["DECODE_STATS"];
 
 fn is_ascii_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
