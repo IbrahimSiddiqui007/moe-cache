@@ -19,7 +19,7 @@
   njae on-demand [MODEL.gguf] [options] [--install-autostart]      agent endpoint that starts the model on the first request, stops it when idle
   njae diffusion MODEL.gguf -p PROMPT [--canvas 256 --steps 64]  run llama-diffusion-cli (LLaDA-MoE, RND1) with the plugin, experts on the CPU side
   njae ingest  SAFETENSORS_DIR [--quant T]                             convert + quantize a Hugging Face safetensors folder into the cache (server, learn, pack accept the folder too; --ingest-quant T; check, doctor use an ingested one)
-  njae pack    MODEL.gguf [--out PATH] [--verify]                 write MODEL.moepack: one block per expert, so a missing expert is one large read
+  njae pack    MODEL.gguf [--out PATH] [--verify]                 write MODEL.njaepack: one block per expert, so a missing expert is one large read
   njae key     [--path]                                            print the API key that agent mode and --project servers use
   njae room    [--reset]                                           show (or forget) what was learned about this GPU's real memory room (NJAE_LEARN_ROOM=0 turns it off)
   njae ui      [--ui-port 8070] [--no-browser]                     local control page (also: njae-server --ui); bin/moe_cache_ui.py

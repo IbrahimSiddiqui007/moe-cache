@@ -554,24 +554,29 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
         except ValueError:
             continue
         if any(x.get("is_processing") for x in slots):
-            seen = {}
+            seen.clear()
             continue
         for x in slots:
             if (x.get("n_prompt_tokens") or 0) < min_tokens:
                 continue
             sid = x["id"]
             key = (x.get("id_task"), x.get("n_prompt_tokens"))
-            seen[(sid, key)] = seen.get((sid, key), 0) + 1
+            # Codex #38: track only the current state per slot (bounded O(n_slots), never grows with history)
+            prev_key, prev_n = seen.get(sid, (None, 0))
+            n_idle = (prev_n + 1) if prev_key == key else 1
+            seen[sid] = (key, n_idle)
             if saved.get(sid) == key:
                 continue
             wait = warm_save_wait(x["n_prompt_tokens"], saved_tokens.get(sid), bytes_per_token, poll, idle_polls)
-            if seen[(sid, key)] * poll < wait:
+            if n_idle * poll < wait:
                 continue
             fname, tmp = f"{tag}-s{sid}.bin", f"{tag}-s{sid}.new.bin"
             t0 = time.time()
             st, body = http(f"{url}/slots/{sid}?action=save", {"filename": tmp}, api_key, timeout=600)
-            tries[(sid, key)] = tries.get((sid, key), 0) + 1
-            if tries[(sid, key)] >= 3:
+            tr_key, tr_n = tries.get(sid, (None, 0))
+            tr_n = (tr_n + 1) if tr_key == key else 1
+            tries[sid] = (key, tr_n)
+            if tr_n >= 3:
                 saved[sid] = key       # three failures for the same state: stop trying until the conversation changes
             if st != 200:
                 say(f"njae: warm session: save failed (HTTP {st}): {body[:160]}", err=True)

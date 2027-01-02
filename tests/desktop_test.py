@@ -896,3 +896,61 @@ single = os.path.join(tmp, "plain", "one.gguf")
 check(mc.model_parts(single) == [single], "a single file is itself")
 sys.exit(1 if fails else 0)
 # ==== end: model_parts_test ====
+# ==== case: amd_kfd_test ====
+#!/usr/bin/env python3
+"""ENGINE-1943 (v0.4.2): Linux /sys/class/kfd AMD GPU architecture decoder """
+import os, sys, tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "planner"))
+import amd_kfd as A  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+cases = {
+    90006: ("gfx906", "gfx906", "nightly"),
+    90008: ("gfx908", "gfx908", "stable"),
+    90010: ("gfx90a", "gfx90a", "stable"),
+    90012: ("gfx90c", None, None),
+    90402: ("gfx942", None, None),
+    100300: ("gfx1030", "gfx103X", "stable"),
+    100301: ("gfx1031", "gfx103X", "stable"),
+    110000: ("gfx1100", "gfx110X", "stable"),
+    110501: ("gfx1151", "gfx115X", "stable"),
+    120001: ("gfx1201", "gfx120X", "stable"),
+    120500: ("gfx1250", None, None),
+}
+for ver, (exp_t, exp_fam, exp_str) in cases.items():
+    t = A.decode_gfx_target(ver)
+    fam, stream, _ = A.target_family(t)
+    check(t == exp_t and (fam, stream) == (exp_fam, exp_str), f"decode {ver} -> {t} ({fam}/{stream})")
+check(A.decode_gfx_target(0) is None, "decode 0 -> None (CPU-only node)")
+
+with tempfile.TemporaryDirectory() as td:
+    for nid, props in [
+        ("0", "cpu_cores_count 16\nsimd_count 0\ngfx_target_version 0\n"),
+        ("1", "cpu_cores_count 8\nsimd_count 64\nwave_front_size 32\ngfx_target_version 110501\n"),
+        ("2", "cpu_cores_count 0\nsimd_count 128\nwave_front_size 32\ngfx_target_version 120001\n"),
+        ("10", "cpu_cores_count 0\nsimd_count 240\nwave_front_size 64\ngfx_target_version 90006\n"),
+    ]:
+        os.makedirs(os.path.join(td, nid))
+        open(os.path.join(td, nid, "properties"), "w").write(props)
+    gpus = A.read_kfd_gpus(td)
+    check([g["node_id"] for g in gpus] == [1, 2, 10], f"KFD numeric node order ({[g['node_id'] for g in gpus]})")
+    check([g["target"] for g in gpus] == ["gfx1151", "gfx1201", "gfx906"], "KFD targets incl. APU + dGPU + gfx906")
+    check(gpus[0]["is_apu"] and not gpus[1]["is_apu"], "APU vs dGPU flag")
+    plan = A.amd_runtime_plan(kfd_root=td, dev_path="/nonexistent/kfd",
+                              env={"HSA_OVERRIDE_GFX_VERSION": "10.3.0"})
+    check(not plan["kfd_ok"] and "Vulkan" in plan["fallback_reason"], "missing /dev/kfd falls back to Vulkan")
+    check(len(plan["notes"]) == 1 and "HSA_OVERRIDE_GFX_VERSION" in plan["notes"][0], "HSA_OVERRIDE note reported")
+    p_empty = A.amd_runtime_plan(kfd_root="/nonexistent/kfd_nodes", dev_path="/nonexistent/kfd", env={}, which_fn=lambda _: None)
+    check(p_empty["gpus"] == [] and "Vulkan" in p_empty["fallback_reason"], "missing KFD sysfs falls back to Vulkan")
+
+check(A.gpu_l2_cache_mib("gfx1100") == 96 and A.gpu_l2_cache_mib("gfx1201") == 64 and A.gpu_l2_cache_mib("gfx906") == 4, "AMD GPU L2/Infinity Cache sizes")
+
+sys.exit(1 if fails else 0)
+# ==== end: amd_kfd_test ====

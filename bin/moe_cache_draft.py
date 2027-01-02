@@ -697,6 +697,20 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False,
             return False
     on, why, side = _mc.mtp_choice(want, agent, model, head, declared, server_has, user_spec, _mc.is_dense_model(model) if dense is None else dense, tier=tier)
     dub = _mc.mtp_draft_ub_args(ls, extra) if on else []
+    # DECODE-1520 (opt-in NJAE_MTP_KV_Q8=1): quantize MTP draft KV to q8_0 when user did not set -ctkd/-ctvd
+    dkv = []
+    _q8 = (os.environ.get("NJAE_MTP_KV_Q8") or os.environ.get("MOE_CACHE_MTP_KV_Q8") or "").strip().lower()
+    if on and _q8 in ("1", "on", "true", "yes"):       # ENGINE-2062 B12: the same on words as the plugin's flags
+        _dk, _dv = _mc.kv_given(extra, draft=True)
+        if not _dk and not _dv:
+            try:
+                _help = _mc.ls_help(ls)
+                if "-ctkd" in _help or "--cache-type-k-draft" in _help:
+                    dkv = ["-ctkd", "q8_0", "-ctvd", "q8_0"]
+                else:
+                    _mc.say("njae: NJAE_MTP_KV_Q8=1: ignored (llama-server build does not support -ctkd)")
+            except Exception as _e:
+                _mc.say(f"njae: NJAE_MTP_KV_Q8=1: could not probe llama-server flags ({_e})")
     if why and on:
         # LAUNCHER-1565: the line names the draft length that runs: your own (flag, `=` form after --, or LLAMA_ARG_SPEC_DRAFT_N_MAX), not the default 2
         mine = _mc.arg_after(extra, "--spec-draft-n-max") or _mc.draft_n_max_env()
@@ -706,12 +720,15 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False,
             why = why.replace(" ".join(_mc.MTP_ARGS), f"--spec-type draft-mtp --spec-draft-n-max {mine} (yours)")
     if why:
         # the MTP-on line names MTP_ARGS; the draft micro-batch is added after it, so say it too (the line must match what runs; critic b0566eb2 #4)
-        _mc.say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(_mc.MTP_DRAFT_UB) else ''})" if dub else ""))
+        _mc.say(why
+                + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(_mc.MTP_DRAFT_UB) else ''})" if dub else "")
+                + (f"; plus {' '.join(dkv)} (NJAE_MTP_KV_Q8=1: half draft KV VRAM)" if dkv else ""))
     if not on:
         return []
     has_n_max = _mc.arg_after(extra, "--spec-draft-n-max") is not None or _mc.draft_n_max_env() or any(str(x).startswith("--spec-draft-n-max=") for x in extra)
     r = _mc.MtpArgs(_mc.MTP_ARGS[:2] + ([] if has_n_max else _mc.MTP_ARGS[2:])
             + dub
+            + dkv
             + (["-md", side[0]] if side else []))
     r.added = True
     return r

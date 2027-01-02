@@ -143,33 +143,50 @@
         return idx;
     }
 
-    // true when the profile file was written
+    // true when the profile file was written (Codex #28/#9: serialize writer before snapshotting under mu,
+    // then release mu before filesystem I/O so older snapshots can never overwrite newer ones)
+    // the writer lock of save_profile; exit_without_threads try-locks it too (ENGINE-2062 B1: a thread ExitProcess ended inside
+    // save_profile leaves it held, and a blocking lock there would hang the exit)
+    static std::mutex & prof_io_mutex() {
+        static std::mutex m;
+        return m;
+    }
+
     bool save_profile() {
         if (profile_path.empty()) {
             return false;
         }
-        std::lock_guard<std::mutex> lk(mu);
-        if (session.empty()) {               // read under the lock: prepare_group resizes it (audit N9)
-            return false;
-        }
-        int nl = std::max<int>(learned.n_layers, (int) session.size());
-        int ne = learned.n_exp;
-        for (const auto & v : session) {
-            ne = std::max<int>(ne, (int) v.size());
-        }
-        std::vector<float> out((size_t) nl * ne, 0.0f);
-        for (int l = 0; l < nl; l++) {
-            for (int e = 0; e < ne; e++) {
-                double v = learned.at(l, e) * profile_decay;
-                if (l < (int) session.size() && e < (int) session[l].size()) {
-                    v += session[l][e];
-                }
-                out[(size_t) l * ne + e] = (float) v;
+        std::lock_guard<std::mutex> io_lk(prof_io_mutex());
+        int nl = 0, ne = 0;
+        std::vector<float> out;
+        std::string path;
+        uint64_t fp = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (session.empty()) {               // read under the lock: prepare_group resizes it (audit N9)
+                return false;
             }
+            nl = std::max<int>(learned.n_layers, (int) session.size());
+            ne = learned.n_exp;
+            for (const auto & v : session) {
+                ne = std::max<int>(ne, (int) v.size());
+            }
+            out.assign((size_t) nl * ne, 0.0f);
+            for (int l = 0; l < nl; l++) {
+                for (int e = 0; e < ne; e++) {
+                    double v = learned.at(l, e) * profile_decay;
+                    if (l < (int) session.size() && e < (int) session[l].size()) {
+                        v += session[l][e];
+                    }
+                    out[(size_t) l * ne + e] = (float) v;
+                }
+            }
+            path = profile_path;
+            fp = fingerprint;
         }
-        const size_t slash = profile_path.find_last_of("/\\");
+        const size_t slash = path.find_last_of("/\\");
         if (slash != std::string::npos && slash > 0) {
-            const std::string dir = profile_path.substr(0, slash);
+            const std::string dir = path.substr(0, slash);
             size_t pos = 0;
             while ((pos = dir.find_first_of("/\\", pos + 1)) != std::string::npos) {
                 plat::make_dir(dir.substr(0, pos).c_str());
@@ -177,7 +194,7 @@
             plat::make_dir(dir.c_str());
         }
         // one temporary file per process (two servers may share a profile), and the old profile is only replaced by a complete one
-        const std::string tmp = profile_path + "." + std::to_string(plat::process_id()) + ".tmp";
+        const std::string tmp = path + "." + std::to_string(plat::process_id()) + ".tmp";
         FILE * f = fopen_private(tmp.c_str());
         if (!f) {
             fprintf(stderr, "njae: cannot write profile %s\n", tmp.c_str());
@@ -187,14 +204,14 @@
         bool ok = fwrite("XUSE", 1, 4, f) == 4;
         ok = ok && fwrite(h, sizeof(int32_t), 2, f) == 2;
         ok = ok && fwrite(out.data(), sizeof(float), out.size(), f) == out.size();
-        ok = ok && fwrite(&fingerprint, 8, 1, f) == 1;
+        ok = ok && fwrite(&fp, 8, 1, f) == 1;
         ok = (fclose(f) == 0) && ok;
         if (!ok) {
-            fprintf(stderr, "njae: writing the profile failed (disk full?); the old profile %s is kept\n", profile_path.c_str());
+            fprintf(stderr, "njae: writing the profile failed (disk full?); the old profile %s is kept\n", path.c_str());
             plat::remove_file(tmp.c_str());
             return false;
         }
-        return plat::replace_file(tmp.c_str(), profile_path.c_str());
+        return plat::replace_file(tmp.c_str(), path.c_str());
     }
 
     // warm start: read the most used experts of the profile into place, most used last (so it is the most recently used)

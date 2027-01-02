@@ -271,6 +271,38 @@ bool multi_col_q4k_enabled() {
     }();
     return on;
 }
+// v0.4.2: MOE_CACHE_MULTI_COL_Q5K=1 (opt-in, default off): Q5_K experts picked by 2-8 tokens unpack each 176-byte superblock once.
+bool multi_col_q5k_enabled() {
+    static const bool on = [] {
+        if (!mcenv::env_on("MOE_CACHE_MULTI_COL_Q5K")) {
+            return false;
+        }
+        bool vnni = false;
+        const bool cpu_ok = fastk3::usable(vnni, true);
+        const bool ok = cpu_ok && multi_col_enabled();
+        fprintf(stderr, "njae: NJAE_MULTI_COL_Q5K=1: %s\n", ok
+                ? "Q5_K experts picked by 2-8 tokens of one step unpack each weight row once for all of them (unset or 0 turns it off)"
+                : (cpu_ok ? "not used: NJAE_MULTI_COL=0 turns every multi-column kernel off" : "not used: this CPU has no AVX2/FMA/F16C"));
+        return ok;
+    }();
+    return on;
+}
+// v0.4.2: MOE_CACHE_MULTI_COL_Q6K=1 (opt-in, default off): Q6_K experts picked by 2-8 tokens unpack each 210-byte superblock once.
+bool multi_col_q6k_enabled() {
+    static const bool on = [] {
+        if (!mcenv::env_on("MOE_CACHE_MULTI_COL_Q6K")) {
+            return false;
+        }
+        bool vnni = false;
+        const bool cpu_ok = fastk3::usable(vnni, true);
+        const bool ok = cpu_ok && multi_col_enabled();
+        fprintf(stderr, "njae: NJAE_MULTI_COL_Q6K=1: %s\n", ok
+                ? "Q6_K experts picked by 2-8 tokens of one step unpack each weight row once for all of them (unset or 0 turns it off)"
+                : (cpu_ok ? "not used: NJAE_MULTI_COL=0 turns every multi-column kernel off" : "not used: this CPU has no AVX2/FMA/F16C"));
+        return ok;
+    }();
+    return on;
+}
 void q2_0_ys_multi(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
     fastk::multi_q2_0_ys_avx2(n, ncol, s, vx, vy);
 }
@@ -655,6 +687,8 @@ struct exec_prep_t {
     uint64_t               eb0 = 0;
     const char *           base = nullptr;       // the prepared activation columns (idea D03: a fused partner with the same input reuses them)
     size_t                 stride_i11 = 0, stride_tok = 0;
+    ggml_type              vdt = GGML_TYPE_COUNT;
+    bool                   raw_q = false;        // true when base is plain from_float(vdt) output (shareable across mixed-quant gate+up)
     std::vector<std::pair<float *, int32_t>> scale_rows;     // ENGINE-1652 2.1: (result row, the expert really computed for it) when the op carries scale_as
 };
 
@@ -695,14 +729,25 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
         dot = fast_iq3_dot();
     }
 #endif
-    // idea D03 (MOE_CACHE_EXEC_SHARE_IN=0 turns it off): gate and up of a fused pair read the same activation with the same weight type, so the second
-    // op takes the first op's quantised columns (the same values it would compute itself; they stay valid, the buffer is per thread and slot)
+    // idea D03 (MOE_CACHE_EXEC_SHARE_IN=0 turns it off): gate and up of a fused pair read the same activation; reuse the first op's quantised
+    // columns whenever either weight types match OR both use the same plain vdt (e.g. Q8_K across mixed-quant UD-* gate/up layers).
     static const bool share_in = mcenv::env_flag("MOE_CACHE_EXEC_SHARE_IN", true);
-    if (share_in && share && share->base && share->nd->src[1] == a && share->w->type == w->type && a->type != vdt && share->nd->src[1]->data == a->data) {
+    bool is_raw_q = false;
+#ifdef MC_X86_KERNELS
+    const bool uses_pbuf = permuted || colsum;
+#else
+    const bool uses_pbuf = false;
+#endif
+    const bool same_wt = share && share->w && share->w->type == w->type;
+    const bool same_vdt_raw = share && share->raw_q && !uses_pbuf && share->vdt == vdt;
+    if (share_in && share && share->base && share->nd->src[1] == a && a->type != vdt && share->nd->src[1]->data == a->data && (same_wt || same_vdt_raw)) {
         base = share->base;
         stride_i11 = share->stride_i11;
         stride_tok = share->stride_tok;
-        dot = share->dot;
+        if (same_wt) {
+            dot = share->dot;
+        }
+        is_raw_q = share->raw_q;
     } else if (a->type == vdt) {
         base = (const char *) a->data;
         stride_i11 = a->nb[1];
@@ -719,6 +764,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
         base = (const char *) wbuf.data();
         stride_i11 = row_size;
         stride_tok = (size_t) ne11 * row_size;
+        is_raw_q = !uses_pbuf;
 #ifdef MC_X86_KERNELS
         if (permuted) {
             const size_t nbk = (size_t) (ne10 / 32);
@@ -755,7 +801,16 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
         mdot = q2_0_ys_multi;    // Q2_0 column-sum kernel: 1.31x at 2 columns on the desk; the permuted kernel's multi form gained nothing (1.02x) and is not used
     }
     if (!mdot && w->type == GGML_TYPE_Q4_K && dot && multi_col_q4k_enabled()) {
-        mdot = fastk4::multi_q4_k_avx2;    // ENGINE-1964 (opt-in): 2-8 columns only; one column keeps the library's kernel (0118 or AVX2: the same bits)
+        static const exec_multi_t q4k_fn = fastk4::pick_multi_q4_k();
+        mdot = q4k_fn;    // ENGINE-1964 + v0.4.2 VNNI/AVX-512 (opt-in): 2-8 columns only; one column keeps the library's kernel
+    }
+    if (!mdot && w->type == GGML_TYPE_Q5_K && dot && multi_col_q5k_enabled()) {
+        static const exec_multi_t q5k_fn = fastk5::pick_multi_q5_k();
+        mdot = q5k_fn;    // v0.4.2 (opt-in): 2-8 columns only; Q5_K_M / Q5_K_S multi-column path (AVX2/VNNI/AVX-512)
+    }
+    if (!mdot && w->type == GGML_TYPE_Q6_K && dot && multi_col_q6k_enabled()) {
+        static const exec_multi_t q6k_fn = fastk6::pick_multi_q6_k();
+        mdot = q6k_fn;    // v0.4.2 (opt-in): 2-8 columns only; completes Q4_K_M ffn_down_exps multi-column path (AVX2/VNNI/AVX-512)
     }
 #endif
     const uint64_t eb0 = etimes ? exec_now_ns() : 0;
@@ -912,6 +967,8 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     pr.base = base;
     pr.stride_i11 = stride_i11;
     pr.stride_tok = stride_tok;
+    pr.vdt = vdt;
+    pr.raw_q = is_raw_q;
 }
 
 // runs one prepared op (n = 1) or a fused pair (n = 2, only when both have the same weight type, rows, columns, row stride and kernel)

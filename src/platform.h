@@ -306,14 +306,164 @@ inline ptrdiff_t file_pread(const file_t & f, void * buf, size_t len, uint64_t o
 }
 
 // ---- memory ----
-// ENGINE-1873 P6b (MOE_CACHE_LARGE_PAGES=1, opt-in, default off): Linux asks for transparent huge pages on the plugin's own reservations
-// (madvise MADV_HUGEPAGE; the per-expert decommit with MADV_DONTNEED still works, the kernel splits a huge page it must). Windows large pages
-// must be committed whole and cannot be decommitted per expert, which this cache does on every eviction: not used there (said at start).
-inline bool large_pages_on() {
-    // critic cda1cb92: MOE_CACHE_GUARD (tests only) mprotects parts of huge pages, which splits them: the hint is off under GUARD (said at start)
-    static const bool on = mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) && !mcenv::env_on("MOE_CACHE_GUARD");
-    return on;
+// ENGINE-1873 P6b (MOE_CACHE_LARGE_PAGES=1, opt-in, default off) + v0.4.3 NJAE_HUGEPAGES=off|thp|2m|1g|auto:
+// - mem_reserve() supports per-expert MADV_DONTNEED eviction, so on Linux it uses THP (madvise MADV_HUGEPAGE).
+// - mem_alloc_huge() allocates fixed/pinned arenas (hot-expert slabs, repacked caches, NUMA replicas, KV pools) using
+//   explicit 1 GiB / 2 MiB hugetlbfs pages (MAP_HUGETLB | MAP_HUGE_1GB / MAP_HUGE_2MB) on Linux with automatic fallback
+//   to THP (MADV_HUGEPAGE), and MEM_LARGE_PAGES on Windows with automatic fallback to standard VirtualAlloc.
+enum class hugepage_mode_t { OFF = 0, THP = 1, HUGETLB_2M = 2, HUGETLB_1G = 3, AUTO = 4 };
+
+inline hugepage_mode_t parse_hugepage_mode(const char * v, bool legacy_large_pages, bool * bad_val = nullptr) {
+    if (bad_val) { *bad_val = false; }
+    if (v && *v) {
+        std::string s = mcenv::trimmed(v);
+        for (char & ch : s) { ch = (char) tolower((unsigned char) ch); }
+        if (s == "0" || s == "off" || s == "false" || s == "no") { return hugepage_mode_t::OFF; }
+        if (s == "thp" || s == "madvise") { return hugepage_mode_t::THP; }
+        if (s == "2m" || s == "2mb" || s == "2mib") { return hugepage_mode_t::HUGETLB_2M; }
+        if (s == "1g" || s == "1gb" || s == "1gib") { return hugepage_mode_t::HUGETLB_1G; }
+        if (s == "auto" || s == "1" || s == "on" || s == "true" || s == "yes") { return hugepage_mode_t::AUTO; }
+        if (bad_val) { *bad_val = true; }
+    }
+    return legacy_large_pages ? hugepage_mode_t::THP : hugepage_mode_t::OFF;
 }
+
+inline const char * hugepage_mode_name(hugepage_mode_t m) {
+    switch (m) {
+        case hugepage_mode_t::OFF:        return "off";
+        case hugepage_mode_t::THP:        return "thp";
+        case hugepage_mode_t::HUGETLB_2M: return "2m";
+        case hugepage_mode_t::HUGETLB_1G: return "1g";
+        case hugepage_mode_t::AUTO:       return "auto";
+    }
+    return "off";
+}
+
+inline hugepage_mode_t hugepage_mode() {
+    static const hugepage_mode_t m = [] {
+        if (mcenv::env_on("MOE_CACHE_GUARD")) { return hugepage_mode_t::OFF; }
+        return parse_hugepage_mode(njae_getenv("NJAE_HUGEPAGES"), mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false));
+    }();
+    return m;
+}
+
+inline bool large_pages_on() {
+    return hugepage_mode() != hugepage_mode_t::OFF;
+}
+
+#ifndef _WIN32
+inline size_t read_linux_free_hugepages(size_t kb) {
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/kernel/mm/hugepages/hugepages-%zukB/free_hugepages", kb);
+    FILE * f = fopen(path, "r");
+    if (!f) { return 0; }
+    unsigned long long n = 0;
+    const bool ok = fscanf(f, "%llu", &n) == 1;
+    fclose(f);
+    return ok ? (size_t) n : 0;
+}
+#endif
+
+struct huge_alloc_t {
+    void * ptr = nullptr;
+    size_t req_bytes = 0;
+    size_t alloc_bytes = 0;
+    size_t page_bytes = 4096;
+    bool   is_hugetlb = false;
+    bool   is_thp = false;
+};
+
+inline huge_alloc_t mem_alloc_huge(size_t size, hugepage_mode_t mode = hugepage_mode()) {
+    huge_alloc_t out;
+    out.req_bytes = size;
+    if (size == 0) { return out; }
+#ifdef _WIN32
+    if (mode != hugepage_mode_t::OFF) {
+        const SIZE_T lp = GetLargePageMinimum();
+        if (lp > 0) {
+            const size_t aligned = ((size + lp - 1) / lp) * lp;
+            if (void * p = VirtualAlloc(nullptr, aligned, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE)) {
+                out.ptr = p;
+                out.alloc_bytes = aligned;
+                out.page_bytes = (size_t) lp;
+                out.is_hugetlb = true;
+                return out;
+            }
+        }
+    }
+    const size_t aligned = ((size + 4095) / 4096) * 4096;
+    if (void * p = VirtualAlloc(nullptr, aligned, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+        out.ptr = p;
+        out.alloc_bytes = aligned;
+        out.page_bytes = 4096;
+    }
+    return out;
+#else
+    auto align_up = [](size_t n, size_t a) { return ((n + a - 1) / a) * a; };
+#ifdef MAP_HUGETLB
+    const bool try_1g = (mode == hugepage_mode_t::HUGETLB_1G) ||
+                        (mode == hugepage_mode_t::AUTO && size >= (512ull << 20));
+    const bool try_2m = (mode == hugepage_mode_t::HUGETLB_2M || mode == hugepage_mode_t::HUGETLB_1G ||
+                         mode == hugepage_mode_t::AUTO) && size >= (2ull << 20);
+#ifdef MAP_HUGE_1GB
+    if (try_1g) {
+        const size_t a1g = align_up(size, 1ull << 30);
+        void * p = mmap(nullptr, a1g, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
+        if (p != MAP_FAILED) {
+            out.ptr = p;
+            out.alloc_bytes = a1g;
+            out.page_bytes = 1ull << 30;
+            out.is_hugetlb = true;
+            return out;
+        }
+    }
+#else
+    (void) try_1g;
+#endif
+#ifdef MAP_HUGE_2MB
+    if (try_2m) {
+        const size_t a2m = align_up(size, 2ull << 20);
+        void * p = mmap(nullptr, a2m, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);
+        if (p != MAP_FAILED) {
+            out.ptr = p;
+            out.alloc_bytes = a2m;
+            out.page_bytes = 2ull << 20;
+            out.is_hugetlb = true;
+            return out;
+        }
+    }
+#else
+    (void) try_2m;
+#endif
+#endif
+    const size_t a4k = align_up(size, 4096);
+    void * p = mmap(nullptr, a4k, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
+        out.ptr = p;
+        out.alloc_bytes = a4k;
+        out.page_bytes = 4096;
+#ifdef MADV_HUGEPAGE
+        if (mode != hugepage_mode_t::OFF && madvise(p, a4k, MADV_HUGEPAGE) == 0) {
+            out.is_thp = true;
+        }
+#endif
+    }
+    return out;
+#endif
+}
+
+inline void mem_free_huge(huge_alloc_t & a) {
+    if (!a.ptr) { return; }
+#ifdef _WIN32
+    VirtualFree(a.ptr, 0, MEM_RELEASE);
+#else
+    munmap(a.ptr, a.alloc_bytes);
+#endif
+    a = huge_alloc_t{};
+}
+
 inline void * mem_reserve(size_t size) {
 #ifdef _WIN32
     return VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_READWRITE);
@@ -327,15 +477,22 @@ inline void * mem_reserve(size_t size) {
     return p == MAP_FAILED ? nullptr : p;
 #endif
 }
-// the start line for MOE_CACHE_LARGE_PAGES=1 (nullptr when off)
+// the start line for MOE_CACHE_LARGE_PAGES=1 / NJAE_HUGEPAGES=... (empty when off)
 inline std::string large_pages_line() {
+    bool bad = false;
+    const char * raw_hp = njae_getenv("NJAE_HUGEPAGES");
+    const hugepage_mode_t parsed = parse_hugepage_mode(raw_hp, mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false), &bad);
     if (!large_pages_on()) {
-        return mcenv::env_flag("MOE_CACHE_LARGE_PAGES", false) ? "njae: large pages (NJAE_LARGE_PAGES=1) not used: NJAE_GUARD protects parts of pages, "
-                                                                  "which splits huge pages" : std::string();
+        if (bad && raw_hp) {
+            return std::string("njae: unrecognized NJAE_HUGEPAGES='") + raw_hp + "' (valid: off|thp|2m|1g|auto); hugepages off";
+        }
+        return parsed != hugepage_mode_t::OFF
+                   ? "njae: large pages (NJAE_LARGE_PAGES / NJAE_HUGEPAGES) not used: NJAE_GUARD protects parts of pages, which splits huge pages"
+                   : std::string();
     }
 #ifdef _WIN32
-    return "njae: large pages (NJAE_LARGE_PAGES=1) not used on Windows: its large pages must stay committed as a whole, and the expert cache "
-           "frees single experts on every eviction; a hot-set arena that can use them is a later build";
+    return std::string("njae: large pages (NJAE_HUGEPAGES=") + hugepage_mode_name(hugepage_mode()) +
+           ") not used on Windows evicting expert cache (per-expert decommit requires 4 KiB pages)";
 #else
     std::string thp = "not reported";
     if (FILE * f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r")) {
@@ -344,9 +501,12 @@ inline std::string large_pages_line() {
         fclose(f);
         while (!thp.empty() && (thp.back() == '\n' || thp.back() == ' ')) { thp.pop_back(); }
     }
-    return "njae: large pages on (NJAE_LARGE_PAGES=1, opt-in, not measured): the expert cache asks for transparent huge pages "
-           "(madvise MADV_HUGEPAGE; THP mode: " + thp + (thp.find("[never]") != std::string::npos ? "; with [never] the kernel gives none" : "") +
-           "); the process RAM (RSS) can be higher, up to 2 MiB per touched 2 MiB region of the cache";
+    const size_t f2m = read_linux_free_hugepages(2048);
+    const size_t f1g = read_linux_free_hugepages(1048576);
+    return std::string("njae: large pages on (mode=") + hugepage_mode_name(hugepage_mode()) +
+           ", opt-in): expert cache uses MADV_HUGEPAGE (THP) whatever the mode; 2m / 1g hugetlbfs pages are not used yet (THP: " + thp +
+           (thp.find("[never]") != std::string::npos ? "; with [never] kernel gives no THP" : "") +
+           "; host hugetlbfs free: " + std::to_string(f1g) + "x1GiB, " + std::to_string(f2m) + "x2MiB)";
 #endif
 }
 inline void mem_release(void * p, size_t size) {

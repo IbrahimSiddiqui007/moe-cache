@@ -14,16 +14,24 @@
         }
         const bool named = !mcenv::is_yes_word(env) && mcenv::trimmed(env) != "auto";
         std::string path;
+        FILE * f = nullptr;
         if (named) {
             path = env;
+            f = plat::fopen_utf8(path.c_str(), "rb");
         } else {
-            path = shard_paths[0];
-            if (path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0) {
-                path.resize(path.size() - 5);
+            std::string base = shard_paths[0];
+            if (base.size() > 5 && base.compare(base.size() - 5, 5, ".gguf") == 0) {
+                base.resize(base.size() - 5);
             }
-            path += ".moepack";
+            path = base + ".njaepack";
+            f = plat::fopen_utf8(path.c_str(), "rb");
+            if (!f) {
+                // Backward-compatible fallback for existing .moepack files on disk
+                std::string legacy = base + ".moepack";
+                f = plat::fopen_utf8(legacy.c_str(), "rb");
+                if (f) { path = std::move(legacy); }
+            }
         }
-        FILE * f = plat::fopen_utf8(path.c_str(), "rb");
         if (!f) {
             if (named) {
                 fprintf(stderr, "njae: pack %s: cannot open it; reading experts from the model file as before\n", path.c_str());
@@ -262,9 +270,9 @@
     // Take the jobs of experts that have at least two slices to read out of `jobs` and make pack jobs of them (a lone slice is cheaper from the model file:
     // the pack read would carry bytes nobody wants). The caller owns the returned pack jobs.
     void pack_extract(std::vector<io_job_t> & jobs, std::vector<pack_job_t *> & out) {
-        // critic-2 9c737474 N3: a stale pack stops NEW pack jobs only; pack reads already taken out finish from the pack file, which holds the experts of
-        // the model that was loaded, so they stay consistent with the weights llama.cpp holds
-        if (!mcpack::reopen_guard_t::extract_on(pack_on, pack_guard.stale(), jobs.size())) {
+        // critic-2 9c737474 N3 + Codex #26: stop new pack jobs if stale OR after 4 pack read failures in a row (ENGINE-2062)
+        if (!mcpack::reopen_guard_t::extract_on(pack_on, pack_guard.stale(), jobs.size()) ||
+            pack_retired.load(std::memory_order_relaxed)) {
             return;
         }
         struct grp_t { int rec, e, n; int idx[4]; };
@@ -302,8 +310,22 @@
                 continue;
             }
             const pack_layer_t & L = pack_layers[(size_t) g.rec];
+            size_t lo = SIZE_MAX, hi = 0, useful = 0;
+            for (int k = 0; k < 4; k++) {
+                if (g.idx[k] < 0) {
+                    continue;
+                }
+                lo = std::min(lo, L.in_off[k]);
+                hi = std::max(hi, L.in_off[k] + L.nb2[k]);
+                useful += L.nb2[k];
+            }
+            lo = lo / PAGE * PAGE;
+            hi = round_up(hi);
+            // Codex #26: do not read a large intervening gap between nonadjacent slices (> 2x useful bytes)
+            if (hi - lo > 2 * useful) {
+                continue;
+            }
             auto * pj = new pack_job_t();
-            size_t lo = SIZE_MAX, hi = 0;
             for (int k = 0; k < 4; k++) {
                 if (g.idx[k] < 0) {
                     continue;
@@ -311,12 +333,8 @@
                 pj->j[pj->n] = jobs[(size_t) g.idx[k]];
                 pj->in_off[pj->n] = L.in_off[k];
                 pj->n++;
-                lo = std::min(lo, L.in_off[k]);
-                hi = std::max(hi, L.in_off[k] + L.nb2[k]);
                 taken[(size_t) g.idx[k]] = 1;
             }
-            lo = lo / PAGE * PAGE;
-            hi = round_up(hi);
             pj->lo = lo;
             pj->len = hi - lo;
             pj->off = L.base + (uint64_t) g.e * L.stride + lo;
@@ -368,7 +386,12 @@
             done += (size_t) got;
         }
         if (!ok) {
-            if (pack_fallbacks++ == 0) {
+            const uint64_t nf = pack_fallbacks.fetch_add(1, std::memory_order_relaxed) + 1;
+            const uint64_t in_row = pack_fail_run.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (in_row == 4 && !pack_retired.exchange(true, std::memory_order_relaxed)) {
+                fprintf(stderr, "njae: 4 pack reads in a row failed (%llu in all); retiring the pack for the rest of this run and reading from the model file directly\n", (unsigned long long) nf);
+            }
+            if (nf == 1) {
                 fprintf(stderr, "njae: a read from the pack failed (%s); using the model file for those experts (output stays correct; this may be slower)\n", plat::last_error().c_str());
             }
             for (int i = 0; i < p.n; i++) {
@@ -376,6 +399,7 @@
             }
             return;
         }
+        pack_fail_run.store(0, std::memory_order_relaxed);
         for (int i = 0; i < p.n; i++) {
             const io_job_t & j = p.j[i];
             if (!plat::mem_commit(j.dst, j.nb2 + PAGE)) {

@@ -178,7 +178,7 @@ struct exec_pool_t {
         wh.op = j->name;
 #endif
         const bool tm = pool && pool->times;
-        uint64_t busy = 0, fw = 0, nch_done = 0;
+        uint64_t busy = 0, fw = 0, nch_done = 0, stolen_local = 0;
         static const int claim_n = njae_getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(njae_getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
         int fin = 0;       // idea D10: finished chunks are counted once per worker when it runs out of chunks, not one atomic add per chunk
         if (tm && worker) {
@@ -210,6 +210,9 @@ struct exec_pool_t {
                 if (fin) {
                     j->done.fetch_add(fin, std::memory_order_release);
                 }
+                if (stolen_local && pool) {
+                    pool->ccd_stolen.fetch_add(stolen_local, std::memory_order_relaxed);
+                }
 #ifdef _WIN32
                 wh.op = nullptr;
 #endif
@@ -219,8 +222,8 @@ struct exec_pool_t {
                 return;
             }
             const int c1 = std::min(c0 + claim_n, limit);
-            if (ng && g_empty >= (j->nosteal ? 2 : 1) && pool) {
-                pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
+            if (ng && g_empty >= (j->nosteal ? 2 : 1)) {
+                stolen_local += (uint64_t) (c1 - c0);
             }
             int ti_idx = c0 / j->nch;
             int ch_idx = c0 % j->nch;
@@ -519,10 +522,6 @@ struct exec_pool_t {
             j->skip_ecore = (hybrid_mode == mcccd::HYBRID_P_ONLY) || (hybrid_mode == mcccd::HYBRID_AUTO && eff_tok <= 1);
         }
         if (j->ngroups) {
-            gweight.resize((size_t) n_tasks);
-            for (int i = 0; i < n_tasks; i++) {
-                gweight[(size_t) i] = tasks[i].ncol;
-            }
             // ENGINE-1978 (Codex ded466e7 #31, disputed): a hot list is taken only by its own group's threads until that group is far behind; a worker that
             // started after a job was published waits for the NEXT job, so if every worker of a group did, its short hot list was never taken and run()
             // spun on done < total. Hot lists are used only once every worker has read the generation (n_ready); before that a job uses the shared lists.
@@ -547,6 +546,10 @@ struct exec_pool_t {
                     mcccd::pin_tasks(n_tasks, j->ngroups, [tasks](int i) { return (const void *) tasks[i].w; }, gtasks[slot]);
                 }
             } else {
+                gweight.resize((size_t) n_tasks);
+                for (int i = 0; i < n_tasks; i++) {
+                    gweight[(size_t) i] = tasks[i].ncol;
+                }
                 mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
             }
             for (int g = 0; g < (j->nosteal ? 2 : 1) * j->ngroups; g++) {

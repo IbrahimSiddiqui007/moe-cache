@@ -162,27 +162,48 @@ def ram_now():
     return tot, avail
 
 
-def vram_now():
-    """{name, used, total} bytes of the GPU (NVIDIA: nvidia-smi; AMD on Linux: sysfs); None when neither answers."""
-    try:
-        r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        if r.returncode == 0 and r.stdout.strip():
-            name, used, tot = [x.strip() for x in r.stdout.strip().splitlines()[0].split(",")]
-            return {"name": name, "used": float(used) * 2**20, "total": float(tot) * 2**20}
-    except Exception:
-        pass
-    best = None
-    for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
+_VRAM_CACHE_LOCK = threading.Lock()
+_VRAM_CACHE = {"ts": 0.0, "val": None, "has_smi": None}
+
+
+def vram_now(ttl=2.0):
+    """{name, used, total} bytes of the GPU (NVIDIA: nvidia-smi; AMD on Linux: sysfs); None when neither answers.
+    Codex #36: shares one timestamped sample across status/monitor endpoints (default 2s TTL) and skips missing nvidia-smi."""
+    now = time.monotonic()
+    with _VRAM_CACHE_LOCK:
+        if ttl > 0 and _VRAM_CACHE["ts"] > 0.0 and (now - _VRAM_CACHE["ts"]) < ttl:
+            return dict(_VRAM_CACHE["val"]) if _VRAM_CACHE["val"] is not None else None
+        has_smi = _VRAM_CACHE["has_smi"]
+    val = None
+    if has_smi is not False:
         try:
-            if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
-                continue
-            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
+            r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                name, used, tot = [x.strip() for x in r.stdout.strip().splitlines()[0].split(",")]
+                val = {"name": name, "used": float(used) * 2**20, "total": float(tot) * 2**20}
+                has_smi = True
+        except FileNotFoundError:
+            has_smi = False
         except Exception:
-            continue
-        if tot >= GIB and (best is None or tot > best["total"]):
-            best = {"name": "AMD GPU", "used": float(used), "total": float(tot)}
-    return best
+            pass
+    if val is None:
+        best = None
+        for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
+            try:
+                if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
+                    continue
+                tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
+            except Exception:
+                continue
+            if tot >= GIB and (best is None or tot > best["total"]):
+                best = {"name": "AMD GPU", "used": float(used), "total": float(tot)}
+        val = best
+    with _VRAM_CACHE_LOCK:
+        _VRAM_CACHE["ts"] = time.monotonic()
+        _VRAM_CACHE["val"] = dict(val) if val is not None else None
+        _VRAM_CACHE["has_smi"] = has_smi
+    return val
 
 
 _GPU = {"done": False, "gpu": None, "watched": 0.0}

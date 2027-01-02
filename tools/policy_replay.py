@@ -174,11 +174,36 @@ def factory(name, cap, prof):
     raise SystemExit("unknown policy " + name)
 
 
+def run_with_cap(toks, pol_fn, warmup, max_k=0):
+    """Replay toks with optional top-K cap (max_k > 0 simulates NJAE_DRAFT_TOP_K / pruning).
+    Returns (hit_rate, reads_executed, cold_misses, orig_reads)."""
+    c = pol_fn()
+    t = 0
+    for tk in warmup:
+        for layer, ids in tk:
+            eff = ids[:max_k] if max_k > 0 else ids
+            prot = {(layer, e) for e in eff}
+            for e in eff:
+                c.access((layer, e), prot, t)
+        t += 1
+    hits = n = orig = 0
+    for tk in toks:
+        for layer, ids in tk:
+            orig += len(ids)
+            eff = ids[:max_k] if max_k > 0 else ids
+            prot = {(layer, e) for e in eff}
+            for e in eff:
+                n += 1; hits += c.access((layer, e), prot, t)
+        t += 1
+    return hits / max(1, n), n, n - hits, orig
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace"); ap.add_argument("--sizes", default="10,20,30,50")
     ap.add_argument("--policies", default="lru,lfu,2q,pin50,crf3,crf4,crf5,crf4h64,crf4h256")
     ap.add_argument("--cold", action="store_true", help="also report the whole trace from a cold start")
+    ap.add_argument("--draft-k", default="", help="comma-separated top-K caps (e.g. 2,4) to report LRU read/miss savings")
     a = ap.parse_args()
     toks = load(a.trace); half = len(toks) // 2
     prof, test = toks[:half], toks[half:]
@@ -198,6 +223,19 @@ def main():
             if a.cold: s += f"/{100*run(toks, factory(p, cap, []), (), 0):.1f}"
             row.append(s); print(f"  [{p} {sz}% {time.time()-t0:.1f}s]", file=sys.stderr)
         print(f"{sz:>4}% " + " ".join(f"{x:>9}" for x in row))
+    if a.draft_k:
+        ks = [int(x) for x in a.draft_k.split(",") if x.strip()]
+        print("\ntop-K cap / draft_k savings (LRU warm second half):")
+        for sz in [int(x) for x in a.sizes.split(",")]:
+            cap = max(1, total * sz // 100)
+            _, _, base_miss, base_reads = run_with_cap(test, lambda: LRU(cap), prof, 0)
+            parts = []
+            for k in ks:
+                hr, n_rd, n_ms, _ = run_with_cap(test, lambda: LRU(cap), prof, k)
+                rd_cut = 100.0 * (1.0 - n_rd / max(1, base_reads))
+                ms_cut = 100.0 * (1.0 - n_ms / max(1, base_miss)) if base_miss > 0 else 0.0
+                parts.append(f"k={k}: hit={100*hr:.1f}% reads=-{rd_cut:.0f}% misses=-{ms_cut:.0f}%")
+            print(f"{sz:>4}%  " + " | ".join(parts))
 
 if __name__ == "__main__":
     main()

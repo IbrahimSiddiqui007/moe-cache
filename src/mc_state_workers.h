@@ -10,5 +10,6 @@ struct state_workers_t {
     std::function<void(int)> task;
     int    gen = 0;
     int    busy = 0;
+    int    to_claim = 0;    // Codex #27: cap helper participation on small synchronous read batches
     bool   stop = false;
 };

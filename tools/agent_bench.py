@@ -173,16 +173,21 @@ def record(a):
 
 def _schedule(reqs):
     """For each request: the event it waited on in the recording (start or end of an earlier request, the latest one before its own start) and
-    the delay after it. Requests that overlapped in the recording overlap in the replay; a pause after a response stays a pause."""
+    the delay after it. Codex #39: O(N log N) sweep using a min-heap of pending end events instead of an O(N^2) scan."""
+    import heapq
     out = []
+    pending_ends = []              # min-heap of (t_end, index)
+    best = (None, None, -1.0)      # (index, 'start'|'end', time)
     for i, e in enumerate(reqs):
-        best = (None, None, 0.0)   # (index, 'start'|'end', time)
-        for j in range(i):
-            for kind in ("start", "end"):
-                t = reqs[j]["t_" + kind]
-                if t <= e["t_start"] + 1e-6 and (best[0] is None or t >= best[2]):
-                    best = (j, kind, t)
-        out.append((best[0], best[1], max(0.0, e["t_start"] - best[2]) if best[0] is not None else 0.0))
+        t_cur = e["t_start"]
+        while pending_ends and pending_ends[0][0] <= t_cur + 1e-6:
+            te, j = heapq.heappop(pending_ends)
+            if best[0] is None or te > best[2] or (te == best[2] and (j > best[0] or (j == best[0] and best[1] == "start"))):
+                best = (j, "end", te)
+        out.append((best[0], best[1], max(0.0, t_cur - best[2]) if best[0] is not None else 0.0))
+        if best[0] is None or t_cur >= best[2]:
+            best = (i, "start", t_cur)
+        heapq.heappush(pending_ends, (e["t_end"], i))
     return out
 
 

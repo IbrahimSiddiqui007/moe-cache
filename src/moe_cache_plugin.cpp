@@ -77,6 +77,14 @@
 #include "mc_headroom.h"
 #include "mc_seg_readers.h"
 #include "mc_abort.h"
+#include "mc_coact.h"
+#include "mc_gpu_cache.h"
+#include "mc_route_prune.h"
+#include "mc_lookahead_pred.h"
+#include "mc_glu_fuse.h"
+#if defined(__linux__)
+#include "mc_uring.h"
+#endif
 #include "mc_window.h"
 #include "mc_held.h"
 #include "mc_lru_rule.h"
@@ -128,6 +136,8 @@
 #define MC_X86_KERNELS 1
 #include "fast_q2_0.h"
 #include "fast_q4_k.h"
+#include "fast_q5_k.h"
+#include "fast_q6_k.h"
 #include "fast_iq3.h"
 #endif
 #ifdef __linux__

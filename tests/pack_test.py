@@ -44,7 +44,7 @@ class PackTest(unittest.TestCase):
 
     def test_layout_and_bytes(self):
         self.assertEqual(mp.pack_main([self.m]), 0)
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         data = open(out, "rb").read()
         self.assertEqual(data[:8], b"MOEPACK1")
         version, n_rec, n_files, hb, crc = struct.unpack_from("<IIIII", data, 8)
@@ -70,10 +70,21 @@ class PackTest(unittest.TestCase):
         self.assertEqual(mp.pack_main([self.m, "--verify"]), 0)
         self.assertEqual(mp.pack_main([self.m]), 0)       # complete already: says so
 
+    def test_existing_moepack_is_kept_in_use(self):
+        # ENGINE-2062 B3: a pack made before the .njaepack rename is verified and not written again
+        old = os.path.join(self.d, "m.moepack")
+        self.assertEqual(mp.pack_main([self.m, "--out", old]), 0)
+        self.assertEqual(mp.default_out(self.m), old)
+        self.assertEqual(mp.pack_main([self.m, "--verify"]), 0)
+        self.assertEqual(mp.pack_main([self.m]), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "m.njaepack")))
+        os.remove(old)
+        self.assertEqual(mp.default_out(self.m), os.path.join(self.d, "m.njaepack"))
+
     def test_force_never_overwrites_the_source(self):
         """agy 29960530: --out pointing at the model (itself, a symlink to it, a hard link) is refused, with or without --force, and the model is untouched."""
         before = open(self.m, "rb").read()
-        link, hard = os.path.join(self.d, "sym.moepack"), os.path.join(self.d, "hard.moepack")
+        link, hard = os.path.join(self.d, "sym.njaepack"), os.path.join(self.d, "hard.njaepack")
         os.symlink(self.m, link)
         os.link(self.m, hard)
         for out in (self.m, link, hard):
@@ -85,7 +96,7 @@ class PackTest(unittest.TestCase):
 
     def test_hash(self):
         self.assertEqual(mp.pack_main([self.m, "--hash"]), 0)
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         data = open(out, "rb").read()
         self.assertEqual(struct.unpack_from("<I", data, 28)[0], mp.HASH_FLAG)
         files, layers = mp.plan(self.m)
@@ -99,14 +110,14 @@ class PackTest(unittest.TestCase):
 
     def test_no_hash_fields_are_zero(self):
         mp.pack_main([self.m])
-        data = open(os.path.join(self.d, "m.moepack"), "rb").read()
+        data = open(os.path.join(self.d, "m.njaepack"), "rb").read()
         self.assertEqual(data[28:32], b"\0\0\0\0")
         for r in range(3):
             self.assertEqual(struct.unpack_from("<I", data, 256 + r * 512 + 12)[0], 0, f"record {r}")
 
     def test_hash_catches_a_flipped_byte(self):
         self.assertEqual(mp.pack_main([self.m, "--hash"]), 0)
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         with open(out, "r+b") as f:
             f.seek(os.path.getsize(out) - 4096 + 3)       # inside the last expert's block of the last layer
             b = f.read(1)
@@ -133,12 +144,12 @@ class PackTest(unittest.TestCase):
             mp.pack_main([self.m, "--hash"])              # must not say "already complete" and leave the pack without a hash
         self.assertIn("no payload hash", str(cm.exception))
         self.assertEqual(mp.pack_main([self.m, "--hash", "--force"]), 0)
-        self.assertEqual(struct.unpack_from("<I", open(os.path.join(self.d, "m.moepack"), "rb").read(), 28)[0], mp.HASH_FLAG)
+        self.assertEqual(struct.unpack_from("<I", open(os.path.join(self.d, "m.njaepack"), "rb").read(), 28)[0], mp.HASH_FLAG)
 
     def test_hash_covers_padding_bytes(self):
         # a damaged byte between the slices of a block (no model data there) is invisible to the slice compare but is payload: only the hash sees it
         self.assertEqual(mp.pack_main([self.m, "--hash"]), 0)
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         files, layers = mp.plan(self.m)
         lay, _ = mp.layout(layers, mp.round_up(256 + 512 * len(layers)))
         base, stride, offs = lay[0]
@@ -153,7 +164,7 @@ class PackTest(unittest.TestCase):
 
     def test_verify_catches_a_flipped_byte(self):
         mp.pack_main([self.m])
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         with open(out, "r+b") as f:
             f.seek(os.path.getsize(out) - 4096 + 3)       # inside the last expert's block of the last layer
             b = f.read(1)
@@ -167,13 +178,13 @@ class PackTest(unittest.TestCase):
         make_gguf(self.m, seed=2)                         # same layout, other bytes
         with self.assertRaises(SystemExit):
             mp.pack_main([self.m])                        # pack exists for another file: refuses to overwrite
-        self.assertNotEqual(mp.source_crc([self.m]), struct.unpack_from("<I", open(os.path.join(self.d, "m.moepack"), "rb").read(32), 24)[0])
+        self.assertNotEqual(mp.source_crc([self.m]), struct.unpack_from("<I", open(os.path.join(self.d, "m.njaepack"), "rb").read(32), 24)[0])
 
     def test_model_time_changed_after_pack_is_not_complete(self):
         """ENGINE-2024: format 2 records the model file's time; a model rewritten after the pack was made (same bytes, new time) is not "already complete":
         the packer refuses to keep it without --force, and --force writes the new time"""
         mp.pack_main([self.m])
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         st = os.stat(self.m)
         os.utime(self.m, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
         with self.assertRaises(SystemExit) as cm:
@@ -192,7 +203,7 @@ class PackTest(unittest.TestCase):
             self.skipTest("no symlinks here: %s" % e)
         if os.utime in os.supports_follow_symlinks:
             os.utime(link, ns=(1, 1), follow_symlinks=False)                                     # the link's own time differs from the target's
-        out = os.path.join(self.d, "linked.moepack")
+        out = os.path.join(self.d, "linked.njaepack")
         self.assertEqual(mp.pack_main([link, "--out", out]), 0)
         data = open(out, "rb").read(104)
         st = os.stat(self.m)
@@ -204,7 +215,7 @@ class PackTest(unittest.TestCase):
         """A finished pack turned into a stopped one: the partial file with every layer's bytes, a journal (LAUNCHER-1980: "layer crc") for JOURNAL_LAYERS; returns
         (the finished bytes, out path, layer table). DAMAGE(f, lay, layers) may break the partial before the journal is written."""
         mp.pack_main([self.m])
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         want = open(out, "rb").read()
         files, layers = mp.plan(self.m)
         lay, total = mp.layout(layers, mp.round_up(256 + 512 * len(layers)))
@@ -293,7 +304,7 @@ class PackTest(unittest.TestCase):
         got = open(out, "rb").read()
         self.assertNotEqual(got, want_old)
         mp.pack_main([self.m, "--verify"])                 # every slice equals the CURRENT model's bytes
-        fresh = os.path.join(self.d, "fresh.moepack")
+        fresh = os.path.join(self.d, "fresh.njaepack")
         mp.pack_main([self.m, "--out", fresh])
         self.assertEqual(got, open(fresh, "rb").read())
 
@@ -316,7 +327,7 @@ class PackTest(unittest.TestCase):
 
     def test_source_changed_while_packing_is_not_published(self):
         """ENGINE-2024: a model file rewritten while the layers are copied: nothing is published, the journal is dropped"""
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         real = mp.source_stamps
         calls = {"n": 0}
         def stamps(paths, fds=None):
@@ -353,7 +364,7 @@ class PackTest(unittest.TestCase):
         finally:
             mp._lock_file = real
         self.assertIn("while this packer waited for the lock", str(cm.exception))
-        self.assertFalse(os.path.exists(os.path.join(self.d, "m.moepack")))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "m.njaepack")))
 
     def test_model_replaced_while_its_layout_is_read_is_refused(self):
         real = mp.plan
@@ -386,7 +397,7 @@ class PackTest(unittest.TestCase):
     def _linked_fixture(self, which):
         """a finished pack plus a scratch file (partial or journal) that is a hard link to it"""
         mp.pack_main([self.m])
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         good = open(out, "rb").read()
         os.link(out, out + which)
         return out, good
@@ -412,7 +423,7 @@ class PackTest(unittest.TestCase):
 
     def test_symlinked_partial_is_refused(self):
         mp.pack_main([self.m])
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         good = open(out, "rb").read()
         try:
             os.symlink(out, out + ".partial")
@@ -464,7 +475,7 @@ class PackTest(unittest.TestCase):
 
     def test_stale_lock_file_is_not_a_lock(self):
         """a killed packer leaves its lock file behind; the kernel dropped the lock with the process: the next run goes ahead"""
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         open(out + ".lock", "w").write("")
         mp.pack_main([self.m])
         self.assertTrue(os.path.exists(out))
@@ -472,7 +483,7 @@ class PackTest(unittest.TestCase):
     def test_two_packers_racing_second_is_refused(self):
         """another process holds the lock for the whole run: this one is refused and writes nothing; once it ends, the pack goes ahead"""
         import subprocess
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         code = ("import sys, time; sys.path.insert(0, %r); import moe_cache_pack as mp; f = mp._lock_file(%r, %r); print('held', flush=True); time.sleep(30)"
                 % (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"), out + ".lock", out))
         holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
@@ -490,7 +501,7 @@ class PackTest(unittest.TestCase):
 
     def test_lock_file_is_kept_and_a_late_waiter_cannot_share_the_lock(self):
         """the lock file is never removed: a packer that opened it before the holder finished, and a third packer that starts after, reach the same file, so only one of the two gets the lock"""
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         holder = mp._lock_file(out + ".lock", out)
         waiter = open(out + ".lock", "a+b")              # opened while the holder is still running (it has not tried the lock yet)
         mp._release_lock(holder)                          # the holder is done
@@ -515,7 +526,7 @@ class PackTest(unittest.TestCase):
         self.assertTrue(os.path.exists(out + ".lock"), "a finished pack leaves the lock file")
 
     def test_second_packer_is_refused(self):
-        out = os.path.join(self.d, "m.moepack")
+        out = os.path.join(self.d, "m.njaepack")
         held = mp._lock_file(out + ".lock", out)
         try:
             with self.assertRaises(SystemExit) as cm:
@@ -536,7 +547,7 @@ class PackTest(unittest.TestCase):
                 mp.pack_main([self.m])
         finally:
             shutil.disk_usage = real
-        self.assertFalse(os.path.exists(os.path.join(self.d, "m.moepack")))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "m.njaepack")))
 
 
 if __name__ == "__main__":

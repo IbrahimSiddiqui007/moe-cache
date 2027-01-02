@@ -618,20 +618,35 @@
     // lock, notify or join: save the profile when nothing holds `mu`, report, and leave the state allocated (its threads and mutexes cannot be
     // destroyed safely). Linux never takes this path: its exit runs the destructor while the threads are alive
     void exit_without_threads() {
+        std::mutex & pio = prof_io_mutex();
+        bool free_now = false;
         if (mu.try_lock()) {
+            if (pio.try_lock()) {
+                pio.unlock();
+                free_now = true;
+            }
             mu.unlock();
+        }
+        if (free_now) {
             finish();
         } else if (trace_f) {
             fclose(trace_f);
         }
     }
 
-    // run fn(0..n_io) on the workers and the caller, wait until all are done
-    void run_parallel(const std::function<void(int)> & fn) {
+    // run fn(0..n_io) on up to max_workers helpers and the caller, wait until all participants are done (Codex #27)
+    void run_parallel(const std::function<void(int)> & fn, int max_workers = -1) {
+        const int n_all = (int) workers.size();
+        const int n_use = (max_workers < 0 || max_workers > n_all) ? n_all : max_workers;
+        if (n_use <= 0) {
+            fn(0);
+            return;
+        }
         {
             std::lock_guard<std::mutex> lk(wmu);
             task = fn;
-            busy = (int) workers.size();
+            busy = n_use;
+            to_claim = n_use;
             gen++;
         }
         wcv.notify_all();
@@ -646,19 +661,23 @@
             std::function<void(int)> fn;
             {
                 std::unique_lock<std::mutex> lk(wmu);
-                wcv.wait(lk, [&] { return stop || gen != seen; });
+                wcv.wait(lk, [&] { return stop || (gen != seen && to_claim > 0); });
                 if (stop) {
                     return;
                 }
                 seen = gen;
+                to_claim--;
                 fn = task;
             }
             fn(id);
+            bool last = false;
             {
                 std::lock_guard<std::mutex> lk(wmu);
-                busy--;
+                last = (--busy == 0);
             }
-            dcv.notify_all();
+            if (last) {
+                dcv.notify_one();
+            }
         }
     }
 
@@ -876,31 +895,106 @@
 
     // read the jobs (and the pack jobs, which this function deletes) on the reader threads and the caller; returns when all are done
     void do_reads(const std::vector<io_job_t> & jobs, std::vector<pack_job_t *> * pjs = nullptr) {
-        std::atomic<size_t> next{0};
         const size_t n_pack = pjs ? pjs->size() : 0;
-        auto fn = [&](int) {
-            struct tls_bounce_t {
-                char * ptr = nullptr;
-                size_t sz = 0;
-                ~tls_bounce_t() { plat::aligned_free_page(ptr); }
-            };
-            static thread_local tls_bounce_t tb;
-            for (;;) {
-                const size_t i = next.fetch_add(1);
-                if (i >= n_pack + jobs.size()) {
-                    break;
-                }
-                if (i < n_pack) {
-                    read_pack_job(*(*pjs)[i]);          // brings its own buffers; notes its slices itself when it has none
-                } else {
-                    read_job(jobs[i - n_pack], tb.ptr, tb.sz);
+        std::vector<uint8_t> done_mask;
+        size_t uring_done = 0;
+#if defined(__linux__)
+        // v0.4.3 (NJAE_IO_URING=1, opt-in default off): submit eligible multi-job Linux reads in one
+        // io_uring_enter batch per shard (buffered fd via buffered_file_locked, non-repack, non-view).
+        // Any incomplete/errored job falls through seamlessly to the standard read_job() path below.
+        static const bool uring_on = mcenv::env_on("MOE_CACHE_IO_URING");
+        if (uring_on && win_view) {              // ENGINE-2062 B5: say once why io_uring does nothing in the view mode, instead of a silent ignore
+            static std::once_flag uring_view_note;
+            std::call_once(uring_view_note, [] {
+                fprintf(stderr, "njae: NJAE_IO_URING=1 is not used: the expert reads go through the mapped model file (NJAE_LINUX_VIEW=0 turns that off)\n");
+            });
+        }
+        if (uring_on && !win_view && jobs.size() >= 2 && fault_every == 0 && !test_poison) {
+            static thread_local mcuring::ring_t tls_ring;
+            static thread_local bool tls_ring_tried = false;
+            static std::atomic<bool> uring_logged{false};
+            if (!tls_ring_tried) {
+                tls_ring_tried = true;
+                const bool ok_init = tls_ring.init(64);
+                if (!uring_logged.exchange(true, std::memory_order_relaxed)) {
+                    fprintf(stderr, "njae: NJAE_IO_URING=1: %s\n",
+                            ok_init ? "active (64-entry Linux io_uring)" : "io_uring_setup unavailable, using standard reader fallback");
                 }
             }
-        };
-        if (n_pack + jobs.size() <= 1) {
-            fn(0);
-        } else {
-            run_parallel(fn);
+            if (tls_ring.ready()) {
+                done_mask.assign(jobs.size(), 0);
+                size_t start = 0;
+                while (start < jobs.size()) {
+                    const auto & j0 = jobs[start];
+                    if (j0.rtensor || !j0.dst || j0.nb2 == 0 || j0.fdi < 0 || (size_t) j0.fdi >= shard_paths.size()) {
+                        start++;
+                        continue;
+                    }
+                    const int fdi = j0.fdi;
+                    std::vector<size_t> idxs;
+                    std::vector<mcuring::req_t> reqs;
+                    for (size_t k = start; k < jobs.size(); ++k) {
+                        const auto & jk = jobs[k];
+                        if (!done_mask[k] && jk.fdi == fdi && !jk.rtensor && jk.dst && jk.nb2 > 0) {
+                            idxs.push_back(k);
+                            reqs.push_back({ jk.dst, jk.nb2, (uint64_t) jk.off, -1 });
+                        }
+                    }
+                    if (idxs.size() >= 2) {
+                        plat::file_t bfd;
+                        {
+                            std::lock_guard<std::mutex> lk(fds_buf_mu);
+                            bfd = buffered_file_locked(fdi);
+                        }
+                        if (bfd.ok()) {
+                            tls_ring.read_batch(bfd.fd, reqs.data(), (int) reqs.size());
+                            for (size_t r = 0; r < idxs.size(); ++r) {
+                                if (reqs[r].res == (int64_t) jobs[idxs[r]].nb2) {
+                                    done_mask[idxs[r]] = 1;
+                                    uring_done++;
+                                    bytes += jobs[idxs[r]].nb2;
+                                }
+                            }
+                        }
+                    }
+                    while (start < jobs.size() && (done_mask[start] || jobs[start].fdi == fdi)) {
+                        start++;
+                    }
+                }
+            }
+        }
+#endif
+        const size_t n_rem = n_pack + (jobs.size() - uring_done);
+        if (n_rem > 0) {
+            std::atomic<size_t> next{0};
+            auto fn = [&](int) {
+                struct tls_bounce_t {
+                    char * ptr = nullptr;
+                    size_t sz = 0;
+                    ~tls_bounce_t() { plat::aligned_free_page(ptr); }
+                };
+                static thread_local tls_bounce_t tb;
+                for (;;) {
+                    const size_t i = next.fetch_add(1);
+                    if (i >= n_pack + jobs.size()) {
+                        break;
+                    }
+                    if (i < n_pack) {
+                        read_pack_job(*(*pjs)[i]);          // brings its own buffers; notes its slices itself when it has none
+                    } else {
+                        const size_t ji = i - n_pack;
+                        if (!done_mask.empty() && done_mask[ji]) {
+                            continue;
+                        }
+                        read_job(jobs[ji], tb.ptr, tb.sz);
+                    }
+                }
+            };
+            if (n_rem <= 1) {
+                fn(0);
+            } else {
+                run_parallel(fn, (int) (n_rem - 1));
+            }
         }
         for (size_t i = 0; i < n_pack; i++) {
             delete (*pjs)[i];

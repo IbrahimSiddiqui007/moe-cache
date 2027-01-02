@@ -770,6 +770,29 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 for (int k = i + 1; k < j2; k++) {
                     batch.push_back(k);        // views in between: no work, kept in graph order
                 }
+                // v0.4.3 (NJAE_FUSE_GLU=1, opt-in): run immediately-following contiguous F32 SwiGLU
+                // on the hot L1/L2 gate+up outputs without a backend graph round-trip.
+                static const bool fuse_glu = [] {
+                    const bool on = mcenv::env_on("MOE_CACHE_FUSE_GLU");
+                    if (on) { fprintf(stderr, "njae: NJAE_FUSE_GLU=1: fused SIMD Gate+Up+SwiGLU on (opt-in)\n"); }
+                    return on;
+                }();
+                if (fuse_glu && j2 + 1 < n) {
+                    ggml_tensor * gnd = ggml_graph_node(cg, j2 + 1);
+                    ggml_tensor * nd2 = ggml_graph_node(cg, j2);
+                    if ((int) gnd->op == g_op_glu && ggml_get_glu_op(gnd) == GGML_GLU_OP_SWIGLU &&
+                        gnd->op_params[1] == 0 &&
+                        gnd->type == GGML_TYPE_F32 && nd->type == GGML_TYPE_F32 && nd2->type == GGML_TYPE_F32 &&
+                        gnd->src[0] == nd && gnd->src[1] == nd2 &&
+                        ggml_is_contiguous(gnd) && ggml_is_contiguous(nd) && ggml_is_contiguous(nd2) &&
+                        ggml_nelements(gnd) == ggml_nelements(nd) && ggml_nelements(gnd) == ggml_nelements(nd2) &&
+                        gnd->data && nd->data && nd2->data) {
+                        mcglufuse::swiglu_f32_fast((size_t) ggml_nelements(gnd),
+                                                   (float *) gnd->data, (const float *) nd->data, (const float *) nd2->data);
+                        i = j2 + 1;
+                        continue;
+                    }
+                }
                 i = j2;
                 continue;
             }
@@ -779,7 +802,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 break;
             }
             // ENGINE-1969: the reference (llama.cpp on the original ids) would read the experts of dropped picks, which were never read; such ops are not compared
-            const bool routed_op = (s.route_mode || s.fewer > 0) && s.route_ids.count(nd->src[2]) > 0;
+            const bool routed_op = s.route_ids.count(nd->src[2]) > 0;
             if (s.exec_check && routed_op) {
                 s.exec_check_routed++;
             }
@@ -1211,11 +1234,17 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             if (inj_written) {
                 *(int32_t *) ((char *) ids->data + (n_used - 1) * ids->nb[0]) = (int32_t) n_exp_min;
             }
+            const bool sparse_ok = (n_tok * n_used) <= 64;
+            int32_t touched_buf[64];
+            int n_touched = 0;
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
                     const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
                     const bool in_range = e >= 0 && e < (int32_t) n_exp_min && e < (int32_t) used.size();
                     if (in_range) {
+                        if (sparse_ok && used[(size_t) e] == 0 && n_touched < 64) {
+                            touched_buf[n_touched++] = e;
+                        }
                         used[(size_t) e]++;
                     }
                     if ((!in_range && e != -1) || (inj_bad && !inj_written && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
@@ -1282,12 +1311,50 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             // ENGINE-1969 (Codex review ded466e7 P0 #1): an op that llama.cpp computes itself (tiled: one expert with 8+ rows, or GGML_CPU_TILED_MM_FORCE)
             // reads the ORIGINAL ids, so no pick of its group may be dropped here: a dropped pick's expert is never read, and llama.cpp would compute
             // with whatever bytes its slot holds. Decided from the original ids, before any drop, without the per-run memo (see stock_uses_tiled).
-            const bool group_to_stock = (s.route_mode || s.fewer > 0) && exec_graph && stock_uses_tiled(node, false);
+            static const mcprune::cfg_t prune_cfg = [] {
+                mcprune::cfg_t pc;
+                if (const char * v = njae_getenv("MOE_CACHE_ROUTE_PRUNE_MIN_W")) { pc.min_w = (float) atof(v); }
+                if (const char * v = njae_getenv("MOE_CACHE_ROUTE_PRUNE_COLD_W")) { pc.cold_w = (float) atof(v); }
+                if (const char * v = njae_getenv("MOE_CACHE_ROUTE_PRUNE_MIN_K")) { const int k = atoi(v); if (k >= 1) pc.min_k = k; }
+                // ENGINE-2062 B8 (rule 8): the draft_k cap would act on every single-token step, plain decode too (the plugin cannot tell a draft step
+                // from a normal one), so it changes normal answers; it stays off until it is gated on a real draft step, and says so
+                if (const char * v = njae_getenv("MOE_CACHE_DRAFT_TOP_K")) {
+                    if (atoi(v) >= 1) {
+                        fprintf(stderr, "njae: NJAE_DRAFT_TOP_K=%s is not used: it would also cut the experts of plain decode steps (not only drafts)\n", v);
+                    }
+                }
+                if (pc.min_w > 0.0f || pc.cold_w > 0.0f || pc.draft_k > 0) {
+                    fprintf(stderr, "njae: route-prune/draft_k active (min_w=%.3f, cold_w=%.3f, min_k=%d, draft_k=%d)\n",
+                            pc.min_w, pc.cold_w, pc.min_k, pc.draft_k);
+                }
+                return pc;
+            }();
+            const bool prune_active = prune_cfg.active(n_tok);
+            const bool any_route_drop = s.route_mode || s.fewer > 0 || prune_active;
+            const bool group_to_stock = any_route_drop && exec_graph && stock_uses_tiled(node, false);
             if (group_to_stock) {
                 s.route_kept_tiled++;
             }
-            if ((s.route_mode || s.fewer > 0) && exec_graph && !group_to_stock && n_tok <= s.exec_maxcol && !tidx.empty() && n_used >= 3) {
+            if (any_route_drop && exec_graph && !group_to_stock && n_tok <= s.exec_maxcol && !tidx.empty() && n_used >= 3) {
                 const tinfo_t & t0 = *s.tensors[(size_t) tidx[0]];
+                // Locate optional F32 router weights tensor attached to this group's down-proj MUL node for confidence-gated pruning
+                const ggml_tensor * w_tens = nullptr;
+                if (prune_cfg.min_w > 0.0f || prune_cfg.cold_w > 0.0f) {
+                    const int scan_end = std::min<int>(n_nodes, last_j + 8);
+                    for (int k = last_j + 1; k < scan_end; k++) {
+                        const ggml_tensor * nk = ggml_graph_node(cg, k);
+                        // ENGINE-2062 B9: the weights are read on the CPU below, so only a host buffer counts (a GPU copy would be a device pointer)
+                        if (nk->op == GGML_OP_MUL && nk->src[1] && nk->src[1]->type == GGML_TYPE_F32 && nk->src[1]->data &&
+                            (!nk->src[1]->buffer || ggml_backend_buffer_is_host(nk->src[1]->buffer))) {
+                            const ggml_tensor * wt = nk->src[1];
+                            if ((wt->ne[0] == 1 && wt->ne[1] == n_used && wt->ne[2] == n_tok) ||
+                                (wt->ne[0] == n_used && wt->ne[1] == n_tok)) {
+                                w_tens = wt;
+                                break;
+                            }
+                        }
+                    }
+                }
                 // MOE_CACHE_ROUTE_DROP (default 2; --fast=2 sets 4, RESULTS 53): the lowest-ranked picks that may be skipped; at least half are always honoured
                 const int keep = s.route_keep >= 0 ? (int) std::min<int64_t>(s.route_keep, n_used) : (int) std::max<int64_t>(n_used - s.route_drop, (n_used + 1) / 2);
                 s.step_touch(n_tok, t0.layer);
@@ -1297,6 +1364,35 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     for (int64_t u = 0; u < n_used; u++) {
                         const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
                         eff[(size_t) (t * n_used + u)] = e;
+                    }
+                    // v0.4.3: confidence-gated top-K pruning + self-speculative draft_k cap (opt-in)
+                    if (prune_active && n_used <= 64) {
+                        float w_row[64];
+                        uint8_t res_row[64];
+                        uint8_t keep_row[64];
+                        const bool has_w = w_tens != nullptr;
+                        for (int64_t u = 0; u < n_used; u++) {
+                            const int32_t e = eff[(size_t) (t * n_used + u)];
+                            res_row[u] = (e >= 0 && e < (int32_t) t0.n_expert && s.nodes[(size_t) (t0.node0 + e)].resident) ? 1 : 0;
+                            if (has_w) {
+                                const char * wp = (w_tens->ne[0] == 1)
+                                    ? ((const char *) w_tens->data + (size_t) u * w_tens->nb[1] + (size_t) t * w_tens->nb[2])
+                                    : ((const char *) w_tens->data + (size_t) u * w_tens->nb[0] + (size_t) t * w_tens->nb[1]);
+                                w_row[u] = *(const float *) wp;
+                            }
+                        }
+                        if (mcprune::decide_token(&eff[(size_t) (t * n_used)], has_w ? w_row : nullptr, res_row,
+                                                  (int) n_used, n_tok, prune_cfg, keep_row) > 0) {
+                            for (int64_t u = 0; u < n_used; u++) {
+                                if (!keep_row[u]) {
+                                    const int32_t e = eff[(size_t) (t * n_used + u)];
+                                    if (e >= 0 && e < (int32_t) used.size() && used[(size_t) e] > 0) { used[(size_t) e]--; }
+                                    eff[(size_t) (t * n_used + u)] = -1;
+                                    s.route_skipped++;
+                                    blk_changed++;
+                                }
+                            }
+                        }
                     }
                     // B3: the lowest-ranked picks are given up whether or not they are in RAM (at least half of the picks always stay)
                     const int keep_fewer = s.fewer > 0 ? (int) std::max<int64_t>(n_used - s.fewer, (n_used + 1) / 2) : (int) n_used;
@@ -1332,8 +1428,141 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             // MOE_CACHE_GPU_PIPE=0: off. A block that ends up on the CPU waits for all of its experts first (below).
             static const bool pipe_env = mcenv::env_flag("MOE_CACHE_GPU_PIPE", true);
             const bool pipe = pipe_env && !s.readers.empty() && !exec_graph && s.gpu_dev && !c->gpu_failed && mccompact::gpu_batch(n_tok, s.gpu_min_tokens) &&
-                              s.graphs.load() >= c->gpu_retry_at && !(s.route_mode || s.fewer > 0);
-            exec_jobs += s.prepare_group(tidx, used, exec_graph || pipe);
+                              s.graphs.load() >= c->gpu_retry_at && !any_route_drop;
+            if (sparse_ok && n_touched > 1) {
+                std::sort(touched_buf, touched_buf + n_touched);
+            }
+            exec_jobs += s.prepare_group(tidx, used, exec_graph || pipe, sparse_ok ? touched_buf : nullptr, n_touched);
+            // v0.4.3 (NJAE_COACT_PREFETCH=1, opt-in default off): online L -> L+1 expert co-activation prefetch
+            // Codex #8/#15: only run when mapped GGUF views exist (not pack/private memory), scope state to model identity,
+            // size for max_layer + 1 (no terminal-layer reset), and cap speculative bytes per layer.
+            static const bool coact_on = [] {
+                const bool on = mcenv::env_on("MOE_CACHE_COACT_PREFETCH");
+                if (on) { fprintf(stderr, "njae: NJAE_COACT_PREFETCH=1: L->L+1 expert co-activation prefetch on (opt-in)\n"); }
+                return on;
+            }();
+            if (coact_on && n_tok == 1 && sparse_ok && !tidx.empty() && n_touched > 0 && s.win_view && !s.pack_on && !s.views.empty()) {
+                static thread_local mccoact::coact_t coact;
+                static thread_local const void * prev_state = nullptr;
+                static thread_local uint64_t prev_fp = 0;
+                static thread_local int prev_layer = -1;
+                static thread_local int32_t prev_exp[64];
+                static thread_local int prev_n_exp = 0;
+                const tinfo_t & t0 = *s.tensors[(size_t) tidx[0]];
+                const int cur_layer = t0.layer;
+                if (cur_layer >= 0) {
+                    const bool model_changed = (prev_state != (const void *) &s) || (prev_fp != s.fingerprint);
+                    if (model_changed || !coact.ready() || coact.n_exp < (int) t0.n_expert || coact.n_layers <= cur_layer) {
+                        int max_l = cur_layer + 1;
+                        for (const auto & kv : s.layer_tensors) {
+                            if (kv.first + 1 > max_l) { max_l = kv.first + 1; }
+                        }
+                        coact.init(max_l, (int) t0.n_expert);
+                        plat::file_prefetch_init();
+                        prev_state = (const void *) &s;
+                        prev_fp = s.fingerprint;
+                        prev_layer = -1;
+                        prev_n_exp = 0;
+                    }
+                    if (prev_layer >= 0 && cur_layer == prev_layer + 1) {
+                        for (int pi = 0; pi < prev_n_exp; pi++) {
+                            for (int ci = 0; ci < n_touched; ci++) {
+                                coact.observe(prev_layer, prev_exp[pi], touched_buf[ci]);
+                            }
+                        }
+                    }
+                    auto lt = s.layer_tensors.find(cur_layer + 1);
+                    if (lt != s.layer_tensors.end()) {
+                        int32_t pred[2] = {};
+                        const int np = coact.predict(cur_layer, touched_buf, n_touched, pred, 2);
+                        size_t pref_bytes = 0;
+                        constexpr size_t kMaxSpecBytes = (size_t) 8 << 20;
+                        for (int k = 0; k < np && pref_bytes < kMaxSpecBytes; k++) {
+                            const int32_t pe = pred[k];
+                            for (int ti_i : lt->second) {
+                                const tinfo_t & nti = *s.tensors[(size_t) ti_i];
+                                if (!nti.view || nti.repack || nti.nb2 == 0 || nti.fdi < 0 || (size_t) nti.fdi >= s.views.size()) { continue; }
+                                if (pe < 0 || pe >= nti.n_expert || s.nodes[(size_t) (nti.node0 + pe)].resident) { continue; }
+                                const size_t vsz = s.view_sizes[(size_t) nti.fdi];
+                                const size_t eoff = (size_t) pe * nti.nb2;
+                                if (nti.file_off > vsz || eoff > vsz - nti.file_off || nti.nb2 > vsz - nti.file_off - eoff) { continue; }
+                                if (pref_bytes + nti.nb2 > kMaxSpecBytes && pref_bytes > 0) { break; }
+                                plat::file_prefetch(s.views[(size_t) nti.fdi] + nti.file_off + eoff, nti.nb2);
+                                pref_bytes += nti.nb2;
+                            }
+                        }
+                    }
+                    prev_layer = cur_layer;
+                    prev_n_exp = n_touched;
+                    std::memcpy(prev_exp, touched_buf, (size_t) n_touched * sizeof(int32_t));
+                }
+            }
+            // v0.4.3 (NJAE_LOOKAHEAD_PREFETCH=1, opt-in default off): zero-training lookahead router
+            // runs layer L+1 and L+2 tiny F32 router gate weights on layer L's hidden state to prefetch
+            // cold SSD experts 2-3 layers early (~2-5 ms lead time for mapped GGUF views).
+            static const bool lookahead_on = [] {
+                const bool on = mcenv::env_on("MOE_CACHE_LOOKAHEAD_PREFETCH");
+                if (on) { fprintf(stderr, "njae: NJAE_LOOKAHEAD_PREFETCH=1: L->L+1/L+2 router lookahead prefetch on (opt-in)\n"); }
+                return on;
+            }();
+            if (lookahead_on && n_tok == 1 && !tidx.empty() && s.win_view && !s.pack_on && !s.views.empty() &&
+                node->src[1] && node->src[1]->type == GGML_TYPE_F32 && node->src[1]->data &&
+                node->src[1]->ne[0] > 0 && node->src[1]->ne[0] <= 32768 && ggml_is_contiguous(node->src[1]) &&
+                (!node->src[1]->buffer || ggml_backend_buffer_is_host(node->src[1]->buffer))) {
+                const tinfo_t & t0 = *s.tensors[(size_t) tidx[0]];
+                const int cur_layer = t0.layer;
+                const int d_model = (int) node->src[1]->ne[0];
+                if (cur_layer >= 0) {
+                    plat::file_prefetch_init();
+                    const float * h_vec = (const float *) node->src[1]->data;
+                    size_t pref_bytes = 0;
+                    constexpr size_t kMaxLookaheadBytes = (size_t) 8 << 20;
+                    for (int delta = 1; delta <= 2 && pref_bytes < kMaxLookaheadBytes; ++delta) {
+                        const int target_l = cur_layer + delta;
+                        auto lt = s.layer_tensors.find(target_l);
+                        if (lt == s.layer_tensors.end() || lt->second.empty()) { continue; }
+                        // Find host-resident contiguous F32 router gate tensor (blk.<target_l>.ffn_gate_inp.weight)
+                        const ggml_tensor * rw = nullptr;
+                        char pat[48];
+                        snprintf(pat, sizeof(pat), "blk.%d.ffn_gate_inp", target_l);
+                        for (int gi = last_j + 1; gi < n_nodes; ++gi) {
+                            const ggml_tensor * gnode = ggml_graph_node(cg, gi);
+                            if (gnode->op == GGML_OP_MUL_MAT && gnode->src[0] && gnode->src[0]->type == GGML_TYPE_F32 &&
+                                gnode->src[0]->data && gnode->src[0]->ne[0] == d_model &&
+                                ggml_is_contiguous(gnode->src[0]) &&
+                                gnode->src[0]->nb[1] == (size_t) d_model * sizeof(float) &&
+                                (!gnode->src[0]->buffer || ggml_backend_buffer_is_host(gnode->src[0]->buffer)) &&
+                                std::strstr(gnode->src[0]->name, pat) != nullptr) {
+                                rw = gnode->src[0];
+                                break;
+                            }
+                        }
+                        if (!rw || rw->ne[1] <= 0 || rw->ne[1] > 1024) { continue; }
+                        const int n_rexp = (int) rw->ne[1];
+                        const tinfo_t & t_ref = *s.tensors[(size_t) lt->second[0]];
+                        uint8_t rmask[1024];
+                        for (int e = 0; e < n_rexp; ++e) {
+                            rmask[e] = (e < t_ref.n_expert && s.nodes[(size_t) (t_ref.node0 + e)].resident) ? 1 : 0;
+                        }
+                        int32_t pred[2] = {};
+                        const int np = mclookahead::predict_from_router_f32(h_vec, (const float *) rw->data, d_model, n_rexp, pred, 2, rmask);
+                        for (int k = 0; k < np && pref_bytes < kMaxLookaheadBytes; ++k) {
+                            const int32_t pe = pred[k];
+                            for (int ti_i : lt->second) {
+                                const tinfo_t & nti = *s.tensors[(size_t) ti_i];
+                                if (!nti.view || nti.repack || nti.nb2 == 0 || nti.fdi < 0 || (size_t) nti.fdi >= s.views.size()) { continue; }
+                                if (pe < 0 || pe >= nti.n_expert || s.nodes[(size_t) (nti.node0 + pe)].resident) { continue; }
+                                const size_t vsz = s.view_sizes[(size_t) nti.fdi];
+                                const size_t eoff = (size_t) pe * nti.nb2;
+                                if (nti.file_off > vsz || eoff > vsz - nti.file_off || nti.nb2 > vsz - nti.file_off - eoff) { continue; }
+                                if (pref_bytes + nti.nb2 > kMaxLookaheadBytes && pref_bytes > 0) { break; }
+                                plat::file_prefetch(s.views[(size_t) nti.fdi] + nti.file_off + eoff, nti.nb2);
+                                pref_bytes += nti.nb2;
+                            }
+                        }
+                    }
+                }
+            }
             piped = piped || pipe;
             if (!s.profile_path.empty() && ++s.groups_since_save >= 100000) {
                 s.groups_since_save = 0;

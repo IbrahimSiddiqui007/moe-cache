@@ -1,6 +1,6 @@
 """njae pack MODEL.gguf [--out PATH] [--verify] [--force] [--hash]
 
-Writes MODEL.moepack next to the model: for every (layer, expert) ONE contiguous, 4 KiB-aligned block that holds that expert's gate, up and down slices
+Writes MODEL.njaepack next to the model: for every (layer, expert) ONE contiguous, 4 KiB-aligned block that holds that expert's gate, up and down slices
 (every 3-D `blk.N.*` tensor of the layer, in GGUF order). The plugin then reads a missing expert with one large unbuffered read instead of three
 0.9 MB ones (PC SSD, RESULTS 73: 896 KiB reads 1.90 GB/s, 2688 KiB reads 3.47 GB/s). The GGUF is never touched, so plain llama.cpp keeps working, and the
 bytes in the pack are copies of the GGUF's bytes, so the tokens are the same.
@@ -219,7 +219,13 @@ def build_header(files, layers, lay, total, crc, model, layer_crcs=None):
 
 
 def default_out(model):
-    return (model[:-5] if model.endswith(".gguf") else model) + ".moepack"
+    """MODEL.njaepack; an existing MODEL.moepack (finished or partial) is kept in use when no .njaepack is there,
+    so --verify, the "already complete" check and a resume keep working on packs made before the rename."""
+    base = model[:-5] if model.endswith(".gguf") else model
+    new, old = base + ".njaepack", base + ".moepack"
+    if not os.path.exists(new) and not os.path.exists(new + ".partial") and (os.path.exists(old) or os.path.exists(old + ".partial")):
+        return old
+    return new
 
 
 JOURNAL = "j3"          # LAUNCHER-1980: a progress line is "<layer> <crc32 of that layer's bytes as written>"; an older progress file (no crc) is not trusted
@@ -340,9 +346,9 @@ def range_crc(path, base, size, block=16 << 20):
 
 
 def pack_main(argv):
-    ap = argparse.ArgumentParser(prog="njae pack", description="write MODEL.moepack: one contiguous block per (layer, expert) so the plugin reads a missing expert with one large unbuffered read")
+    ap = argparse.ArgumentParser(prog="njae pack", description="write MODEL.njaepack: one contiguous block per (layer, expert) so the plugin reads a missing expert with one large unbuffered read")
     ap.add_argument("model")
-    ap.add_argument("--out", help="pack file (default: next to the model, MODEL.moepack)")
+    ap.add_argument("--out", help="pack file (default: next to the model, MODEL.njaepack)")
     ap.add_argument("--verify", action="store_true", help="do not write; compare an existing pack with the model byte by byte")
     ap.add_argument("--force", action="store_true", help="rewrite a finished pack, ignore a partial one")
     ap.add_argument("--hash", action="store_true", help="also store one CRC-32 per layer over that layer's payload bytes (offset 28 flag = 1; the plugin checks it only when NJAE_PACK_VERIFY=1)")
@@ -487,14 +493,18 @@ def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header
                     got = srcs[fi].readinto(slab)
                     if got != len(slab):
                         raise SystemExit(f"njae pack: short read of {name} in {files[fi]}")
+                    smv = memoryview(slab)
                     for j in range(ne):
-                        mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = slab[j * nb2:(j + 1) * nb2]
+                        mv[j * stride + offs[k]:j * stride + offs[k] + nb2] = smv[j * nb2:(j + 1) * nb2]
+                    smv.release()
+                mv.release()
                 dst.seek(base + e0 * stride)
                 dst.write(buf)
-                lcrc = zlib.crc32(buf, lcrc)
+                lcrc = zlib.crc32(buf, lcrc) & 0xffffffff
                 written += len(buf)
             dst.flush()
             os.fsync(dst.fileno())
+            crcs[l] = lcrc
             with open(prog, "a", encoding="utf-8") as f:
                 f.write(f"{l} {lcrc}\n")
                 f.flush()
@@ -503,8 +513,8 @@ def _pack_open(a, model, out, part, prog, files, layers, lay, total, crc, header
             frac = (n_done + 1) / len(layers)
             print(f"njae pack: layer {l} done ({100 * frac:.0f} %), {written / 2 ** 30:.1f} GiB written, {written / max(el, 1e-9) / 1e6:.0f} MB/s, "
                   f"about {el * (1 - frac) / max(frac, 1e-9):.0f} s left", flush=True)
-        if a.hash:                        # over all layers, resume or not: the partial file now holds every layer's payload
-            header = build_header(files, layers, lay, total, crc, model, layer_crcs=layer_payload_crcs(part, layers, lay))
+        if a.hash:                        # Codex #25: reuse verified/inline layer CRCs instead of rereading the full pack payload
+            header = build_header(files, layers, lay, total, crc, model, layer_crcs=crcs)
         dst.seek(0)
         dst.write(header)
         dst.truncate(total)

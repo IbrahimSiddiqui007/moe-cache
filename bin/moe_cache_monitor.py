@@ -320,9 +320,17 @@ class Monitor:
                    "approx": dict(self.approx_live or self.approx), "ctx": {"depth": self.ctx_depth, "max": ctx_max}, "plan": plan or {}, "cap": cap, "totals": totals or {}, "modes": modes or [],
                    "extra": dict(getattr(self, "snapshot_extra", {})), "metrics": {k: v for k, v in self.prom_now.items() if k in ("requests_processing", "requests_deferred", "kv_cache_usage_ratio", "kv_cache_tokens", "n_busy_slots_per_decode")}}
             if include_log:
-                out["log"] = [list(x) for x in self.log if x[0] > log_seq]
-                if tail:                    # the mini window and `top` want only the newest few lines
-                    out["log"] = out["log"][-int(tail):]
+                # Codex #37: walk backwards from the newest entry up to log_seq / tail instead of copying the full 20k-entry ring
+                want_tail = int(tail) if tail else 0
+                items = []
+                for x in reversed(self.log):
+                    if x[0] <= log_seq:
+                        break
+                    items.append(list(x))
+                    if want_tail and len(items) >= want_tail:
+                        break
+                items.reverse()
+                out["log"] = items
                 out["log_seq"] = self.log[-1][0] if self.log else log_seq
             return out
 

@@ -11,6 +11,8 @@
 #include "fast_iq3.h"
 #include "fast_q2_0.h"
 #include "fast_q4_k.h"
+#include "fast_q5_k.h"
+#include "fast_q6_k.h"
 
 using fastk::block_iq3_xxs;
 using fastk::block_q8_K;
@@ -245,6 +247,144 @@ static void q4k_edges(raw_t & r, int rows, int nb) {
     }
 }
 
+static raw_t raw_q5k(int rows, int nb, std::mt19937 & rng) {
+    raw_t r;
+    std::uniform_int_distribution<int> byte(0, 255);
+    std::uniform_real_distribution<float> sc(-0.08f, 0.08f);
+    std::vector<fastk5::block_q5_K> w((size_t) rows * nb);
+    for (auto & b : w) {
+        b.d = to_half(sc(rng));
+        b.dmin = to_half(sc(rng));
+        for (auto & s : b.scales) s = (uint8_t) byte(rng);
+        for (auto & q : b.qh) q = (uint8_t) byte(rng);
+        for (auto & q : b.qs) q = (uint8_t) byte(rng);
+    }
+    r.rowb = sizeof(fastk5::block_q5_K) * nb;
+    r.w.assign((const uint8_t *) w.data(), (const uint8_t *) (w.data() + w.size()));
+    for (int k = 0; k < 16; k++) {
+        std::vector<fastk5::block_q8_K> col((size_t) nb);
+        for (auto & b : col) {
+            b.d = sc(rng) * 0.5f;
+            for (int j = 0; j < 256; j++) b.qs[j] = (int8_t) (k == 0 ? -128 : (byte(rng) - 128));
+            for (int g = 0; g < 16; g++) {
+                int16_t s = 0;
+                for (int j = 0; j < 16; j++) s += (int16_t) b.qs[g * 16 + j];
+                b.bsums[g] = s;
+            }
+        }
+        r.y.emplace_back((const uint8_t *) col.data(), (const uint8_t *) (col.data() + nb));
+    }
+    return r;
+}
+
+__attribute__((target("f16c")))
+static int check_q5k_scalar(const raw_t & d, int rows, int nb) {
+    int bad = 0;
+    const int n = nb * 256;
+    for (int r = 0; r < rows; r++) {
+        const auto * x = (const fastk5::block_q5_K *) (d.w.data() + (size_t) r * d.rowb);
+        const auto * y = (const fastk5::block_q8_K *) d.y[0].data();
+        double ref = 0.0;
+        for (int i = 0; i < nb; i++) {
+            const double dx = (double) _cvtsh_ss(x[i].d);
+            const double dm = (double) _cvtsh_ss(x[i].dmin);
+            int32_t sc[8], mn[8];
+            fastk5::unpack_scales_mins(x[i].scales, sc, mn);
+            double sum_q = 0.0, sum_m = 0.0;
+            for (int c = 0; c < 4; c++) {
+                for (int l = 0; l < 32; l++) {
+                    const uint8_t q = x[i].qs[32 * c + l];
+                    const int qlo = (q & 0x0F) | (((x[i].qh[l] >> (2 * c))     & 1) << 4);
+                    const int qhi = (q >> 4)   | (((x[i].qh[l] >> (2 * c + 1)) & 1) << 4);
+                    sum_q += (double) sc[2 * c]     * (double) qlo * (double) y[i].qs[64 * c + l];
+                    sum_q += (double) sc[2 * c + 1] * (double) qhi * (double) y[i].qs[64 * c + 32 + l];
+                }
+                sum_m += (double) mn[2 * c]     * (double) ((int32_t) y[i].bsums[4 * c]     + (int32_t) y[i].bsums[4 * c + 1]);
+                sum_m += (double) mn[2 * c + 1] * (double) ((int32_t) y[i].bsums[4 * c + 2] + (int32_t) y[i].bsums[4 * c + 3]);
+            }
+            ref += dx * (double) y[i].d * sum_q - dm * (double) y[i].d * sum_m;
+        }
+        float got = 0.0f;
+        fastk5::dot_q5_k_avx2(n, &got, x, y);
+        const double err = std::abs((double) got - ref);
+        const double tol = 1e-4 * std::max(1.0, std::abs(ref));
+        if (err > tol) {
+            if (bad < 5) fprintf(stderr, "q5_k scalar row %d: ref=%.9g got=%.9g err=%.3g\n", r, ref, (double) got, err);
+            bad++;
+        }
+    }
+    printf("q5_k scalar: %d rows, %d differ\n", rows, bad);
+    return bad;
+}
+
+static raw_t raw_q6k(int rows, int nb, std::mt19937 & rng) {
+    raw_t r;
+    std::uniform_int_distribution<int> byte(0, 255);
+    std::uniform_real_distribution<float> sc(-0.08f, 0.08f);
+    std::vector<fastk6::block_q6_K> w((size_t) rows * nb);
+    for (auto & b : w) {
+        for (auto & q : b.ql) q = (uint8_t) byte(rng);
+        for (auto & q : b.qh) q = (uint8_t) byte(rng);
+        for (auto & s : b.scales) s = (int8_t) (byte(rng) - 128);
+        b.d = to_half(sc(rng));
+    }
+    r.rowb = sizeof(fastk6::block_q6_K) * nb;
+    r.w.assign((const uint8_t *) w.data(), (const uint8_t *) (w.data() + w.size()));
+    for (int k = 0; k < 16; k++) {
+        std::vector<fastk6::block_q8_K> col((size_t) nb);
+        for (auto & b : col) {
+            b.d = sc(rng) * 0.5f;
+            for (int j = 0; j < 256; j++) b.qs[j] = (int8_t) (k == 0 ? -128 : (byte(rng) - 128));
+            for (int g = 0; g < 16; g++) b.bsums[g] = 0;
+        }
+        r.y.emplace_back((const uint8_t *) col.data(), (const uint8_t *) (col.data() + nb));
+    }
+    return r;
+}
+
+__attribute__((target("f16c")))
+static int check_q6k_scalar(const raw_t & d, int rows, int nb) {
+    int bad = 0;
+    const int n = nb * 256;
+    for (int r = 0; r < rows; r++) {
+        const auto * x = (const fastk6::block_q6_K *) (d.w.data() + (size_t) r * d.rowb);
+        const auto * y = (const fastk6::block_q8_K *) d.y[0].data();
+        double ref = 0.0;
+        for (int i = 0; i < nb; i++) {
+            const double dx = (double) _cvtsh_ss(x[i].d);
+            double sum = 0.0;
+            for (int h = 0; h < 2; h++) {
+                const uint8_t * ql = x[i].ql + 64 * h;
+                const uint8_t * qh = x[i].qh + 32 * h;
+                const int8_t  * sc = x[i].scales + 8 * h;
+                const int8_t  * q8 = y[i].qs + 128 * h;
+                for (int l = 0; l < 32; l++) {
+                    const int is = l / 16;
+                    const int q1 = (int)((ql[l]      & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                    const int q2 = (int)((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                    const int q3 = (int)((ql[l]      >> 4)  | (((qh[l] >> 4) & 3) << 4)) - 32;
+                    const int q4 = (int)((ql[l + 32] >> 4)  | (((qh[l] >> 6) & 3) << 4)) - 32;
+                    sum += (double) sc[is + 0] * (double) q1 * (double) q8[l + 0];
+                    sum += (double) sc[is + 2] * (double) q2 * (double) q8[l + 32];
+                    sum += (double) sc[is + 4] * (double) q3 * (double) q8[l + 64];
+                    sum += (double) sc[is + 6] * (double) q4 * (double) q8[l + 96];
+                }
+            }
+            ref += dx * (double) y[i].d * sum;
+        }
+        float got = 0.0f;
+        fastk6::dot_q6_k_avx2(n, &got, x, y);
+        const double err = std::abs((double) got - ref);
+        const double tol = 1e-4 * std::max(1.0, std::abs(ref));
+        if (err > tol) {
+            if (bad < 5) fprintf(stderr, "q6_k scalar row %d: ref=%.9g got=%.9g err=%.3g\n", r, ref, (double) got, err);
+            bad++;
+        }
+    }
+    printf("q6_k scalar: %d rows, %d differ\n", rows, bad);
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     bool vnni = false;
     if (!fastk3::usable(vnni, true)) {
@@ -288,6 +428,14 @@ int main(int argc, char ** argv) {
         }, d, rows, n);
         snprintf(name, sizeof(name), "q4_k multi vs llama.cpp nb %d", nb);
         bad += check(name, q4k_ref, fastk4::multi_q4_k_avx2, d, rows, n, 16);
+        if (vnni) {
+            snprintf(name, sizeof(name), "q4_k vnni vs llama.cpp nb %d", nb);
+            bad += check(name, q4k_ref, fastk4::multi_q4_k_vnni, d, rows, n, 16);
+        }
+        if (fastk3::usable_avx512()) {
+            snprintf(name, sizeof(name), "q4_k avx512 vs llama.cpp nb %d", nb);
+            bad += check(name, q4k_ref, fastk4::multi_q4_k_avx512, d, rows, n, 16);
+        }
     }
     // a row shorter than one superblock (n 0 and 128): no whole block, so every column gets 0, as the library; a column left unwritten keeps -12345
     {
@@ -307,6 +455,44 @@ int main(int argc, char ** argv) {
     }
     if (do_bench) {
         bench("q4_k avx2", fastk4::dot_q4_k_avx2, fastk4::multi_q4_k_avx2, raw_q4k(256, 8, rng), 256, 2048);
+    }
+    for (int nb : {1, 3, 8, 11}) {
+        const int rows = 37, n = nb * 256;
+        const raw_t d = raw_q5k(rows, nb, rng);
+        if (nb == 8) bad += check_q5k_scalar(d, rows, nb);
+        char name[64];
+        snprintf(name, sizeof(name), "q5_k multi nb %d", nb);
+        bad += check(name, fastk5::dot_q5_k_avx2, fastk5::multi_q5_k_avx2, d, rows, n, 16);
+        if (vnni) {
+            snprintf(name, sizeof(name), "q5_k vnni nb %d", nb);
+            bad += check(name, fastk5::dot_q5_k_avx2, fastk5::multi_q5_k_vnni, d, rows, n, 16);
+        }
+        if (fastk3::usable_avx512()) {
+            snprintf(name, sizeof(name), "q5_k avx512 nb %d", nb);
+            bad += check(name, fastk5::dot_q5_k_avx2, fastk5::multi_q5_k_avx512, d, rows, n, 16);
+        }
+    }
+    if (do_bench) {
+        bench("q5_k avx2", fastk5::dot_q5_k_avx2, fastk5::multi_q5_k_avx2, raw_q5k(256, 8, rng), 256, 2048);
+    }
+    for (int nb : {1, 3, 8, 11}) {
+        const int rows = 37, n = nb * 256;
+        const raw_t d = raw_q6k(rows, nb, rng);
+        if (nb == 8) bad += check_q6k_scalar(d, rows, nb);
+        char name[64];
+        snprintf(name, sizeof(name), "q6_k multi nb %d", nb);
+        bad += check(name, fastk6::dot_q6_k_avx2, fastk6::multi_q6_k_avx2, d, rows, n, 16);
+        if (vnni) {
+            snprintf(name, sizeof(name), "q6_k vnni nb %d", nb);
+            bad += check(name, fastk6::dot_q6_k_avx2, fastk6::multi_q6_k_vnni, d, rows, n, 16);
+        }
+        if (fastk3::usable_avx512()) {
+            snprintf(name, sizeof(name), "q6_k avx512 nb %d", nb);
+            bad += check(name, fastk6::dot_q6_k_avx2, fastk6::multi_q6_k_avx512, d, rows, n, 16);
+        }
+    }
+    if (do_bench) {
+        bench("q6_k avx2", fastk6::dot_q6_k_avx2, fastk6::multi_q6_k_avx2, raw_q6k(256, 8, rng), 256, 2048);
     }
     printf("multi_col_kernel: %s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;

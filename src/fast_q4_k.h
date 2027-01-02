@@ -142,4 +142,77 @@ static inline void vec_dot_q4_k_avx2(int n, float * s, size_t, const void * vx, 
     dot_q4_k_avx2(n, s, vx, vy);
 }
 
+// VNNI body: replaces pmaddubsw + pmaddwd with single vpdpbusd (100% bit-identical 8 int32 lanes & 4-lane acc_m)
+#define FASTK4_MULTI_VNNI_BODY                                                                             \
+    if (ncol <= 0) { return; }                                                                             \
+    const int nb = n / 256;                                                                                \
+    if (nb <= 0) { for (int k = 0; k < ncol; k++) { *s[k] = 0.0f; } return; }                              \
+    const block_q4_K * x = (const block_q4_K *) vx;                                                        \
+    const __m256i mask_lo = _mm256_set1_epi8(0x0F);                                                        \
+    const __m256i z256 = _mm256_setzero_si256();                                                           \
+    for (int c0 = 0; c0 < ncol; c0 += 8) {                                                                 \
+        const int nc = (ncol - c0) < 8 ? (ncol - c0) : 8;                                                  \
+        __m256 acc_f[8];                                                                                   \
+        __m128 acc_m[8];                                                                                   \
+        for (int k = 0; k < nc; k++) { acc_f[k] = _mm256_setzero_ps(); acc_m[k] = _mm_setzero_ps(); }      \
+        for (int i = 0; i < nb; i++) {                                                                     \
+            const float dx   = _cvtsh_ss(x[i].d);                                                          \
+            const float dmin = _cvtsh_ss(x[i].dmin);                                                       \
+            int32_t sc[8], mn[8];                                                                          \
+            unpack_scales_mins(x[i].scales, sc, mn);                                                       \
+            __m256i qlo[4], qhi[4];                                                                        \
+            for (int c = 0; c < 4; c++) {                                                                  \
+                const __m256i q = _mm256_loadu_si256((const __m256i *) (x[i].qs + 32 * c));                \
+                qlo[c] = _mm256_and_si256(q, mask_lo);                                                     \
+                qhi[c] = _mm256_and_si256(_mm256_srli_epi16(q, 4), mask_lo);                               \
+            }                                                                                              \
+            for (int k = 0; k < nc; k++) {                                                                 \
+                const block_q8_K & y = ((const block_q8_K *) vy[c0 + k])[i];                               \
+                __m256i acc_i = z256;                                                                      \
+                for (int c = 0; c < 4; c++) {                                                              \
+                    const __m256i y0 = _mm256_loadu_si256((const __m256i *) (y.qs + 64 * c));              \
+                    const __m256i y1 = _mm256_loadu_si256((const __m256i *) (y.qs + 64 * c + 32));         \
+                    const __m256i p0 = _mm256_dpbusd_epi32(z256, qlo[c], y0);                              \
+                    const __m256i p1 = _mm256_dpbusd_epi32(z256, qhi[c], y1);                              \
+                    acc_i = _mm256_add_epi32(acc_i, _mm256_mullo_epi32(p0, _mm256_set1_epi32(sc[2 * c]))); \
+                    acc_i = _mm256_add_epi32(acc_i, _mm256_mullo_epi32(p1, _mm256_set1_epi32(sc[2 * c + 1]))); \
+                }                                                                                          \
+                const __m128i prod = _mm_setr_epi32(                                                       \
+                    mn[0] * ((int32_t) y.bsums[0]  + y.bsums[1])  + mn[1] * ((int32_t) y.bsums[2]  + y.bsums[3]), \
+                    mn[2] * ((int32_t) y.bsums[4]  + y.bsums[5])  + mn[3] * ((int32_t) y.bsums[6]  + y.bsums[7]), \
+                    mn[4] * ((int32_t) y.bsums[8]  + y.bsums[9])  + mn[5] * ((int32_t) y.bsums[10] + y.bsums[11]), \
+                    mn[6] * ((int32_t) y.bsums[12] + y.bsums[13]) + mn[7] * ((int32_t) y.bsums[14] + y.bsums[15])); \
+                const float d  = y.d * dx;                                                                 \
+                const float dm = -y.d * dmin;                                                              \
+                acc_m[k] = _mm_fmadd_ps(_mm_set1_ps(dm), _mm_cvtepi32_ps(prod), acc_m[k]);                 \
+                acc_f[k] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(acc_i), acc_f[k]);        \
+            }                                                                                              \
+        }                                                                                                  \
+        for (int k = 0; k < nc; k++) { *s[c0 + k] = q4_k_finish(acc_f[k], acc_m[k]); }                     \
+    }
+
+__attribute__((target("avx2,fma,f16c,avxvnni")))
+static inline void multi_q4_k_vnni(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    FASTK4_MULTI_VNNI_BODY
+}
+
+__attribute__((target("avx512f,avx512bw,avx512vl,avx512vnni,fma,f16c")))
+static inline void multi_q4_k_avx512(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    FASTK4_MULTI_VNNI_BODY
+}
+
+#undef FASTK4_MULTI_VNNI_BODY
+
+typedef void (*multi_q4k_fn_t)(int, int, float * const *, const void *, const void * const *);
+static inline multi_q4k_fn_t pick_multi_q4_k() {
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+        __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("f16c")) {
+        return multi_q4_k_avx512;
+    }
+    if (__builtin_cpu_supports("avxvnni") && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c")) {
+        return multi_q4_k_vnni;
+    }
+    return multi_q4_k_avx2;
+}
+
 } // namespace fastk4

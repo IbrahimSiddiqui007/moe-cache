@@ -361,12 +361,37 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         fprintf(stderr, "njae: hybrid: could not create the tensor context: no bank\n");
         return false;
     }
+    // v0.4.3 (NJAE_GPU_L2_SLAB=1, opt-in): pack hottest layers contiguously at the front of c->hb_buf
+    // so modern GPUs with 48-96+ MiB L2 / Infinity Cache keep the hottest experts on-chip.
+    static const bool l2_slab_on = mcenv::env_on("MOE_CACHE_GPU_L2_SLAB");
+    std::vector<size_t> t_order;
+    t_order.reserve(s.tensors.size());
     for (size_t i = 0; i < s.tensors.size(); i++) {
         const tinfo_t & ti = *s.tensors[i];
-        auto it = chosen.find(ti.layer);
-        if (it == chosen.end() || ti.repack || !ti.tensor) {
-            continue;
+        if (chosen.count(ti.layer) && !ti.repack && ti.tensor) {
+            t_order.push_back(i);
         }
+    }
+    mcgpucache::gpu_l2_info_t l2_info;
+    if (l2_slab_on && s.gpu_dev) {
+        const char * ov = njae_getenv("MOE_CACHE_GPU_L2_MIB");
+        const size_t ov_mib = (ov && atoi(ov) > 0) ? (size_t) atoi(ov) : 0;
+        l2_info = mcgpucache::detect_gpu_l2(ggml_backend_dev_description(s.gpu_dev), ov_mib);
+        if (l2_info.hot_slab_mib > 0) {
+            std::map<int, double> layer_heat;
+            for (const auto & ch : chosen) {
+                double hsum = 0.0;
+                for (int e : ch.second) { hsum += s.learned.at(ch.first, e); }
+                layer_heat[ch.first] = hsum;
+            }
+            std::stable_sort(t_order.begin(), t_order.end(), [&](size_t a, size_t b) {
+                return layer_heat[s.tensors[a]->layer] > layer_heat[s.tensors[b]->layer];
+            });
+        }
+    }
+    for (size_t i : t_order) {
+        const tinfo_t & ti = *s.tensors[i];
+        auto it = chosen.find(ti.layer);
         const ggml_tensor * t = ti.tensor;
         ggml_tensor * bank = ggml_new_tensor_3d(c->hb_ctx, t->type, t->ne[0], t->ne[1], (int64_t) it->second.size());
         std::vector<int> slot((size_t) ti.n_expert, -1);
@@ -393,6 +418,21 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     hybrid_adapt_setup(c, s);
     fprintf(stderr, "njae: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile (approximate: not token-identical with stock)\n",
             n_exp, chosen.size(), used / 1048576.0);
+    if (l2_slab_on && l2_info.hot_slab_mib > 0) {
+        fprintf(stderr, "njae: hybrid: GPU L2/Infinity-Cache hot slab ordered first (~%zu MiB target of %zu MiB detected, tier=%s)\n",
+                l2_info.hot_slab_mib, l2_info.l2_mib, l2_info.tier);
+        const char * dev_name = s.gpu_dev ? ggml_backend_dev_name(s.gpu_dev) : nullptr;
+        if (dev_name && std::strncmp(dev_name, "CUDA", 4) == 0) {
+            const int cuda_ord = (dev_name[4] >= '0' && dev_name[4] <= '9') ? atoi(dev_name + 4) : 0;
+            void * base_ptr = ggml_backend_buffer_get_base(c->hb_buf);
+            const size_t pin_want = std::min<size_t>(l2_info.hot_slab_mib << 20, ggml_backend_buffer_get_size(c->hb_buf));
+            const auto pin_res = mcgpucache::try_cuda_l2_pin(base_ptr, pin_want, cuda_ord);
+            if (pin_res.pinned) {
+                fprintf(stderr, "njae: hybrid: pinned %.1f MiB of hot-expert slab in CUDA%d L2 via cudaAccessPolicyWindow\n",
+                        pin_res.pinned_bytes / 1048576.0, cuda_ord);
+            }
+        }
+    }
     return true;
     }
 }

@@ -2123,8 +2123,20 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     static const bool res_first = mcenv::env_on("MOE_CACHE_GPU_RES_FIRST");
     std::vector<std::pair<size_t, size_t>> runs;
     static const bool share_up = mcenv::env_on("MOE_CACHE_GPU_SHARE_UP");
-    // idea P02 (MOE_CACHE_GPU_RB_ROWS=1): in a split block read back only the rows of this part's experts (runs of neighbouring rows in one copy)
-    static const bool rb_rows = mcenv::env_on("MOE_CACHE_GPU_RB_ROWS");
+    // idea P02 / Codex #12 (MOE_CACHE_GPU_RB_ROWS=1|auto): in a split block read back only the rows of this part's experts.
+    // 0 = off (default), 1 = always selective, 2 = auto (selective only when owned_rows * 2 <= total_rows && n_runs <= 64).
+    static const int rb_rows_mode = [] {
+        const char * v = njae_getenv("MOE_CACHE_GPU_RB_ROWS");
+        if (!v || !*v) { return 0; }
+        std::string s = mcenv::trimmed(v);
+        for (char & c : s) { c = (char) tolower((unsigned char) c); }
+        const int m = s == "auto" ? 2 : (mcenv::flag_value(s.c_str(), false) ? 1 : 0);
+        if (m) {                                  // ENGINE-2062 B13: one start line when on
+            fprintf(stderr, "njae: NJAE_GPU_RB_ROWS=%s: a block split into GPU parts reads back only its own experts' rows%s\n", v,
+                    m == 2 ? " (auto: when they are at most half the rows)" : "");
+        }
+        return m;
+    }();
     double up_ns = 0, comp_ns = 0, get_ns = 0;
     static const bool e1 = seg_times && mcenv::env_on("MOE_CACHE_E1_TIMES");
     double wait_ns = 0;
@@ -2312,15 +2324,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         const auto t_g0 = std::chrono::steady_clock::now();
         const char * res = nullptr;           // the block's result on the host (all parts: the part's result)
-        if (rb && rb_rows && n_chunk > 1 && pack_ids && ggml_is_contiguous(out) && out->nb[1] == ggml_row_size(out->type, out->ne[0])) {
-            const size_t row = out->nb[1];
-            size_t run_start = 0, run_len = 0;
-            auto flush = [&] {
-                if (run_len) {
-                    ggml_backend_tensor_get_async(c->gpu, gout, (char *) rb + run_start * row, run_start * row, run_len * row);
-                    run_len = 0;
-                }
-            };
+        bool use_rb_rows = false;
+        if (rb && rb_rows_mode > 0 && n_chunk > 1 && pack_ids && ggml_is_contiguous(out) && out->nb[1] == ggml_row_size(out->type, out->ne[0])) {
+            runs.clear();
+            size_t run_start = 0, run_len = 0, owned_rows = 0;
+            const size_t total_rows = (size_t) pack_ids->ne[0] * (size_t) pack_ids->ne[1];
             for (int64_t i1 = 0; i1 < pack_ids->ne[1]; i1++) {
                 for (int64_t i0 = 0; i0 < pack_ids->ne[0]; i0++) {
                     const size_t v = (size_t) pack_map[(size_t) *(const int32_t *) ((const char *) pack_ids->data + i0 * pack_ids->nb[0] + i1 * pack_ids->nb[1])];
@@ -2328,12 +2336,21 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     if (v >= lo && v < hi) {
                         if (run_len == 0) { run_start = ri; }
                         run_len++;
-                    } else {
-                        flush();
+                        owned_rows++;
+                    } else if (run_len) {
+                        runs.push_back({ run_start, run_len });
+                        run_len = 0;
                     }
                 }
             }
-            flush();
+            if (run_len) { runs.push_back({ run_start, run_len }); }
+            use_rb_rows = (rb_rows_mode == 1) || (owned_rows * 2 <= total_rows && runs.size() <= 64);
+        }
+        if (use_rb_rows) {
+            const size_t row = out->nb[1];
+            for (const auto & r : runs) {
+                ggml_backend_tensor_get_async(c->gpu, gout, (char *) rb + r.first * row, r.first * row, r.second * row);
+            }
             next_window(ch);
             sync_result();
             if (wait_cancelled) {                // the next part's wait was cancelled: this part's compute and copy are done, nothing more is touched

@@ -678,7 +678,7 @@ def pack_for(name, *args):
     m = os.path.join(d, name + ".gguf")
     make_gguf(m)
     check(mp.pack_main([m, *args]) == 0, f"{name}: pack_main {list(args) or ''} ok")
-    return m.replace(".gguf", ".moepack"), m
+    return m.replace(".gguf", ".njaepack"), m
 
 
 # a good --hash pack is accepted: exit 0, "ok: 3 layers"

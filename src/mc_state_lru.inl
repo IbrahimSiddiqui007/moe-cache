@@ -310,7 +310,7 @@
 
     // make sure all experts used by the ops of one group (same ids tensor) are resident
     // returns the number of reads handed to the reader threads (async mode), otherwise 0
-    size_t prepare_group(const std::vector<int> & tidx, const std::vector<int> & cnt, bool async = false) {
+    size_t prepare_group(const std::vector<int> & tidx, const std::vector<int> & cnt, bool async = false, const int32_t * touched = nullptr, int n_touched = 0) {
         const bool sampled = probe_refresh();          // PACKAGING-011: the /proc readings tune() uses, at most every 250 ms, before the lock
         std::unique_lock<std::mutex> lk(mu);
         if (sampled) {
@@ -330,13 +330,36 @@
         std::vector<int> wait_list;       // experts a background read (rebalance) is still filling
         groups++;
         (cur_decode ? g_saw_dec : g_saw_pre) = true;
+        // Codex #13/#16: collect active expert IDs once in ascending order using stack storage on decode
+        // (0 heap allocations on single-token decode) so Pass 1/2/3 visit only selected experts.
+        int64_t active_stack[64];
+        std::vector<int64_t> active_heap;
+        const int64_t * active_ptr = active_stack;
+        size_t active_n = 0;
+        if (touched && n_touched <= 64) {
+            for (int ti = 0; ti < n_touched; ++ti) {
+                const int32_t e = touched[ti];
+                if (e >= 0 && (size_t) e < cnt.size() && cnt[(size_t) e] > 0) {
+                    active_stack[active_n++] = (int64_t) e;
+                }
+            }
+        } else {
+            for (size_t e = 0; e < cnt.size(); ++e) {
+                if (cnt[e] > 0) {
+                    active_heap.push_back((int64_t) e);
+                }
+            }
+            active_ptr = active_heap.data();
+            active_n = active_heap.size();
+        }
         // A miss early in ID order must not evict a later hit in this group.
         // Mark only required tensors, never speculative siblings, before tune().
         if (resident_bytes && (auto_mode || resident_bytes >= budget || cur_scan)) {
             for (int idx : tidx) {
                 const auto & ti = *tensors[idx];
-                for (int64_t e = 0; e < ti.n_expert; ++e) {
-                    if (cnt[(size_t) e]) {
+                for (size_t ai = 0; ai < active_n; ++ai) {
+                    const int64_t e = active_ptr[ai];
+                    if (e < ti.n_expert) {
                         auto & node = nodes[(size_t) ti.node0 + (size_t) e];
                         if (node.resident) { node.epoch = epoch; }
                     }
@@ -359,8 +382,9 @@
                 static const double prompt_w = mcprofweight::prompt_weight_from_env(njae_getenv("MOE_CACHE_PROFILE_PROMPT_WEIGHT"));
                 const double scale = mcprofweight::batch_scale(cur_ntok, prompt_w);     // PLUGIN-1405: a long prompt must not swamp the decode picks
                 if (scale > 0.0) {
-                    for (size_t e = 0; e < cnt.size(); e++) {
-                        row[e] += cnt[e] * scale;
+                    for (size_t ai = 0; ai < active_n; ++ai) {
+                        const int64_t e = active_ptr[ai];
+                        row[(size_t) e] += cnt[(size_t) e] * scale;
                     }
                 }
             }
@@ -384,8 +408,9 @@
             const int ti_i = tl[q];
             const bool counted = q < n_counted;     // sibling tensors are loaded now, but their hits and misses are counted when their own call comes
             tinfo_t & ti = *tensors[ti_i];
-            for (int64_t e = 0; e < ti.n_expert; e++) {
-                if (!cnt[(size_t) e]) {
+            for (size_t ai = 0; ai < active_n; ++ai) {
+                const int64_t e = active_ptr[ai];
+                if (e >= ti.n_expert) {
                     continue;
                 }
                 const int s = ti.node0 + (int) e;

@@ -719,22 +719,31 @@ class Pool:
     def ensure(self, b, why):
         """The port of b, ready; another running model is stopped first (after its requests end). Counts the request as busy on b (the caller
         ends it with b.busy(-1)), inside the lock, so a swap waiting for b to drain sees it."""
-        with self.lock:
-            for o in ([] if self.concurrent else self.bs):
-                if o is not b and o.running():
-                    t = _clock()
-                    while o.active > 0 and _clock() - t < self.drain:
-                        time.sleep(0.2)
-                    if o.active > 0:
-                        raise RuntimeError(f"{o.alias} is still answering another request; try again when it is done")
-                    o.log(f"switching from {o.alias} to {b.alias}")
-                    o.stop(f"switching to {b.alias}")
-            b.busy(+1)
-            try:
-                return b.ensure(why)
-            except Exception:
-                b.busy(-1)
-                raise
+        if self.concurrent:
+            with self.lock:
+                b.busy(+1)
+        else:
+            with self.lock:
+                for o in self.bs:
+                    if o is not b and o.running():
+                        t = _clock()
+                        while o.active > 0 and _clock() - t < self.drain:
+                            time.sleep(0.2)
+                        if o.active > 0:
+                            raise RuntimeError(f"{o.alias} is still answering another request; try again when it is done")
+                        o.log(f"switching from {o.alias} to {b.alias}")
+                        o.stop(f"switching to {b.alias}")
+                b.busy(+1)
+                try:
+                    return b.ensure(why)
+                except Exception:
+                    b.busy(-1)
+                    raise
+        try:
+            return b.ensure(why)
+        except Exception:
+            b.busy(-1)
+            raise
 
     def models(self):
         if len(self.bs) == 1:
@@ -867,9 +876,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self.forward(pool, path)
         finally:
+            self.release_body()
+            self.server.slots.release()
+
+    def release_body(self):
+        if self.charged:
             with self.server.budget_lock:
                 self.server.body_bytes -= self.charged
-            self.server.slots.release()
+            self.charged = 0
 
     def forward(self, pool, path):
         try:
@@ -914,20 +928,23 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeError as e:
             return self.reply(503, {"error": {"message": str(e), "type": "unavailable_error", "code": 503}})
         try:
-            self.proxy(port, data)
+            body_box = [data]; del data
+            self.proxy(port, body_box)
         finally:
             b.busy(-1)
 
-    def proxy(self, port, data):
+    def proxy(self, port, body_box):
+        data, body_box[0] = body_box[0], None
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         if data is not None:
             hdrs["Content-Length"] = str(len(data))
         try:
             conn.request(self.command, self.path, body=data, headers=hdrs)
+            data = None; self.release_body()
             r = conn.getresponse()
         except OSError as e:
-            conn.close()
+            data = None; self.release_body(); conn.close()
             return self.reply(502, {"error": {"message": f"the model server did not answer: {e}", "type": "unavailable_error", "code": 502}})
         try:
             self.send_response_only(r.status, r.reason)

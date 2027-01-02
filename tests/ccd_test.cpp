@@ -1,6 +1,16 @@
 // DECODE-923: L3 group parsing (Linux sysfs and Windows buffer fixtures for 1 and 2 groups), thread plan and task split. No ggml, no model.
 //   g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -Isrc tests/ccd_test.cpp -o /tmp/ccd_test && /tmp/ccd_test
 #include "mc_ccd.h"
+#include "platform.h"
+#include "mc_coact.h"
+#include "mc_gpu_cache.h"
+#include "mc_route_prune.h"
+#include "mc_lookahead_pred.h"
+#include "mc_glu_fuse.h"
+#if defined(__linux__)
+#include "mc_uring.h"
+#include <fcntl.h>
+#endif
 #include "mc_args.h"
 #include <numeric>
 #include <random>
@@ -523,6 +533,152 @@ int main() {
         CHECK(hybrid_phase_mode("auot", HYBRID_OFF, &bad) == HYBRID_OFF && bad);
         CHECK(hybrid_phase_mode("p-only", HYBRID_OFF, &bad) == HYBRID_P_ONLY && !bad);
     }
+    // v0.4.3 foundations: cross-layer co-activation prefetcher + fused SwiGLU
+    {
+        mccoact::coact_t ca;
+        ca.init(4, 64);
+        CHECK(ca.ready());
+        for (int i = 0; i < 10; i++) { ca.observe(0, 5, 17); ca.observe(0, 5, 42); ca.observe(0, 9, 17); }
+        ca.observe(0, 5, 3);
+        int32_t src[2] = { 5, 9 }, pred[4] = {};
+        const int np = ca.predict(0, src, 2, pred, 2);
+        CHECK(np == 2 && pred[0] == 17 && pred[1] == 42);
+        CHECK(ca.predict(99, src, 2, pred, 2) == 0);   // out-of-range layer safe
+
+        float g[4] = { 0.0f, 1.0f, -1.0f, 2.5f }, u[4] = { 2.0f, 3.0f, -4.0f, 0.5f }, out[4] = {};
+        mcglufuse::swiglu_f32_scalar(4, out, g, u);
+        mcglufuse::swiglu_f32_inplace(4, g, u);
+        for (int i = 0; i < 4; i++) { CHECK(out[i] == g[i]); }
+        CHECK(out[0] == 0.0f);
+        // Verify AVX2/AVX-512 fast SwiGLU accuracy vs exact scalar across 131 elements (tail + full vectors)
+        {
+            std::vector<float> vg(131), vu(131), vref(131), vfast(131);
+            for (size_t i = 0; i < 131; i++) {
+                vg[i] = -10.0f + 20.0f * (float) i / 130.0f;
+                vu[i] = std::sin((float) i * 0.3f) * 2.0f;
+            }
+            mcglufuse::swiglu_f32_scalar(131, vref.data(), vg.data(), vu.data());
+            mcglufuse::swiglu_f32_fast(131, vfast.data(), vg.data(), vu.data());
+            float max_err = 0.0f;
+            for (size_t i = 0; i < 131; i++) {
+                const float e = std::fabs(vref[i] - vfast[i]);
+                if (e > max_err) { max_err = e; }
+            }
+            CHECK(max_err < 1e-4f);
+            // Regression test (adverse review): extreme positive/negative gates must never produce -inf or -0.0f
+            const float eg[4] = { 89.0f, 120.0f, -89.0f, -120.0f };
+            const float eu[4] = { 1.0f, 2.0f, 1.0f, 2.0f };
+            float eref[4] = {}, efast[4] = {};
+            mcglufuse::swiglu_f32_scalar(4, eref, eg, eu);
+            mcglufuse::swiglu_f32_fast(4, efast, eg, eu);
+            for (int i = 0; i < 4; i++) {
+                CHECK(std::isfinite(efast[i]) && std::fabs(eref[i] - efast[i]) < 1e-3f);
+            }
+        }
+
+        // v0.4.3 GPU L2 / Infinity Cache detection (AMD RDNA 3/4 + NVIDIA Ada/Blackwell vs legacy)
+        const auto g_xtx = mcgpucache::detect_gpu_l2("AMD Radeon RX 7900 XTX");
+        CHECK(g_xtx.l2_mib == 96 && g_xtx.hot_slab_mib == 72);
+        const auto g_9070 = mcgpucache::detect_gpu_l2("AMD Radeon RX 9070 XT");
+        CHECK(g_9070.l2_mib == 64 && g_9070.hot_slab_mib == 48);
+        const auto g_4090 = mcgpucache::detect_gpu_l2("NVIDIA GeForce RTX 4090");
+        CHECK(g_4090.l2_mib == 72 && g_4090.hot_slab_mib == 54);
+        const auto g_v100 = mcgpucache::detect_gpu_l2("Tesla V100-SXM2-16GB");
+        CHECK(g_v100.l2_mib == 6 && g_v100.hot_slab_mib == 0);
+        const auto g_ov = mcgpucache::detect_gpu_l2("Unknown GPU", 128);
+        CHECK(g_ov.l2_mib == 128 && g_ov.hot_slab_mib == 96);
+        // Zero-link CUDA L2 pin hook safely no-ops when cudart is not loaded (CPU/AMD/Vulkan)
+        const auto p_noop = mcgpucache::try_cuda_l2_pin(nullptr, 0);
+        CHECK(!p_noop.pinned && p_noop.pinned_bytes == 0);
+        uint8_t dummy_buf[64] = {};
+        const auto p_nocuda = mcgpucache::try_cuda_l2_pin(dummy_buf, 16u << 20);
+        CHECK(!p_nocuda.pinned);
+
+        // v0.4.3 confidence-gated top-K pruning + self-speculative draft_k hook
+        {
+            const int32_t ids[6] = { 10, 20, 30, 40, 50, 60 };
+            const float   wts[6] = { 0.45f, 0.30f, 0.12f, 0.08f, 0.03f, 0.02f };
+            const uint8_t res[6] = { 1, 1, 1, 0, 1, 0 }; // expert 40 (0.08) is cold, 50 (0.03) is resident, 60 (0.02) is cold
+            uint8_t keep[6] = {};
+            mcprune::cfg_t pc;
+            pc.min_w = 0.04f; pc.cold_w = 0.09f; pc.min_k = 2;
+            const int d1 = mcprune::decide_token(ids, wts, res, 6, 1, pc, keep);
+            CHECK(d1 == 3 && keep[0] && keep[1] && keep[2] && !keep[3] && !keep[4] && !keep[5]);
+            // Self-speculative draft_k=2 caps n_tok==1 to top 2, leaves n_tok==4 verify full!
+            mcprune::cfg_t dc; dc.draft_k = 2; dc.min_k = 2;
+            CHECK(mcprune::decide_token(ids, nullptr, nullptr, 6, 1, dc, keep) == 4 && keep[0] && keep[1] && !keep[2]);
+            CHECK(mcprune::decide_token(ids, nullptr, nullptr, 6, 4, dc, keep) == 0 && keep[5]);
+        }
+        // v0.4.3 clean-room SSD expert predictors: token-ID lexical map + lookahead router (L -> L+1/L+2)
+        {
+            mclookahead::token_expert_map_t tm;
+            tm.init(256, 12);
+            const int32_t e_a[2] = { 7, 19 };
+            for (int i = 0; i < 5; i++) { tm.observe(1024, 2, e_a, 2); }
+            const int32_t e_b[1] = { 19 };
+            tm.observe(1024, 2, e_b, 1);
+            int32_t pout[4] = {};
+            std::vector<uint8_t> res(32, 0);
+            res[19] = 1; // 19 is already resident; predictor should return cold expert 7
+            CHECK(tm.predict(1024, 2, pout, 2) == 2 && pout[0] == 19 && pout[1] == 7);
+            CHECK(tm.predict(1024, 2, pout, 2, res.data(), 32) == 1 && pout[0] == 7);
+            CHECK(tm.predict(1024, 15, pout, 2) == 0); // past max_lexical_layer
+
+            // Lookahead router dot-product top-K with resident filtering
+            const int d = 16, ne = 6;
+            std::vector<float> h(d, 1.0f), rw(d * ne, 0.0f);
+            for (int e = 0; e < ne; e++) {
+                for (int j = 0; j < d; j++) { rw[(size_t) e * d + j] = (float) (e + 1); }
+            }
+            uint8_t rmask[6] = { 0, 0, 0, 0, 0, 1 }; // expert 5 (highest score) is already resident
+            int32_t lout[2] = {};
+            CHECK(mclookahead::predict_from_router_f32(h.data(), rw.data(), d, ne, lout, 2, rmask) == 2);
+            CHECK(lout[0] == 4 && lout[1] == 3);
+        }
+    }
+#if defined(__linux__)
+    // v0.4.3 foundation: zero-dep Linux io_uring batched reader (bit-identical to pread, graceful fallback)
+    {
+        char tmpl[] = "/tmp/njae_uring_test_XXXXXX";
+        int tfd = mkstemp(tmpl);
+        CHECK(tfd >= 0);
+        if (tfd >= 0) {
+            // Codex #13: encode both page index and within-page offset so every page is globally unique
+            const int n_pages = 24; // >16 to exercise ring wrap across a 16-entry SQ
+            std::vector<uint8_t> ref((size_t) n_pages * 4096);
+            for (int pg = 0; pg < n_pages; pg++) {
+                for (int off = 0; off < 4096; off++) {
+                    ref[(size_t) pg * 4096 + (size_t) off] = (uint8_t) (((pg * 73) ^ (off * 37 + (off >> 8) * 19 + 11)) & 0xFF);
+                }
+            }
+            CHECK(write(tfd, ref.data(), ref.size()) == (ssize_t) ref.size());
+            mcuring::ring_t ring;
+            const bool uring_ok = ring.init(16);
+            std::vector<std::vector<uint8_t>> bufs((size_t) n_pages, std::vector<uint8_t>(4096, 0));
+            std::vector<mcuring::req_t> reqs((size_t) n_pages);
+            for (int i = 0; i < n_pages; i++) {
+                const int pg = (i * 7 + 3) % n_pages; // permuted non-sequential offsets
+                reqs[(size_t) i] = { bufs[(size_t) i].data(), 4096, (uint64_t) pg * 4096u, -1 };
+            }
+            CHECK(ring.read_batch(tfd, reqs.data(), n_pages) == n_pages);
+            for (int i = 0; i < n_pages; i++) {
+                const int pg = (i * 7 + 3) % n_pages;
+                CHECK(reqs[(size_t) i].res == 4096);
+                CHECK(memcmp(bufs[(size_t) i].data(), ref.data() + (size_t) pg * 4096, 4096) == 0);
+            }
+            // Explicit pread fallback verification on distinct pages
+            std::vector<uint8_t> fb0(4096, 0), fb1(4096, 0);
+            mcuring::req_t fbreqs[2] = { { fb0.data(), 4096, 4096u * 5u, -1 }, { fb1.data(), 4096, 4096u * 19u, -1 } };
+            CHECK(mcuring::ring_t::read_batch_pread(tfd, fbreqs, 2) == 2);
+            CHECK(memcmp(fb0.data(), ref.data() + 4096u * 5u, 4096) == 0);
+            CHECK(memcmp(fb1.data(), ref.data() + 4096u * 19u, 4096) == 0);
+            printf("mc_uring read_batch: PASS (backend=%s, pages=%d, wrap+fallback verified)\n",
+                   uring_ok ? "io_uring" : "pread-fallback", n_pages);
+            close(tfd);
+            unlink(tmpl);
+        }
+    }
+#endif
 
 #if defined(__linux__)
     // the running machine: whatever it is, the groups partition the CPUs this process may use; the caller's mask comes back
@@ -546,6 +702,42 @@ int main() {
     printf("this machine: %zu L3 group(s); %s\n", here.size(), describe(hp).c_str());
     CHECK(!here.empty());
 #endif
+    // v0.4.3: hugepage mode parsing and allocation, datacenter GPU L2 detection and XCD tile swizzle
+    {
+        // 1. Hugepage mode parsing & allocation/fallback round-trip
+        CHECK(plat::parse_hugepage_mode("off", true) == plat::hugepage_mode_t::OFF);
+        CHECK(plat::parse_hugepage_mode("thp", false) == plat::hugepage_mode_t::THP);
+        CHECK(plat::parse_hugepage_mode("2m", false) == plat::hugepage_mode_t::HUGETLB_2M);
+        CHECK(plat::parse_hugepage_mode("1g", false) == plat::hugepage_mode_t::HUGETLB_1G);
+        CHECK(plat::parse_hugepage_mode("auto", false) == plat::hugepage_mode_t::AUTO);
+        CHECK(plat::parse_hugepage_mode(nullptr, true) == plat::hugepage_mode_t::THP);
+        CHECK(plat::parse_hugepage_mode(nullptr, false) == plat::hugepage_mode_t::OFF);
+        plat::huge_alloc_t ha = plat::mem_alloc_huge(4u << 20, plat::hugepage_mode_t::AUTO);
+        CHECK(ha.ptr != nullptr && ha.alloc_bytes >= (4u << 20));
+        std::memset(ha.ptr, 0x5A, 4096);
+        CHECK(((const uint8_t *) ha.ptr)[0] == 0x5A && ((const uint8_t *) ha.ptr)[4095] == 0x5A);
+        plat::mem_free_huge(ha);
+        CHECK(ha.ptr == nullptr);
+
+        // 4. Datacenter GPU L2/MALL detection & AMD CDNA 3/4 XCD swizzle bijectivity
+        const auto mi300 = mcgpucache::detect_gpu_l2("AMD Instinct MI300X (gfx942)");
+        CHECK(mi300.l2_mib == 256 && mi300.xcd_count == 8 && mi300.nontemporal_cold);
+        const auto b200 = mcgpucache::detect_gpu_l2("NVIDIA B200");
+        CHECK(b200.l2_mib == 126 && b200.xcd_count == 1 && b200.nontemporal_cold);
+        const auto rx9070 = mcgpucache::detect_gpu_l2("AMD Radeon RX 9070 XT");
+        CHECK(rx9070.l2_mib == 64 && rx9070.nontemporal_cold);
+
+        const int tm = 17, tn = 13, tot = tm * tn;
+        std::vector<int> seen(tot, 0);
+        for (int pid = 0; pid < tot; ++pid) {
+            const auto t = mcgpucache::swizzle_xcd_pid(pid, tm, tn, 8, 4);
+            CHECK(t.tile_m >= 0 && t.tile_m < tm && t.tile_n >= 0 && t.tile_n < tn);
+            seen[(size_t) (t.tile_m * tn + t.tile_n)]++;
+        }
+        for (int v : seen) { CHECK(v == 1); } // exact bijection
+
+    }
+
     if (!fails) { printf("ccd_test OK\n"); }
     return fails ? 1 : 0;
 }

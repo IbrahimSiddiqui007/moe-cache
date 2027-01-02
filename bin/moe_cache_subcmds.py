@@ -229,6 +229,18 @@ def check(argv, machine=None):
     import platform
     if sys.platform.startswith("linux"):
         ok("system", "Linux " + platform.release())
+        try:
+            _mc.path_first(os.path.join(_mc.HERE, "planner"))
+            import amd_kfd as _kfd
+            _kp = _kfd.amd_runtime_plan()
+            if _kp["gpus"]:
+                _desc = ", ".join(f"{g['target']} ({g['family'] or 'vulkan-only'})" for g in _kp["gpus"])
+                ok("amd kfd", _desc + ("" if _kp["kfd_ok"] else f" — {_kp['fallback_reason']}"))
+                facts["amd kfd"] = _desc
+            for _kn in _kp["notes"]:
+                warn("amd runtime", _kn)
+        except Exception as _e:
+            warn("amd kfd", f"detection skipped: {_e}")
     elif _mc.WINDOWS:
         warn("system", f"Windows {platform.release()}: identity-tested in CI on a Windows runner; use --run to try the cache here")
     else:
@@ -743,7 +755,7 @@ def diffusion(argv):
 
 
 def pack_cmd(argv):
-    """njae pack MODEL.gguf: write MODEL.moepack (one block per expert; the plugin reads a missing expert with one large unbuffered read)."""
+    """njae pack MODEL.gguf: write MODEL.njaepack (one block per expert; the plugin reads a missing expert with one large unbuffered read)."""
     _mc.path_first(os.path.join(_mc.HERE, "bin"))      # LAUNCHER-1906
     from moe_cache_pack import pack_main
     return pack_main(argv)
