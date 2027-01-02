@@ -562,6 +562,17 @@ with _tf2.TemporaryDirectory() as _d:
     _rc = nr.main(["env-apply", "--root", _d])
     check(_rc == 1 and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: an unparseable tracked .py makes it refuse (exit 1), nothing written")
     check(nr.main(["env-plan", "--root", _d]) == 0, "env-plan: still lists and exits 0 with an unparseable file")
+with _tf2.TemporaryDirectory() as _d:
+    _mkrepo(_d, {"bin/a.py": 'x = os.environ.get("MOE_CACHE_A")\n'})
+    open(os.path.join(_d, "bin", "latin.py"), "wb").write(b'# caf\xe9\nx = 1\n')
+    _sp2.run(["git", "add", "."], cwd=_d, check=True)
+    _sp2.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd=_d, check=True)
+    _rc = nr.main(["env-apply", "--root", _d])
+    check(_rc == 1 and "MOE_CACHE_A" in open(os.path.join(_d, "bin", "a.py")).read(), "env-apply: a tracked .py that is not UTF-8 counts as unparsed: refused, nothing written")
+for _frag in ("MOE", "MOE_", "_CACHE", "CACHE_", "MOE_CA"):
+    _fs = 'k = "%s" + "X"\n' % _frag
+    check([x[0] for x in nr.env_scan(_fs)[2]] == [1], "env-plan: a string that is a piece of the prefix (%r) is listed and a producer, so env-apply refuses" % _frag)
+check(nr.env_scan('d = "MOE_CACHE"\ne = "NJAE_"\nf = "CACHED"\n')[2] == [], "env-plan: the bare device name, NJAE_ and CACHED are not pieces")
 _sp_src = 'k = "MOE_CACHE" + "_SPLIT_US"\nq = "MOE_CACHE" + suffix\n'
 _sp_new, _sp_n, _sp_hand = nr.env_transform(_sp_src)
 check(_sp_new == _sp_src and [h[0] for h in _sp_hand] == [1] and [x[0] for x in nr.env_scan(_sp_src)[2]] == [1], "env-plan: \"MOE_CACHE\" + \"_X\" (split at the underscore) is listed and a producer; nothing rewritten")
