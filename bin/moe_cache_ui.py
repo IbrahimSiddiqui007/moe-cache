@@ -940,29 +940,47 @@ def pick_descendant(procs, pid, prefix="llama"):
     return None
 
 
+def win_procs():
+    """Windows: every process as (pid, parent pid, exe name), from one Toolhelp snapshot; [] when the snapshot fails or off Windows."""
+    if not WINDOWS:
+        return []
+    try:
+        from ctypes import wintypes
+        class PE(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", ctypes.c_wchar * 260)]
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        snap = k.CreateToolhelp32Snapshot(2, 0)
+        e = PE(); e.dwSize = ctypes.sizeof(PE)
+        procs = []
+        ok = k.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(e))
+        while ok:
+            procs.append((e.th32ProcessID, e.th32ParentProcessID, e.szExeFile))
+            ok = k.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(e))
+        k.CloseHandle(wintypes.HANDLE(snap))
+        return procs
+    except Exception:
+        return []
+
+
+def server_running(pid):
+    """LAUNCHER-2066: True while `pid` is a running llama-server (Windows: the pid is in the process list with a llama* image, so a reused pid of another
+    program is not counted; elsewhere alive(pid))."""
+    if not pid:
+        return False
+    if WINDOWS:
+        return any(p == pid and str(exe).lower().startswith("llama") for p, _, exe in win_procs())
+    return alive(pid)
+
+
 def child_pid(pid):
     """The launcher's child (the server); None when there is none yet. Windows: found at any depth below pid (pick_descendant)."""
     if WINDOWS:
-        try:
-            from ctypes import wintypes
-            class PE(ctypes.Structure):
-                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                            ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                            ("szExeFile", ctypes.c_wchar * 260)]
-            k = ctypes.WinDLL("kernel32", use_last_error=True)
-            k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-            snap = k.CreateToolhelp32Snapshot(2, 0)
-            e = PE(); e.dwSize = ctypes.sizeof(PE)
-            procs = []
-            ok = k.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(e))
-            while ok:
-                procs.append((e.th32ProcessID, e.th32ParentProcessID, e.szExeFile))
-                ok = k.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(e))
-            k.CloseHandle(wintypes.HANDLE(snap))
-            return pick_descendant(procs, pid)
-        except Exception:
-            return None
+        procs = win_procs()
+        return pick_descendant(procs, pid) if procs else None
     # the launcher also runs short helpers first (planner/plan.py, `llama-server --help`): take the child that serves (--port on its command line)
     try:
         for t in os.listdir(f"/proc/{pid}/task"):

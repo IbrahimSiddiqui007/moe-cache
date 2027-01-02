@@ -33,14 +33,17 @@ def health():
         return False
 
 
+import moe_cache_ui as ui      # noqa: E402  LAUNCHER-2066: the launcher's own server lookup (a llama* image below the launcher), and an image-checked alive test
+
+
 def children(ppid):
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"ParentProcessId=%d\" | ForEach-Object { $_.ProcessId }" % ppid],
-                         capture_output=True, text=True).stdout
-    return [int(x) for x in out.split() if x.strip().isdigit()]
+    """The launcher's llama-server (LAUNCHER-2066: every child pid was counted before, so a helper child or a reused pid read as a server left)."""
+    k = ui.child_pid(ppid)
+    return [k] if k else []
 
 
 def running(pid):
-    return str(pid) in subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True).stdout
+    return ui.server_running(pid)
 
 
 t0 = time.time()
