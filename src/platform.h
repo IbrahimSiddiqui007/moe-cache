@@ -404,7 +404,7 @@ inline std::string large_pages_line() {
     const size_t f2m = read_linux_free_hugepages(2048);
     const size_t f1g = read_linux_free_hugepages(1048576);
     return std::string("njae: large pages on (mode=") + hugepage_mode_name(hugepage_mode()) +
-           ", opt-in): expert cache uses MADV_HUGEPAGE (THP) whatever the mode; 2m / 1g hugetlbfs pages are not used yet (THP: " + thp +
+           ", opt-in): expert cache uses MADV_HUGEPAGE (THP mode) whatever the mode; 2m / 1g hugetlbfs pages are not used yet (THP: " + thp +
            (thp.find("[never]") != std::string::npos ? "; with [never] kernel gives no THP" : "") +
            "; host hugetlbfs free: " + std::to_string(f1g) + "x1GiB, " + std::to_string(f2m) + "x2MiB)";
 #endif

@@ -149,6 +149,7 @@
   "MOE_CACHE_MMAP_SPIKE",
   "MOE_CACHE_MODELS_JSON",
   "MOE_CACHE_MONITOR",
+  "MOE_CACHE_MTP_KV_Q8",
   "MOE_CACHE_NGRAM",
   "MOE_CACHE_NO_AUTOTUNE",
   "MOE_CACHE_OD_BODY_BUDGET_MIB",
@@ -606,6 +607,7 @@
    "read: os.environ.get('MOE_CACHE_DENSE_KV_FIT_ONLY', '').strip().lower() in ('1', 'true', 'yes', 'on')"
   ],
   "MOE_CACHE_DENSE_SPILL_MARGIN": [
+   "listed: FEATURE_OFF_FLAGS = {'--no-loop-compact': ('no_loop_compact', 'MOE_CACHE_LOOP_UB', 'dense'), '--no-dense-margin': ('no_dense_margin', 'MOE_CACHE_DENSE_SPILL_MARGIN', '0'), '--no-autotune': ('no_autotune', 'MOE_CACHE_NO_AUTOTUNE', '1')}",
    "read: os.environ.get('MOE_CACHE_DEBUG') or os.environ.get('MOE_CACHE_DENSE_SPILL_MARGIN', '').strip().lower() in ('1', 'true', 'yes', 'on')",
    "read: os.environ.get('MOE_CACHE_DENSE_SPILL_MARGIN', '').strip().lower()"
   ],
@@ -614,6 +616,7 @@
   ],
   "MOE_CACHE_DROP_READAHEAD": [
    "listed: RAMLOCK_ENV = (('MOE_CACHE_RAM_LOCK', '1'), ('MOE_CACHE_DROP_READAHEAD', '1'))",
+   "listed: vals = [f\"{n}={os.environ.get(n, '')}\" for n in ('MOE_CACHE_RAM_LOCK', 'MOE_CACHE_DROP_READAHEAD')]",
    "read: 'MOE_CACHE_RAM_LOCK' in environ or 'MOE_CACHE_DROP_READAHEAD' in environ"
   ],
   "MOE_CACHE_ECORE_MASK": [
@@ -628,8 +631,9 @@
    "listed: ENV_SKIP = {'MOE_CACHE_PROFILE', 'MOE_CACHE_GGUF', 'MOE_CACHE_RAM_GIB', 'MOE_CACHE_MAX_RAM_GB', 'MOE_CACHE_AVAIL_KEEP_GIB', 'MOE_CACHE_HOST_RESERVE_MIB', 'MOE_CACHE_SIZE_GIB', 'MOE_CACHE_EXEC_ECORES', 'LLAMA_ARG_CORS_ORIGINS'}",
    "listed: env += [('MOE_CACHE_EXEC_ECORES', str(ne)), ('MOE_CACHE_ECORE_MASK', hex(sum((1 << c for c in ecpus))))]",
    "listed: env.append(('MOE_CACHE_EXEC_ECORES', str(ne)))",
-   "read: ne and (not stock) and (not a.no_ecores) and (not os.environ.get('MOE_CACHE_EXEC_ECORES'))",
-   "read: not stock and (not a.no_ecores) and (not os.environ.get('MOE_CACHE_EXEC_ECORES')) and machine.has_cpu_atom()"
+   "read: (['CPU pinning to the performance cores'] if not a.no_pin and free_c and (hm0 or machine.has_cpu_core()) else []) + (['the efficiency cores of the expert executor'] if free_c and (not stock) and (not a.no_ecores) and (not os.environ.get('MOE_CACHE_EXEC_ECORES')) and (machine.has_cpu_atom() and min(machine.cpu_atom_count(), 4) > 0 or (hm0 and min(len(hm0[1]), 4) > 0)) else [])",
+   "read: ne and (not stock) and (not a.no_ecores) and (not getattr(a, 'exact', False)) and (not os.environ.get('MOE_CACHE_EXEC_ECORES'))",
+   "read: not stock and (not a.no_ecores) and (not getattr(a, 'exact', False)) and (not os.environ.get('MOE_CACHE_EXEC_ECORES')) and machine.has_cpu_atom()"
   ],
   "MOE_CACHE_FAST_EXIT": [
    "read: not (exact or (environ.get('MOE_CACHE_FAST_EXIT') or '')[:1] in ('0', 'n', 'N', 'f', 'F') or (not nvidia))"
@@ -830,6 +834,7 @@
    "read: os.environ.get('MOE_CACHE_LOOP_FIT', '').strip().lower() in ('1', 'true', 'yes', 'on')"
   ],
   "MOE_CACHE_LOOP_UB": [
+   "listed: FEATURE_OFF_FLAGS = {'--no-loop-compact': ('no_loop_compact', 'MOE_CACHE_LOOP_UB', 'dense'), '--no-dense-margin': ('no_dense_margin', 'MOE_CACHE_DENSE_SPILL_MARGIN', '0'), '--no-autotune': ('no_autotune', 'MOE_CACHE_NO_AUTOTUNE', '1')}",
    "read: getattr(a, 'exact', False) or getattr(a, 'cpu_only', False) or (not stock) or loop_fit_on() or os.environ.get('MOE_CACHE_LOOP_UB', '').strip() or flash_attn_off(extra)",
    "read: os.environ.get('MOE_CACHE_LOOP_UB', '').strip()",
    "read: os.environ.get('MOE_CACHE_LOOP_UB', '').strip().lower()"
@@ -865,12 +870,16 @@
   "MOE_CACHE_MONITOR": [
    "read: os.environ.get('MOE_CACHE_MONITOR', '1').strip().lower() not in ('0', 'off', 'false', 'no')"
   ],
+  "MOE_CACHE_MTP_KV_Q8": [
+   "read: (_mc.njae_env.getenv('MOE_CACHE_MTP_KV_Q8', '', environ) or '').strip().lower() in ('1', 'on', 'true', 'yes')"
+  ],
   "MOE_CACHE_NGRAM": [
    "read: getattr(a, 'ngram', None) is True or (env.get('MOE_CACHE_NGRAM') or '').strip() == '1'",
    "read: os.environ.get('MOE_CACHE_NGRAM', '')"
   ],
   "MOE_CACHE_NO_AUTOTUNE": [
-   "read: '--exact' if a.exact else '--stock' if a.stock else 'NJAE_NO_AUTOTUNE is set' if os.environ.get('MOE_CACHE_NO_AUTOTUNE', '') not in ('', '0') else None"
+   "listed: FEATURE_OFF_FLAGS = {'--no-loop-compact': ('no_loop_compact', 'MOE_CACHE_LOOP_UB', 'dense'), '--no-dense-margin': ('no_dense_margin', 'MOE_CACHE_DENSE_SPILL_MARGIN', '0'), '--no-autotune': ('no_autotune', 'MOE_CACHE_NO_AUTOTUNE', '1')}",
+   "read: '--exact' if a.exact else '--stock' if a.stock else ('--no-autotune' if getattr(a, 'no_autotune', False) else 'NJAE_NO_AUTOTUNE is set') if os.environ.get('MOE_CACHE_NO_AUTOTUNE', '') not in ('', '0') else None"
   ],
   "MOE_CACHE_OD_BODY_BUDGET_MIB": [
    "read: _od_limit('MOE_CACHE_OD_BODY_BUDGET_MIB', 512)"
@@ -969,11 +978,13 @@
    "listed: env.append(('MOE_CACHE_RAM_GIB', f'{gib:.3f}'))",
    "listed: env.append(('MOE_CACHE_RAM_GIB', ram_gib(a.ram)))",
    "read: (os.environ if env is None else env).get('MOE_CACHE_RAM_GIB')",
+   "read: env_ram_gib(plan_env) if plan_env.get('MOE_CACHE_RAM_GIB') else env_ram_gib(environ)",
    "read: float(e.get('MOE_CACHE_RAM_GIB') or 0)",
    "written"
   ],
   "MOE_CACHE_RAM_LOCK": [
    "listed: RAMLOCK_ENV = (('MOE_CACHE_RAM_LOCK', '1'), ('MOE_CACHE_DROP_READAHEAD', '1'))",
+   "listed: vals = [f\"{n}={os.environ.get(n, '')}\" for n in ('MOE_CACHE_RAM_LOCK', 'MOE_CACHE_DROP_READAHEAD')]",
    "read: 'MOE_CACHE_RAM_LOCK' in env",
    "read: 'MOE_CACHE_RAM_LOCK' in environ or 'MOE_CACHE_DROP_READAHEAD' in environ",
    "read: rows.append(_row('ram_lock', env['MOE_CACHE_RAM_LOCK'], 'measured' if picked and pick == 'ramlock' else 'user', \"keep the model in RAM (the auto-tune pick 'ramlock')\" if picked and pick == 'ramlock' else 'your NJAE_RAM_LOCK setting'))"

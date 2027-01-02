@@ -2466,7 +2466,7 @@ sys.exit(1 if fails else 0)
 #!/usr/bin/env python3
 """TEST-698 (bugrows, 2026-12-13): wiring test for the off-by-default switches that had no test at all, and for the Windows crash reporter.
 Like tests/guard_wiring_test.py it reads the real sources, so it cannot run the Windows handler or a GPU fault; what it proves is that
-  1. each of these 16 switches is read through mcenv::env_on(), the plugin's one switch parser (unset, blank, 0 / off / false / no = off; LAUNCHER-1464), never through a bare
+  1. each of these 15 switches is read through mcenv::env_on(), the plugin's one switch parser (unset, blank, 0 / off / false / no = off; LAUNCHER-1464), never through a bare
      getenv(...) != nullptr, which would turn MOE_CACHE_X=0 ON, and that configuration.md lists it as off by default;
   2. MOE_CACHE_TRACE_IDS (a file path: read only through plat::env_utf8, off when unset) and MOE_CACHE_FAULT_EVERY only fires for N > 0 (atoi; unset, 0 and text are off) and the injected failure sits at the read path's one job point;
   3. the Windows crash reporter is installed only when the cache is on, passes every exception on unchanged (the vectored handler returns EXCEPTION_CONTINUE_SEARCH, the unhandled
@@ -2482,7 +2482,7 @@ def read(rel):
 def code(t):
     return re.sub(r"//[^\n]*", "", t)
 
-SWITCHES = ["E1_TIMES", "EXEC_FUSE_ANY", "EXEC_TIMES", "GPU_BALANCE", "GPU_ENSURE_STATS", "GPU_EVENTS", "GPU_INTERLEAVE", "GPU_OVERLAP", "GPU_RB_ROWS", "GPU_RES_FIRST",
+SWITCHES = ["E1_TIMES", "EXEC_FUSE_ANY", "EXEC_TIMES", "GPU_BALANCE", "GPU_ENSURE_STATS", "GPU_EVENTS", "GPU_INTERLEAVE", "GPU_OVERLAP", "GPU_RES_FIRST",
             "GPU_SHARE_UP", "GPU_SPLIT_ADAPT", "HYBRID_COMPACT", "TRACE", "TRACE_PROMPT", "VRAM_LINE"]
 
 def src_all():
@@ -2507,6 +2507,21 @@ def check_switches(srcs, doc):
                 p.append(f"{name} in {f} is not read through mcenv::env_on: {line.strip()[:100]}")
         if not re.search(r"\|\s*`%s(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b" % name.replace("MOE_CACHE_", "NJAE_"), doc):      # the doc names it NJAE_X (RELEASE-1853); the code still reads MOE_CACHE_X
             p.append(f"{name}: docs/reference/configuration.md does not list it as off by default")
+    return p
+
+def check_rb_rows(srcs, doc):
+    """ENGINE-2062 (agy Codex #12): NJAE_GPU_RB_ROWS takes 1 | auto now, so it is parsed by hand, but its on words still go through
+    mcenv::flag_value (0 / off / false / no = off, never a bare getenv != nullptr) and the docs list it as off by default"""
+    p = []
+    t = srcs.get("src/mc_backend.inl", "")
+    i = t.find('njae_getenv("MOE_CACHE_GPU_RB_ROWS")')
+    blk = t[i:i + 700] if i >= 0 else ""
+    if i < 0:
+        p.append("NJAE_GPU_RB_ROWS is not read in src/mc_backend.inl any more")
+    elif 'mcenv::flag_value(' not in blk or 's == "auto"' not in blk or "if (!v || !*v) { return 0; }" not in blk:
+        p.append("NJAE_GPU_RB_ROWS: unset / blank is not off, or its on words do not go through mcenv::flag_value")
+    if not re.search(r"\|\s*`NJAE_GPU_RB_ROWS(=[^`]*)?`[^|]*\|[^|]*\|\s*(off|0)\b", doc):
+        p.append("NJAE_GPU_RB_ROWS: docs/reference/configuration.md does not list it as off by default")
     return p
 
 def check_fault_every(state, io):
@@ -2570,6 +2585,9 @@ def expect_fail(name, problems):
         print("  ok  ", name, "- fails when broken")
 
 expect_ok("15 switches: read through env_on and documented off", check_switches(srcs, doc))
+expect_ok("GPU_RB_ROWS (1 | auto): blank is off, on words through mcenv::flag_value, documented off", check_rb_rows(srcs, doc))
+_rb = dict(srcs); _rb["src/mc_backend.inl"] = srcs["src/mc_backend.inl"].replace("mcenv::flag_value(s.c_str(), false)", "(v != nullptr)")
+expect_fail("GPU_RB_ROWS on words by a bare pointer check", check_rb_rows(_rb, doc))
 expect_ok("MOE_CACHE_FAULT_EVERY", check_fault_every(srcs["src/mc_state.inl"], srcs["src/mc_state_io.inl"]))
 expect_ok("Windows crash reporter", check_crash(read("src/mc_state.inl")))
 expect_ok("MOE_CACHE_POLICY=classlru", check_classlru(srcs))
@@ -2608,7 +2626,7 @@ check("(stage_env || overlap_env) && mcwin::async_compute(" in body[:300], "the 
 t = body.index("async_c ? ggml_backend_graph_compute_async(c->gpu, g) : ggml_backend_graph_compute(c->gpu, g)")
 check(t > 0, "one call site: async when the window exists, the blocking compute otherwise")
 # in both read-back branches: the copy is queued, then the next part is prepared, then the wait
-for name, start in (("rows branch", body.index("flush();\n            next_window(ch);")), ("whole-result branch", body.index("ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);"))):
+for name, start in (("rows branch", body.index("for (const auto & r : runs) {")), ("whole-result branch", body.index("ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);"))):
     seg = body[start:start + 400]
     check(seg.index("next_window(ch)") < seg.index("sync_result()"), f"{name}: next_window(ch) runs before sync_result()")
 g = body.index("ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);")

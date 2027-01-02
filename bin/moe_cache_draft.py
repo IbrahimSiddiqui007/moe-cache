@@ -668,7 +668,7 @@ def draft_n_max_env():
 
 
 def mtp_kv_q8_on(environ=None):
-    """NJAE_MTP_KV_Q8 (old spelling MOE_CACHE_MTP_KV_Q8) asks for q8_0 draft KV: read through the shared alias reader (NJAE_ wins, even when set empty),
+    """NJAE_MTP_KV_Q8 (or its old-prefix spelling) asks for q8_0 draft KV: read through the shared alias reader (NJAE_ wins, even when set empty),
     with the plugin's on words (ENGINE-2062 B12)."""
     return (_mc.njae_env.getenv("MOE_CACHE_MTP_KV_Q8", "", environ) or "").strip().lower() in ("1", "on", "true", "yes")
 
