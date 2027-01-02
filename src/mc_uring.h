@@ -75,7 +75,8 @@ struct ring_t {
     char * bounce = nullptr;
     size_t bounce_cap = 0;
     bool abandoned = false;
-    double stall_s = 2.0;                          // how long an accepted read may stay unreaped after an io_uring error before the ring is abandoned
+    double stall_s = 10.0;                         // how long an accepted read may stay unreaped after an io_uring error before the ring is abandoned
+                                                   // (main: long enough for a slow disk; abandoning is only the fallback)
     static constexpr size_t kBounceMax = (size_t) 64 << 20;
     // test hook (ENGINE-2062 critic-3 finding 1): replaces the io_uring_enter syscall when set; tests inject a failing enter with it
     int (*enter_hook)(int fd, unsigned to_submit, unsigned min_complete, unsigned flags) = nullptr;
