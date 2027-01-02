@@ -711,9 +711,50 @@ int main() {
                 CHECK(nowait_enters >= 1);                       // critic-3 re-check: the poll enters the kernel (task_work completions), not only sched_yield
                 CHECK(after_write);                              // read_batch did not return before the read could complete
                 CHECK(okn == 1 && preq.res == 64 && pb[0] == 1 && pb[63] == (uint8_t) (63 * 5 + 1));
-                CHECK(!r2.ready());                              // the ring is closed after the error, once nothing is in flight
+                CHECK(!r2.ready() && !r2.abandoned);             // the ring is closed after the error, once nothing is in flight (not abandoned)
                 close(pfd[0]); close(pfd[1]);
                 printf("mc_uring reap error: PASS (in-flight read waited for, then the ring closed)\n");
+            }
+            // ENGINE-2062 (main, after critic-commit-1 on ba3205f2): a read that NEVER completes after an io_uring error must not stop the process and must
+            // not leave the caller's memory to the kernel: read_batch gives up after stall_s, the ring is abandoned (never torn down), io_uring turns off,
+            // the request keeps res -1, and a late completion lands in the ring's own buffer, not in the caller's.
+            if (uring_ok) {
+                int pfd[2];
+                CHECK(pipe(pfd) == 0);
+                auto * r3 = new mcuring::ring_t();      // leaked on purpose, as an abandoned ring is in a real run
+                CHECK(r3->init(8));
+                r3->stall_s = 0.2;
+                r3->enter_hook = [](int fd_, unsigned to_submit, unsigned min_complete, unsigned flags) -> int {
+                    if (to_submit > 0) { return (int) syscall(__NR_io_uring_enter, fd_, to_submit, 0u, flags, nullptr, 0); }
+                    if (min_complete == 0) { return (int) syscall(__NR_io_uring_enter, fd_, 0u, 0u, flags, nullptr, 0); }
+                    errno = EIO;
+                    return -1;
+                };
+                std::vector<uint8_t> mine(64, 0);
+                mcuring::req_t q = { mine.data(), 64, 0, -1 };
+                const auto t0 = std::chrono::steady_clock::now();
+                const int okn = r3->read_batch(pfd[0], &q, 1);
+                const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                CHECK(okn == 0 && q.res == -1);                              // the caller reads it itself
+                CHECK(took >= 0.2 && took < 5.0);                             // it gave up after stall_s, it did not hang or stop the process
+                CHECK(r3->abandoned && !r3->ready() && mcuring::uring_off().load());
+                CHECK(r3->fd >= 0 && r3->bounce != nullptr);                  // nothing torn down or freed
+                mcuring::ring_t r4;                                           // every other ring is off too
+                CHECK(r4.init(8) && !r4.ready());
+                uint8_t msg[64];
+                for (int i = 0; i < 64; i++) { msg[i] = (uint8_t) (i + 7); }
+                CHECK(write(pfd[1], msg, sizeof(msg)) == (ssize_t) sizeof(msg));
+                for (int i = 0; i < 20; i++) {                                // let the late completion run
+                    (void) syscall(__NR_io_uring_enter, r3->fd, 0u, 0u, IORING_ENTER_GETEVENTS, nullptr, 0);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                bool untouched = true;
+                for (uint8_t b : mine) { untouched = untouched && b == 0; }
+                CHECK(untouched);                                             // the late read did not write the caller's memory
+                CHECK(std::memcmp(r3->bounce, msg, 64) == 0);                 // it landed in the abandoned ring's own buffer
+                mcuring::uring_off().store(false);                            // the later checks in this file use io_uring again
+                close(pfd[1]);
+                printf("mc_uring stall after an error: PASS (ring abandoned in %.2f s, no stop, caller memory untouched)\n", took);
             }
 #endif
             printf("mc_uring read_batch: PASS (backend=%s, pages=%d, wrap+fallback verified)\n",

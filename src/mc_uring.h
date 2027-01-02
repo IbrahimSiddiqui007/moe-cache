@@ -3,9 +3,11 @@
 // Uses raw __NR_io_uring_setup / __NR_io_uring_enter syscalls with <linux/io_uring.h> so no
 // liburing link dependency is needed. Gracefully falls back to pread() if the kernel or seccomp
 // policy declines io_uring_setup().
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 #if defined(__linux__) && __has_include(<linux/io_uring.h>)
 #include <errno.h>
@@ -36,6 +38,13 @@
 
 namespace mcuring {
 
+// ENGINE-2062 (main, after critic-commit-1 on ba3205f2): set once a ring is abandoned after a stall; io_uring is then off for the rest of the run on every
+// thread (each ring_t checks it in ready()), so every later read takes the standard reader. Tests reset it.
+inline std::atomic<bool> & uring_off() {
+    static std::atomic<bool> off{false};
+    return off;
+}
+
 struct req_t {
     void *   dst = nullptr;
     size_t   len = 0;
@@ -61,6 +70,13 @@ struct ring_t {
     uint32_t * cq_mask = nullptr;
     struct io_uring_cqe * cqes = nullptr;
     uint32_t sq_entries = 0;
+    // ENGINE-2062: the kernel reads into this ring-owned buffer, never into the caller's memory; a finished read is copied to its req_t::dst. After a stall
+    // the ring is abandoned: this buffer, the ring's fd and its mappings are kept and never freed or reused (the kernel may still write into the buffer)
+    char * bounce = nullptr;
+    size_t bounce_cap = 0;
+    bool abandoned = false;
+    double stall_s = 2.0;                          // how long an accepted read may stay unreaped after an io_uring error before the ring is abandoned
+    static constexpr size_t kBounceMax = (size_t) 64 << 20;
     // test hook (ENGINE-2062 critic-3 finding 1): replaces the io_uring_enter syscall when set; tests inject a failing enter with it
     int (*enter_hook)(int fd, unsigned to_submit, unsigned min_complete, unsigned flags) = nullptr;
     int enter(unsigned to_submit, unsigned min_complete, unsigned flags) {
@@ -73,10 +89,18 @@ struct ring_t {
     ring_t(const ring_t &) = delete;
     ring_t & operator=(const ring_t &) = delete;
 
-    ~ring_t() { close_ring(); }
+    ~ring_t() {
+        close_ring();
+#if MCURING_LINUX
+        if (!abandoned) { free(bounce); }
+        bounce = nullptr;
+        bounce_cap = 0;
+#endif
+    }
 
     void close_ring() {
 #if MCURING_LINUX
+        if (abandoned) { return; }                 // abandoned: the kernel may still own reads into `bounce`, so the ring is never torn down
         if (sqes) { munmap(sqes, sqes_sz); sqes = nullptr; }
         if (cq_ptr && cq_ptr != sq_ptr) { munmap(cq_ptr, cq_sz); }
         if (sq_ptr) { munmap(sq_ptr, sq_sz); }
@@ -88,7 +112,7 @@ struct ring_t {
 
     bool ready() const {
 #if MCURING_LINUX
-        return fd >= 0 && sqes != nullptr;
+        return fd >= 0 && sqes != nullptr && !abandoned && !uring_off().load(std::memory_order_relaxed);
 #else
         return false;
 #endif
@@ -157,6 +181,20 @@ struct ring_t {
 #endif
     }
 
+#if MCURING_LINUX
+    // ENGINE-2062: a read the kernel accepted did not complete stall_s after an io_uring error. Its target is this ring's bounce buffer, so nothing the
+    // caller owns is at risk; the ring, its mappings and the buffer are kept for the rest of the run and never reused, and io_uring is turned off on every
+    // thread (one line). The caller reads the unfinished jobs with the standard reader.
+    void abandon(int pending) {
+        abandoned = true;
+        if (!uring_off().exchange(true)) {
+            fprintf(stderr, "njae: NJAE_IO_URING=1: %d read(s) did not complete %.1f s after an io_uring error; io_uring is off for the rest of this run and "
+                            "every read uses the standard reader (the ring and its %.1f MiB read buffer are left to the kernel, never reused)\n",
+                    pending, stall_s, (double) bounce_cap / (1 << 20));
+        }
+    }
+#endif
+
     // Batched pread via io_uring when ready(), else plain pread() fallback.
     // Returns number of requests that completed with res >= 0.
     // On permanent submission/wait errors, drains accepted completions and closes the ring
@@ -166,6 +204,18 @@ struct ring_t {
         for (int i = 0; i < n; i++) { reqs[i].res = -1; }
 #if MCURING_LINUX
         if (ready()) {
+            // the bounce buffer: big enough for this call's reads (at most kBounceMax); a read larger than it goes through pread straight into place
+            size_t want = 0;
+            for (int i = 0; i < n; i++) { if (reqs[i].len <= kBounceMax) { want = want + reqs[i].len > kBounceMax ? kBounceMax : want + reqs[i].len; } }
+            if (want > bounce_cap) {                   // nothing is in flight between calls, so the old buffer may go
+                void * nb = nullptr;
+                const size_t cap = (want + 4095) / 4096 * 4096;
+                if (posix_memalign(&nb, 4096, cap) != 0) { return read_batch_pread(file_fd, reqs, n); }
+                free(bounce);
+                bounce = (char *) nb;
+                bounce_cap = cap;
+            }
+            std::vector<size_t> boff((size_t) n, 0);
             int ok = 0;
             int pos = 0;
             bool ring_err = false;
@@ -177,7 +227,24 @@ struct ring_t {
                     ring_err = true;
                     break;
                 }
-                int batch = (n - pos) < (int) free_sq ? (n - pos) : (int) free_sq;
+                // this round: the next reads that fit in the SQ and in the bounce buffer (a read larger than the whole buffer: pread into place)
+                int batch = 0;
+                size_t used = 0;
+                while (pos + batch < n && batch < (int) free_sq) {
+                    req_t & q = reqs[pos + batch];
+                    if (q.len > bounce_cap) {
+                        if (batch > 0) { break; }
+                        q.res = (int64_t) ::pread(file_fd, q.dst, q.len, (off_t) q.off);
+                        if (q.res >= 0) { ok++; }
+                        pos++;
+                        continue;
+                    }
+                    if (used + q.len > bounce_cap) { break; }
+                    boff[(size_t) (pos + batch)] = used;
+                    used += (q.len + 63) / 64 * 64;
+                    batch++;
+                }
+                if (batch == 0) { continue; }
                 const uint32_t smask = *sq_mask;
                 for (int i = 0; i < batch; i++) {
                     const uint32_t idx = (tail + (uint32_t) i) & smask;
@@ -186,7 +253,7 @@ struct ring_t {
                     sqe.opcode    = IORING_OP_READ;
                     sqe.fd        = file_fd;
                     sqe.off       = reqs[pos + i].off;
-                    sqe.addr      = (uint64_t) (uintptr_t) reqs[pos + i].dst;
+                    sqe.addr      = (uint64_t) (uintptr_t) (bounce + boff[(size_t) (pos + i)]);
                     sqe.len       = (uint32_t) reqs[pos + i].len;
                     sqe.user_data = (uint64_t) (pos + i);
                     sq_array[idx] = idx;
@@ -209,15 +276,14 @@ struct ring_t {
                     }
                     accepted += r;
                 }
-                // Reap every accepted completion before returning (never leave accepted buffers in-flight).
-                // ENGINE-2062 critic-3 finding 1 (rule 8): an accepted read is still owned by the kernel until its completion is reaped; the caller reads
-                // a failed job again into the same buffer, so returning (or closing the ring) with one in flight would let two writers race on it. So a
-                // failing io_uring_enter here never ends the reap: the kernel still posts each completion to the shared CQ ring, which is then polled.
+                // Reap every accepted completion. The kernel reads into `bounce`, never into req_t::dst, so the caller may read a failed or unreaped job
+                // again into its own memory at any time. After an io_uring_enter error the CQ ring is polled (a no-wait enter runs task_work
+                // completions); a read still unreaped stall_s later abandons the ring (ENGINE-2062, main: no stop, no reuse of memory the kernel owns).
                 int reaped = 0;
                 const uint32_t cmask = *cq_mask;
                 bool poll_cq = false;
                 std::chrono::steady_clock::time_point poll_t0{};
-                int poll_said = 0;
+                bool poll_started = false;
                 while (reaped < accepted) {
                     const uint32_t chead = __atomic_load_n(cq_head, __ATOMIC_RELAXED);
                     const uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
@@ -229,24 +295,12 @@ struct ring_t {
                                 poll_cq = true;
                             }
                         } else {
-                            // critic-3 re-check on be4d6556: some completions are posted as task_work, which runs only when this task enters the
-                            // kernel, so a CQ poll with sched_yield alone could wait for ever: enter with nothing to submit and no wait (it returns at
-                            // once, running the task_work), then look at the CQ again
                             (void) enter(0u, 0u, IORING_ENTER_GETEVENTS);
                             const auto now = std::chrono::steady_clock::now();
-                            if (poll_said == 0) { poll_t0 = now; poll_said = 1; }
-                            const double waited = std::chrono::duration<double>(now - poll_t0).count();
-                            if (waited >= 10.0 * poll_said) {       // a line every 10 s: why the reader waits (it must not hand the buffers back early)
-                                fprintf(stderr, "njae: NJAE_IO_URING=1: waiting %.0f s for %d accepted reads to complete after an io_uring error\n",
-                                        waited, accepted - reaped);
-                                poll_said++;
-                            }
-                            if (waited >= 120.0) {                  // the cap: reads the kernel still owns cannot be given back to a reader that would
-                                                                    // write the same memory, so stop with a clear line instead of a silent race
-                                fprintf(stderr, "njae: NJAE_IO_URING=1: %d reads did not complete within 120 s of an io_uring error; stopping, because "
-                                                "their buffers still belong to the kernel (unset NJAE_IO_URING to use the standard reader, and please report this with the server log)\n", accepted - reaped);
-                                fflush(stderr);
-                                abort();
+                            if (!poll_started) { poll_t0 = now; poll_started = true; }
+                            if (std::chrono::duration<double>(now - poll_t0).count() >= stall_s) {
+                                abandon(accepted - reaped);
+                                return ok;               // unreaped and unsent reads keep res -1: the caller reads them into place itself
                             }
                             sched_yield();
                         }
@@ -255,6 +309,10 @@ struct ring_t {
                     const struct io_uring_cqe & cqe = cqes[chead & cmask];
                     const int ri = (int) cqe.user_data;
                     if (ri >= pos && ri < pos + batch) {
+                        if (cqe.res > 0) {
+                            const size_t got = (size_t) cqe.res < reqs[ri].len ? (size_t) cqe.res : reqs[ri].len;
+                            std::memcpy(reqs[ri].dst, bounce + boff[(size_t) ri], got);
+                        }
                         reqs[ri].res = cqe.res;
                         if (cqe.res >= 0) { ok++; }
                     }
