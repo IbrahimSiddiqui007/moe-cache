@@ -43,7 +43,9 @@ def children(ppid):
 
 
 def running(pid):
-    assert ui.win_procs(), "the process list is empty (Toolhelp snapshot failed): a left server could not be seen"      # critic 3365c4be N1: never fail-open
+    if not ui.win_procs():      # critic 3365c4be N1: an empty process list (the snapshot failed) is a FAIL, never "no server left"; the pid counts as left, so the cleanup by pid still runs
+        check(False, "the Windows process list is empty (Toolhelp snapshot failed): pid %s cannot be judged" % pid)
+        return True
     return ui.server_running(pid)
 
 
