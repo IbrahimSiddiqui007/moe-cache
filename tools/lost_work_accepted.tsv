@@ -183,3 +183,6 @@ claude/winkit-py-1753-p*	in-base	PACKAGING-1753 landed on experimental 12-26 as 
 origin/claude/winkit-py-1753-p*	in-base	same	4fcd14ab4
 tmp-p0-rebase-trial	in-base	local rebase trial of CLEANUP-1736 P0; the same change is on experimental as eafad200	64d9ad982
 archive/wt-planner-smi-test	in-base	cherry-picked to experimental as 5b4c60ce, later folded into tests/plan_inputs_test.py by 71d56a57 (CLEANUP-1882 P4)	62457b137
+local/agy-v042-perf-*	parked	the owner's local work branches: their v0.4.2 part landed on experimental as fd972732 (ENGINE-2062, rewritten); the rest is planned for v0.4.3 / v0.5.0 (owner 2027-01-02)
+agy-src-0930ea31	parked	same: the owner's local source copy at 0930ea31
+ci-tmp-diag-0136	parked	diagnostic kit work for the draft-divergence study (patches 0135 diagnostic tool, 0136): test kits only, planned for v0.4.3 after its PC check
