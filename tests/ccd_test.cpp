@@ -707,7 +707,7 @@ int main() {
                 const int okn = r2.read_batch(pfd[0], &preq, 1);
                 const bool after_write = written.load();
                 wr.join();
-                CHECK(submits == 1 && reap_fails >= 1);          // the reap enter failed (injected), then the CQ ring was polled with enter(0, 0) calls
+                CHECK(submits == 1 && reap_fails == 1);          // the reap enter failed once (injected), then the CQ ring was polled with enter(0, 0) calls
                 CHECK(nowait_enters >= 1);                       // critic-3 re-check: the poll enters the kernel (task_work completions), not only sched_yield
                 CHECK(after_write);                              // read_batch did not return before the read could complete
                 CHECK(okn == 1 && preq.res == 64 && pb[0] == 1 && pb[63] == (uint8_t) (63 * 5 + 1));

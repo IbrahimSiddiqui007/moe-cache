@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""launch_flow_test suite (40 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
+"""launch_flow_test suite (41 cases): each case is a former tests/<name>.py, byte for byte between its markers (tests/suite_loader.py runs one case per interpreter;
 the text between markers is never edited or indented here). python3 tests/launch_flow_test.py --list | --case NAME [-- ARGS] | (no argument: every case)"""
 __import__("suite_loader").run(__file__)
 # ==== case: launch_stage_test ====
@@ -2670,6 +2670,51 @@ expect("a MUL taken without the group check is reported", problems(src.replace("
 expect("a lost bias step is reported", problems(src.replace("x->src[0] == grp_out", "false")), False)
 print(f"route-prune weights wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
 # ==== end: route_prune_weights_wiring_test ====
+# ==== case: do_reads_serial_wiring_test ====
+#!/usr/bin/env python3
+"""ENGINE-2062 (critic-commit-1 on ba3205f2): do_reads() keeps per-call state (the thread-local io_uring ring, done_mask, the reader pool's run_parallel), so
+two calls must never overlap. Its only callers are state_t::preload() (warm start) and flush_reads(), which only prepare_group() calls; both hold state_t::mu
+for the whole call (preload: lock_guard; prepare_group: unique_lock, never unlocked). Source level, model-free; proved able to fail."""
+import os, re, sys
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def src(n): return open(os.path.join(R, "src", n), encoding="utf-8").read()
+def body(t, head):
+    i = t.find(head)
+    if i < 0: return ""
+    j = t.find("\n    }\n", i)          # the member function ends at its 4-space closing brace
+    return t[i:j]
+def problems(files):
+    p = []
+    callers = sorted({(f, m.start()) for f, t in files.items() for m in re.finditer(r"(?<!void )\b(do_reads|flush_reads)\(", t)})
+    names = {}
+    for f, at in callers:
+        t = files[f]
+        fn = re.findall(r"\n    [\w:<>*& ]+? (\w+)\([^;{]*\)\s*\{", t[:at])
+        names.setdefault(fn[-1] if fn else "?", []).append(f)
+    if set(names) != {"preload", "flush_reads", "prepare_group"}:
+        p.append("do_reads / flush_reads called from %s (only preload, flush_reads -> do_reads, prepare_group expected)" % sorted(names))
+    pre = body(files["mc_state_profile.inl"], "void preload() {")
+    if "std::lock_guard<std::mutex> lk(mu);" not in pre[:200]:
+        p.append("preload() does not take state_t::mu first")
+    pg = body(files["mc_state_lru.inl"], "size_t prepare_group(")
+    if "std::unique_lock<std::mutex> lk(mu);" not in pg[:400]:
+        p.append("prepare_group() does not take state_t::mu first")
+    if re.search(r"\blk\.unlock\(\)", pg):
+        p.append("prepare_group() unlocks state_t::mu, so a flush_reads inside it could overlap another do_reads")
+    return p
+files = {n: src(n) for n in ("mc_state_profile.inl", "mc_state_lru.inl", "mc_state_io.inl", "mc_compute.inl")}
+bad = 0
+def expect(name, got, want_ok):
+    global bad
+    ok = (not got) if want_ok else bool(got)
+    print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f" (got {got})")); bad += (not ok)
+expect("do_reads runs only under state_t::mu (preload, prepare_group -> flush_reads)", problems(files), True)
+m = dict(files); m["mc_state_lru.inl"] = m["mc_state_lru.inl"].replace("        std::unique_lock<std::mutex> lk(mu);\n", "        std::unique_lock<std::mutex> lk(mu);\n        lk.unlock();\n", 1)
+expect("an unlock inside prepare_group is reported", problems(m), False)
+m = dict(files); m["mc_compute.inl"] = m["mc_compute.inl"] + "\n    void other_path() {\n        s.do_reads(jobs);\n    }\n"
+expect("a new do_reads caller is reported", problems(m), False)
+print(f"do_reads serial wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
+# ==== end: do_reads_serial_wiring_test ====
 # ==== case: registry_env_test ====
 #!/usr/bin/env python3
 """DOCS-031 (bugrows, 2026-12-13): moe_cache.win_registry_env, the registry lookup of LLAMA_SERVER on Windows (user environment first, then the machine's, REG_EXPAND_SZ

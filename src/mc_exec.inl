@@ -813,11 +813,11 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     }
     if (!mdot && w->type == GGML_TYPE_Q5_K && dot && multi_col_q5k_enabled()) {
         static const exec_multi_t q5k_fn = fastk5::pick_multi_q5_k();
-        mdot = q5k_fn;    // v0.4.2 (opt-in): 2-8 columns only; Q5_K_M / Q5_K_S multi-column path (AVX2/VNNI/AVX-512)
+        mdot = q5k_fn;    // v0.4.2 (opt-in): 2-8 columns only; Q5_K_M / Q5_K_S multi-column path (AVX2/VNNI/AVX-512); NOT bit-identical with the library kernel (kernel_variants check: within 1e-4 relative)
     }
     if (!mdot && w->type == GGML_TYPE_Q6_K && dot && multi_col_q6k_enabled()) {
         static const exec_multi_t q6k_fn = fastk6::pick_multi_q6_k();
-        mdot = q6k_fn;    // v0.4.2 (opt-in): 2-8 columns only; completes Q4_K_M ffn_down_exps multi-column path (AVX2/VNNI/AVX-512)
+        mdot = q6k_fn;    // v0.4.2 (opt-in): 2-8 columns only; completes Q4_K_M ffn_down_exps multi-column path (AVX2/VNNI/AVX-512); NOT bit-identical with the library kernel (kernel_variants check: within 1e-4 relative)
     }
 #endif
     const uint64_t eb0 = etimes ? exec_now_ns() : 0;

@@ -298,7 +298,8 @@ struct exec_pool_t {
 #endif
                         dotf(ne00, &dst0[r], 0, wr, 0, col0, 0, 1);
                     }
-                } else if (mdotf) {       // DECODE-818: each weight row unpacked once for all its columns (same bits per column)
+                } else if (mdotf) {       // DECODE-818: each weight row unpacked once for all its columns (IQ3_XXS, Q2_0, Q4_K: the same bits per column as the one-column
+                                          // kernel; the opt-in Q5_K / Q6_K kernels add in another order: within 1e-4 relative, not bit-identical)
                     const void * cv[EXEC_MAXCOL];
                     for (int k = 0; k < t.ncol; k++) cv[k] = t.cols[k];
 #ifdef _WIN32
