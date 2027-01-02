@@ -390,9 +390,8 @@ def stop_child_safely(p, grace=10.0):
 
 
 def soft_stop(p):
-    """TOOLS-2065: the clean stop of llama-server. Windows: Ctrl+Break to its own process group (llama-server b13565 server.cpp:407 shuts down on it and runs
-    its exit path: llama.cpp's hand-over summary, the plugin's exit lines); terminate() there is TerminateProcess, used only when the break cannot be sent
-    (no console shared with the server). Elsewhere SIGTERM, as before."""
+    """TOOLS-2065: the clean stop of llama-server. Windows: Ctrl+Break to its own process group (server.cpp:407 shuts down on it and runs its exit path);
+    terminate() there is TerminateProcess, used only when the break cannot be sent (no console shared with the server). Elsewhere SIGTERM, as before."""
     if WINDOWS:
         try:
             os.kill(p.pid, signal.CTRL_BREAK_EVENT)
@@ -407,7 +406,17 @@ def _sig_int(h):
     counts a Ctrl+Break exactly as a Ctrl-C, so a break inside Popen never leaves an unnamed llama-server behind."""
     signal.signal(signal.SIGINT, h)
     if WINDOWS and hasattr(signal, "SIGBREAK"):
-        signal.signal(signal.SIGBREAK, h)
+        signal.signal(signal.SIGBREAK, _counting_break(h))
+
+
+BREAKS = [0]      # TOOLS-2065 (critic 270025aa): console Ctrl+Breaks seen by this launcher
+def _counting_break(h):
+    """TOOLS-2065: a console Ctrl+Break reaches every process on the console whatever its group, llama-server too: counted, so fwd_int does not pass it on
+    (a second one force-exits the server, server.cpp:41-46); a Ctrl-C, which the server's own group ignores, is passed on."""
+    def hb(n, f):
+        BREAKS[0] += 1
+        return h(n, f)
+    return hb
 
 
 class _ExitKeys:
@@ -686,9 +695,13 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
             term["at"] = time.monotonic()
         import moe_cache_stopevent
         moe_cache_stopevent.listen(win_stop)
+    brk_seen = [BREAKS[0]]
     def fwd_int():
         """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on.
         TOOLS-2065: on Windows its own process group ignores the console's Ctrl-C, so each one is passed on as Ctrl+Break (llama-server treats both alike)."""
+        if WINDOWS and BREAKS[0] != brk_seen[0]:
+            brk_seen[0] = BREAKS[0]          # a Ctrl+Break: llama-server got it from the console itself (a break sent to our group only: the escalation's soft stop)
+            return
         if own_group or WINDOWS:
             try:
                 if p.poll() is None:
@@ -900,7 +913,7 @@ def _run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, final
             if first_int[1] >= 3 or waited > STOP_KILL_S:
                 p.kill(); escalated[0] = True
             elif (first_int[1] >= 2 or waited > STOP_TERM_S) and not escalated[0]:
-                p.terminate(); escalated[0] = True          # once: a server that handles SIGTERM gets its cleanup time until the kill threshold
+                soft_stop(p); escalated[0] = True          # once (Windows: Ctrl+Break, TOOLS-2065): a server that handles it gets its cleanup time until the kill threshold
         except OSError:
             pass
         except KeyboardInterrupt:          # another Ctrl-C while signalling: counted, and the next look escalates further

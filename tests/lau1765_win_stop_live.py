@@ -58,6 +58,7 @@ time.sleep(2)
 text = "\n".join(lines)
 check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
 check("cleaning up before exit" in text, "llama-server ran its own exit path ('cleaning up before exit'): the stop reached it as Ctrl+Break, not TerminateProcess (TOOLS-2065)")
+check("Received second interrupt" not in text, "llama-server got one stop signal, not two (a second one force-exits it; critic 270025aa)")
 check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
 rm = [l for l in lines if l.startswith("njae: plan file removed")]
 print("  diagnosis (every run, main 12-26): atexit removal line: %s" % (rm[0] if rm else "NONE (atexit did not run, or the file was not this launcher's)"))
