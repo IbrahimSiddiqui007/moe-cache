@@ -35,7 +35,7 @@ Patches: `0004-ple-prefetch-ahead`, `0020-server-slot-save-async`, `0030-vulkan-
 Patches that lost a paired run leave the tree and get a row in `docs/reference/archive-index.md` with the commit id that holds them (0090-vulkan-iq3xxs-mmv, archived 2026-12-21 by the owner's word; 0005-tokenize-cache and 0070-decode-reloc: `archive/llama.cpp/` at commit 71b6f292).
 
 1. Small numbered patches: `0001-short-name.patch`, `0002-...`, applied in name order. One idea per patch.
-2. Each patch has its own runtime switch (an environment variable or flag). A speed patch is on by default for users wherever its own check passes (the same-meaning check plus its own fit check; owner 2026-12-21); a patch that would change answers stays off until that check passes. Today 0097, 0108 and 0111 are on in the build and the launcher turns on the hand-over (0099 / 0101 / 0107) where its check holds; the rest are off by default.
+2. Each patch has its own runtime switch (an environment variable or flag). A speed patch is on by default for users wherever its own check passes (the same-meaning check plus its own fit check; owner 2026-12-21); a patch that would change answers stays off until that check passes. Today 0097, 0108, 0111, 0117, 0118, 0119, 0131 and 0135 are on in the build (the Patches line above gives each one's off switch) and the launcher turns on the hand-over (0099 / 0101 / 0107) where its check holds; the rest are off by default.
 3. The plugin must still work on stock llama.cpp. Nothing in `src/` may require a patch.
 4. Patches apply to exactly the pinned commit. Moving the pin means re-checking every patch.
 
